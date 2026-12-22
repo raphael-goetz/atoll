@@ -191,7 +191,7 @@ pub(crate) async fn change(client: &Client, name: &str, input: Value) -> Value {
         .output
 }
 
-async fn sample_network(client: &Client, store: &Store) -> NetworkId {
+pub(crate) async fn sample_network(client: &Client, store: &Store) -> NetworkId {
     let capacity = json!({"cpu_millis":1000,"memory_mib":1024});
     let network = change(
         client,

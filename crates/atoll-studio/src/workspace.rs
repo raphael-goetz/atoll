@@ -108,6 +108,28 @@ fn destinations(
             },
         );
     }
+    if network.is_some() && crate::staff::directory_available(catalog) {
+        links.insert(
+            links.len() - 1,
+            Destination {
+                name: "Live players".into(),
+                href: Route::players(network).to_string(),
+                icon: Glyph::Players,
+                count: None,
+            },
+        );
+    }
+    if network.is_some() && crate::staff::chat_available(catalog) {
+        links.insert(
+            links.len() - 1,
+            Destination {
+                name: "Chat".into(),
+                href: Route::chat(network).to_string(),
+                icon: Glyph::Chat,
+                count: None,
+            },
+        );
+    }
     crate::support::navigation(network, catalog, &mut links);
     if catalog.iter().any(|op| op.name == "kraken.schema.list") {
         links.push(Destination {
@@ -235,6 +257,8 @@ pub(super) fn Workspace(
     let (title, current) = match &route {
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
         Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
+        Route::Players { .. } => ("Live players", Route::players(network)),
+        Route::Chat { .. } => ("Chat", Route::chat(network)),
         Route::Support { .. } | Route::PlayerStats { .. } => {
             (crate::support::title(&route), route.clone())
         }
@@ -269,6 +293,8 @@ pub(super) fn Workspace(
         Route::Overview { .. }
             | Route::Maps { .. }
             | Route::Queues { .. }
+            | Route::Players { .. }
+            | Route::Chat { .. }
             | Route::Support { .. }
             | Route::PlayerStats { .. }
             | Route::TernSettings { .. }

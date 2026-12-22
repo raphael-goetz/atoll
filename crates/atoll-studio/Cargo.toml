@@ -41,6 +41,7 @@ web-sys = { workspace = true, features = [
 atoll-ai = { workspace = true, features = ["fake"] }
 atoll-api.workspace = true
 atoll-auth.workspace = true
+atoll-chat.workspace = true
 atoll-kraken.workspace = true
 atoll-world.workspace = true
 atoll-ops.workspace = true

@@ -10921,6 +10921,176 @@
         "title": "FilterSet",
         "type": "object"
       },
+      "chat.stream.Input": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Staff stream query. Resume with the previous page's `next`.",
+        "properties": {
+          "after": {
+            "default": 0,
+            "description": "Exclusive cursor. Zero starts at the oldest retained message.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "channel": {
+            "default": null,
+            "description": "Only this channel. It must be a channel with public retention.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "Page size.",
+            "format": "uint16",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "player": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/chat.stream.Input/$defs/PlayerRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only this sender."
+          },
+          "server": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/chat.stream.Input/$defs/InstanceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only senders whose live session is on this server."
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "title": "StreamQuery",
+        "type": "object"
+      },
+      "chat.stream.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "StreamMessage": {
+            "description": "One approved public message.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/chat.stream.Output/$defs/Timestamp",
+                "description": "Capture time."
+              },
+              "channel": {
+                "description": "Canonical channel.",
+                "type": "string"
+              },
+              "cursor": {
+                "description": "Resume after this cursor.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/chat.stream.Output/$defs/MessageId",
+                "description": "Source reference for evidence and reports."
+              },
+              "sender": {
+                "$ref": "#/components/schemas/chat.stream.Output/$defs/PlayerRef",
+                "description": "Opaque sender reference."
+              },
+              "server": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/chat.stream.Output/$defs/InstanceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Sender's current server at read time, if online."
+              },
+              "texts": {
+                "description": "Distinct approved texts as delivered. Never held or withheld text.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "cursor",
+              "id",
+              "at",
+              "sender",
+              "channel",
+              "texts",
+              "server"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A page of the stream.",
+        "properties": {
+          "gap": {
+            "description": "Messages after the requested cursor are missing: they expired, or the\nhost restarted and this page starts at the oldest message it has.",
+            "type": "boolean"
+          },
+          "messages": {
+            "description": "Matching messages, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/chat.stream.Output/$defs/StreamMessage"
+            },
+            "type": "array"
+          },
+          "next": {
+            "description": "Cursor for the next request, also past skipped messages. Lower than\nthe requested one when the history started over.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "messages",
+          "next",
+          "gap"
+        ],
+        "title": "StreamPage",
+        "type": "object"
+      },
       "discord.link.confirm.Input": {
         "$defs": {
           "PlayerRef": {
@@ -11549,6 +11719,347 @@
         ],
         "title": "GlyphPreview",
         "type": "object"
+      },
+      "game.results.best.Input": {
+        "$defs": {
+          "BestOrder": {
+            "description": "Which end of a statistic is best.",
+            "oneOf": [
+              {
+                "const": "lowest",
+                "description": "The lowest round total is best, for example a run time.",
+                "type": "string"
+              },
+              {
+                "const": "highest",
+                "description": "The highest round total is best, for example a score.",
+                "type": "string"
+              }
+            ]
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Each player's best round total of one statistic of a game, over all stored\nrounds that finished, ordered best first (at most 256 players).",
+        "properties": {
+          "game": {
+            "description": "Game identifier.",
+            "type": "string"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/game.results.best.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "order": {
+            "$ref": "#/components/schemas/game.results.best.Input/$defs/BestOrder",
+            "default": "lowest",
+            "description": "Lowest (default) or highest total is best."
+          },
+          "stat": {
+            "description": "Statistic name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "network_id",
+          "game",
+          "stat"
+        ],
+        "title": "ListGameBests",
+        "type": "object"
+      },
+      "game.results.best.Output": {
+        "$defs": {
+          "GameBest": {
+            "description": "A player's best round total of a statistic.",
+            "properties": {
+              "key": {
+                "description": "Key of the round record that holds it; the earliest on a tie.",
+                "type": "string"
+              },
+              "player": {
+                "description": "Player UUID, hyphenated.",
+                "type": "string"
+              },
+              "recorded_at": {
+                "$ref": "#/components/schemas/game.results.best.Output/$defs/Timestamp",
+                "description": "When control accepted that record."
+              },
+              "value": {
+                "description": "The player's total of the statistic in that round.",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "player",
+              "value",
+              "key",
+              "recorded_at"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/game.results.best.Output/$defs/GameBest"
+        },
+        "title": "Array_of_GameBest",
+        "type": "array"
+      },
+      "game.results.list.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "List stored round results of a network, newest first (at most 256).",
+        "properties": {
+          "game": {
+            "default": null,
+            "description": "Only results of this game identifier.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.results.list.Input/$defs/GroupId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only results of this group."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/game.results.list.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id"
+        ],
+        "title": "ListGameResults",
+        "type": "object"
+      },
+      "game.results.list.Output": {
+        "$defs": {
+          "GamePlacement": {
+            "additionalProperties": false,
+            "description": "A player's final place.",
+            "properties": {
+              "player": {
+                "description": "Player UUID, hyphenated.",
+                "type": "string"
+              },
+              "rank": {
+                "description": "1 is first. Equal ranks are ties.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "score": {
+                "description": "Final score.",
+                "format": "int32",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "player",
+              "rank",
+              "score"
+            ],
+            "type": "object"
+          },
+          "GameRecord": {
+            "additionalProperties": false,
+            "description": "One sealed round as the game host wrote it.",
+            "properties": {
+              "digest": {
+                "description": "Component digest of the build.",
+                "type": "string"
+              },
+              "game": {
+                "description": "Game identifier.",
+                "type": "string"
+              },
+              "key": {
+                "description": "Idempotency key: arena instance, generation, game, build digest,\nmatch and round, joined by `/`.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena match number on the generation that played it.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/game.results.list.Output/$defs/RoundEnd",
+                "description": "How the round ended."
+              },
+              "placements": {
+                "description": "Places by player.",
+                "items": {
+                  "$ref": "#/components/schemas/game.results.list.Output/$defs/GamePlacement"
+                },
+                "type": "array"
+              },
+              "round": {
+                "description": "Round number within the match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stats": {
+                "description": "Statistic changes by player.",
+                "items": {
+                  "$ref": "#/components/schemas/game.results.list.Output/$defs/GameStat"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "description": "Short summary from the game.",
+                "type": "string"
+              },
+              "version": {
+                "description": "Build label.",
+                "type": "string"
+              },
+              "winner": {
+                "description": "Winning team or player label; none for a draw, no contest or abort.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "match_id",
+              "game",
+              "version",
+              "digest",
+              "round",
+              "outcome",
+              "winner",
+              "summary",
+              "placements",
+              "stats"
+            ],
+            "type": "object"
+          },
+          "GameStat": {
+            "additionalProperties": false,
+            "description": "A statistic change during the round.",
+            "properties": {
+              "delta": {
+                "description": "Change during the round.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "player": {
+                "description": "Player UUID, hyphenated.",
+                "type": "string"
+              },
+              "stat": {
+                "description": "Statistic name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "player",
+              "stat",
+              "delta"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "RoundEnd": {
+            "description": "How a round ended.",
+            "oneOf": [
+              {
+                "const": "finished",
+                "description": "The game decided the round.",
+                "type": "string"
+              },
+              {
+                "const": "aborted",
+                "description": "The host or an operator stopped the round.",
+                "type": "string"
+              }
+            ]
+          },
+          "StoredResult": {
+            "additionalProperties": false,
+            "description": "A stored round result.",
+            "properties": {
+              "generation": {
+                "description": "Process generation that played the round.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "group_id": {
+                "$ref": "#/components/schemas/game.results.list.Output/$defs/GroupId",
+                "description": "Group of the arena that played the round."
+              },
+              "instance_id": {
+                "$ref": "#/components/schemas/game.results.list.Output/$defs/InstanceId",
+                "description": "Arena replica."
+              },
+              "record": {
+                "$ref": "#/components/schemas/game.results.list.Output/$defs/GameRecord",
+                "description": "The sealed record."
+              },
+              "recorded_at": {
+                "$ref": "#/components/schemas/game.results.list.Output/$defs/Timestamp",
+                "description": "When control accepted the record."
+              }
+            },
+            "required": [
+              "group_id",
+              "instance_id",
+              "generation",
+              "recorded_at",
+              "record"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/game.results.list.Output/$defs/StoredResult"
+        },
+        "title": "Array_of_StoredResult",
+        "type": "array"
       },
       "group.create.Input": {
         "$defs": {
@@ -47863,6 +48374,14 @@
                   "null"
                 ]
               },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "map": {
                 "description": "Immutable base snapshot digest.",
                 "pattern": "^[0-9a-f]{64}$",
@@ -48212,6 +48731,14 @@
               },
               "game": {
                 "description": "Game component digest.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": [
                   "string",
@@ -48569,6 +49096,14 @@
               },
               "game": {
                 "description": "Game component digest.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": [
                   "string",
@@ -58247,6 +58782,14 @@
                   "null"
                 ]
               },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "map": {
                 "description": "Immutable base snapshot digest.",
                 "pattern": "^[0-9a-f]{64}$",
@@ -61320,6 +61863,890 @@
         "title": "Transition",
         "type": "object"
       },
+      "node.results.Input": {
+        "$defs": {
+          "GamePlacement": {
+            "additionalProperties": false,
+            "description": "A player's final place.",
+            "properties": {
+              "player": {
+                "description": "Player UUID, hyphenated.",
+                "type": "string"
+              },
+              "rank": {
+                "description": "1 is first. Equal ranks are ties.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "score": {
+                "description": "Final score.",
+                "format": "int32",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "player",
+              "rank",
+              "score"
+            ],
+            "type": "object"
+          },
+          "GameRecord": {
+            "additionalProperties": false,
+            "description": "One sealed round as the game host wrote it.",
+            "properties": {
+              "digest": {
+                "description": "Component digest of the build.",
+                "type": "string"
+              },
+              "game": {
+                "description": "Game identifier.",
+                "type": "string"
+              },
+              "key": {
+                "description": "Idempotency key: arena instance, generation, game, build digest,\nmatch and round, joined by `/`.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena match number on the generation that played it.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/node.results.Input/$defs/RoundEnd",
+                "description": "How the round ended."
+              },
+              "placements": {
+                "description": "Places by player.",
+                "items": {
+                  "$ref": "#/components/schemas/node.results.Input/$defs/GamePlacement"
+                },
+                "type": "array"
+              },
+              "round": {
+                "description": "Round number within the match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stats": {
+                "description": "Statistic changes by player.",
+                "items": {
+                  "$ref": "#/components/schemas/node.results.Input/$defs/GameStat"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "description": "Short summary from the game.",
+                "type": "string"
+              },
+              "version": {
+                "description": "Build label.",
+                "type": "string"
+              },
+              "winner": {
+                "description": "Winning team or player label; none for a draw, no contest or abort.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "match_id",
+              "game",
+              "version",
+              "digest",
+              "round",
+              "outcome",
+              "summary",
+              "placements",
+              "stats"
+            ],
+            "type": "object"
+          },
+          "GameStat": {
+            "additionalProperties": false,
+            "description": "A statistic change during the round.",
+            "properties": {
+              "delta": {
+                "description": "Change during the round.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "player": {
+                "description": "Player UUID, hyphenated.",
+                "type": "string"
+              },
+              "stat": {
+                "description": "Statistic name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "player",
+              "stat",
+              "delta"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "RoundEnd": {
+            "description": "How a round ended.",
+            "oneOf": [
+              {
+                "const": "finished",
+                "description": "The game decided the round.",
+                "type": "string"
+              },
+              {
+                "const": "aborted",
+                "description": "The host or an operator stopped the round.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Submit sealed round records from an assignment of this node.",
+        "properties": {
+          "generation": {
+            "description": "The node's current generation of the instance. Each record's key names\nthe generation that played it, which may be an earlier one.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/node.results.Input/$defs/InstanceId",
+            "description": "Arena replica assigned to this node."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.results.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.results.Input/$defs/NodeId",
+            "description": "Must match the caller's registered identity."
+          },
+          "records": {
+            "description": "Up to 32 records.",
+            "items": {
+              "$ref": "#/components/schemas/node.results.Input/$defs/GameRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "instance_id",
+          "generation",
+          "records"
+        ],
+        "title": "ReportResults",
+        "type": "object"
+      },
+      "node.results.Output": {
+        "description": "Receipt of a submission.",
+        "properties": {
+          "duplicates": {
+            "description": "Records whose key was stored before and were left unchanged.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stored": {
+            "description": "Records stored by this submission.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stored",
+          "duplicates"
+        ],
+        "title": "ResultsReceipt",
+        "type": "object"
+      },
+      "observe.get.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "observe.get.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Mode": {
+            "description": "What the staff member asked for.",
+            "oneOf": [
+              {
+                "const": "spectate",
+                "description": "Invisible spectator camera attached to the target.",
+                "type": "string"
+              },
+              {
+                "const": "teleport",
+                "description": "Move the staff character next to the target, hidden from players.",
+                "type": "string"
+              }
+            ]
+          },
+          "Outcome": {
+            "description": "Why an observation ended.",
+            "oneOf": [
+              {
+                "const": "ended",
+                "description": "The staff member stopped it.",
+                "type": "string"
+              },
+              {
+                "const": "rejected",
+                "description": "The destination refused the teleport or spectate.",
+                "type": "string"
+              },
+              {
+                "const": "timed_out",
+                "description": "A stage did not finish in time.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Transfer, snapshot or server failure.",
+                "type": "string"
+              },
+              {
+                "const": "disconnected",
+                "description": "The staff character disconnected.",
+                "type": "string"
+              },
+              {
+                "const": "target_moved",
+                "description": "The target's session changed during the handoff or the observation.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Stage": {
+            "description": "Where the observation is.",
+            "oneOf": [
+              {
+                "const": "snapshotting",
+                "description": "Waiting for the staff character's server to report the snapshot.",
+                "type": "string"
+              },
+              {
+                "const": "transferring",
+                "description": "Waiting for the approved transfer of the staff character.",
+                "type": "string"
+              },
+              {
+                "const": "awaiting_ready",
+                "description": "Waiting for the destination to confirm it is ready.",
+                "type": "string"
+              },
+              {
+                "const": "active",
+                "description": "Camera and visibility changed after the acknowledgement.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waiting for the server to confirm the snapshot is restored.",
+                "properties": {
+                  "restoring": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.get.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      }
+                    },
+                    "required": [
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "restoring"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Finished. Restored is false when nothing had changed yet, or when\nthe way home was given up.",
+                "properties": {
+                  "closed": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.get.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      },
+                      "restored": {
+                        "description": "The snapshot was restored and confirmed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "outcome",
+                      "restored"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "closed"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "View": {
+            "description": "Current observation of the calling staff member.",
+            "properties": {
+              "applied": {
+                "description": "The camera or position currently differs from the snapshot.",
+                "type": "boolean"
+              },
+              "destination": {
+                "$ref": "#/components/schemas/observe.get.Output/$defs/InstanceId"
+              },
+              "mode": {
+                "$ref": "#/components/schemas/observe.get.Output/$defs/Mode"
+              },
+              "player": {
+                "$ref": "#/components/schemas/observe.get.Output/$defs/PlayerRef"
+              },
+              "stage": {
+                "$ref": "#/components/schemas/observe.get.Output/$defs/Stage"
+              },
+              "started": {
+                "$ref": "#/components/schemas/observe.get.Output/$defs/Timestamp"
+              }
+            },
+            "required": [
+              "mode",
+              "player",
+              "stage",
+              "destination",
+              "started",
+              "applied"
+            ],
+            "type": "object"
+          }
+        },
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/observe.get.Output/$defs/View"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Nullable_View"
+      },
+      "observe.link.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "observe.link.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Single-use code for the staff member's own character.",
+        "properties": {
+          "command": {
+            "description": "Type this in the game chat while connected with that character.",
+            "type": "string"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/observe.link.Output/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "command",
+          "expires_at"
+        ],
+        "title": "LinkCode",
+        "type": "object"
+      },
+      "observe.start.Input": {
+        "$defs": {
+          "Destination": {
+            "additionalProperties": false,
+            "description": "The exact route a staff action targets.",
+            "properties": {
+              "backend": {
+                "$ref": "#/components/schemas/observe.start.Input/$defs/InstanceId",
+                "description": "Game server instance."
+              },
+              "proxy": {
+                "$ref": "#/components/schemas/observe.start.Input/$defs/InstanceId",
+                "description": "Owning proxy instance."
+              },
+              "world": {
+                "description": "World on that server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "proxy",
+              "backend",
+              "world"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Mode": {
+            "description": "What the staff member asked for.",
+            "oneOf": [
+              {
+                "const": "spectate",
+                "description": "Invisible spectator camera attached to the target.",
+                "type": "string"
+              },
+              {
+                "const": "teleport",
+                "description": "Move the staff character next to the target, hidden from players.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SessionTarget": {
+            "additionalProperties": false,
+            "description": "Required target for an action on a live player. The network comes from\nthe authenticated staff request. No UUID or name is needed to act.",
+            "properties": {
+              "destination": {
+                "$ref": "#/components/schemas/observe.start.Input/$defs/Destination",
+                "description": "Expected proxy, backend and world."
+              },
+              "epoch": {
+                "$ref": "#/components/schemas/observe.start.Input/$defs/SessionEpoch",
+                "description": "Generation selected when the staff member reviewed the action."
+              },
+              "reference": {
+                "$ref": "#/components/schemas/observe.start.Input/$defs/PlayerRef",
+                "description": "Opaque player reference in the staff member's network."
+              }
+            },
+            "required": [
+              "reference",
+              "epoch",
+              "destination"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/observe.start.Input/$defs/Mode"
+          },
+          "target": {
+            "$ref": "#/components/schemas/observe.start.Input/$defs/SessionTarget",
+            "description": "The exact session shown in the directory. A replaced session refuses."
+          }
+        },
+        "required": [
+          "target",
+          "mode"
+        ],
+        "title": "Start",
+        "type": "object"
+      },
+      "observe.start.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Mode": {
+            "description": "What the staff member asked for.",
+            "oneOf": [
+              {
+                "const": "spectate",
+                "description": "Invisible spectator camera attached to the target.",
+                "type": "string"
+              },
+              {
+                "const": "teleport",
+                "description": "Move the staff character next to the target, hidden from players.",
+                "type": "string"
+              }
+            ]
+          },
+          "Outcome": {
+            "description": "Why an observation ended.",
+            "oneOf": [
+              {
+                "const": "ended",
+                "description": "The staff member stopped it.",
+                "type": "string"
+              },
+              {
+                "const": "rejected",
+                "description": "The destination refused the teleport or spectate.",
+                "type": "string"
+              },
+              {
+                "const": "timed_out",
+                "description": "A stage did not finish in time.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Transfer, snapshot or server failure.",
+                "type": "string"
+              },
+              {
+                "const": "disconnected",
+                "description": "The staff character disconnected.",
+                "type": "string"
+              },
+              {
+                "const": "target_moved",
+                "description": "The target's session changed during the handoff or the observation.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Stage": {
+            "description": "Where the observation is.",
+            "oneOf": [
+              {
+                "const": "snapshotting",
+                "description": "Waiting for the staff character's server to report the snapshot.",
+                "type": "string"
+              },
+              {
+                "const": "transferring",
+                "description": "Waiting for the approved transfer of the staff character.",
+                "type": "string"
+              },
+              {
+                "const": "awaiting_ready",
+                "description": "Waiting for the destination to confirm it is ready.",
+                "type": "string"
+              },
+              {
+                "const": "active",
+                "description": "Camera and visibility changed after the acknowledgement.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waiting for the server to confirm the snapshot is restored.",
+                "properties": {
+                  "restoring": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.start.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      }
+                    },
+                    "required": [
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "restoring"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Finished. Restored is false when nothing had changed yet, or when\nthe way home was given up.",
+                "properties": {
+                  "closed": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.start.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      },
+                      "restored": {
+                        "description": "The snapshot was restored and confirmed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "outcome",
+                      "restored"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "closed"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Current observation of the calling staff member.",
+        "properties": {
+          "applied": {
+            "description": "The camera or position currently differs from the snapshot.",
+            "type": "boolean"
+          },
+          "destination": {
+            "$ref": "#/components/schemas/observe.start.Output/$defs/InstanceId"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/observe.start.Output/$defs/Mode"
+          },
+          "player": {
+            "$ref": "#/components/schemas/observe.start.Output/$defs/PlayerRef"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/observe.start.Output/$defs/Stage"
+          },
+          "started": {
+            "$ref": "#/components/schemas/observe.start.Output/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "mode",
+          "player",
+          "stage",
+          "destination",
+          "started",
+          "applied"
+        ],
+        "title": "View",
+        "type": "object"
+      },
+      "observe.stop.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "observe.stop.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Mode": {
+            "description": "What the staff member asked for.",
+            "oneOf": [
+              {
+                "const": "spectate",
+                "description": "Invisible spectator camera attached to the target.",
+                "type": "string"
+              },
+              {
+                "const": "teleport",
+                "description": "Move the staff character next to the target, hidden from players.",
+                "type": "string"
+              }
+            ]
+          },
+          "Outcome": {
+            "description": "Why an observation ended.",
+            "oneOf": [
+              {
+                "const": "ended",
+                "description": "The staff member stopped it.",
+                "type": "string"
+              },
+              {
+                "const": "rejected",
+                "description": "The destination refused the teleport or spectate.",
+                "type": "string"
+              },
+              {
+                "const": "timed_out",
+                "description": "A stage did not finish in time.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Transfer, snapshot or server failure.",
+                "type": "string"
+              },
+              {
+                "const": "disconnected",
+                "description": "The staff character disconnected.",
+                "type": "string"
+              },
+              {
+                "const": "target_moved",
+                "description": "The target's session changed during the handoff or the observation.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Stage": {
+            "description": "Where the observation is.",
+            "oneOf": [
+              {
+                "const": "snapshotting",
+                "description": "Waiting for the staff character's server to report the snapshot.",
+                "type": "string"
+              },
+              {
+                "const": "transferring",
+                "description": "Waiting for the approved transfer of the staff character.",
+                "type": "string"
+              },
+              {
+                "const": "awaiting_ready",
+                "description": "Waiting for the destination to confirm it is ready.",
+                "type": "string"
+              },
+              {
+                "const": "active",
+                "description": "Camera and visibility changed after the acknowledgement.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waiting for the server to confirm the snapshot is restored.",
+                "properties": {
+                  "restoring": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.stop.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      }
+                    },
+                    "required": [
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "restoring"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Finished. Restored is false when nothing had changed yet, or when\nthe way home was given up.",
+                "properties": {
+                  "closed": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.stop.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      },
+                      "restored": {
+                        "description": "The snapshot was restored and confirmed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "outcome",
+                      "restored"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "closed"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Current observation of the calling staff member.",
+        "properties": {
+          "applied": {
+            "description": "The camera or position currently differs from the snapshot.",
+            "type": "boolean"
+          },
+          "destination": {
+            "$ref": "#/components/schemas/observe.stop.Output/$defs/InstanceId"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/observe.stop.Output/$defs/Mode"
+          },
+          "player": {
+            "$ref": "#/components/schemas/observe.stop.Output/$defs/PlayerRef"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/observe.stop.Output/$defs/Stage"
+          },
+          "started": {
+            "$ref": "#/components/schemas/observe.stop.Output/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "mode",
+          "player",
+          "stage",
+          "destination",
+          "started",
+          "applied"
+        ],
+        "title": "View",
+        "type": "object"
+      },
       "pack.build.Input": {
         "$defs": {
           "ReleaseId": {
@@ -62771,6 +64198,232 @@
         "title": "View",
         "type": "object"
       },
+      "player.directory.Input": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "format": "uint16",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "proxy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/player.directory.Input/$defs/InstanceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only players on this proxy. Requires `players.sessions`."
+          },
+          "query": {
+            "default": null,
+            "description": "Case-insensitive part of the current name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/player.directory.Input/$defs/InstanceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only players on this server."
+          },
+          "world": {
+            "default": null,
+            "description": "Only players in this world. Requires `players.sessions`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "title": "DirectoryQuery",
+        "type": "object"
+      },
+      "player.directory.Output": {
+        "$defs": {
+          "Destination": {
+            "additionalProperties": false,
+            "description": "The exact route a staff action targets.",
+            "properties": {
+              "backend": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/InstanceId",
+                "description": "Game server instance."
+              },
+              "proxy": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/InstanceId",
+                "description": "Owning proxy instance."
+              },
+              "world": {
+                "description": "World on that server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "proxy",
+              "backend",
+              "world"
+            ],
+            "type": "object"
+          },
+          "DirectoryEntry": {
+            "description": "One online player as the caller may see them.",
+            "properties": {
+              "actions": {
+                "description": "Staff actions this caller may start from this row. Each targets the\nexact session shown, so they are offered only with the session.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "online_since": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp"
+              },
+              "reference": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/PlayerRef"
+              },
+              "server": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/InstanceId",
+                "description": "Current game server."
+              },
+              "session": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.directory.Output/$defs/Session"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Exact session, with proxy, world and confirmation times.\nPresent only with `players.sessions`."
+              }
+            },
+            "required": [
+              "reference",
+              "name",
+              "server",
+              "online_since",
+              "session",
+              "actions"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Session": {
+            "description": "Presence for one generation. An epoch is a concurrency guard, never a credential.",
+            "properties": {
+              "backend_confirmed_at": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp",
+                "description": "Last confirmed server attachment."
+              },
+              "destination": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Destination",
+                "description": "Route confirmed for this generation."
+              },
+              "ended_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Transfer, replacement or disconnection time."
+              },
+              "epoch": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/SessionEpoch",
+                "description": "Replaced on every login or move."
+              },
+              "proxy_confirmed_at": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp",
+                "description": "Last confirmed proxy ownership."
+              },
+              "started_at": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp",
+                "description": "Start of this generation."
+              },
+              "world_confirmed_at": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp",
+                "description": "Last confirmed world."
+              }
+            },
+            "required": [
+              "epoch",
+              "destination",
+              "proxy_confirmed_at",
+              "backend_confirmed_at",
+              "world_confirmed_at",
+              "started_at",
+              "ended_at"
+            ],
+            "type": "object"
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "as_of": {
+            "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp"
+          },
+          "players": {
+            "items": {
+              "$ref": "#/components/schemas/player.directory.Output/$defs/DirectoryEntry"
+            },
+            "type": "array"
+          },
+          "total": {
+            "description": "Matching players, including those beyond the limit.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "players",
+          "total",
+          "as_of"
+        ],
+        "title": "Directory",
+        "type": "object"
+      },
       "player.history.Input": {
         "$defs": {
           "PlayerRef": {
@@ -64054,6 +65707,24 @@
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "MatchFailure": {
+            "description": "Why the matches of a group do not get their game.",
+            "properties": {
+              "reason": {
+                "description": "What the arena or the allocator refused.",
+                "type": "string"
+              },
+              "since": {
+                "$ref": "#/components/schemas/queue.inspect.Output/$defs/Timestamp",
+                "description": "First match that failed for this reason."
+              }
+            },
+            "required": [
+              "reason",
+              "since"
+            ],
+            "type": "object"
+          },
           "MatchPhase": {
             "description": "Match state is advanced only under the queue writer.",
             "oneOf": [
@@ -64118,6 +65789,13 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "reason": {
+                "description": "Why the lease closed before its round, such as a game the arena\nrefused to run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "slot": {
                 "description": "Selected arena slot after creation.",
@@ -64235,6 +65913,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "failures": {
+            "additionalProperties": false,
+            "description": "Groups whose matches cannot run their game, until one does. Kept after\nthe refused match and its waiting players are gone.",
+            "patternProperties": {
+              "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$": {
+                "$ref": "#/components/schemas/queue.inspect.Output/$defs/MatchFailure"
+              }
+            },
+            "type": "object"
+          },
           "matches": {
             "description": "Generation-pinned match leases with no player identifiers.",
             "items": {
@@ -64292,6 +65980,7 @@
           "oldest_seconds",
           "rankings",
           "rooms",
+          "failures",
           "tickets"
         ],
         "title": "QueueView",
@@ -71830,6 +73519,14 @@
                   "null"
                 ]
               },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "map": {
                 "description": "Immutable base snapshot digest.",
                 "pattern": "^[0-9a-f]{64}$",
@@ -72095,6 +73792,14 @@
                   "null"
                 ]
               },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "map": {
                 "description": "Immutable base snapshot digest.",
                 "pattern": "^[0-9a-f]{64}$",
@@ -72339,6 +74044,14 @@
                   "null"
                 ]
               },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "map": {
                 "description": "Immutable base snapshot digest.",
                 "pattern": "^[0-9a-f]{64}$",
@@ -72570,6 +74283,14 @@
               },
               "game": {
                 "description": "Game component digest.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": [
                   "string",
@@ -80672,6 +82393,92 @@
         "x-version": 1
       }
     },
+    "/v1/operations/chat.stream": {
+      "post": {
+        "description": "Approved public messages after a cursor, filtered by channel, server and sender. Access is checked on every page and every live delivery; a revoked grant cannot resume from a saved cursor. The audit records the read, never the bodies.",
+        "operationId": "chat.stream",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/chat.stream.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/chat.stream.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Follow approved public chat with a resumable cursor",
+        "x-capability": "moderation.chat",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/discord.link.confirm": {
       "post": {
         "description": "For the network's Discord integration. Links the Discord account to the player only if the code was issued to that player, is unused and has not expired. Every refusal returns the same message.",
@@ -81536,6 +83343,178 @@
         ],
         "summary": "Render a named glyph as a Java component with its drawing metrics",
         "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.results.best": {
+      "post": {
+        "description": "Each player's best round total of one game statistic, such as a fastest run time, from durable round results",
+        "operationId": "game.results.best",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/game.results.best.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/game.results.best.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Each player's best round total of one game statistic, such as a fastest run time, from durable round results",
+        "x-capability": "players.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.results.list": {
+      "post": {
+        "description": "List durable game round results, winners, placements and statistic changes, newest first",
+        "operationId": "game.results.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/game.results.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/game.results.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List durable game round results, winners, placements and statistic changes, newest first",
+        "x-capability": "players.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
@@ -98129,6 +100108,615 @@
         "x-version": 1
       }
     },
+    "/v1/operations/node.results": {
+      "post": {
+        "description": "Store sealed game round records of this node's arena assignment once per key",
+        "operationId": "node.results",
+        "parameters": [
+          {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scope",
+                  "required": [
+                    "network"
+                  ]
+                }
+              }
+            },
+            "description": "The network scope of the registered node.",
+            "in": "header",
+            "name": "x-atoll-scope",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/node.results.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/node.results.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "node": []
+          }
+        ],
+        "summary": "Store sealed game round records of this node's arena assignment once per key",
+        "x-capability": "node.report",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/observe.get": {
+      "post": {
+        "description": "Stage of your observation. Success means stage active, never before the destination acknowledged.",
+        "operationId": "observe.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/observe.get.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/observe.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show your current or last observation",
+        "x-capability": "moderation.observe",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/observe.link": {
+      "post": {
+        "description": "Returns a command to type in the game with the character you want to use for spectate and teleport. The game then names your account and asks that player to confirm. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.",
+        "operationId": "observe.link",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/observe.link.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/observe.link.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Create a code that links your staff character",
+        "x-capability": "moderation.observe",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/observe.start": {
+      "post": {
+        "description": "Requires a linked, online staff character and the target session shown to you. Applying only requests the observation: the camera changes and success is reported after the destination server acknowledged. Every exit restores your previous location, game mode, camera and visibility.",
+        "operationId": "observe.start",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/observe.start.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/observe.start.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Spectate or teleport to a player's exact live session",
+        "x-capability": "moderation.observe",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/observe.stop": {
+      "post": {
+        "description": "Restores the location, game mode, camera and visibility saved before the observation started.",
+        "operationId": "observe.stop",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/observe.stop.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/observe.stop.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "End your observation and restore your staff character",
+        "x-capability": "moderation.observe",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/pack.build": {
       "post": {
         "description": "Verify the frozen release, target and predecessor allocations. Publication of downloadable ZIPs is a separate action.",
@@ -99082,6 +101670,92 @@
         ],
         "summary": "Read a pending plan and its approval status",
         "x-capability": "plans.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.directory": {
+      "post": {
+        "description": "Online players of the network with name search and server, proxy and world filters. Session epochs, proxies, worlds and confirmation times need players.sessions. Subscribe for live changes.",
+        "operationId": "player.directory",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/player.directory.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/player.directory.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List online players with their current server",
+        "x-capability": "players.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,

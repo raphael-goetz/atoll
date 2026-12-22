@@ -26,7 +26,9 @@ the backup is complete.
    existing key file or to write one inside the data directory.
 
 2. Configure the repository as the owner. The repository must be outside the
-   data directory, preferably on another disk. The operations below work
+   data directory, preferably on another disk. Under the systemd units,
+   [allow writing to it](installation.md#allow-a-backup-repository) first.
+   The operations below work
    through REST, MCP and the CLI alike; the CLI form needs `ATOLL_SERVER` and
    `ATOLL_TOKEN` for the running host:
 
@@ -156,8 +158,10 @@ Every store migration declares how to go back:
 
 | Declaration | Going back to the previous version |
 | --- | --- |
-| `rollback` | Stop the new version and start the old one. |
+| `rollback` | The old version could read the changed data, but it refuses a store that records a migration it does not know. Until that is fixed, go back as for `requires_restore`. |
 | `requires_restore` | Restore the backup taken in step 2 with the old version, then start it. |
+
+This version contains no store migration, so neither case applies to it.
 
 Persistent worlds follow the same rule: a rollout that changes a world
 irreversibly needs the checkpoint recorded before the upgrade to go back.

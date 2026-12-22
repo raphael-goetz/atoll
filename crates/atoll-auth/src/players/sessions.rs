@@ -197,7 +197,9 @@ impl Authenticator {
                 let now = Timestamp::now();
                 upsert(tx, subject, profile, now)?;
                 let previous = tx.get(LIVE, &subject)?.map(|row| row.value);
+                let server = destination.backend;
                 let session = start(tx, subject, previous, destination, now)?;
+                super::console::arrived(tx, subject, server, true)?;
                 record(tx, subject, "player.login")?;
                 Ok(session)
             })
@@ -238,7 +240,9 @@ impl Authenticator {
                 if let Some(request) = follow {
                     super::game::check_follow(tx, previous, request, destination.backend)?;
                 }
+                let server = destination.backend;
                 let session = start(tx, subject, Some(active), destination, Timestamp::now())?;
+                super::console::arrived(tx, subject, server, false)?;
                 record(tx, subject, "player.transfer")?;
                 Ok(session)
             })
@@ -255,6 +259,7 @@ impl Authenticator {
                 archive(tx, subject, active, now)?;
                 tx.delete(LIVE, &subject, None)?;
                 social(tx, subject, SessionEvent::Disconnected { epoch }, now)?;
+                super::console::disconnected(tx, subject)?;
                 record(tx, subject, "player.disconnect")?;
                 Ok(())
             })

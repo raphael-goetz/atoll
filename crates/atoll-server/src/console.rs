@@ -36,8 +36,8 @@ impl Console {
     }
 
     /// Run the lines received with the last report, oldest first. Item
-    /// grants come first, then menu and HUD lines, then actor operations,
-    /// then ordinary commands.
+    /// grants come first, then game lines, menu and HUD lines, then actor
+    /// operations, then ordinary commands.
     pub(crate) async fn run(
         &mut self,
         engine: &RunningEngine,
@@ -58,6 +58,14 @@ impl Console {
                 continue;
             }
             // The line itself stays out of the log; only its output is visible.
+            match crate::games::console(engine, &line).await {
+                Ok(true) => continue,
+                Err(error) => {
+                    warn!(%error, "game command rejected");
+                    continue;
+                }
+                Ok(false) => {}
+            }
             match actors
                 .menu
                 .handle(&line, |player| engine.player_locale(player))
