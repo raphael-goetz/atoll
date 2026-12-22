@@ -11469,6 +11469,11 @@
         "additionalProperties": false,
         "description": "Set or clear the content release policy of one group.",
         "properties": {
+          "accept_replacement": {
+            "default": false,
+            "description": "Required to follow with a group whose worlds are writable: every\npublication then stops its servers and starts them again in place.",
+            "type": "boolean"
+          },
           "follow": {
             "default": null,
             "description": "Kraken environment to follow. Omit to keep the revision's own pin.",
@@ -11676,6 +11681,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -11690,6 +11699,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -11801,8 +11814,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.content.set.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -11810,7 +11830,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -12757,6 +12776,13 @@
             "description": "Existing deployment environment.",
             "type": "string"
           },
+          "follow": {
+            "description": "Kraken environment to follow from the start, like\n`group.content.set`. Not for templates with writable worlds.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "kind": {
             "$ref": "#/components/schemas/group.create.Input/$defs/GroupKind",
             "description": "Workload role."
@@ -12997,6 +13023,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -13011,6 +13041,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -13122,8 +13156,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.create.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.create.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -13131,7 +13172,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -14121,6 +14161,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -14135,6 +14179,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -14246,8 +14294,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -14255,7 +14310,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -15205,6 +15259,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -15219,6 +15277,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -15330,8 +15392,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -15339,7 +15408,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -16289,6 +16357,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -16303,6 +16375,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -16414,8 +16490,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -16423,7 +16506,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -17357,6 +17439,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -17371,6 +17457,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -17482,8 +17572,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.get.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.get.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -17491,7 +17588,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -18416,6 +18512,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -18430,6 +18530,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -18541,8 +18645,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.list.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -18550,7 +18661,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -19497,6 +19607,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -19511,6 +19625,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -19622,8 +19740,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.reconcile.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.reconcile.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -19631,7 +19756,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -20565,6 +20689,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -20579,6 +20707,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -20690,8 +20822,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -20699,7 +20838,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -21540,6 +21678,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "following": {
+            "description": "The Kraken environment whose release this rollout brings, so that the\ngroup keeps following it. Set by the installation's controller, and\nrefused when the group no longer follows that environment. A manual\nrollout to another content release stops the group from following, or\nthe controller would undo it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "group_id": {
             "$ref": "#/components/schemas/group.rollout.begin.Input/$defs/GroupId",
             "description": "Group to upgrade."
@@ -21752,6 +21897,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -21766,6 +21915,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -21877,8 +22030,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -21886,7 +22046,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -22820,6 +22979,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -22834,6 +22997,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -22945,8 +23112,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -22954,7 +23128,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -23911,6 +24084,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -23925,6 +24102,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -24036,8 +24217,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.scale.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scale.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -24045,7 +24233,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -25755,6 +25942,10 @@
             "additionalProperties": false,
             "description": "Follow the current release of one Kraken environment.",
             "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
               "blocked": {
                 "anyOf": [
                   {
@@ -25769,6 +25960,10 @@
               "follow": {
                 "description": "Kraken environment, such as `dev` or `production`.",
                 "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -25880,8 +26075,15 @@
                 "type": "string"
               },
               "release": {
-                "$ref": "#/components/schemas/group.scaling.set.Output/$defs/ReleaseId",
-                "description": "Release the group should run."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scaling.set.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
               },
               "retrying": {
                 "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
@@ -25889,7 +26091,6 @@
               }
             },
             "required": [
-              "release",
               "code",
               "message",
               "retrying"
@@ -40158,7 +40359,7 @@
           },
           "RetentionPolicy": {
             "additionalProperties": false,
-            "description": "Keep the latest releases per environment and latest saves per identity.\nZero still keeps all heads, tombstones, open work, consumers and rollout\nbaselines. Explicit pins must identify retained releases of this network.",
+            "description": "Keep the latest releases per environment and latest saves per identity.\nZero still keeps all heads, tombstones, open work, consumers, rollout\nbaselines and the releases of deployed servers. Explicit pins must identify retained releases of this network.",
             "properties": {
               "keep_releases": {
                 "description": "Number of recent deployments in each environment.",
@@ -40257,7 +40458,7 @@
           },
           "RetentionPolicy": {
             "additionalProperties": false,
-            "description": "Keep the latest releases per environment and latest saves per identity.\nZero still keeps all heads, tombstones, open work, consumers and rollout\nbaselines. Explicit pins must identify retained releases of this network.",
+            "description": "Keep the latest releases per environment and latest saves per identity.\nZero still keeps all heads, tombstones, open work, consumers, rollout\nbaselines and the releases of deployed servers. Explicit pins must identify retained releases of this network.",
             "properties": {
               "keep_releases": {
                 "description": "Number of recent deployments in each environment.",
@@ -101445,7 +101646,7 @@
     },
     "/v1/operations/pack.publish": {
       "post": {
-        "description": "Only staged builds in this scope are eligible. Publishes all ZIPs together without changing the environment head or offering packs to players.",
+        "description": "Only staged builds in this scope are eligible. Publishes all ZIPs together and changes neither the environment head nor any server group. If a server already runs the release, players who join it are offered the pack from then on.",
         "operationId": "pack.publish",
         "parameters": [
           {

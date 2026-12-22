@@ -824,6 +824,8 @@ mod tests {
     #[test]
     fn a_block_keeps_its_carrier_across_releases_without_a_build() {
         let f = Fixture::new();
+        let texture = STANDARD.decode(RED).unwrap();
+        crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &texture);
         // A table built anew would hand the first carrier to the older ID.
         let tile = f.block("tile");
         pause();

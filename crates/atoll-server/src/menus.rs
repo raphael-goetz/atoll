@@ -545,7 +545,7 @@ mod tests {
         };
 
         let network = NetworkId::generate();
-        let cms = Kraken::new(store.clone(), network);
+        let cms = Kraken::new(store.clone(), network).with_binding_permissions(["menus.open"]);
         cms.register_builtins(&BindingCatalog::default())?;
         let model = store
             .blobs()

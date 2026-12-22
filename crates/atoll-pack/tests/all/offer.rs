@@ -464,7 +464,11 @@ fn an_optional_replacement_during_play_keeps_the_old_layers_until_it_is_applied(
             .unwrap();
         assert_eq!(
             session.respond(SESSION, release(1), id(1), Loaded, NOW),
-            [Activate(release(1))]
+            [if old_required {
+                Activate(release(1))
+            } else {
+                Refresh(id(1))
+            }]
         );
         let next = [pack(2, 0, new_required)];
         let actions = session

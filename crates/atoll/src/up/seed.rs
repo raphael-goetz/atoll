@@ -760,9 +760,10 @@ mod tests {
             lobby.content.map(|c| c.follow).as_deref(),
             Some(ENVIRONMENT)
         );
+        let setup = auth.context(Principal::new("local-setup", ["network.write"]));
         apply::<Group>(
             &registry,
-            &first.context,
+            &setup,
             "group.content.set",
             SetContentPolicy {
                 network_id: first.network_id,

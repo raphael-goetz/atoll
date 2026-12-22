@@ -430,6 +430,11 @@ mod tests {
 
     use super::*;
 
+    // An editor who may bind the actions of the menu and the NPC below.
+    fn author(store: &Store, network: NetworkId) -> Kraken {
+        Kraken::new(store.clone(), network).with_binding_permissions(["menus.open", "games.emit"])
+    }
+
     fn text(value: &str) -> Value {
         json!({"translations": {"en": value}, "packaged": value})
     }
@@ -581,6 +586,7 @@ mod tests {
                 "map": {"id": map.id, "revision": 1, "regions": [],
                     "spawns": {"s1": {"purpose": "start", "team": null}}},
                 "initial_phase": "ready", "phases": {"ready": []}, "events": ["retry"],
+                "settings_schema": {},
                 "dependencies": [depends("item", item), depends("block", block),
                     depends("font", font), depends("hud", hud), depends("kit", kit),
                     depends("reward", reward)]}),
@@ -606,7 +612,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("control")).unwrap();
         let network = NetworkId::generate();
-        let cms = Kraken::new(store.clone(), network);
+        let cms = author(&store, network);
         let catalog = BindingCatalog::default();
         cms.register_builtins(&catalog).unwrap();
         let rows = everything(&cms, &store, network);
@@ -653,7 +659,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let network = NetworkId::generate();
-        let cms = Kraken::new(store.clone(), network);
+        let cms = author(&store, network);
         cms.register_builtins(&BindingCatalog::default()).unwrap();
         let mut rows = everything(&cms, &store, network);
         let mob = rows.iter().find(|row| row.schema == MOB).unwrap().id;
