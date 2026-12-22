@@ -577,6 +577,69 @@ mod retention {
         );
     }
 
+    #[test]
+    fn erasing_a_moderator_unlinks_the_cases_moved_from_and_to_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let [leaver, manager, heir] = [(); 3].map(|()| AccountId::generate());
+        let base = Timestamp::now();
+        let id = store
+            .write(|tx| {
+                let id = cases::open(
+                    tx,
+                    network,
+                    manager,
+                    PlayerRef::generate(),
+                    "Griefing".into(),
+                    &[],
+                    base,
+                )?
+                .case_id;
+                let at = cases::get(tx, network, id)?.revision;
+                cases::reassign(tx, network, id, at, manager, Some(leaver), base)?;
+                assert_eq!(
+                    cases::release_claims(tx, network, manager, leaver, base)?,
+                    [id]
+                );
+                let at = cases::get(tx, network, id)?.revision;
+                cases::reassign(tx, network, id, at, manager, Some(heir), base)?;
+                let at = cases::get(tx, network, id)?.revision;
+                let close = Edit::Resolve(Resolution::NoAction, "ok".into());
+                cases::edit(tx, network, id, at, heir, close, base)?;
+                Ok(id)
+            })
+            .unwrap();
+        let who = Subject {
+            network,
+            player: "00000000-0000-4000-8000-000000000002"
+                .parse::<PlayerId>()
+                .unwrap(),
+            reference: PlayerRef::generate(),
+            account: Some(leaver),
+        };
+        let exported = store.read(|tx| Ok(privacy::export(tx, who)?)).unwrap();
+        assert_eq!(exported.len(), 2);
+        store
+            .write(|tx| Ok(privacy::erase(tx, who, base, |_| Ok(Protection::Ordinary))?))
+            .unwrap();
+        assert!(!store.read(|tx| Ok(privacy::discover(tx, who)?)).unwrap());
+        let case = store.read(|tx| Ok(cases::get(tx, network, id)?)).unwrap();
+        let moves: Vec<_> = case
+            .timeline
+            .iter()
+            .filter_map(|event| match event.kind {
+                EventKind::Reassigned { by, from, to } => Some((by, from, to)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves.len(), 3);
+        assert!(moves.iter().all(|(by, _, _)| *by == manager));
+        assert!(moves[0].2.is_some_and(|to| to != leaver));
+        assert_eq!(moves[0].2, moves[1].1);
+        assert_eq!(moves[2], (manager, None, Some(heir)));
+    }
+
     fn sweep(store: &Store, now: Timestamp, held: Option<CaseId>) -> privacy::Swept {
         store
             .write(|tx| {

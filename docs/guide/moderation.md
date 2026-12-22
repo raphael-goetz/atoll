@@ -27,6 +27,14 @@ role holds.
    `subject`, the subject's current revision (`sanction.list`), kind, scope
    and times. Staff confirm the plan before it applies.
 
+## When a moderator leaves
+
+Remove their role (`role.assign` with `remove: true`). Another moderator can
+then claim their cases with `moderation.case.claim` and decide the appeals.
+To move a case while its moderator is still on the team, an account with
+`moderation.staff` runs `moderation.case.reassign {id, expected_revision,
+assignee}`; without `assignee` the case goes back to the open cases.
+
 ## Reverse a decision
 
 Whoever took part in a decision cannot revoke or reduce it. A second

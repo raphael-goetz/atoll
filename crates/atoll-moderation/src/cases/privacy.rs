@@ -103,6 +103,9 @@ fn staff(case: &Case, who: Subject) -> bool {
             | EventKind::Commented { by, .. }
             | EventKind::Resolved { by, .. }
             | EventKind::AppealDecided { by, .. } => *by == account,
+            EventKind::Reassigned { by, from, to } => {
+                *by == account || *from == Some(account) || *to == Some(account)
+            }
             _ => false,
         })
 }
@@ -158,6 +161,11 @@ pub fn export(tx: &impl ReadTransaction, who: Subject) -> Result<Vec<Value>, Api
                 {
                     rows.push(json!({"role":"staff","at":event.at}));
                 }
+                EventKind::Reassigned { by, from, to }
+                    if who.account.is_some() && [Some(*by), *from, *to].contains(&who.account) =>
+                {
+                    rows.push(json!({"role":"staff","at":event.at}));
+                }
                 _ => {}
             }
         }
@@ -210,6 +218,16 @@ fn redact(case: &mut Case, who: Subject, now: Timestamp) -> Result<(), ApiError>
             EventKind::Commented { by, text } if who.account == Some(*by) => {
                 *by = account;
                 text.clear();
+            }
+            EventKind::Reassigned { by, from, to } if who.account.is_some() => {
+                if who.account == Some(*by) {
+                    *by = account;
+                }
+                for party in [from, to] {
+                    if *party == who.account {
+                        *party = Some(account);
+                    }
+                }
             }
             _ => {}
         }

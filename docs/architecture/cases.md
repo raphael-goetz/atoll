@@ -101,7 +101,8 @@ decisions use the same limits for both parties.
 | `moderation.case.list` | `moderation.read` | Newest cases, optionally by `status`, with evidence withheld |
 | `moderation.case.get` | `moderation.read` | Timeline in revision order. Evidence and its integrity also need `moderation.evidence` |
 | `moderation.case.open` | `moderation.evidence` | Open a case as staff, or add a statement to the open case |
-| `moderation.case.claim` | `moderation.read` | Take an open case |
+| `moderation.case.claim` | `moderation.read` | Take an open case, or a case whose assignee can no longer moderate the network |
+| `moderation.case.reassign` | `moderation.staff` | Give an unresolved case to another moderator, or release it |
 | `moderation.case.comment` | `moderation.read` | Add a staff note |
 | `moderation.case.resolve` | `moderation.read` and `moderation.sanction` | Confirm closure as the assignee with `no_action` or a sanction for this subject and case |
 | `moderation.case.report` | Linked player's `social.write` | File a statement with optional source IDs |
@@ -116,12 +117,25 @@ its claim gets the case unchanged. An example claim follows.
 ```
 
 The timeline records `reported`, `evidence_attached`, `evidence_referenced`,
-`claimed`, `commented`, `resolved`, `appeal_filed` and `appeal_decided` events. A case with a
+`claimed`, `reassigned`, `commented`, `resolved`, `appeal_filed` and
+`appeal_decided` events. A case with a
 pending appeal cannot be resolved with `moderation.case.resolve`; the appeal
 decision closes it. Resolution clears the open-case index, so a later
 report opens a new case. The registry and in-game writer use the same
 hashed case reference for audit. In-game reports commit their audit row,
 private event and evidence in the same transaction.
+
+### Cases of someone who left
+
+A claim never outlives its owner's rights. An assignee who is disabled or no
+longer holds `moderation.sanction` in the network counts as departed, and
+any other moderator can claim the case. `moderation.staff.remove` releases
+the claims of the removed account in the same change. A holder of
+`moderation.staff` can also move or release any unresolved case with
+`moderation.case.reassign`, while the assignee is still on the team. The new
+assignee needs `moderation.sanction`. Each of these adds a `reassigned`
+entry that names who acted, the previous and the new assignee. The issuer of
+an appealed sanction can neither take over nor receive its case.
 
 ## Evidence
 
