@@ -8,6 +8,7 @@ mod openapi;
 pub mod packs;
 mod pages;
 mod tiles;
+mod uploads;
 
 pub use atoll_pack::host::{PackObservations, PublicBaseUrl};
 pub use openapi::document;
@@ -91,13 +92,17 @@ pub struct Api {
     limits: Limits,
     quotas: access::Quotas,
     tickets: events::Tickets,
+    uploads: atoll_ops::uploads::Uploads,
 }
 
 impl Api {
     /// Share the same embedded store for credentials, mutations and subscriptions.
     pub fn new(registry: impl Into<Arc<Registry>>, store: Store) -> Self {
+        let registry = registry.into();
+        // The route, the operations and the job loop's sweep share one policy.
+        let uploads = registry.uploads().clone();
         Self {
-            registry: registry.into(),
+            registry,
             auth: Authenticator::new(store.clone()),
             store,
             origin: None,
@@ -109,6 +114,7 @@ impl Api {
             limits: Limits::default(),
             quotas: access::Quotas::default(),
             tickets: events::Tickets::default(),
+            uploads,
         }
     }
 
@@ -144,7 +150,15 @@ impl Api {
         self
     }
 
+    /// Override upload size limits, quotas and expiry for this host. The
+    /// registry's background sweep uses the same limits.
+    pub fn with_upload_limits(self, limits: atoll_ops::uploads::UploadLimits) -> Self {
+        self.uploads.configure(limits);
+        self
+    }
+
     fn operation_context(&self, mut ctx: Context) -> Context {
+        ctx = ctx.with_service(self.uploads.clone());
         // Tern dispatches its plans through this registry as the caller.
         ctx = ctx.with_service(atoll_ops::assistant::AssistantHost::new(
             self.registry.clone(),
@@ -181,6 +195,9 @@ impl Api {
             .route("/v1/operations/{name}", post(call))
             .route(tiles::TILE, get(tiles::get))
             .route(tiles::THUMBNAIL, get(tiles::thumbnail))
+            .route(uploads::UPLOADS, post(uploads::upload))
+            .route(uploads::PARTS, post(uploads::part))
+            .route(uploads::ASSET, get(uploads::asset))
             .route("/v1/session/csrf", get(csrf_token))
             .route("/v1/events/ticket", post(events::ticket))
             .route("/v1/events", get(events::upgrade))

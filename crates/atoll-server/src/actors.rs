@@ -17,6 +17,10 @@ use serde::Deserialize;
 pub(crate) struct Commands {
     active: Option<(View, ReleaseId)>,
     aliases: BTreeMap<u32, ActorId>,
+    /// HUDs of the same generation, driven by `hud.show` and `hud.clear`.
+    pub(crate) hud: crate::hud::Commands,
+    /// Menus of the same generation, driven by `menu.open` and `menu.close`.
+    pub(crate) menu: crate::menus::Commands,
 }
 
 impl Commands {
@@ -24,6 +28,8 @@ impl Commands {
         Self {
             active,
             aliases: BTreeMap::new(),
+            hud: crate::hud::Commands::default(),
+            menu: crate::menus::Commands::default(),
         }
     }
 

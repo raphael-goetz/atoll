@@ -229,6 +229,7 @@ impl Drop for Seat {
 pub(crate) enum Parsed<'a> {
     Say(Route, &'a str),
     Direct(&'a str, &'a str),
+    Emote(&'a str),
     Party(&'a str),
     Report(&'a str, &'a str),
     Usage(&'static str),
@@ -258,6 +259,11 @@ pub(crate) fn parse(command: &str) -> Option<Parsed<'_>> {
         }
         "reply" | "r" => say(Route::Reply),
         "g" | "global" => say(Route::Custom(GLOBAL.into())),
+        "me" => Some(if rest.is_empty() {
+            Parsed::Usage("Add a message after the command")
+        } else {
+            Parsed::Emote(rest)
+        }),
         "sc" | "staffchat" => say(Route::Custom(STAFF.into())),
         "pc" | "partychat" => Some(if rest.is_empty() {
             Parsed::Usage("Add a message after the command")
@@ -360,6 +366,15 @@ impl Audience for View<'_> {
     }
 }
 
+/// Client text for one approved display. An emote is `* name body`.
+fn render(prefix: &str, name: &str, emote: bool, body: &str) -> String {
+    if emote {
+        format!("{prefix}* {name} {body}")
+    } else {
+        format!("{prefix}<{name}> {body}")
+    }
+}
+
 fn label(route: &Route) -> &'static str {
     match route {
         Route::Public => "",
@@ -445,6 +460,7 @@ impl Hub {
         enforcement: Enforcement<'_>,
         access: &Access,
         proof: Option<(atoll_types::PlayerId, atoll_types::players::SessionEpoch)>,
+        emote: bool,
     ) -> Option<String> {
         let mut guard = self.state.lock().ok()?;
         let State {
@@ -495,13 +511,13 @@ impl Hub {
             &view,
             Timestamp::now(),
             |delivery| {
-                let text = format!("{prefix}<{name}> {}", delivery.display.text);
+                let text = render(prefix, &name, emote, &delivery.display.text);
                 members.get(&delivery.recipient).is_some_and(|member| {
                     atoll_wire::chat::deliver(&text)
                         .is_ok_and(|packet| member.outbox.try_send(packet).is_ok())
                 })
             },
-            |approved| outbound.offer(links, proof, remote, &name, approved),
+            |approved| outbound.offer(links, proof, remote, &name, emote, approved),
         );
         if let Route::Direct(target) = route
             && (dispatch.record.delivered > 0
@@ -571,6 +587,22 @@ impl Seat {
         route: Route,
         body: &str,
     ) -> Option<String> {
+        self.send(gate, route, body, false).await
+    }
+
+    /// `/me`: public chat on the sender's server, shown as an emote. The
+    /// backend never sees the command, so the body passes this pipeline once.
+    pub(crate) async fn emote(&self, gate: &crate::sanctions::Gate, body: &str) -> Option<String> {
+        self.send(gate, Route::Public, body, true).await
+    }
+
+    async fn send(
+        &self,
+        gate: &crate::sanctions::Gate,
+        route: Route,
+        body: &str,
+        emote: bool,
+    ) -> Option<String> {
         let (mut route, action, candidates) = {
             let Ok(state) = self.hub.state.lock() else {
                 return Some("Chat is unavailable.".into());
@@ -622,6 +654,7 @@ impl Seat {
                 enforcement,
                 &access,
                 proof,
+                emote,
             )
         })
         .await
@@ -696,6 +729,12 @@ mod tests {
             matches!(parse("SC hi there"), Some(Parsed::Say(Route::Custom(c), "hi there")) if c == STAFF)
         );
         assert!(matches!(parse("pc hey"), Some(Parsed::Party("hey"))));
+        assert!(matches!(parse("me waves"), Some(Parsed::Emote("waves"))));
+        assert!(matches!(
+            parse("minecraft:me waves"),
+            Some(Parsed::Emote("waves"))
+        ));
+        assert!(matches!(parse("me"), Some(Parsed::Usage(_))));
         assert!(matches!(
             parse("party chat hey"),
             Some(Parsed::Party("hey"))

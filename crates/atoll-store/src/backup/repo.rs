@@ -1,0 +1,972 @@
+//! Repository layout, generation writing, verification, pruning and restore.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::{self, BufReader, ErrorKind, Read, Write},
+    path::{Path, PathBuf},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use super::{
+    BackupError, Recipient, RecoveryKey, Retention,
+    keys::{self, KEY_LEN, SecretKey, WrappedKey, decode_bytes, encode_hex},
+    source,
+};
+use crate::{DumpSummary, Storage, Store};
+
+const CONFIG: &str = "atoll-backup.json";
+const FORMAT: u32 = 1;
+const CHUNK: usize = 4 * 1024 * 1024;
+const STORE_ENTRY: &str = "store snapshot";
+const DUMP_FILE: &str = ".backup-store-dump";
+const CHUNK_AAD: &[u8] = b"atoll.backup.chunk.v1";
+const CHUNK_CONTEXT: &[u8] = b"atoll backup v1 chunk key\0";
+const NONCE: [u8; 12] = [0; 12];
+
+#[derive(Serialize, Deserialize)]
+struct Config {
+    format: u32,
+    recipient: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ObjectRef {
+    id: String,
+    size: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    format: u32,
+    id: String,
+    created_at: u64,
+    objects: Vec<ObjectRef>,
+    key: WrappedKey,
+    body: String,
+}
+
+impl Manifest {
+    fn aad(&self) -> Vec<u8> {
+        let mut aad = format!(
+            "atoll.backup.body.v1\0{}\0{}\0{}",
+            self.id, self.created_at, self.format
+        );
+        for object in &self.objects {
+            aad.push_str(&format!("\0{}:{}", object.id, object.size));
+        }
+        aad.into_bytes()
+    }
+
+    fn summary(&self) -> GenerationSummary {
+        GenerationSummary {
+            id: self.id.clone(),
+            created_at: self.created_at,
+            objects: self.objects.len(),
+            stored_bytes: self.objects.iter().map(|o| o.size).sum(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Store,
+    File,
+    Directory,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Chunk {
+    object: String,
+    key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    path: String,
+    kind: Kind,
+    mode: Option<u32>,
+    size: u64,
+    digest: String,
+    chunks: Vec<Chunk>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Body {
+    entries: Vec<Entry>,
+    store: DumpSummary,
+}
+
+/// One generation as listed without the recovery key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GenerationSummary {
+    /// Sortable generation identifier.
+    pub id: String,
+    /// Creation time in Unix seconds.
+    pub created_at: u64,
+    /// Distinct objects the generation references.
+    pub objects: usize,
+    /// Bytes of those objects, shared ones included.
+    pub stored_bytes: u64,
+}
+
+/// Inputs of one backup run.
+pub struct BackupOptions {
+    /// Host-local key from which chunk keys are derived. It only enables
+    /// deduplication; restore never needs it.
+    pub dedup_key: SecretKey,
+    /// Storage limit of the repository, in bytes.
+    pub max_bytes: Option<u64>,
+    /// Creation time in Unix seconds; the current time when `None`.
+    pub created_at: Option<u64>,
+}
+
+/// Result of [`Repository::verify`].
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct VerifyReport {
+    /// Verified generation.
+    pub generation: String,
+    /// Objects checked by digest.
+    pub objects: usize,
+    /// Files decrypted and checked, when a recovery key was supplied.
+    pub entries: Option<usize>,
+    /// Problems, each naming an object or a path. Empty when intact.
+    pub problems: Vec<String>,
+}
+
+/// Result of [`Repository::prune`].
+#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PruneReport {
+    /// Surviving generations.
+    pub kept: Vec<String>,
+    /// Removed generations.
+    pub removed: Vec<String>,
+    /// Objects no surviving generation referenced.
+    pub objects_removed: usize,
+    /// Bytes released.
+    pub bytes_freed: u64,
+    /// Bytes still held.
+    pub bytes_held: u64,
+    /// Whether the repository still exceeds its storage limit, which happens
+    /// when the retained generations alone need more space.
+    pub over_limit: bool,
+}
+
+/// Result of [`Repository::restore`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RestoreReport {
+    /// Restored generation.
+    pub generation: String,
+    /// Creation time of the generation in Unix seconds.
+    pub created_at: u64,
+    /// Files written, not counting the store.
+    pub files: usize,
+    /// Plaintext bytes written.
+    pub bytes: u64,
+    /// Restored store contents.
+    pub store: DumpSummary,
+    /// Persistent worlds rebuilt from their checkpoints.
+    pub worlds: usize,
+    /// Wall time of the restore in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// A backup repository on a local filesystem.
+#[derive(Clone, Debug)]
+pub struct Repository {
+    root: PathBuf,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(unix)]
+fn sync_dir(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let mut tmp = tempfile::Builder::new().prefix(".tmp-").tempfile_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dir.join(name)).map_err(|e| e.error)?;
+    sync_dir(dir)
+}
+
+fn chunk_key(dedup: &[u8; KEY_LEN], plain: &[u8]) -> SecretKey {
+    let mut hasher = blake3::Hasher::new_keyed(dedup);
+    hasher.update(CHUNK_CONTEXT);
+    hasher.update(plain);
+    Zeroizing::new(*hasher.finalize().as_bytes())
+}
+
+fn parse_key(hex: &str) -> Option<SecretKey> {
+    let bytes = Zeroizing::new(decode_bytes(hex)?);
+    Some(Zeroizing::new(bytes.as_slice().try_into().ok()?))
+}
+
+/// Fill `buf` from `reader`, returning the number of bytes read.
+fn fill(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut read = 0;
+    while read < buf.len() {
+        match reader.read(&mut buf[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(read)
+}
+
+fn blob_name(relative: &str) -> Option<String> {
+    let rest = relative.strip_prefix("blobs/")?;
+    let (dir, file) = rest.split_once('/')?;
+    (dir.len() == 2 && !file.contains('/')).then(|| format!("{dir}{file}"))
+}
+
+impl Repository {
+    /// Create a repository for `recipient`, or open an existing one that
+    /// belongs to the same recipient.
+    pub fn init(root: impl AsRef<Path>, recipient: &Recipient) -> Result<Self, BackupError> {
+        let root = root.as_ref();
+        fs::create_dir_all(root.join("objects"))?;
+        fs::create_dir_all(root.join("generations"))?;
+        match Self::open(root) {
+            Ok(repo) => {
+                if repo.recipient()? != *recipient {
+                    return Err(BackupError::RecipientMismatch);
+                }
+                Ok(repo)
+            }
+            Err(BackupError::NotARepository) => {
+                let config = Config {
+                    format: FORMAT,
+                    recipient: recipient.to_string(),
+                };
+                write_atomic(root, CONFIG, &serde_json::to_vec_pretty(&config)?)?;
+                Ok(Self {
+                    root: root.to_owned(),
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Open an existing repository.
+    pub fn open(root: impl AsRef<Path>) -> Result<Self, BackupError> {
+        let root = root.as_ref().to_owned();
+        let repo = Self { root };
+        repo.config()?;
+        Ok(repo)
+    }
+
+    fn config(&self) -> Result<Config, BackupError> {
+        let bytes = match fs::read(self.root.join(CONFIG)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(BackupError::NotARepository);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let config: Config = serde_json::from_slice(&bytes)?;
+        if config.format > FORMAT {
+            return Err(BackupError::NewerFormat(config.format));
+        }
+        Ok(config)
+    }
+
+    /// The repository directory.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The public key every generation is sealed to.
+    pub fn recipient(&self) -> Result<Recipient, BackupError> {
+        self.config()?.recipient.parse()
+    }
+
+    fn lock(&self) -> Result<File, BackupError> {
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join("lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(fs::TryLockError::WouldBlock) => Err(BackupError::Busy),
+            Err(fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    fn object_path(&self, id: &str) -> PathBuf {
+        self.root.join("objects").join(&id[..2]).join(&id[2..])
+    }
+
+    fn valid_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 64
+            && id
+                .bytes()
+                .all(|b| (b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) || b == b'-')
+    }
+
+    fn read_manifest(&self, id: &str) -> Result<Manifest, BackupError> {
+        if !Self::valid_id(id) {
+            return Err(BackupError::UnknownGeneration(id.into()));
+        }
+        let bytes = match fs::read(self.root.join("generations").join(format!("{id}.json"))) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(BackupError::UnknownGeneration(id.into()));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let manifest: Manifest = serde_json::from_slice(&bytes)?;
+        if manifest.format > FORMAT {
+            return Err(BackupError::NewerFormat(manifest.format));
+        }
+        if manifest.id != id || manifest.objects.iter().any(|o| !object_id(&o.id)) {
+            return Err(BackupError::Damaged(vec![format!(
+                "manifest of generation {id} is inconsistent"
+            )]));
+        }
+        Ok(manifest)
+    }
+
+    fn manifests(&self) -> Result<Vec<Manifest>, BackupError> {
+        let mut manifests = Vec::new();
+        for entry in fs::read_dir(self.root.join("generations"))? {
+            let name = entry?.file_name();
+            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+                continue;
+            };
+            if id.starts_with('.') {
+                continue;
+            }
+            manifests.push(self.read_manifest(id)?);
+        }
+        manifests.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        Ok(manifests)
+    }
+
+    /// All generations, oldest first.
+    pub fn generations(&self) -> Result<Vec<GenerationSummary>, BackupError> {
+        Ok(self.manifests()?.iter().map(Manifest::summary).collect())
+    }
+
+    /// Bytes held by objects and manifests.
+    pub fn usage(&self) -> Result<u64, BackupError> {
+        fn size(dir: &Path) -> io::Result<u64> {
+            let mut total = 0;
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let metadata = entry.metadata()?;
+                total += if metadata.is_dir() {
+                    size(&entry.path())?
+                } else {
+                    metadata.len()
+                };
+            }
+            Ok(total)
+        }
+        Ok(size(&self.root.join("objects"))? + size(&self.root.join("generations"))?)
+    }
+
+    fn check_object(&self, object: &ObjectRef) -> Result<Vec<u8>, String> {
+        let bytes = match fs::read(self.object_path(&object.id)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(format!("object {} is missing", object.id));
+            }
+            Err(error) => return Err(format!("object {} cannot be read: {error}", object.id)),
+        };
+        if (bytes.len() as u64) < object.size {
+            return Err(format!("object {} is truncated", object.id));
+        }
+        if blake3::hash(&bytes).to_hex().as_str() != object.id || bytes.len() as u64 != object.size
+        {
+            return Err(format!("object {} is damaged", object.id));
+        }
+        Ok(bytes)
+    }
+
+    fn open_body(&self, manifest: &Manifest, key: &RecoveryKey) -> Result<Body, BackupError> {
+        let data_key = key.unwrap_key(&manifest.key)?;
+        let sealed = decode_bytes(&manifest.body).ok_or_else(|| {
+            BackupError::Damaged(vec![format!("manifest of {} is damaged", manifest.id)])
+        })?;
+        let plain = keys::open(&data_key, NONCE, &manifest.aad(), sealed).map_err(|_| {
+            BackupError::Damaged(vec![format!(
+                "manifest of generation {} fails authentication",
+                manifest.id
+            )])
+        })?;
+        Ok(serde_json::from_slice(&plain)?)
+    }
+
+    fn chunk_plain(
+        &self,
+        objects: &BTreeMap<&str, &ObjectRef>,
+        chunk: &Chunk,
+    ) -> Result<Zeroizing<Vec<u8>>, String> {
+        let object = objects
+            .get(chunk.object.as_str())
+            .ok_or_else(|| format!("object {} is not listed in the manifest", chunk.object))?;
+        let sealed = self.check_object(object)?;
+        let key =
+            parse_key(&chunk.key).ok_or_else(|| format!("object {} has no key", object.id))?;
+        keys::open(&key, NONCE, CHUNK_AAD, sealed)
+            .map_err(|_| format!("object {} fails authentication", object.id))
+    }
+
+    /// Check every object of a generation by digest. With the recovery key,
+    /// also decrypt every file and compare its digest. Nothing is restored.
+    pub fn verify(&self, id: &str, key: Option<&RecoveryKey>) -> Result<VerifyReport, BackupError> {
+        let manifest = self.read_manifest(id)?;
+        let mut problems: Vec<String> = manifest
+            .objects
+            .iter()
+            .filter_map(|object| self.check_object(object).err())
+            .collect();
+        let mut entries = None;
+        if let Some(key) = key {
+            let body = self.open_body(&manifest, key)?;
+            let objects = manifest
+                .objects
+                .iter()
+                .map(|o| (o.id.as_str(), o))
+                .collect();
+            for entry in &body.entries {
+                let mut hasher = blake3::Hasher::new();
+                let mut failed = false;
+                for chunk in &entry.chunks {
+                    match self.chunk_plain(&objects, chunk) {
+                        Ok(plain) => {
+                            hasher.update(&plain);
+                        }
+                        Err(problem) => {
+                            problems.push(format!("{}: {problem}", entry.path));
+                            failed = true;
+                        }
+                    }
+                }
+                if !failed
+                    && entry.kind != Kind::Directory
+                    && hasher.finalize().to_hex().as_str() != entry.digest
+                {
+                    problems.push(format!("{}: content digest mismatch", entry.path));
+                }
+            }
+            entries = Some(body.entries.len());
+        }
+        problems.dedup();
+        Ok(VerifyReport {
+            generation: manifest.id,
+            objects: manifest.objects.len(),
+            entries,
+            problems,
+        })
+    }
+
+    /// The newest generation.
+    pub fn latest(&self) -> Result<GenerationSummary, BackupError> {
+        self.generations()?.pop().ok_or(BackupError::Empty)
+    }
+
+    /// Apply a retention policy: remove generations it does not keep, then
+    /// objects no surviving generation references. Generations created
+    /// before `expire_before` (Unix seconds) are removed even if the policy
+    /// would keep them; privacy erasure uses this to expire older copies.
+    pub fn prune(
+        &self,
+        policy: &Retention,
+        expire_before: Option<u64>,
+    ) -> Result<PruneReport, BackupError> {
+        let _lock = self.lock()?;
+        let manifests = self.manifests()?;
+        let pairs: Vec<(&str, u64)> = manifests
+            .iter()
+            .map(|m| (m.id.as_str(), m.created_at))
+            .collect();
+        let mut keep = policy.keep(&pairs);
+        if let Some(cutoff) = expire_before {
+            keep.retain(|id| pairs.iter().any(|(g, at)| g == id && *at >= cutoff));
+        }
+        let mut report = PruneReport::default();
+        let mut referenced = BTreeSet::new();
+        for manifest in &manifests {
+            if keep.contains(manifest.id.as_str()) {
+                report.kept.push(manifest.id.clone());
+                referenced.extend(manifest.objects.iter().map(|o| o.id.clone()));
+            }
+        }
+        // Manifests go first, so an interruption leaves only unreferenced
+        // objects behind, which the next prune removes.
+        let generations = self.root.join("generations");
+        for manifest in &manifests {
+            if !keep.contains(manifest.id.as_str()) {
+                let path = generations.join(format!("{}.json", manifest.id));
+                report.bytes_freed += fs::metadata(&path).map_or(0, |m| m.len());
+                fs::remove_file(path)?;
+                report.removed.push(manifest.id.clone());
+            }
+        }
+        sync_dir(&generations)?;
+        let objects = self.root.join("objects");
+        for dir in fs::read_dir(&objects)? {
+            let dir = dir?;
+            let prefix = dir.file_name().to_string_lossy().into_owned();
+            if !dir.file_type()?.is_dir() {
+                continue;
+            }
+            for file in fs::read_dir(dir.path())? {
+                let file = file?;
+                let id = format!("{prefix}{}", file.file_name().to_string_lossy());
+                if !referenced.contains(&id) {
+                    report.bytes_freed += file.metadata().map_or(0, |m| m.len());
+                    fs::remove_file(file.path())?;
+                    if object_id(&id) {
+                        report.objects_removed += 1;
+                    }
+                }
+            }
+        }
+        report.bytes_held = self.usage()?;
+        report.over_limit = policy.max_bytes.is_some_and(|max| report.bytes_held > max);
+        Ok(report)
+    }
+
+    /// Restore a generation (the newest when `id` is `None`) into an empty or
+    /// absent directory. Needs no running service. On failure the target is
+    /// emptied again and the error names every damaged object or path.
+    pub fn restore(
+        &self,
+        id: Option<&str>,
+        key: &RecoveryKey,
+        target: &Path,
+    ) -> Result<RestoreReport, BackupError> {
+        let started = Instant::now();
+        let exists = match fs::read_dir(target) {
+            Ok(mut entries) => {
+                if entries.next().is_some() {
+                    return Err(BackupError::TargetNotEmpty);
+                }
+                true
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            Err(error) if error.kind() == ErrorKind::NotADirectory => {
+                return Err(BackupError::TargetNotEmpty);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let id = match id {
+            Some(id) => id.to_owned(),
+            None => self.latest()?.id,
+        };
+        let manifest = self.read_manifest(&id)?;
+        // A wrong or missing key fails before anything is written.
+        let body = self.open_body(&manifest, key)?;
+        if !exists {
+            create_private_dir(target)?;
+        }
+        let result = self.restore_into(&manifest, &body, target);
+        match result {
+            Ok(mut report) => {
+                report.elapsed_ms = started.elapsed().as_millis() as u64;
+                Ok(report)
+            }
+            Err(error) => {
+                if let Ok(entries) = fs::read_dir(target) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let _ = if path.is_dir() {
+                            fs::remove_dir_all(path)
+                        } else {
+                            fs::remove_file(path)
+                        };
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn restore_into(
+        &self,
+        manifest: &Manifest,
+        body: &Body,
+        target: &Path,
+    ) -> Result<RestoreReport, BackupError> {
+        let objects: BTreeMap<&str, &ObjectRef> = manifest
+            .objects
+            .iter()
+            .map(|o| (o.id.as_str(), o))
+            .collect();
+        let mut problems = Vec::new();
+        let mut report = RestoreReport {
+            generation: manifest.id.clone(),
+            created_at: manifest.created_at,
+            files: 0,
+            bytes: 0,
+            store: body.store,
+            worlds: 0,
+            elapsed_ms: 0,
+        };
+        let mut directories = Vec::new();
+        let mut worlds = Vec::new();
+        for entry in &body.entries {
+            let destination = match entry.kind {
+                Kind::Store => target.join(DUMP_FILE),
+                _ => target.join(safe_relative(&entry.path)?),
+            };
+            if entry.kind == Kind::Directory {
+                fs::create_dir_all(&destination)?;
+                directories.push((destination, entry.mode));
+                continue;
+            }
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut file = File::create_new(&destination)?;
+            let mut hasher = blake3::Hasher::new();
+            let mut failed = false;
+            for chunk in &entry.chunks {
+                match self.chunk_plain(&objects, chunk) {
+                    Ok(plain) => {
+                        hasher.update(&plain);
+                        file.write_all(&plain)?;
+                        report.bytes += plain.len() as u64;
+                    }
+                    Err(problem) => {
+                        problems.push(format!("{}: {problem}", entry.path));
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            file.sync_all()?;
+            if failed {
+                continue;
+            }
+            if hasher.finalize().to_hex().as_str() != entry.digest {
+                problems.push(format!("{}: content digest mismatch", entry.path));
+                continue;
+            }
+            if let Some(name) = blob_name(&entry.path)
+                && name != entry.digest
+            {
+                problems.push(format!("{}: blob digest mismatch", entry.path));
+            }
+            set_mode(&destination, entry.mode)?;
+            if entry.kind == Kind::File {
+                report.files += 1;
+                if entry.path.ends_with("/.atoll/CURRENT") {
+                    worlds.push(entry.path.clone());
+                }
+            }
+        }
+        if !problems.is_empty() {
+            return Err(BackupError::Damaged(problems));
+        }
+        let dump = target.join(DUMP_FILE);
+        let (store, summary) = Store::import_snapshot(target, BufReader::new(File::open(&dump)?))?;
+        drop(store);
+        fs::remove_file(&dump)?;
+        if summary != body.store {
+            return Err(BackupError::Damaged(vec![
+                "store snapshot counts differ from the manifest".into(),
+            ]));
+        }
+        for current in worlds {
+            let control = target.join(safe_relative(&current)?);
+            let Some(world) = control.parent().and_then(Path::parent) else {
+                continue;
+            };
+            let text = fs::read_to_string(&control)?;
+            let digest = source::current_checkpoint(&text).ok_or_else(|| {
+                BackupError::Damaged(vec![format!("{current}: invalid manifest")])
+            })?;
+            copy_tree(&world.join(".atoll/checkpoints").join(digest), world)?;
+            report.worlds += 1;
+        }
+        // Read-only directories are restored last so files could be written.
+        for (directory, mode) in directories.into_iter().rev() {
+            set_mode(&directory, mode)?;
+        }
+        Ok(report)
+    }
+}
+
+fn object_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn safe_relative(path: &str) -> Result<PathBuf, BackupError> {
+    let relative = Path::new(path);
+    let safe = !path.is_empty()
+        && relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !safe {
+        return Err(BackupError::Damaged(vec![format!("unsafe path {path:?}")]));
+    }
+    Ok(relative.to_owned())
+}
+
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(path)
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: Option<u32>) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    match mode {
+        Some(mode) => fs::set_permissions(path, fs::Permissions::from_mode(mode)),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn set_mode(_: &Path, _: Option<u32>) -> io::Result<()> {
+    Ok(())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let destination = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            fs::create_dir_all(&destination)?;
+            copy_tree(&entry.path(), &destination)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &destination)?;
+        }
+    }
+    Ok(())
+}
+
+struct Writer<'a> {
+    repo: &'a Repository,
+    dedup: &'a [u8; KEY_LEN],
+    created: Vec<PathBuf>,
+    referenced: BTreeMap<String, u64>,
+    base: u64,
+    added: u64,
+    limit: Option<u64>,
+}
+
+impl Writer<'_> {
+    fn check_limit(&self, more: u64) -> Result<(), BackupError> {
+        let needed = self.base + self.added + more;
+        match self.limit {
+            Some(limit) if needed > limit => Err(BackupError::LimitReached { limit, needed }),
+            _ => Ok(()),
+        }
+    }
+
+    fn put(&mut self, plain: &[u8]) -> Result<Chunk, BackupError> {
+        let key = chunk_key(self.dedup, plain);
+        // A chunk key encrypts only this exact content, so the zero nonce is
+        // never reused with different plaintext.
+        let sealed = keys::seal(&key, NONCE, CHUNK_AAD, plain)?;
+        let id = blake3::hash(&sealed).to_hex().to_string();
+        if !self.referenced.contains_key(&id) {
+            let path = self.repo.object_path(&id);
+            let intact = fs::read(&path).is_ok_and(|bytes| bytes == sealed);
+            if !intact {
+                self.check_limit(sealed.len() as u64)?;
+                let dir = path.parent().ok_or(BackupError::Crypto)?;
+                let fresh = !path.exists();
+                fs::create_dir_all(dir)?;
+                write_atomic(dir, &id[2..], &sealed)?;
+                if fresh {
+                    self.created.push(path);
+                }
+                self.added += sealed.len() as u64;
+            }
+            self.referenced.insert(id.clone(), sealed.len() as u64);
+        }
+        Ok(Chunk {
+            object: id,
+            key: encode_hex(&key[..]),
+        })
+    }
+
+    fn entry(
+        &mut self,
+        path: String,
+        kind: Kind,
+        mode: Option<u32>,
+        mut reader: impl Read,
+    ) -> Result<Entry, BackupError> {
+        let mut hasher = blake3::Hasher::new();
+        let mut chunks = Vec::new();
+        let mut buffer = Zeroizing::new(vec![0; CHUNK]);
+        let mut size = 0;
+        loop {
+            let n = fill(&mut reader, &mut buffer)?;
+            if n == 0 && !chunks.is_empty() {
+                break;
+            }
+            hasher.update(&buffer[..n]);
+            size += n as u64;
+            chunks.push(self.put(&buffer[..n])?);
+            if n < CHUNK {
+                break;
+            }
+        }
+        Ok(Entry {
+            path,
+            kind,
+            mode,
+            size,
+            digest: hasher.finalize().to_hex().to_string(),
+            chunks,
+        })
+    }
+}
+
+impl Store {
+    /// Write a new generation of this installation to `repo` while the
+    /// installation keeps running. Writers are not blocked; blob collection
+    /// waits until the generation is complete so that every blob the store
+    /// snapshot references is still present when it is copied.
+    pub fn backup(
+        &self,
+        repo: &Repository,
+        options: &BackupOptions,
+    ) -> Result<GenerationSummary, BackupError> {
+        let _lock = repo.lock()?;
+        let recipient = repo.recipient()?;
+        let created_at = options.created_at.unwrap_or_else(now);
+        let mut suffix = [0u8; 4];
+        getrandom::fill(&mut suffix).map_err(|_| BackupError::Random)?;
+        let id = format!("{created_at:011}-{}", encode_hex(&suffix));
+        let mut writer = Writer {
+            repo,
+            dedup: &options.dedup_key,
+            created: Vec::new(),
+            referenced: BTreeMap::new(),
+            base: repo.usage()?,
+            added: 0,
+            limit: options.max_bytes,
+        };
+        let result = self
+            .blobs()
+            .pinned(|| self.write_generation(&mut writer, &recipient, &id, created_at))
+            .map_err(BackupError::from)
+            .and_then(|result| result);
+        match result {
+            Ok(summary) => Ok(summary),
+            Err(error) => {
+                // Only objects this run created; existing generations keep theirs.
+                for path in &writer.created {
+                    let _ = fs::remove_file(path);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn write_generation(
+        &self,
+        writer: &mut Writer<'_>,
+        recipient: &Recipient,
+        id: &str,
+        created_at: u64,
+    ) -> Result<GenerationSummary, BackupError> {
+        let data = self.data_dir();
+        let mut dump = tempfile::Builder::new()
+            .prefix(".backup-dump-")
+            .tempfile_in(data)?;
+        let store = self.export_snapshot(io::BufWriter::new(dump.as_file_mut()))?;
+        let mut entries = vec![writer.entry(
+            STORE_ENTRY.into(),
+            Kind::Store,
+            None,
+            BufReader::new(dump.reopen()?),
+        )?];
+        drop(dump);
+        for item in source::collect(data)? {
+            if item.directory {
+                entries.push(Entry {
+                    path: item.relative,
+                    kind: Kind::Directory,
+                    mode: item.mode,
+                    size: 0,
+                    digest: String::new(),
+                    chunks: Vec::new(),
+                });
+                continue;
+            }
+            let file = match File::open(&item.path) {
+                Ok(file) => file,
+                // Removed between listing and reading, such as a stopped instance.
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let entry = writer.entry(item.relative, Kind::File, item.mode, BufReader::new(file))?;
+            if let Some(name) = blob_name(&entry.path)
+                && name != entry.digest
+            {
+                return Err(BackupError::DamagedSource(format!(
+                    "blob {name} does not match its digest"
+                )));
+            }
+            entries.push(entry);
+        }
+        let body = Body { entries, store };
+        let data_key = keys::random_key()?;
+        let mut manifest = Manifest {
+            format: FORMAT,
+            id: id.into(),
+            created_at,
+            objects: writer
+                .referenced
+                .iter()
+                .map(|(id, size)| ObjectRef {
+                    id: id.clone(),
+                    size: *size,
+                })
+                .collect(),
+            key: recipient.wrap(&data_key)?,
+            body: String::new(),
+        };
+        let plain = Zeroizing::new(serde_json::to_vec(&body)?);
+        manifest.body = encode_hex(&keys::seal(&data_key, NONCE, &manifest.aad(), &plain)?);
+        let bytes = serde_json::to_vec(&manifest)?;
+        writer.check_limit(bytes.len() as u64)?;
+        write_atomic(
+            &writer.repo.root.join("generations"),
+            &format!("{id}.json"),
+            &bytes,
+        )?;
+        Ok(manifest.summary())
+    }
+}

@@ -166,3 +166,22 @@ fn rejects_plaintext_remote_servers_and_embedded_credentials() {
         assert!(matches!(Client::new(base), Err(error) if error.code == ErrorCode::InvalidInput));
     }
 }
+
+#[tokio::test]
+async fn a_request_waits_only_as_long_as_the_caller_allows() {
+    // The peer accepts connections and never answers.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let client = Client::new(&base)
+        .unwrap()
+        .bearer("fixture")
+        .with_timeout(Duration::from_millis(200));
+    let error = timeout(
+        Duration::from_secs(20),
+        client.upload_part::<serde_json::Value>("fup_fixture", 0, vec![1]),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+}

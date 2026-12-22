@@ -475,15 +475,19 @@ impl Registry {
         store: Store,
         restore: impl Fn(&JobOwner) -> Result<Context, ApiError> + Send + Sync + 'static,
     ) -> Result<(), ApiError> {
+        // Backups run beside the jobs, so a long backup never delays a job.
+        let backups = crate::backups::run(store.clone());
         if let Some(audit) = self.webhook_audit.clone() {
             // Network waits must never hold up a publication or another job.
             tokio::try_join!(
                 crate::hooks::run(store.clone(), audit),
-                self.job_loop(store, restore)
+                self.job_loop(store, restore),
+                backups,
             )?;
             return Ok(());
         }
-        self.job_loop(store, restore).await
+        tokio::try_join!(self.job_loop(store, restore), backups)?;
+        Ok(())
     }
 
     async fn job_loop(

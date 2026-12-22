@@ -26,6 +26,11 @@ pub fn document<'a>(descriptors: impl IntoIterator<Item = &'a Descriptor>) -> Va
         match op.name {
             "tiles.get" => paths[crate::tiles::TILE] = map_artifact(true),
             "tiles.thumbnail" => paths[crate::tiles::THUMBNAIL] = map_artifact(false),
+            "upload.begin" => {
+                paths[crate::uploads::UPLOADS] = upload_route(false);
+                paths[crate::uploads::PARTS] = upload_route(true);
+            }
+            "asset.get" => paths[crate::uploads::ASSET] = asset_route(),
             _ => {}
         }
         if crate::access::node_operation(op.name) {
@@ -79,6 +84,50 @@ fn map_artifact(tile: bool) -> Value {
         "operationId":if tile { "downloadMapTile" } else { "downloadMapThumbnail" },
         "summary":if tile { "Read an immutable tile from a pinned report" } else { "Read the latest revision thumbnail" },
         "x-capability":"maps.read", "parameters":params, "responses":responses
+    }})
+}
+
+// Raw bodies stream into the upload namespace under the same browser checks.
+fn upload_route(part: bool) -> Value {
+    let mut params = vec![json!({"$ref":"#/components/parameters/Scope"})];
+    if part {
+        params
+            .push(json!({"name":"upload","in":"path","required":true,"schema":{"type":"string"}}));
+        params.push(json!({"name":"offset","in":"query","required":true,"schema":{"type":"integer","minimum":0}}));
+    } else {
+        params.push(json!({"name":"kind","in":"query","required":true,"schema":{"type":"string","enum":["asset","world"]}}));
+        params.push(json!({"name":"name","in":"query","schema":{"type":"string","maxLength":255}}));
+    }
+    let ok = if part { "200" } else { "201" };
+    json!({"post":{
+        "operationId": if part { "appendUploadPart" } else { "uploadFile" },
+        "summary": if part { "Append one raw part of up to 4 MiB to an open upload" } else { "Stream one file and return its upload handle, size and BLAKE3 digest" },
+        "x-capability": "content.write or maps.write by kind",
+        "security": [{"bearer": []}, {"session": [], "csrf": []}],
+        "parameters": params,
+        "requestBody": {"required": true, "content": {"application/octet-stream": {}}},
+        "responses": {
+            (ok): {"description": "Stored", "headers": trace_header(), "content": {"application/json": {"schema": {"type":"object"}}}},
+            "413": {"$ref":"#/components/responses/Failure"},
+            "default": {"$ref":"#/components/responses/Failure"}
+        }
+    }})
+}
+
+fn asset_route() -> Value {
+    json!({"get":{
+        "operationId": "downloadAsset",
+        "summary": "Read the bytes of a library asset in the caller's scope",
+        "x-capability": "content.read",
+        "parameters": [
+            {"$ref":"#/components/parameters/Scope"},
+            {"name":"hash","in":"path","required":true,"schema":{"type":"string","pattern":"^[0-9a-f]{64}$"}}
+        ],
+        "responses": {
+            "200": {"description": "Asset bytes", "headers": trace_header(),
+                "content": {"image/png": {}, "audio/ogg": {}, "application/json": {}}},
+            "default": {"$ref":"#/components/responses/Failure"}
+        }
     }})
 }
 
