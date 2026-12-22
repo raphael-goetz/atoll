@@ -41,10 +41,6 @@ pub struct PackConfig {
     /// Optional pack for one trusted, otherwise vanilla lobby group. Never
     /// override a different release advertised by a managed server.
     pub lobby_pack: Option<(GroupId, ReleaseId)>,
-    /// Live pack of the environment that one lobby group follows, for
-    /// servers that advertise no release of their own. An explicit
-    /// [`Self::lobby_pack`] takes precedence. A change reaches players in play.
-    pub follow: Option<(GroupId, watch::Receiver<Option<ReleaseId>>)>,
     /// Plain text shown by the vanilla client with each offer.
     pub prompt: Option<String>,
     /// Exclusive deadline shared by all layers. Defaults to twenty seconds.
@@ -70,7 +66,6 @@ impl PackConfig {
             base,
             recent: Mutex::default(),
             lobby_pack: None,
-            follow: None,
             prompt: None,
             timeout: Duration::from_secs(20),
             observe: None,
@@ -92,13 +87,6 @@ impl PackConfig {
                 return Err(ProxyError::PackUnavailable);
             }
             return Ok(Some(release));
-        }
-        if advertised.is_none()
-            && let Some((group, current)) = &self.follow
-            && backend.group == Some(*group)
-            && backend.lobby
-        {
-            return Ok(*current.borrow());
         }
         Ok(advertised)
     }
@@ -194,35 +182,12 @@ pub(super) struct Viewer {
     // the old packet table after either transition has already been requested.
     deferred: Vec<Uuid>,
     updates: Option<watch::Receiver<Arc<crate::Snapshot>>>,
-    follow: Option<watch::Receiver<Option<ReleaseId>>>,
-    // Release of the registered stack, absent for a vanilla destination.
-    pinned: Option<ReleaseId>,
-}
-
-fn pending_change<T>(updates: &Option<watch::Receiver<T>>) -> bool {
-    updates
-        .as_ref()
-        .is_some_and(|updates| matches!(updates.has_changed(), Ok(true)))
-}
-
-// A closed channel leaves established play on its last confirmed pin.
-async fn next_change<T>(updates: &mut Option<watch::Receiver<T>>) {
-    if let Some(receiver) = updates {
-        if receiver.changed().await.is_ok() {
-            return;
-        }
-        *updates = None;
-    }
-    pending().await
 }
 
 impl Viewer {
     pub(super) fn new(proxy: &Proxy, player: Uuid) -> Option<Box<Self>> {
-        let config = proxy.packs.clone()?;
         Some(Box::new(Self {
-            follow: config.follow.as_ref().map(|(_, live)| live.clone()),
-            pinned: None,
-            config,
+            config: proxy.packs.clone()?,
             player,
             start: Instant::now(),
             session: PackSession::new(Uuid::new_v4()),
@@ -247,7 +212,9 @@ impl Viewer {
     }
 
     pub(super) fn changed(&self) -> bool {
-        pending_change(&self.updates) || pending_change(&self.follow)
+        self.updates
+            .as_ref()
+            .is_some_and(|updates| matches!(updates.has_changed(), Ok(true)))
     }
 
     fn emit(&self, phase: Phase, change: Change) {
@@ -357,7 +324,6 @@ impl Viewer {
             Phase::Configuration
         };
         let now = self.start.elapsed();
-        self.pinned = delivery.as_ref().map(|delivery| delivery.release);
         let Some(delivery) = delivery else {
             if self.session.packs().is_empty() {
                 return Ok(());
@@ -527,10 +493,6 @@ impl Client {
         let Some(viewer) = &mut self.packs else {
             return Ok(());
         };
-        // Mark the current value as seen. A later one wakes the relay.
-        if let Some(follow) = &mut viewer.follow {
-            follow.borrow_and_update();
-        }
         let pin = server
             .map(|s| viewer.config.pin(&s.assignment.backend))
             .transpose()?
@@ -613,9 +575,6 @@ impl Client {
             return Ok(());
         };
         let view = updates.borrow_and_update().clone();
-        if let Some(follow) = &mut viewer.follow {
-            follow.borrow_and_update();
-        }
         let old = &server.assignment.backend;
         let Some(next) = view.backends().iter().find(|b| {
             b.replica == old.replica
@@ -628,11 +587,10 @@ impl Client {
         }) else {
             return Ok(());
         };
-        let pin = viewer.config.pin(next).map_err(|_| ProxyError::PackHeld)?;
-        if next.release == old.release && pin == viewer.pinned {
+        if next.release == old.release {
             return Ok(());
         }
-        let delivery = match pin {
+        let delivery = match viewer.config.pin(next).map_err(|_| ProxyError::PackHeld)? {
             Some(pin) => viewer.config.lookup(pin).await.map(Some),
             None => Ok(None),
         };
@@ -675,13 +633,13 @@ pub(super) async fn wake(viewer: &mut Option<Box<Viewer>>, attached: bool) -> bo
             }
         } => false,
         () = async {
-            if !attached {
-                return pending().await;
+            if attached && let Some(updates) = &mut viewer.updates {
+                if updates.changed().await.is_ok() {
+                    return;
+                }
+                viewer.updates = None;
             }
-            tokio::select! {
-                () = next_change(&mut viewer.updates) => {}
-                () = next_change(&mut viewer.follow) => {}
-            }
+            pending().await
         } => true,
     }
 }

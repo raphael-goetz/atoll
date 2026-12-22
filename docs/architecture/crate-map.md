@@ -16,7 +16,7 @@ Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and 
 | `atoll-control` | lib | Control plane: nodes, groups, templates, instances, desired state, scheduling, autoscaling, deployments | GPL | no | no |
 | `atoll-node` | lib | Node agent: supervises server processes, ports, resource budgets, logs, health, drain | GPL | no | no |
 | `atoll-wire` | lib | Version-pinned Java protocol facade on Pumpkin's protocol crate, shared by proxy, limbo and test bots | GPL | yes | no |
-| `atoll-proxy` | lib | Edge proxy: listeners, Mojang auth, encryption, compression, Velocity-modern forwarding, switching, built-in limbo, transfer and cookies, server list and pack offers from the followed content release | GPL | via `atoll-wire` | no |
+| `atoll-proxy` | lib | Edge proxy: listeners, Mojang auth, encryption, compression, Velocity-modern forwarding, switching, built-in limbo, transfer and cookies, server list from the followed content release | GPL | via `atoll-wire` | no |
 | `atoll-routing` | lib | Routing rules, registry snapshots, seat reservations, admission, queues, party-aware matchmaking | GPL | no | no |
 | `atoll-social` | lib | Friends, parties, blocks, presence, cross-server invites | GPL | no | no |
 | `atoll-pumpkin` | lib | The only adapter to Pumpkin internals: host lifecycle, events, world, entity, item and pack operations | GPL | yes | no |

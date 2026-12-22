@@ -1,7 +1,5 @@
 //! A single trusted network, catalog and address for Studio and Java.
-//! The lobby offers the published pack of the content its proxy runs, or the
-//! one pinned with `--lobby-pack`. Offers never change the release used by
-//! routing or server content.
+//! Lobby offers never change the release used by routing or server content.
 use std::{net::SocketAddr, sync::Arc};
 
 use atoll_api::{Api, PackObservations, PublicBaseUrl, packs::PackLimits};
@@ -40,7 +38,6 @@ pub(super) async fn configure(
     seed: &Seed,
     public: SocketAddr,
     origin: &str,
-    current: tokio::sync::watch::Receiver<Option<ReleaseId>>,
 ) -> Result<(Api, Option<PackConfig>), ApiError> {
     let Some(base) = address(args, public, origin)? else {
         return Ok((service, None));
@@ -60,7 +57,6 @@ pub(super) async fn configure(
         .with_pack_host(base.clone(), PackLimits::default())
         .with_pack_observations(observations.clone());
     let mut config = PackConfig::new(host, scope, base);
-    config.follow = Some((seed.group_id, current));
     config.lobby_pack = lobby.map(|id| (seed.group_id, id));
     config.observe = Some(Arc::new(move |event| match event.change {
         Change::Action(action) => observations.action(event.offer, action),

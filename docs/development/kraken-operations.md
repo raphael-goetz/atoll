@@ -110,8 +110,6 @@ promotion or restore, and without a restart:
   An icon must be a registered asset, a PNG of 64 × 64 pixels and at most
   24 KiB. The maintenance variant is not shown yet, because the proxy does
   not evaluate the network settings.
-- players on the lobby get the [published pack](../architecture/pack-hosting.md)
-  of that content release.
 
 The proxy keeps the last content release on disk and shows it after a restart.
 

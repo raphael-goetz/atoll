@@ -1,7 +1,5 @@
-//! Content published through the public operations reaches the proxy and the
-//! players of a running installation, without a restart or a manual grant.
-
-use atoll_wire::packs::Status;
+//! Content published through the public operations reaches the server
+//! list of a running installation, without a restart or a manual grant.
 
 use super::*;
 
@@ -209,80 +207,6 @@ async fn a_published_motd_shows_in_the_server_list_without_a_restart() -> Result
     // The proxy shows the release again after a restart.
     let (network, ready) = Network::start(data.path(), true).await?;
     shows(&ready, "Harbor festival").await?;
-    network.shutdown().await
-}
-
-fn loaded(name: &str) -> BotOptions {
-    let mut options = BotOptions::named(name);
-    options.pack_responses = vec![vec![Status::Accepted, Status::Downloaded, Status::Loaded]; 4];
-    options
-}
-
-async fn offer(bot: &mut Bot, live: bool, layer: &Value) -> Result<()> {
-    let url = layer["url"].as_str().context("missing pack address")?;
-    let started = Instant::now();
-    bot.wait_for(
-        |event| {
-            matches!(event, BotEvent::PackPush { pack, in_play } if *in_play == live && pack.url == url)
-        },
-        WAIT,
-    )
-    .await
-    .with_context(|| format!("waiting for {url}"))?;
-    println!("pack offer after {:?}, in play: {live}", started.elapsed());
-    Ok(())
-}
-
-async fn publish_pack(staff: &Client, release: &Value) -> Result<Value> {
-    let selection = json!({"release": release["release_id"]});
-    change(staff, "pack.build", selection.clone()).await?;
-    change(staff, "pack.publish", selection.clone()).await?;
-    Ok(read(staff, "pack.delivery", selection).await?["packs"][0].clone())
-}
-
-#[tokio::test]
-async fn players_get_the_pack_of_the_current_release_while_they_play() -> Result<()> {
-    let data = tempfile::tempdir()?;
-    let password = bootstrap(data.path(), true).await?;
-    let (network, ready) = Network::start(data.path(), true).await?;
-    let staff = ready
-        .studio(&password)
-        .await?
-        .with_scope(Scope::Network(ready.network_id));
-    let mut early = Bot::connect(ready.public, loaded("Early")).await?;
-    lobby_echo(&mut early, "before any pack").await?;
-
-    let space = |advance: i32| json!({"kind": "space", "advance": advance});
-    let (font, first) = create(
-        &staff,
-        "dev",
-        "hub:panel",
-        "atoll.font",
-        json!({"glyphs": {"spacer": space(4)}}),
-    )
-    .await?;
-    let first_pack = publish_pack(&staff, &first).await?;
-    offer(&mut early, true, &first_pack).await?;
-    let mut later = Bot::connect(ready.public, loaded("Later")).await?;
-    offer(&mut later, false, &first_pack).await?;
-    lobby_echo(&mut later, "joined with the pack").await?;
-
-    let second = patch(&staff, "dev", &font, "/glyphs/spacer/advance", json!(6)).await?;
-    let second_pack = publish_pack(&staff, &second).await?;
-    ensure!(first_pack["url"] != second_pack["url"]);
-    offer(&mut early, true, &second_pack).await?;
-    offer(&mut later, true, &second_pack).await?;
-
-    // A rollback needs no new build. The pack of the restored content is back.
-    restore(&staff, &first["release_id"]).await?;
-    offer(&mut early, true, &first_pack).await?;
-    offer(&mut later, true, &first_pack).await?;
-    lobby_echo(&mut later, "still in the same lobby").await?;
-    let mut last = Bot::connect(ready.public, loaded("Last")).await?;
-    offer(&mut last, false, &first_pack).await?;
-    for bot in [early, later, last] {
-        bot.disconnect().await?;
-    }
     network.shutdown().await
 }
 

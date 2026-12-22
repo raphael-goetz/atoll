@@ -1,11 +1,10 @@
 //! The proxy as a Kraken consumer. It follows one environment of its network
-//! through the ordinary distribution hub, shows the server list entry of the
-//! release it runs and names the pack that release offers.
+//! through the ordinary distribution hub and shows the server list entry of
+//! the release it runs.
 //!
 //! Create both halves with [`follow`]. Run the [`Consumer`] next to the proxy
-//! and hand the [`LiveContent`] to [`Proxy::with_content`] and, for packs, to
-//! [`crate::packs::PackConfig::follow`]. A proxy that cannot reach the hub
-//! keeps the last release from its cache.
+//! and hand the [`LiveContent`] to [`Proxy::with_content`]. A proxy that cannot
+//! reach the hub keeps the last release from its cache.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -15,18 +14,13 @@ use std::{
 };
 
 use atoll_kraken::{
-    Kraken, ReleaseManifest,
-    builtin::{
-        BLOCK, BindingCatalog, CompiledMotd, CompiledServerList, FONT, HUD, ITEM, MOTD,
-        SERVER_LIST, Value, Values,
-    },
+    Kraken,
+    builtin::{BindingCatalog, CompiledMotd, CompiledServerList, MOTD, SERVER_LIST, Value, Values},
     client::{Boundary, Cache, Client, Compiler},
     distribution::{ClientMessage, ConsumerKind, Grant, Hub, ServerMessage, Subscription},
 };
-use atoll_ops::Applied;
-use atoll_pack::{compiler::Target, host::PackHost};
-use atoll_store::{BlobId, EventStream, ReadTransaction, Storage, Store};
-use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId, ReleaseId, Timestamp};
+use atoll_store::{BlobId, Storage, Store};
+use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId, Timestamp};
 use atoll_wire::edge::ServerStatus;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use tokio::sync::watch;
@@ -41,9 +35,6 @@ pub const GROUP: &str = "proxy";
 const ICON_PIXELS: u32 = 64;
 const ICON_BYTES: usize = 24 * 1024;
 const RETRY: Duration = Duration::from_secs(1);
-const PACK_POLL: Duration = Duration::from_secs(5);
-/// Generations to search for the last release whose pack was published.
-const ANCESTORS: usize = 256;
 
 /// Identity and storage of one proxy consumer.
 pub struct FollowConfig {
@@ -70,41 +61,21 @@ struct Presentation {
 #[derive(Clone)]
 pub struct LiveContent {
     shown: watch::Receiver<Arc<Presentation>>,
-    pack: watch::Receiver<Option<ReleaseId>>,
 }
 
 /// Synchronization loop. Exactly one owner drives it.
 pub struct Consumer {
     config: FollowConfig,
     shown: watch::Sender<Arc<Presentation>>,
-    release: watch::Sender<Option<ReleaseId>>,
-    pack: watch::Sender<Option<ReleaseId>>,
 }
 
 /// Prepare a consumer without I/O.
 pub fn follow(config: FollowConfig) -> (Consumer, LiveContent) {
     let (shown, seen) = watch::channel(Arc::default());
-    let (pack, offered) = watch::channel(None);
-    (
-        Consumer {
-            config,
-            shown,
-            release: watch::channel(None).0,
-            pack,
-        },
-        LiveContent {
-            shown: seen,
-            pack: offered,
-        },
-    )
+    (Consumer { config, shown }, LiveContent { shown: seen })
 }
 
 impl LiveContent {
-    /// The published release whose pack belongs to the content in effect.
-    pub fn pack(&self) -> watch::Receiver<Option<ReleaseId>> {
-        self.pack.clone()
-    }
-
     // `None` keeps the configured MOTD.
     fn status(&self, online: u32, max: u32, now: Timestamp) -> Option<ServerStatus> {
         let shown = self.shown.borrow().clone();
@@ -182,10 +153,6 @@ impl Consumer {
     /// Follow the environment until cancelled. Every failure is retried and
     /// leaves the last working release in place.
     pub async fn run(self) {
-        tokio::join!(self.synchronize(), self.follow_packs());
-    }
-
-    async fn synchronize(&self) {
         let mut reported = None;
         loop {
             if let Err(error) = self.session().await
@@ -283,66 +250,11 @@ impl Consumer {
             }
         }
         self.shown.send_replace(Arc::new(next));
-        self.release.send_replace(snapshot.release);
         tracing::info!(
             generation = snapshot.cursor.generation,
             "Proxy content activated"
         );
         Ok(())
-    }
-
-    /// Follow both the active release and later pack publications.
-    async fn follow_packs(&self) {
-        let mut release = self.release.subscribe();
-        let mut tail = None;
-        loop {
-            let active = *release.borrow_and_update();
-            let store = self.config.store.clone();
-            let network = self.config.network;
-            let next = blocking(move || {
-                let tail = store.read(|tx| tx.outbox_tail())?;
-                let pack = active
-                    .map(|id| offered(&store, network, id))
-                    .transpose()?
-                    .flatten();
-                Ok((tail, pack))
-            })
-            .await;
-            match next {
-                Ok((at, pack)) => {
-                    tail = Some(at);
-                    self.pack.send_if_modified(|current| {
-                        let changed = *current != pack;
-                        *current = pack;
-                        changed
-                    });
-                }
-                Err(error) => tracing::debug!(code = ?error.code, "Pack selection deferred"),
-            }
-            let published = async {
-                let Some(tail) = tail else {
-                    return std::future::pending().await;
-                };
-                let mut events = self.config.store.subscribe_from(tail);
-                loop {
-                    match events.recv().await {
-                        Ok(Some(event))
-                            if event.topic == Applied::TOPIC
-                                && event.payload["operation"] == "pack.publish" =>
-                        {
-                            return;
-                        }
-                        Ok(Some(_)) => {}
-                        _ => return std::future::pending().await,
-                    }
-                }
-            };
-            tokio::select! {
-                _ = release.changed() => {}
-                () = published => {}
-                () = tokio::time::sleep(PACK_POLL) => {}
-            }
-        }
     }
 }
 
@@ -400,69 +312,11 @@ fn icon_size(bytes: &[u8]) -> Option<(u32, u32)> {
         .flatten()
 }
 
-type Visuals = (Vec<(ContentId, BlobId)>, Vec<(String, BlobId)>);
-
-fn visuals(manifest: &ReleaseManifest) -> Option<Visuals> {
-    let rows: Vec<_> = manifest
-        .content
-        .values()
-        .filter(|row| !row.tombstone && [FONT, HUD, BLOCK, ITEM].contains(&row.schema.as_str()))
-        .map(|row| (row.id, row.digest))
-        .collect();
-    (!rows.is_empty()).then(|| {
-        let artifacts = manifest.artifacts.iter();
-        (rows, artifacts.map(|(n, id)| (n.clone(), *id)).collect())
-    })
-}
-
-/// Find the published pack for a release. A release that restores or promotes
-/// earlier visuals uses the pack built for them. Until a new pack is
-/// published, players keep the pack of the nearest earlier release.
-fn offered(
-    store: &Store,
-    network: NetworkId,
-    active: ReleaseId,
-) -> Result<Option<ReleaseId>, ApiError> {
-    let hosted = PackHost::new(store.clone()).list(&format!("network:{network}"))?;
-    if hosted.is_empty() {
-        return Ok(None);
-    }
-    let cms = Kraken::new(store.clone(), network);
-    let mut packs = Vec::new();
-    for item in hosted.iter().filter(|r| r.target == Target::Java26_4_1) {
-        // Retention can remove a release and keep its public pack.
-        if let Ok(manifest) = cms.release(item.release) {
-            packs.push((item.release, visuals(&manifest)));
-        }
-    }
-    let mut next = Some(active);
-    for _ in 0..ANCESTORS {
-        let Some(id) = next else { break };
-        let Ok(manifest) = cms.release(id) else { break };
-        let Some(wanted) = visuals(&manifest) else {
-            return Ok(None);
-        };
-        if packs.iter().any(|(pack, _)| *pack == id) {
-            return Ok(Some(id));
-        }
-        // Later publications come last and win.
-        if let Some((pack, _)) = packs
-            .iter()
-            .rev()
-            .find(|(_, built)| built.as_ref() == Some(&wanted))
-        {
-            return Ok(Some(*pack));
-        }
-        next = manifest.parent;
-    }
-    Ok(None)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use atoll_kraken::DraftEdit;
-    use atoll_types::AccountId;
+    use atoll_types::{AccountId, ReleaseId};
     use serde_json::json;
 
     fn publish(cms: &Kraken, edits: &[DraftEdit]) -> anyhow::Result<ReleaseId> {

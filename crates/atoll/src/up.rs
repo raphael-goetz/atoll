@@ -50,7 +50,7 @@ pub(super) fn command() -> Command {
                 .value_parser(value_parser!(atoll_api::PublicBaseUrl)),
         )
         .arg(
-            arg!(--"lobby-pack" <RELEASE> "Pin one published Java pack on the bundled lobby instead of the current one")
+            arg!(--"lobby-pack" <RELEASE> "Offer a published Java pack on the bundled lobby")
                 .value_parser(value_parser!(atoll_types::ReleaseId)),
         )
         .arg(arg!(--"offline-dev" "Skip Mojang verification for loopback development only"))
@@ -160,16 +160,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         consumer: format!("proxy.{proxy_id}"),
         cache: seed.proxy_dir.join("content"),
     });
-    let (service, packs) = packs::configure(
-        args,
-        service,
-        &store,
-        &seed,
-        public,
-        &origin,
-        content.pack(),
-    )
-    .await?;
+    let (service, packs) = packs::configure(args, service, &store, &seed, public, &origin).await?;
     // The listener checks the committed head over HTTP before accepting Java.
     let chat =
         atoll_proxy::ChatHandle::new(seed.network_id, Default::default()).map_err(proxy_error)?;
