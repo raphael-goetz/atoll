@@ -13,6 +13,23 @@ use crate::{
 };
 
 impl Compiler {
+    /// The compiler of a game server on a managed network: the built-in
+    /// families it reads, with packs delivered by the proxy. The node, the
+    /// server and the server's grant all start from this one profile.
+    pub fn server(catalog: &BindingCatalog) -> Result<Self> {
+        let mut compiler = Self::default();
+        compiler.register_builtins(catalog)?;
+        // Items and blocks can override sounds. The catalog has no editor
+        // schema for them, but a release can carry them.
+        compiler.register::<atoll_content::Sound>(
+            super::content::SOUND,
+            atoll_content::SCHEMA_VERSION,
+            Boundary::PackReady,
+        )?;
+        compiler.external_packs();
+        Ok(compiler)
+    }
+
     /// Stage policy and presentation changes live, gameplay at the next match,
     /// and pack-dependent content after pack acceptance. Install the
     /// bindings this consumer actually provides. Staging and offline recovery

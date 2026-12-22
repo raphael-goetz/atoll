@@ -13,14 +13,15 @@ use atoll_control::{self as domain, Boundary, ProvisionContent};
 use atoll_kraken::{
     Kraken, ReleaseManifest,
     builtin::{BindingCatalog, PACK_SCHEMAS},
-    distribution::{ConsumerKind, Grant},
+    client::Compiler,
+    distribution::{ConsumerKind, Grant, Snapshot},
 };
 use atoll_pack::{
     compiler::Target,
     host::{HostError, PackHost},
 };
 use atoll_store::{BlobId, ReadTransaction, Storage, Store};
-use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, Timestamp};
+use atoll_types::{ApiError, ContentId, ErrorCode, GroupId, NetworkId, ReleaseId, Timestamp};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -67,17 +68,14 @@ pub struct ContentBundle {
     pub items: Option<ItemBuild>,
 }
 
-// Every non-visual definition a server compiles, every release output and the
-// allocation. Capabilities are the release's own requirements, which
-// control already checked against the distro when the revision was pinned.
-fn grant(consumer: &str, release: &ReleaseManifest) -> Grant {
+// Exactly the definitions the server's compiler accepts, every release output
+// and the allocation. A family it does not know, such as a mob, stays out.
+// Capabilities are the release's own requirements, which control already
+// checked against the distro when the revision was pinned.
+fn grant(compiler: &Compiler, consumer: &str, release: &ReleaseManifest) -> Grant {
     let mut grant = Grant::new(consumer, ConsumerKind::Server, &release.environment);
-    // Visual definitions compile only for a consumer that offers packs. A
-    // server reads items and blocks from the staged Java build instead.
-    for schema in BindingCatalog::default().schemas() {
-        if !PACK_SCHEMAS.contains(&schema.id.as_str()) {
-            grant = grant.allow_schema(&schema.id);
-        }
+    for schema in compiler.schemas() {
+        grant = grant.allow_schema(schema);
     }
     for name in release.artifacts.keys() {
         grant = grant.allow_artifact(name);
@@ -89,6 +87,70 @@ fn grant(consumer: &str, release: &ReleaseManifest) -> Grant {
         grant = grant.capability(capability);
     }
     grant
+}
+
+/// Project the release for one server consumer and compile it like the
+/// server will. An entry that the server reads but whose references it
+/// cannot is an error that names the entry: the projection would otherwise
+/// drop it, and everything that needs it.
+fn project(
+    cms: &Kraken,
+    consumer: &str,
+    release: &ReleaseManifest,
+) -> Result<(BTreeSet<String>, Snapshot), ApiError> {
+    let compiler = Compiler::server(&BindingCatalog::default())?;
+    let known: BTreeSet<_> = compiler.schemas().collect();
+    let grant = grant(&compiler, consumer, release);
+    let hello = grant.hello();
+    let snapshot = grant.pinned(cms, &hello, release.release)?;
+    let absent = |id: &ContentId| !snapshot.entries.contains_key(id);
+    let dropped: Vec<_> = release
+        .content
+        .values()
+        .filter(|row| known.contains(row.schema.as_str()) && absent(&row.id))
+        .collect();
+    // Name the entry with the unusable reference before those that need it.
+    let cause = dropped.iter().find_map(|row| {
+        let edge = row.dependencies.iter().find(|edge| {
+            release
+                .content
+                .get(&edge.id)
+                .is_none_or(|target| !known.contains(target.schema.as_str()))
+        })?;
+        Some((row, edge))
+    });
+    if let Some((row, edge)) = cause {
+        let mut error = ApiError::new(
+            ErrorCode::InvalidInput,
+            format!(
+                "Servers cannot load {}: {} refers to a definition of type {}, which they do not support",
+                row.key, edge.path, edge.schema
+            ),
+        );
+        error.details = json!({"id": row.id, "path": edge.path});
+        return Err(error);
+    }
+    if let Some(row) = dropped.first() {
+        let mut error = ApiError::new(
+            ErrorCode::InvalidInput,
+            format!("Servers cannot load {} with its references", row.key),
+        );
+        error.details = json!({"id": row.id});
+        return Err(error);
+    }
+    compiler
+        .check(&snapshot, &hello.capabilities)
+        .map_err(|mut error| {
+            let entry = error.details["id"]
+                .as_str()
+                .and_then(|id| id.parse::<ContentId>().ok())
+                .and_then(|id| release.content.get(&id));
+            if let Some(row) = entry {
+                error.message = format!("Servers cannot load {}: {}", row.key, error.message);
+            }
+            error
+        })?;
+    Ok((hello.capabilities, snapshot))
 }
 
 fn scope_of(network: NetworkId) -> String {
@@ -121,9 +183,7 @@ fn bundle(
     let cms = Kraken::new(store.clone(), input.network_id);
     let release = cms.release(id)?;
     let consumer = input.instance_id.to_string();
-    let grant = grant(&consumer, &release);
-    let hello = grant.hello();
-    let snapshot = grant.pinned(&cms, &hello, id)?;
+    let (capabilities, snapshot) = project(&cms, &consumer, &release)?;
     let projection = snapshot.cursor.projection;
     let frame = serde_json::to_value(atoll_kraken::distribution::ServerMessage::Snapshot(
         snapshot,
@@ -134,7 +194,7 @@ fn bundle(
         release: id,
         environment: release.environment,
         consumer,
-        capabilities: hello.capabilities,
+        capabilities,
         projection,
         snapshot: frame,
         items,
@@ -211,6 +271,10 @@ fn prepare(
     audit: &dyn AuditSink,
     step: &domain::FollowStep,
 ) -> Result<(), ApiError> {
+    // The same projection a node will ask for. A release that servers could
+    // only load in part is blocked here, before anything is built or pinned.
+    let cms = Kraken::new(store.clone(), step.network_id);
+    project(&cms, "preview", &cms.release(step.release)?)?;
     if needs_pack(store, step.network_id, step.release)? {
         crate::packs::publish_followed(store, audit, step.network_id, step.release)?;
     }
@@ -339,4 +403,260 @@ pub async fn follow_content(
     })
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal, "Content worker stopped"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use atoll_kraken::{
+        DraftEdit,
+        builtin::{
+            BLOCK, FONT, GAME, HUD, ITEM, KIT, MENU, MESSAGE, MOB, MOTD, NETWORK_SETTINGS, NPC,
+            REWARD, SERVER_LIST, SIDEBAR, TAB_LIST, MapImport,
+        },
+        client::{Cache, Client},
+        distribution::ServerMessage,
+    };
+    use atoll_types::AccountId;
+
+    use super::*;
+
+    fn text(value: &str) -> Value {
+        json!({"translations": {"en": value}, "packaged": value})
+    }
+
+    fn publish(cms: &Kraken, rows: &[atoll_kraken::ContentRevision]) -> ReleaseManifest {
+        let author = AccountId::generate();
+        let draft = cms.create_draft("dev", "Everything", author).unwrap();
+        let edits: Vec<_> = rows.iter().map(|r| DraftEdit::Pin(r.reference())).collect();
+        let draft = cms
+            .save_draft(draft.id, draft.edit_version, &edits)
+            .unwrap();
+        let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+        cms.publish(draft.id, candidate.digest, author).unwrap()
+    }
+
+    mod terrain {
+        include!("../../atoll-world/tests/support/arena.rs");
+    }
+
+    // Only a published world can become a map entry.
+    fn reviewed_world(store: &Store, network: NetworkId) -> atoll_world::MapRelease {
+        use atoll_world::{Decision, MapStore};
+
+        let maps = MapStore::new(store.clone());
+        let scope = scope_of(network);
+        let (base, mut profile) = terrain::arena(store);
+        profile.game = Some(store.blobs().put(b"guest").unwrap());
+        store
+            .write(|tx| {
+                let map = maps.create(tx, &scope, "arena", None, &base)?.id;
+                maps.configure(tx, &scope, "admin", map, None, &profile)?
+                    .commit(tx)?;
+                let key = maps
+                    .submit(tx, &scope, "builder", map, "main", base.id())?
+                    .commit(tx)?
+                    .key();
+                let evidence = maps
+                    .validate_candidate(tx, &scope, "builder", key)?
+                    .commit(tx)?;
+                maps.review(tx, &scope, "reviewer", key, Decision::Approve)?
+                    .commit(tx)?;
+                Ok(maps
+                    .publish(tx, &scope, "publisher", key, evidence.digest)?
+                    .commit(tx)?)
+            })
+            .unwrap()
+    }
+
+    // One entry of every schema an editor offers, connected where the
+    // schemas allow it.
+    fn everything(
+        cms: &Kraken,
+        store: &Store,
+        network: NetworkId,
+    ) -> Vec<atoll_kraken::ContentRevision> {
+        let world = reviewed_world(store, network);
+        let map = cms
+            .import_map(
+                "reviewer",
+                world.candidate.map,
+                world.id,
+                MapImport::New("demo:map".parse().unwrap()),
+            )
+            .unwrap();
+        let component = map.payload["component"].clone();
+        let mut rows = vec![map.clone()];
+        let mut add = |schema: &str, payload: Value| {
+            let key = format!("demo:{}", schema.trim_start_matches("atoll."));
+            let row = cms
+                .create(key.parse().unwrap(), schema, 1, payload)
+                .unwrap_or_else(|error| panic!("{schema}: {error:?}"));
+            let id = row.id;
+            rows.push(row);
+            id
+        };
+        let locales = json!({"network_default": "en", "required": ["en"]});
+        let hash = "a".repeat(64);
+        let lines = json!([text("One"), text("Two")]);
+        let item = add(
+            ITEM,
+            json!({"display_name": [{"text": "Ticket"}], "material": "minecraft:paper",
+                "model": {"path": "demo:ticket.json", "hash": hash}}),
+        );
+        let block = add(
+            BLOCK,
+            json!({"model": {"path": "demo:lamp.json", "hash": hash}, "carrier": "note_block",
+                "collision": "full", "hardness": 1.0,
+                "drops": [{"item": item, "min": 1, "max": 1, "chance": 1.0}]}),
+        );
+        let font = add(
+            FONT,
+            json!({"glyphs": {"spacer": {"kind": "space", "advance": 4}}}),
+        );
+        let hud = add(
+            HUD,
+            json!({"layers": [{"glyph": {"font": font, "glyph": "spacer"}, "x": 0, "y": 0}]}),
+        );
+        add(
+            MOB,
+            json!({"model": ContentId::generate(), "hitboxes": [], "stats":
+                {"max_health": 20.0, "movement_speed": 0.2, "attack_damage": 1.0}}),
+        );
+        let message = add(
+            MESSAGE,
+            json!({"locales": locales, "placeholders": {}, "text": text("Welcome")}),
+        );
+        add(
+            SIDEBAR,
+            json!({"locales": locales, "refresh_ticks": 20, "title": text("Harbor"),
+                "lines": [{"text": text("Hello")}]}),
+        );
+        add(
+            TAB_LIST,
+            json!({"locales": locales, "refresh_ticks": 20, "header": text("Top"),
+                "footer": text("Bottom"), "name_format": text("<player>"),
+                "sorting_groups": ["guest"]}),
+        );
+        add(
+            MOTD,
+            json!({"locales": locales, "refresh_ticks": 20, "lines": lines, "maintenance": lines}),
+        );
+        add(
+            SERVER_LIST,
+            json!({"locales": locales, "refresh_ticks": 20,
+                "normal": {"lines": lines, "version": text("Open"),
+                    "players": {"online_binding": "online", "display_max": 10}},
+                "maintenance": {"lines": lines, "version": text("Closed")}}),
+        );
+        add(
+            NETWORK_SETTINGS,
+            json!({"routes": {}, "maintenance": {"message": message,
+                "allowed_roles": ["operator"], "starts_at": "2027-01-02T09:00:00Z",
+                "ends_at": "2027-01-02T10:00:00Z"}}),
+        );
+        let kit = add(
+            KIT,
+            json!({"inventory_slots": 9, "entries": [{
+                "id": "kitentry_01J00000000000000000000001", "slot": 0, "item": item,
+                "quantity": 1}]}),
+        );
+        let reward = add(
+            REWARD,
+            json!({"grants": [{"kind": "item", "item": item, "quantity": 2}]}),
+        );
+        let depends = |kind: &str, id: ContentId| json!({"kind": kind, "id": id});
+        let game = add(
+            GAME,
+            json!({"component": component, "players": {"min": 1, "max": 1},
+                "map": {"id": map.id, "revision": 1, "regions": [],
+                    "spawns": {"s1": {"purpose": "start", "team": null}}},
+                "initial_phase": "ready", "phases": {"ready": []}, "events": ["retry"],
+                "dependencies": [depends("item", item), depends("block", block),
+                    depends("font", font), depends("hud", hud), depends("kit", kit),
+                    depends("reward", reward)]}),
+        );
+        let menu = add(
+            MENU,
+            json!({"locales": locales, "pages": [{"title": text("Play"), "rows": 1, "slots": [
+                {"index": 0, "item": item, "label": text("Again"),
+                    "action": {"kind": "emit_event", "game": game, "event": "retry"}}]}]}),
+        );
+        add(
+            NPC,
+            json!({"locales": locales, "name": text("Guide"),
+                "skin": {"path": "demo:guide.png", "hash": hash},
+                "dialogue": [{"id": "welcome", "text": text("Welcome!"), "choices": [
+                    {"label": text("Show"), "action": {"kind": "open_menu", "menu": menu}}]}]}),
+        );
+        rows
+    }
+
+    #[tokio::test]
+    async fn one_entry_of_every_schema_is_provisioned_and_compiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("control")).unwrap();
+        let network = NetworkId::generate();
+        let cms = Kraken::new(store.clone(), network);
+        let catalog = BindingCatalog::default();
+        cms.register_builtins(&catalog).unwrap();
+        let rows = everything(&cms, &store, network);
+        let covered: BTreeSet<_> = rows.iter().map(|row| row.schema.clone()).collect();
+        let offered: BTreeSet<_> = catalog.schemas().into_iter().map(|s| s.id).collect();
+        assert_eq!(covered, offered, "add the new schema to this release");
+        let release = publish(&cms, &rows);
+
+        let (_, snapshot) = project(&cms, "server", &release).unwrap();
+        for row in &rows {
+            assert_eq!(
+                snapshot.entries.contains_key(&row.id),
+                row.schema != MOB,
+                "{}",
+                row.schema
+            );
+        }
+        // Stage and restore it as the node and the server do.
+        let compiler = Compiler::server(&catalog).unwrap();
+        let hello = grant(&compiler, "server", &release).hello();
+        let compiler = Arc::new(compiler);
+        let open = || {
+            let cache = Cache::open(dir.path().join("server")).unwrap();
+            let (projection, compiler) = (snapshot.cursor.projection, compiler.clone());
+            Client::open(cache, hello.clone(), projection, compiler)
+        };
+        let mut client = open().await.unwrap();
+        client
+            .receive(ServerMessage::Snapshot(snapshot.clone()))
+            .await
+            .unwrap();
+        drop(client);
+        let client = open().await.unwrap();
+        assert!(client.readiness(Timestamp::now(), None).ready);
+        let view = client.view().unwrap();
+        assert_eq!(view.release(), Some(release.release));
+        for id in snapshot.entries.keys() {
+            assert!(view.revision(*id).is_some());
+        }
+    }
+
+    #[test]
+    fn an_entry_that_needs_an_unsupported_definition_blocks_the_release_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let cms = Kraken::new(store.clone(), network);
+        cms.register_builtins(&BindingCatalog::default()).unwrap();
+        let mut rows = everything(&cms, &store, network);
+        let mob = rows.iter().find(|row| row.schema == MOB).unwrap().id;
+        let game = rows.iter_mut().find(|row| row.schema == GAME).unwrap();
+        let mut payload = game.payload.clone();
+        payload["dependencies"] = json!([{"kind": "mob", "id": mob}]);
+        *game = cms.update(game.id, 1, 1, payload).unwrap();
+        let release = publish(&cms, &rows);
+        let error = project(&cms, "server", &release).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(error.message.contains("demo:game"), "{}", error.message);
+        assert!(error.message.contains(MOB), "{}", error.message);
+    }
 }

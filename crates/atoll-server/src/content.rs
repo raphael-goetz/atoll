@@ -42,8 +42,7 @@ impl Content {
             capabilities: capabilities.clone(),
             cursor: None,
         };
-        let mut compiler = Compiler::default();
-        compiler.register_builtins(&BindingCatalog::default())?;
+        let mut compiler = Compiler::server(&BindingCatalog::default())?;
         match (self.required_entry, &self.schema) {
             (Some(entry), Some(schema)) => compiler.require_entry(entry, schema)?,
             (None, None) => {}

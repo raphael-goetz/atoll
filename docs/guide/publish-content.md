@@ -21,6 +21,12 @@ release a server is assigned under `content_release` and the one it runs
 under `runtime.release`. Players get the pack when they join. A release
 with server-side content only, such as messages, needs no pack.
 
+Menus, kits, rewards, games and NPCs can refer to your items, blocks,
+fonts and HUDs. Mobs are the exception: servers do not load `atoll.mob`
+entries yet. A release can contain a mob, but the servers run without it,
+and a game that refers to a mob keeps the whole release off your servers.
+`group.get` then names the entry under `content.blocked`.
+
 To give the item to a player, call `item.deliver` with the instance, its
 generation, the release, the player and the item.
 

@@ -52,8 +52,21 @@ release. Another release or another `group.content.set` clears them.
 ## Consumer identity
 
 Each instance is its own consumer, named by its instance ID. The grant
-allows every built-in definition a server compiles, every release output
-and the item allocation. Its capabilities are the release's
+allows exactly the definitions that the server's compiler registers
+(`Compiler::server`, the one profile that control, node and server share),
+every release output and the item allocation. Items, blocks, fonts and HUDs
+are part of it, so menus, kits, rewards, games and NPCs that refer to them
+stay in the server's view and resolve against the staged Java build. The
+proxy delivers the pack itself.
+
+Two kinds of entries never reach a server: mobs, whose schema the server
+does not compile yet, and definitions of a network's own schemas. A release
+may contain them. If an entry that a server does read refers to one of
+them, the release is not pinned and `content.blocked` names that entry.
+Control compiles the projection before it hands it out, so an entry that a
+server would reject is found there too.
+
+The grant's capabilities are the release's
 `required_capabilities`, which control already checked against the distro.
 The server presents its own capabilities when it opens the cache. If it
 lacks one the release needs, the Kraken compiler rejects the view and the

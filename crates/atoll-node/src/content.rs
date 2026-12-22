@@ -108,10 +108,7 @@ impl Provisioned {
     }
 
     async fn open(&self, data: &Path) -> Result<Client, ContentError> {
-        let mut compiler = Compiler::default();
-        compiler
-            .register_builtins(&BindingCatalog::default())
-            .map_err(kraken)?;
+        let compiler = Compiler::server(&BindingCatalog::default()).map_err(kraken)?;
         let root = data.to_owned();
         let cache = tokio::task::spawn_blocking(move || Cache::open(root))
             .await
