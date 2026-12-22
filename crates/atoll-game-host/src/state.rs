@@ -1,0 +1,488 @@
+//! Store data of one match instance and the checked host calls.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use uuid::Uuid;
+use wasmtime::{ResourceLimiter, component::ResourceTable};
+use wasmtime_wasi::{
+    HostMonotonicClock, HostWallClock, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
+};
+
+use crate::{
+    Budget, Capability, Effect, KitSlot, Loadout, Placement, Refusal, RoundOutcome, RoundResult,
+    bindings::atoll::game::{
+        blocks, host, kits, messages, results, scores, stats, teleport, timers,
+        types::{self, BlockPos, HostError, Vec3},
+    },
+};
+
+/// Distinct statistics one match may track, over all players.
+const MAX_STATS: usize = 4096;
+
+/// Length of one match tick on the guest's clocks.
+const TICK: Duration = Duration::from_millis(50);
+
+/// Guest clocks that only advance with match ticks, so runs are repeatable.
+#[derive(Clone)]
+struct MatchClock(Arc<AtomicU64>);
+
+impl HostWallClock for MatchClock {
+    fn resolution(&self) -> Duration {
+        TICK
+    }
+
+    fn now(&self) -> Duration {
+        TICK.saturating_mul(u32::try_from(self.0.load(Ordering::Relaxed)).unwrap_or(u32::MAX))
+    }
+}
+
+impl HostMonotonicClock for MatchClock {
+    fn resolution(&self) -> u64 {
+        u64::try_from(TICK.as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    fn now(&self) -> u64 {
+        self.0
+            .load(Ordering::Relaxed)
+            .saturating_mul(HostMonotonicClock::resolution(self))
+    }
+}
+
+/// A player of the match. Handles are never reused within a match.
+#[derive(Clone, Debug)]
+pub(crate) struct Member {
+    pub(crate) uuid: Uuid,
+    pub(crate) name: String,
+}
+
+/// State owned by the match rather than by one instance. A hot reload moves it
+/// to the replacement instance.
+#[derive(Default)]
+pub(crate) struct MatchData {
+    pub(crate) roster: BTreeMap<u32, Member>,
+    pub(crate) next_handle: u32,
+    pub(crate) tick: u64,
+    pub(crate) round_active: bool,
+    /// Due tick and insertion order, then timer ID and tag.
+    pub(crate) timers: BTreeMap<(u64, u32), (u32, u32)>,
+    pub(crate) next_timer: u32,
+    pub(crate) scores: BTreeMap<(String, Uuid), i32>,
+    pub(crate) effects: Vec<Effect>,
+    pub(crate) refusals: Vec<Refusal>,
+    pub(crate) log: VecDeque<String>,
+    pub(crate) finish: Option<RoundOutcome>,
+    /// Equipped kits by player. Released when the player leaves.
+    pub(crate) loadouts: BTreeMap<Uuid, Loadout>,
+    /// Statistic totals of the match.
+    pub(crate) stats: BTreeMap<(Uuid, String), i64>,
+    /// Statistic changes since the current round started.
+    pub(crate) round_stats: BTreeMap<Uuid, BTreeMap<String, i64>>,
+    /// Result committed for the current round.
+    pub(crate) result: Option<RoundResult>,
+}
+
+impl MatchData {
+    pub(crate) fn handle(&self, uuid: Uuid) -> Option<u32> {
+        self.roster
+            .iter()
+            .find(|(_, member)| member.uuid == uuid)
+            .map(|(handle, _)| *handle)
+    }
+}
+
+/// Data of one store: one instance of one build serving one match.
+pub(crate) struct MatchState {
+    wasi: WasiCtx,
+    table: ResourceTable,
+    pub(crate) budget: Budget,
+    pub(crate) granted: BTreeSet<Capability>,
+    pub(crate) data: MatchData,
+    calls: u32,
+    effects: usize,
+    /// The limiter refused a memory growth. A trap that follows is a memory overrun.
+    pub(crate) memory_exceeded: bool,
+}
+
+impl MatchState {
+    pub(crate) fn new(
+        budget: Budget,
+        granted: BTreeSet<Capability>,
+        seed: u64,
+        clock: &Arc<AtomicU64>,
+    ) -> Self {
+        // No preopens, arguments, environment, network or host stdio.
+        let wasi = WasiCtxBuilder::new()
+            .allow_tcp(false)
+            .allow_udp(false)
+            .allow_ip_name_lookup(false)
+            .insecure_random_seed(u128::from(seed))
+            .wall_clock(MatchClock(Arc::clone(clock)))
+            .monotonic_clock(MatchClock(Arc::clone(clock)))
+            .build();
+        Self {
+            wasi,
+            table: ResourceTable::new(),
+            budget,
+            granted,
+            data: MatchData::default(),
+            calls: 0,
+            effects: 0,
+            memory_exceeded: false,
+        }
+    }
+
+    /// Reset the per-callback counters.
+    pub(crate) fn begin_callback(&mut self) {
+        self.calls = 0;
+        self.effects = 0;
+    }
+
+    /// Count a host call and check its capability. Every host call starts here.
+    fn call(&mut self, capability: Option<Capability>) -> Result<(), HostError> {
+        self.calls = self.calls.saturating_add(1);
+        if self.calls > self.budget.calls_per_callback {
+            return Err(HostError::LimitExceeded);
+        }
+        if let Some(capability) = capability
+            && !self.granted.contains(&capability)
+        {
+            if self.data.refusals.len() < 1024 {
+                self.data.refusals.push(Refusal {
+                    capability,
+                    tick: self.data.tick,
+                });
+            }
+            tracing::debug!(%capability, "game call refused");
+            return Err(HostError::Denied);
+        }
+        Ok(())
+    }
+
+    fn effect(&mut self, effect: Effect) -> Result<(), HostError> {
+        if self.effects >= self.budget.effects_per_callback {
+            return Err(HostError::LimitExceeded);
+        }
+        self.effects += 1;
+        self.data.effects.push(effect);
+        Ok(())
+    }
+
+    fn member(&self, handle: u32) -> Result<Uuid, HostError> {
+        self.data
+            .roster
+            .get(&handle)
+            .map(|member| member.uuid)
+            .ok_or(HostError::InvalidHandle)
+    }
+
+    fn text(&self, text: String) -> Result<String, HostError> {
+        if text.len() > self.budget.text_bytes || text.chars().any(char::is_control) {
+            return Err(HostError::InvalidArgument);
+        }
+        Ok(text)
+    }
+
+    /// A lowercase identifier of 1 to `max` letters, digits or `_`.
+    fn name(name: &str, max: usize) -> Result<(), HostError> {
+        if name.is_empty()
+            || name.len() > max
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+        {
+            return Err(HostError::InvalidArgument);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn push_log(&mut self, line: String) {
+        let limit = self.budget.text_bytes;
+        let mut line = line;
+        if line.len() > limit {
+            let mut end = limit;
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            line.truncate(end);
+        }
+        if self.data.log.len() >= self.budget.log_lines {
+            self.data.log.pop_front();
+        }
+        self.data.log.push_back(line);
+    }
+}
+
+impl WasiView for MatchState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+impl ResourceLimiter for MatchState {
+    fn memory_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        if desired > self.budget.memory_bytes {
+            self.memory_exceeded = true;
+            return Err(wasmtime::format_err!(
+                "memory limit of {} bytes exceeded",
+                self.budget.memory_bytes
+            ));
+        }
+        Ok(true)
+    }
+
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(desired <= self.budget.table_elements)
+    }
+
+    fn instances(&self) -> usize {
+        32
+    }
+
+    fn tables(&self) -> usize {
+        32
+    }
+
+    fn memories(&self) -> usize {
+        4
+    }
+}
+
+impl types::Host for MatchState {}
+
+impl host::Host for MatchState {
+    fn finish_round(&mut self, outcome: types::RoundOutcome) -> Result<(), HostError> {
+        self.call(None)?;
+        if !self.data.round_active {
+            return Err(HostError::InvalidArgument);
+        }
+        self.data.finish = Some(outcome.into());
+        Ok(())
+    }
+
+    fn log(&mut self, message: String) {
+        if self.call(None).is_ok() {
+            self.push_log(message);
+        }
+    }
+}
+
+impl messages::Host for MatchState {
+    fn broadcast(&mut self, text: String) -> Result<(), HostError> {
+        self.call(Some(Capability::Messages))?;
+        let text = self.text(text)?;
+        self.effect(Effect::Broadcast { text })
+    }
+
+    fn send(&mut self, player: u32, text: String) -> Result<(), HostError> {
+        self.call(Some(Capability::Messages))?;
+        let player = self.member(player)?;
+        let text = self.text(text)?;
+        self.effect(Effect::Message { player, text })
+    }
+}
+
+impl teleport::Host for MatchState {
+    fn teleport(&mut self, player: u32, to: Vec3) -> Result<(), HostError> {
+        self.call(Some(Capability::Teleport))?;
+        let player = self.member(player)?;
+        let inside = |value: f64| value.is_finite() && value.abs() <= 29_999_984.0;
+        if !inside(to.x) || !inside(to.z) || !to.y.is_finite() || !(-64.0..=320.0).contains(&to.y) {
+            return Err(HostError::InvalidArgument);
+        }
+        self.effect(Effect::Teleport {
+            player,
+            to: [to.x, to.y, to.z],
+        })
+    }
+}
+
+impl blocks::Host for MatchState {
+    fn set_block(&mut self, pos: BlockPos, state: u32) -> Result<(), HostError> {
+        self.call(Some(Capability::Blocks))?;
+        let state = u16::try_from(state).map_err(|_| HostError::InvalidArgument)?;
+        if !(-64..320).contains(&pos.y)
+            || pos.x.unsigned_abs() > 29_999_984
+            || pos.z.unsigned_abs() > 29_999_984
+        {
+            return Err(HostError::InvalidArgument);
+        }
+        self.effect(Effect::SetBlock {
+            pos: [pos.x, pos.y, pos.z],
+            state,
+        })
+    }
+}
+
+impl timers::Host for MatchState {
+    fn schedule(&mut self, ticks: u32, tag: u32) -> Result<u32, HostError> {
+        self.call(Some(Capability::Timers))?;
+        if self.data.timers.len() >= self.budget.timers {
+            return Err(HostError::LimitExceeded);
+        }
+        self.data.next_timer = self.data.next_timer.saturating_add(1);
+        let id = self.data.next_timer;
+        let due = self.data.tick.saturating_add(u64::from(ticks.max(1)));
+        self.data.timers.insert((due, id), (id, tag));
+        Ok(id)
+    }
+
+    fn cancel(&mut self, id: u32) -> Result<bool, HostError> {
+        self.call(Some(Capability::Timers))?;
+        let key = self
+            .data
+            .timers
+            .iter()
+            .find(|(_, (timer, _))| *timer == id)
+            .map(|(key, _)| *key);
+        Ok(key.is_some_and(|key| self.data.timers.remove(&key).is_some()))
+    }
+}
+
+impl scores::Host for MatchState {
+    fn set_score(&mut self, objective: String, player: u32, value: i32) -> Result<(), HostError> {
+        self.call(Some(Capability::Scores))?;
+        let player = self.member(player)?;
+        Self::name(&objective, 16)?;
+        self.data.scores.insert((objective.clone(), player), value);
+        self.effect(Effect::Score {
+            objective,
+            player,
+            value,
+        })
+    }
+}
+
+/// A namespaced ID such as `minecraft:iron_sword` or a kit ID such as `red`.
+fn identifier(text: &str, namespaced: bool) -> bool {
+    let allowed = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-/".contains(&c);
+    match text.split_once(':') {
+        Some((namespace, path)) => {
+            !namespace.is_empty()
+                && !path.is_empty()
+                && text.len() <= 128
+                && namespace.bytes().all(allowed)
+                && path.bytes().all(allowed)
+        }
+        None => !namespaced && !text.is_empty() && text.len() <= 64 && text.bytes().all(allowed),
+    }
+}
+
+impl kits::Host for MatchState {
+    fn equip(
+        &mut self,
+        player: u32,
+        kit: String,
+        slots: Vec<kits::KitSlot>,
+    ) -> Result<(), HostError> {
+        self.call(Some(Capability::Kits))?;
+        let player = self.member(player)?;
+        if !identifier(&kit, false) || slots.len() > 41 {
+            return Err(HostError::InvalidArgument);
+        }
+        let mut checked = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let index = u8::try_from(slot.slot).map_err(|_| HostError::InvalidArgument)?;
+            let count = u8::try_from(slot.count).map_err(|_| HostError::InvalidArgument)?;
+            if index > 40 || !(1..=99).contains(&count) || !identifier(&slot.item, true) {
+                return Err(HostError::InvalidArgument);
+            }
+            checked.push(KitSlot {
+                slot: index,
+                item: slot.item,
+                count,
+            });
+        }
+        checked.sort_by_key(|slot| slot.slot);
+        if checked.windows(2).any(|pair| pair[0].slot == pair[1].slot) {
+            return Err(HostError::InvalidArgument);
+        }
+        self.data.loadouts.insert(
+            player,
+            Loadout {
+                kit,
+                slots: checked,
+            },
+        );
+        Ok(())
+    }
+}
+
+impl stats::Host for MatchState {
+    fn add_stat(&mut self, player: u32, stat: String, delta: i64) -> Result<i64, HostError> {
+        self.call(Some(Capability::Stats))?;
+        let player = self.member(player)?;
+        Self::name(&stat, 32)?;
+        let key = (player, stat);
+        if !self.data.stats.contains_key(&key) && self.data.stats.len() >= MAX_STATS {
+            return Err(HostError::LimitExceeded);
+        }
+        let total = self.data.stats.entry(key.clone()).or_insert(0);
+        *total = total.saturating_add(delta);
+        let total = *total;
+        let round = self
+            .data
+            .round_stats
+            .entry(player)
+            .or_default()
+            .entry(key.1)
+            .or_insert(0);
+        *round = round.saturating_add(delta);
+        Ok(total)
+    }
+}
+
+impl results::Host for MatchState {
+    fn commit(&mut self, result: results::RoundResult) -> Result<(), HostError> {
+        self.call(Some(Capability::Results))?;
+        if !self.data.round_active || self.data.result.is_some() {
+            return Err(HostError::InvalidArgument);
+        }
+        if let Some(winner) = &result.winner
+            && (winner.is_empty() || winner.len() > 32 || winner.chars().any(char::is_control))
+        {
+            return Err(HostError::InvalidArgument);
+        }
+        if result.placements.len() > self.data.roster.len() {
+            return Err(HostError::InvalidArgument);
+        }
+        let mut placements = Vec::with_capacity(result.placements.len());
+        for placement in result.placements {
+            let player = self.member(placement.player)?;
+            if placement.rank == 0 || placements.iter().any(|p: &Placement| p.player == player) {
+                return Err(HostError::InvalidArgument);
+            }
+            placements.push(Placement {
+                player,
+                rank: placement.rank,
+                score: placement.score,
+            });
+        }
+        let summary = self.text(result.summary)?;
+        self.data.result = Some(RoundResult {
+            winner: result.winner,
+            placements,
+            summary,
+        });
+        Ok(())
+    }
+}

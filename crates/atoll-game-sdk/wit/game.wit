@@ -1,0 +1,247 @@
+/// The contract between one match of a game and the Atoll game host.
+///
+/// The match is the unit of execution: every component instance serves exactly
+/// one match, and every handle it receives is valid only in that match. Each
+/// capability is its own interface. A game requests the capabilities it uses in
+/// its manifest; the host checks that grant on every call and answers
+/// `host-error.denied` for a capability the manifest did not request.
+package atoll:game@0.1.0;
+
+/// Values shared by the host interfaces and the game callbacks.
+interface types {
+    /// A player handle issued by the host when the player joins this match.
+    /// It is never reused within the match and is meaningless in any other.
+    type player-id = u32;
+
+    /// A player who joined this match.
+    record player {
+        /// Handle for host calls.
+        id: player-id,
+        /// Display name.
+        name: string,
+    }
+
+    /// A world position in blocks.
+    record vec3 {
+        x: f64,
+        y: f64,
+        z: f64,
+    }
+
+    /// A block position.
+    record block-pos {
+        x: s32,
+        y: s32,
+        z: s32,
+    }
+
+    /// One immutable setting from the game definition.
+    record setting {
+        key: string,
+        value: string,
+    }
+
+    /// Immutable inputs of this match.
+    record match-info {
+        /// Host-local match number.
+        match-id: u32,
+        /// Seed for deterministic randomness.
+        seed: u64,
+        /// Stable game identifier from the manifest.
+        game: string,
+        /// Build label from the manifest.
+        version: string,
+        /// Settings from the game definition, sorted by key.
+        settings: list<setting>,
+    }
+
+    /// How a round ended.
+    enum round-outcome {
+        /// The game decided the round.
+        finished,
+        /// The host or an operator stopped the round, for example by a reset.
+        aborted,
+    }
+
+    /// A timer scheduled by this match fired.
+    record timer-fired {
+        /// Identifier returned by `timers.schedule`.
+        id: u32,
+        /// Value passed to `timers.schedule`.
+        tag: u32,
+    }
+
+    /// A named signal sent to this match by the host or an operator.
+    record signal {
+        name: string,
+        payload: string,
+    }
+
+    /// Something that happened in this match.
+    variant game-event {
+        timer(timer-fired),
+        signal(signal),
+    }
+
+    /// Why the host refused a call. The match keeps running.
+    enum host-error {
+        /// The manifest did not request this capability or the host does not grant it.
+        denied,
+        /// The handle does not belong to a current player of this match.
+        invalid-handle,
+        /// An argument is out of range.
+        invalid-argument,
+        /// The per-callback call, effect or timer limit is exhausted.
+        limit-exceeded,
+    }
+}
+
+/// Calls every game may make.
+interface host {
+    use types.{round-outcome, host-error};
+
+    /// Finish the current round. The host runs `round-ended` after this callback.
+    finish-round: func(outcome: round-outcome) -> result<_, host-error>;
+
+    /// Write a bounded diagnostic line to this match's log.
+    log: func(message: string);
+}
+
+/// Capability `messages`: system messages to players of this match.
+interface messages {
+    use types.{player-id, host-error};
+
+    /// Send a message to every player in this match.
+    broadcast: func(text: string) -> result<_, host-error>;
+
+    /// Send a message to one player of this match.
+    send: func(player: player-id, text: string) -> result<_, host-error>;
+}
+
+/// Capability `teleport`: move players within this match's world.
+interface teleport {
+    use types.{player-id, vec3, host-error};
+
+    /// Move a player of this match to a position in its world.
+    teleport: func(player: player-id, to: vec3) -> result<_, host-error>;
+}
+
+/// Capability `blocks`: block changes in this match's world.
+interface blocks {
+    use types.{block-pos, host-error};
+
+    /// Set a vanilla block state ID at a position of this match's world.
+    set-block: func(pos: block-pos, state: u32) -> result<_, host-error>;
+}
+
+/// Capability `timers`: callbacks after a number of match ticks.
+interface timers {
+    use types.{host-error};
+
+    /// Fire a `timer` event with `tag` after `ticks` match ticks (at least one).
+    schedule: func(ticks: u32, tag: u32) -> result<u32, host-error>;
+
+    /// Cancel a pending timer. Returns whether it was still pending.
+    cancel: func(id: u32) -> result<bool, host-error>;
+}
+
+/// Capability `scores`: per-player scores of this match.
+interface scores {
+    use types.{player-id, host-error};
+
+    /// Set a player's value for an objective of 1 to 16 lowercase letters, digits or `_`.
+    set-score: func(objective: string, player: player-id, value: s32) -> result<_, host-error>;
+}
+
+/// Capability `kits`: equip resolved kit layouts.
+interface kits {
+    use types.{player-id, host-error};
+
+    /// One filled inventory slot of a resolved kit.
+    record kit-slot {
+        /// Inventory slot: 0 to 8 hotbar, 9 to 35 main, 36 to 39 armor, 40 offhand.
+        slot: u32,
+        /// Namespaced item ID, for example `minecraft:iron_sword`.
+        item: string,
+        /// Stack size from 1 to 99.
+        count: u32,
+    }
+
+    /// Replace a player's loadout with a kit. Slots must be distinct.
+    equip: func(player: player-id, kit: string, slots: list<kit-slot>) -> result<_, host-error>;
+}
+
+/// Capability `stats`: per-player statistics, committed with the round's result.
+interface stats {
+    use types.{player-id, host-error};
+
+    /// Add `delta` to a statistic of 1 to 32 lowercase letters, digits or `_`.
+    /// Returns the player's new total in this match.
+    add-stat: func(player: player-id, stat: string, delta: s64) -> result<s64, host-error>;
+}
+
+/// Capability `results`: the durable result of a round.
+interface results {
+    use types.{player-id, host-error};
+
+    /// A player's final place in the round.
+    record placement {
+        player: player-id,
+        /// 1 is first. Equal ranks are ties.
+        rank: u32,
+        score: s32,
+    }
+
+    /// The outcome the game reports. A round may end without a winner.
+    record round-result {
+        /// Winning team or player label, none for a draw or no contest.
+        winner: option<string>,
+        placements: list<placement>,
+        /// Short human-readable summary.
+        summary: string,
+    }
+
+    /// Commit the result of the current round. Allowed once per round; the host
+    /// writes it together with the round's statistics when the round ends.
+    commit: func(outcome: round-result) -> result<_, host-error>;
+}
+
+/// Lifecycle callbacks exported by every game, called in match order.
+interface callbacks {
+    use types.{match-info, player, player-id, game-event, round-outcome};
+
+    /// The match was created. Called once per instance, before any other callback.
+    match-created: func(info: match-info) -> result<_, string>;
+
+    /// A round started.
+    round-started: func(round: u32);
+
+    /// A player joined this match.
+    player-joined: func(player: player);
+
+    /// A player left this match. The handle is no longer valid.
+    player-left: func(player: player-id);
+
+    /// One match tick passed.
+    tick: func(tick: u64);
+
+    /// An event for this match.
+    on-event: func(event: game-event);
+
+    /// A round ended. This is a safe point at which the host may swap builds.
+    round-ended: func(round: u32, outcome: round-outcome);
+}
+
+/// A game: imports host capabilities, exports lifecycle callbacks.
+world game {
+    import host;
+    import messages;
+    import teleport;
+    import blocks;
+    import timers;
+    import scores;
+    import kits;
+    import stats;
+    import results;
+    export callbacks;
+}

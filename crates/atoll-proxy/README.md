@@ -313,6 +313,19 @@ for that account on this listener, falling back to the recorded network
 default before client settings arrive. The recent identity cache is
 memory-only, holds at most 4,096 entries and clears on snapshot repair.
 
+### Appeals in game
+
+`/appeal <reason>` appeals the newest active sanction that accepts an
+appeal, `/appeal <sanction> <reason>` a specific one and `/appeal status`
+lists the player's sanctions with each appeal's outcome. The
+[session hook](src/session.rs) hands the command to the
+[gate](src/sanctions/gate.rs) before the sanction check, so it works while
+the player is muted or confined. The [authority](src/sanctions/authority/appeal.rs)
+resolves the player from the owning session epoch, never from the command,
+and commits the appeal with its audit row and private event in one
+transaction. Banned players appeal through a linked web session. See
+[appeals](../../docs/architecture/appeals.md).
+
 ### Measurements
 
 | Listener metric | Meaning |

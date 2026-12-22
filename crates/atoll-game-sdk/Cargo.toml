@@ -7,5 +7,27 @@ license = "MIT OR Apache-2.0"
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+wit-bindgen.workspace = true
+
+[dev-dependencies]
+# Reads `cargo metadata` in the license test.
+serde_json.workspace = true
+
+# Test guests for the game host. `cargo xtask` never ships them; the host's
+# tests build them for `wasm32-wasip2` into a subdirectory of the target dir.
+[[example]]
+name = "test_game"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "test_game_next"
+crate-type = ["cdylib"]
+
+# Uses every part of the standard library; the host's tests play it.
+[[example]]
+name = "skirmish"
+crate-type = ["cdylib"]
+
 [lints]
 workspace = true

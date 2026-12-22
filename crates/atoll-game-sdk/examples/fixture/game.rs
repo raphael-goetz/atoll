@@ -1,0 +1,135 @@
+// Shared body of the fixture game. The `mode` setting selects a behavior:
+// `lifecycle` (default) reports every callback through `host::log`, `spin`
+// loops forever on its first tick, `bomb` allocates until memory runs out and
+// `trap` panics.
+
+use std::{
+    cell::{Cell, RefCell},
+    hint::black_box,
+};
+
+use atoll_game_sdk::{
+    BlockPos, GameEvent, HostError, MatchInfo, Player, PlayerId, RawGame, RoundOutcome, Vec3, blocks, host,
+    messages, scores, teleport, timers,
+};
+
+thread_local! {
+    static MODE: RefCell<String> = const { RefCell::new(String::new()) };
+    static PLAYERS: RefCell<Vec<PlayerId>> = const { RefCell::new(Vec::new()) };
+    static JOINS: Cell<i32> = const { Cell::new(0) };
+}
+
+fn mode() -> String {
+    MODE.with_borrow(Clone::clone)
+}
+
+fn refused(error: HostError) -> &'static str {
+    match error {
+        HostError::Denied => "denied",
+        HostError::InvalidHandle => "invalid-handle",
+        HostError::InvalidArgument => "invalid-argument",
+        HostError::LimitExceeded => "limit-exceeded",
+    }
+}
+
+fn outcome(outcome: RoundOutcome) -> &'static str {
+    match outcome {
+        RoundOutcome::Finished => "finished",
+        RoundOutcome::Aborted => "aborted",
+    }
+}
+
+struct Fixture;
+
+impl RawGame for Fixture {
+    fn match_created(info: MatchInfo) -> Result<(), String> {
+        let selected = info.setting("mode").unwrap_or("lifecycle").to_owned();
+        host::log(&format!(
+            "created {} {} build {VERSION} mode {selected}",
+            info.game, info.version
+        ));
+        MODE.set(selected);
+        Ok(())
+    }
+
+    fn round_started(round: u32) {
+        host::log(&format!("round {round} started"));
+        if let Err(error) = timers::schedule(2, round) {
+            host::log(&format!("timer refused: {}", refused(error)));
+        }
+    }
+
+    fn player_joined(player: Player) {
+        host::log(&format!("joined {}", player.name));
+        PLAYERS.with_borrow_mut(|players| players.push(player.id));
+        let joins = JOINS.get() + 1;
+        JOINS.set(joins);
+        let welcome = format!("welcome {} from build {VERSION}", player.name);
+        if let Err(error) = messages::send(player.id, &welcome) {
+            host::log(&format!("message refused: {}", refused(error)));
+        }
+        if let Err(error) = scores::set_score("joins", player.id, joins) {
+            host::log(&format!("score refused: {}", refused(error)));
+        }
+    }
+
+    fn player_left(player: PlayerId) {
+        host::log(&format!("left {player}"));
+        PLAYERS.with_borrow_mut(|players| players.retain(|id| *id != player));
+    }
+
+    fn tick(tick: u64) {
+        match mode().as_str() {
+            "spin" => {
+                let mut spins = 0_u64;
+                loop {
+                    spins = black_box(spins.wrapping_add(1));
+                }
+            }
+            "bomb" => {
+                let mut hoard: Vec<Vec<u8>> = Vec::new();
+                loop {
+                    hoard.push(black_box(vec![1_u8; 1 << 20]));
+                }
+            }
+            "trap" => panic!("fixture trap on tick {tick}"),
+            _ => host::log(&format!("tick {tick} build {VERSION}")),
+        }
+    }
+
+    fn on_event(event: GameEvent) {
+        match event {
+            GameEvent::Timer(timer) => {
+                host::log(&format!("timer {}", timer.tag));
+                let _ = messages::broadcast(&format!("timer {} fired", timer.tag));
+            }
+            GameEvent::Signal(signal) => {
+                host::log(&format!("signal {}", signal.name));
+                let first = PLAYERS.with_borrow(|players| players.first().copied());
+                let result = match (signal.name.as_str(), first) {
+                    ("teleport", Some(player)) => teleport::teleport(
+                        player,
+                        Vec3 {
+                            x: 0.5,
+                            y: -60.0,
+                            z: 0.5,
+                        },
+                    ),
+                    ("block", _) => blocks::set_block(BlockPos { x: 3, y: -61, z: 3 }, 1),
+                    ("finish", _) => host::finish_round(RoundOutcome::Finished),
+                    ("stale", _) => messages::send(9_999, "nobody"),
+                    _ => Ok(()),
+                };
+                let verdict = result.map_or_else(refused, |()| "ok");
+                host::log(&format!("{} {verdict}", signal.name));
+                let _ = messages::broadcast(&format!("{} {verdict}", signal.name));
+            }
+        }
+    }
+
+    fn round_ended(round: u32, ended: RoundOutcome) {
+        host::log(&format!("round {round} ended {}", outcome(ended)));
+    }
+}
+
+atoll_game_sdk::export_raw_game!(Fixture);

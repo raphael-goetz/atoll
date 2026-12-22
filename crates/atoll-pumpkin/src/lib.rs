@@ -59,7 +59,7 @@ pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
 pub use packs::PackGate;
 pub use settings::{RestartReason, SettingsReport};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
-pub use tick::{CommandError, CommandQueue, CommandReceipt, TickContext, TickMetrics};
+pub use tick::{CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics};
 pub use transport::{AdmissionGate, ManagedArrival};
 
 /// Configuration, initialization or shutdown failure.

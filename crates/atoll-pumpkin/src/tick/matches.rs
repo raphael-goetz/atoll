@@ -1,0 +1,86 @@
+//! Match-scoped engine actions for the game host. Each call names a match and
+//! touches only that match's world, so an effect queued by one match cannot
+//! reach a player or block of another.
+
+use std::sync::Arc;
+
+use pumpkin_core::world::World;
+use pumpkin_data::BlockStateId;
+use pumpkin_util::{
+    math::{position::BlockPos, vector3::Vector3},
+    text::TextComponent,
+};
+use pumpkin_world::world::BlockFlags;
+use uuid::Uuid;
+
+use super::TickContext;
+use crate::MatchId;
+
+/// A player in a match world.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MatchPlayer {
+    /// Engine identity.
+    pub uuid: Uuid,
+    /// Display name.
+    pub name: String,
+}
+
+impl TickContext<'_> {
+    fn match_world(&self, id: MatchId) -> Option<Arc<World>> {
+        self.arena?.world(id).ok()
+    }
+
+    /// Players currently in one match world, or none for an unknown match.
+    pub fn match_players(&self, id: MatchId) -> Option<Vec<MatchPlayer>> {
+        let world = self.match_world(id)?;
+        Some(
+            world
+                .players
+                .load()
+                .iter()
+                .map(|player| MatchPlayer {
+                    uuid: player.gameprofile.id,
+                    name: player.gameprofile.name.clone(),
+                })
+                .collect(),
+        )
+    }
+
+    /// Send a system message to one player if they are in this match.
+    pub fn message_match_player(&self, id: MatchId, player: Uuid, message: &str) -> bool {
+        let Some(player) = self
+            .match_world(id)
+            .and_then(|world| world.get_online_player_by_uuid(player))
+        else {
+            return false;
+        };
+        player.send_system_message(&TextComponent::text(message.to_owned()));
+        true
+    }
+
+    /// Move a player within this match's world. Returns false if the player
+    /// is not in the match.
+    pub fn teleport_in_match(&self, id: MatchId, player: Uuid, [x, y, z]: [f64; 3]) -> bool {
+        let Some(player) = self
+            .match_world(id)
+            .and_then(|world| world.get_online_player_by_uuid(player))
+        else {
+            return false;
+        };
+        player.request_teleport(Vector3::new(x, y, z), 0.0, 0.0);
+        true
+    }
+
+    /// Set a block in a loaded chunk of this match's world. Returns the
+    /// previous state, or none if the match, state or chunk is unavailable.
+    pub fn set_block_in_match(&self, id: MatchId, [x, y, z]: [i32; 3], state: u16) -> Option<u16> {
+        let world = self.match_world(id)?;
+        let pos = BlockPos::new(x, y, z);
+        world.get_block_state_id_if_loaded(&pos)?;
+        Some(
+            world
+                .set_block_state(&pos, BlockStateId::new(state)?, BlockFlags::NOTIFY_ALL)
+                .as_u16(),
+        )
+    }
+}

@@ -44,6 +44,7 @@ use subtle::ConstantTimeEq;
 use tokio::{task::spawn_blocking, time::timeout};
 
 use super::social::Query;
+pub(crate) mod appeal;
 pub(crate) mod cluster;
 
 const READ: &str = "moderation.read";
@@ -110,6 +111,11 @@ pub(super) enum Request {
         epoch: SessionEpoch,
         action: atoll_types::social::AudienceAction,
         candidates: BTreeSet<PlayerRef>,
+    },
+    Appeal {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        command: appeal::Appeal,
     },
     Report {
         player: PlayerId,
@@ -456,6 +462,11 @@ impl Host {
                 let me = self.reference(&session)?;
                 encode(self.chat_audience(me, action, candidates)?)?
             }
+            Request::Appeal {
+                player,
+                epoch,
+                command,
+            } => encode(self.appeal(proxy, player, epoch, command)?)?,
             Request::Report {
                 player,
                 epoch,
