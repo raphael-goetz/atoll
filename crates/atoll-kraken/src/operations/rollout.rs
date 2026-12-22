@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
-    Environment,
+    Environment, ReleaseManifest,
     distribution::{Rollout, SettleReason, Settled, rollout::Policy, settle},
+    history::Attribution,
 };
 use atoll_types::{ReleaseId, Timestamp};
 
@@ -26,10 +27,15 @@ pub struct RolloutState {
     /// When the open gate ends without a decision. Absent without an open
     /// gate and in the preview of a change.
     completes_at: Option<Timestamp>,
-    /// What happens at `completes_at`, or why the latest gate ended by itself.
+    /// What happens at `completes_at` as things stand, or why the latest gate
+    /// ended by itself.
     completion: Option<SettleReason>,
-    /// The latest gate that ended by itself, until another is scheduled.
+    /// The latest gate that ended by itself or was cancelled after its
+    /// publication, until another is scheduled.
     completed: Option<Settled>,
+    /// Candidates whose gate expired before their publication. Each one needs
+    /// a new gate, or `drop_guard` in `kraken.release.publish`.
+    expired: Vec<String>,
 }
 
 impl RolloutState {
@@ -48,6 +54,7 @@ impl RolloutState {
             completes_at: None,
             completion: policy.settled.map(|s| s.reason),
             completed: policy.settled,
+            expired: policy.expired.iter().map(ToString::to_string).collect(),
         }
     }
 }
@@ -102,12 +109,13 @@ impl Change for ScheduleRollout {
         let baseline =
             policy.guard(tx, &scope, self.plan.clone(), self.candidate, actor.account)?;
         cms.verify(&baseline)?;
-        Ok(prepare(scope.0, env, observed, policy))
+        Ok(prepare(scope.0, env, observed, policy, None))
     }
 }
 
 /// Cancel a gate before publication, widen a successful canary, or release
-/// untouched groups onto the verified recovery generation.
+/// untouched groups onto the verified recovery generation. Before the start
+/// time of a published release, withdraw it and publish the baseline again.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FinishRollout {
@@ -128,9 +136,19 @@ impl Change for FinishRollout {
         let scope = (cms.network, self.environment.clone());
         let env = release::environment(tx, scope.0, &scope.1)?;
         let mut policy = Policy::load(tx, &scope)?;
-        let observed = json!((&env, &policy));
-        policy.finish(self.generation, env.generation)?;
-        Ok(prepare(scope.0, env, observed, policy))
+        let before = policy.clone();
+        let withdrawn = policy.finish(self.generation, env.generation)?;
+        // Reaching the start between the plan and its use changes the effect
+        // from a withdrawal to a delivery. Such a plan must not apply.
+        let observed = json!((&env, &before, withdrawn));
+        let base = withdrawn
+            .map(|id| release::release(tx, scope.0, id))
+            .transpose()?;
+        if let Some(base) = &base {
+            cms.verify(base)?;
+        }
+        let withdraw = base.map(|base| (base, actor));
+        Ok(prepare(scope.0, env, observed, policy, withdraw))
     }
 }
 
@@ -139,10 +157,21 @@ fn prepare(
     env: Environment,
     observed: Value,
     policy: Policy,
+    withdraw: Option<(ReleaseManifest, Actor)>,
 ) -> Prepared<RolloutState> {
-    let mut impact = impact(&env.name, json!(RolloutState::new(&env, &policy)));
+    let mut after = policy.clone();
+    if withdraw.is_some() {
+        after.rollout = None;
+    }
+    let mut impact = impact(&env.name, json!(RolloutState::new(&env, &after)));
     impact.affected_players = None;
-    impact.recovery = if policy.rollout.is_some() {
+    impact.recovery = if withdraw.is_some() {
+        impact.warnings.push(
+            "The published release has not started. This withdraws it for every consumer and publishes its baseline again as a new generation."
+                .into(),
+        );
+        vec!["Submit the withdrawn change again for review.".into()]
+    } else if policy.rollout.is_some() {
         vec!["The threshold restores the verified baseline as a new generation.".into()]
     } else {
         vec!["Review a forward restore if the expanded deployment fails.".into()]
@@ -152,7 +181,22 @@ fn prepare(
     }
     let resource = super::history::Resource::Rollout(env.name.clone());
     Prepared::new(observed, impact, move |tx| {
-        policy.save(tx, &(n, env.name.clone()))?;
+        let scope = (n, env.name.clone());
+        let Some((base, actor)) = &withdraw else {
+            policy.save(tx, &scope)?;
+            return Ok(RolloutState::new(&env, &policy));
+        };
+        let mut policy = policy.clone();
+        settle::revert(
+            tx,
+            &scope,
+            &mut policy,
+            base,
+            (SettleReason::Cancelled, Timestamp::now()),
+            Attribution::account(actor.account),
+        )?;
+        policy.save(tx, &scope)?;
+        let env = release::environment(tx, n, &scope.1)?;
         Ok(RolloutState::new(&env, &policy))
     })
     .tracking(resource)

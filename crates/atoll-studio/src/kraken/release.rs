@@ -152,9 +152,18 @@ struct Gate {
     completes_at: Option<Timestamp>,
     #[serde(default)]
     completed: Option<Completed>,
+    #[serde(default)]
+    expired: Vec<String>,
 }
 
-/// A guard that ended without a decision.
+impl Gate {
+    /// The guard of this candidate expired before its publication.
+    fn lost(&self, candidate: &str) -> bool {
+        self.expired.iter().any(|known| known == candidate)
+    }
+}
+
+/// A guard that ended by itself or was cancelled.
 #[derive(Clone, Deserialize, PartialEq)]
 struct Completed {
     generation: u64,
@@ -165,13 +174,18 @@ struct Completed {
 impl Completed {
     fn text(&self) -> String {
         let reason = match self.reason.as_str() {
-            "no_consumer" => "no server or proxy follows this environment",
-            "timed_out" => "consumers did not reject the release in time",
+            "accepted" => "the canary runs the release and nobody rejected it, so everyone gets it",
+            "rejected" => "consumers rejected the release, so the previous one is back",
+            "not_tried" => "no canary activated the release, so the previous one is back",
+            "no_consumer" => {
+                "no server or proxy follows this environment, so the previous release is back"
+            }
             "not_published" => "the approved candidate was not published in time",
+            "cancelled" => "the release was withdrawn before its start",
             other => other,
         };
         format!(
-            "The guard on generation {} ended by itself at {}: {reason}.",
+            "The guard on generation {} ended at {}: {reason}.",
             self.generation, self.at
         )
     }
@@ -500,10 +514,16 @@ fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) ->
     };
     let pending = plan.generation > env.generation;
     let blocked = gate.halted && env.generation <= plan.generation;
+    let early = plan
+        .start_at
+        .as_ref()
+        .is_some_and(|at| *at > Timestamp::now());
     let action = if pending {
         "Cancel guard"
     } else if gate.halted {
         "Resume delivery"
+    } else if early {
+        "Withdraw release"
     } else {
         "Expand rollout"
     };

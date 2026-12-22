@@ -66,6 +66,9 @@ impl Action {
 
     fn label(&self, target: &str) -> String {
         match self {
+            Self::Publish {
+                candidate, gate, ..
+            } if gate.lost(candidate) => format!("Publish without guard to {target}"),
             Self::Publish { .. } => format!("Publish to {target}"),
             Self::Promote { .. } => format!("Submit promotion to {target}"),
             Self::Restore { .. } => format!("Submit restore for {target}"),
@@ -89,8 +92,16 @@ impl Action {
     fn input(&self, environment: &str) -> Value {
         match self {
             Self::Publish {
-                draft, candidate, ..
-            } => json!({"draft_id":draft,"candidate":candidate}),
+                draft,
+                candidate,
+                gate,
+            } => {
+                let mut input = json!({"draft_id":draft,"candidate":candidate});
+                if gate.lost(candidate) {
+                    input["drop_guard"] = json!(true);
+                }
+                input
+            }
             Self::Promote { release, .. } => {
                 json!({"release_id":release,"environment":environment})
             }
@@ -132,6 +143,8 @@ impl Action {
                 p { "Candidate " code { "{candidate}" } }
                 if let Some(schedule) = gate.plan.as_ref().filter(|p| p.generation > gate.generation) {
                     p { "Delivery · " {schedule.audience()} }
+                } else if gate.lost(candidate) {
+                    p { class: "ui-field-error", "The guard of this candidate expired. Schedule it again, or publish to every consumer at once." }
                 } else if gate.plan.is_some() && gate.restored.is_none() {
                     p { "The existing guard will hold delivery. Finish that rollout separately to resume updates." }
                 } else {
@@ -166,6 +179,8 @@ impl Action {
                 }
                 if *generation > gate.generation {
                     p { "The unpublished candidate will no longer have an automatic recovery rule." }
+                } else if gate.plan.as_ref().and_then(|p| p.start_at.as_ref()).is_some_and(|at| *at > Timestamp::now()) {
+                    p { "The release has not started. This withdraws it and publishes the baseline again." }
                 } else {
                     p { "All eligible groups can receive the current release." }
                 }
@@ -335,7 +350,9 @@ impl Review {
             Action::Promote { .. } | Action::Restore { .. } => {
                 receipt["draft_id"].is_string() && receipt["candidate"].is_string()
             }
-            Action::Schedule { .. } | Action::Finish { .. } => receipt == changes,
+            Action::Schedule { .. } => receipt == changes,
+            // A withdrawn release adds the generation that restores the baseline.
+            Action::Finish { .. } => receipt["plan"].is_null(),
             Action::Policy { .. } => false,
         }
     }

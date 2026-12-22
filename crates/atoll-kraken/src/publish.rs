@@ -433,6 +433,7 @@ pub(crate) fn commit(
     item: &Draft,
     proposal: &Candidate,
     publisher: AccountId,
+    drop_guard: bool,
 ) -> Result<()> {
     let current = draft(tx, network, item.id)?;
     if current != *item {
@@ -440,7 +441,7 @@ pub(crate) fn commit(
     }
     let env = environment(tx, network, &item.environment)?;
     check_approved(tx, network, item, proposal, &env)?;
-    crate::distribution::check_rollout(tx, network, proposal)?;
+    crate::distribution::check_rollout(tx, network, proposal, publisher, drop_guard)?;
     crate::operations::materialize(tx, network, item)?;
     deploy(tx, network, current, proposal, publisher, None)
 }
@@ -726,7 +727,7 @@ impl<S: Storage> Kraken<S> {
             if let DraftStatus::Published(release) = item.status {
                 return Ok(Some(release));
             }
-            commit(tx, network, &item, &proposal, publisher)?;
+            commit(tx, network, &item, &proposal, publisher, false)?;
             let mut who = self.attribution.by(publisher);
             who.approvals.extend(item.votes().0);
             if matches!(item.kind, ReleaseKind::Rollback(_)) {

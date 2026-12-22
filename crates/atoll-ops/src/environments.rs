@@ -2,8 +2,10 @@
 //! use the same environments, so a name from `environment.create` is also a
 //! Kraken environment. Hosts call the startup and controller steps here.
 
+use std::time::Instant;
+
 use atoll_control::{Boundary, ListEnvironments, ListNetworks, Query as _};
-use atoll_kraken::{Kraken, builtin::BindingCatalog, distribution::Settled};
+use atoll_kraken::{Kraken, builtin::BindingCatalog, distribution::Controller};
 use atoll_store::{Storage, Store, WriteTransaction};
 use atoll_types::{ApiError, ErrorCode, NetworkId, Timestamp};
 use serde::Deserialize;
@@ -90,10 +92,43 @@ pub async fn install_types(ctx: &Context, network: NetworkId) -> Result<Vec<Stri
     .await
 }
 
-/// End content gates that nobody decided about.
-pub async fn settle_rollouts(ctx: &Context) -> Result<Vec<(NetworkId, String, Settled)>, ApiError> {
-    blocking(ctx, |store| {
-        atoll_kraken::distribution::settle_rollouts(&store, Timestamp::now())
-    })
-    .await
+/// Ends content gates that nobody decided about. The host keeps one for its
+/// whole run, because the decision time counts from its creation.
+pub struct Gates {
+    started: Instant,
+    controller: Controller,
+}
+
+impl Default for Gates {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            controller: Controller::new(),
+        }
+    }
+}
+
+impl Gates {
+    /// Check every open gate once and log the ones that ended.
+    pub async fn pass(&mut self, ctx: &Context) -> Result<(), ApiError> {
+        let mut controller = std::mem::take(&mut self.controller);
+        let uptime = self.started.elapsed();
+        let (controller, ended) = blocking(ctx, move |store| {
+            let ended = controller.pass(&store, uptime, Timestamp::now());
+            Ok((controller, ended))
+        })
+        .await?;
+        self.controller = controller;
+        for (network, environment, end) in ended? {
+            match end {
+                Ok(end) => {
+                    tracing::info!(%network, environment, generation = end.generation, reason = ?end.reason, restored = ?end.restored, "Guarded content rollout ended by itself");
+                }
+                Err(error) => {
+                    tracing::warn!(%network, environment, code = ?error.code, reason = error.message, "Guarded content rollout could not end, retrying");
+                }
+            }
+        }
+        Ok(())
+    }
 }

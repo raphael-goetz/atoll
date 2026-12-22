@@ -168,19 +168,15 @@ pub(super) async fn rollouts(registry: &Registry, auth: Authenticator) {
         ["network.write"],
     ));
     let mut previous = std::collections::BTreeSet::new();
+    let mut gates = atoll_ops::environments::Gates::default();
     if let Err(error) = atoll_ops::environments::sync(&context).await {
         tracing::warn!(code=?error.code, "Cannot open content environments for existing deployment environments");
     }
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         // A gate on a content release must not wait for a decision forever.
-        match atoll_ops::environments::settle_rollouts(&context).await {
-            Ok(settled) => {
-                for (network, environment, end) in settled {
-                    tracing::info!(%network, environment, generation = end.generation, reason = ?end.reason, "Guarded content rollout ended by itself");
-                }
-            }
-            Err(error) => tracing::warn!(code=?error.code, "Content rollout pass failed, retrying"),
+        if let Err(error) = gates.pass(&context).await {
+            tracing::warn!(code=?error.code, "Content rollout pass failed, retrying");
         }
         match atoll_ops::control::advance_rollouts(registry, &context).await {
             Ok(errors) => {

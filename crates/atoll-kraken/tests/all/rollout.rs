@@ -6,13 +6,15 @@ use std::{num::NonZeroU32, time::Duration};
 use atoll_kraken::{
     Candidate, DraftEdit, Kraken, ReleaseKind, Schema,
     distribution::{
-        Acknowledgement, ClientMessage, ConsumerKind, Grant, Hub, Phase, ResetReason, Rollout,
-        ServerMessage, SettleReason, Snapshot, Subscription, settle_rollouts,
+        Acknowledgement, ClientMessage, ConsumerKind, Controller, Grant, Hub, Phase, ResetReason,
+        Rollout, ServerMessage, SettleReason, Settled, Snapshot, Subscription,
     },
     history::{Attribution, Reason, Subject},
-    operations::{Actor, Change, GetRelease, GetRollout, Query, ScheduleRollout},
+    operations::{
+        Actor, Change, FinishRollout, GetRelease, GetRollout, Publish, Query, ScheduleRollout,
+    },
 };
-use atoll_store::{Storage, Store};
+use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, Timestamp};
 use serde_json::json;
 use tokio::time::timeout;
@@ -277,65 +279,400 @@ async fn damaged_baseline_halts_delivery_without_committing_unverified_bytes() -
     Ok(())
 }
 
+/// One environment with a published baseline.
+struct Bench {
+    _dir: tempfile::TempDir,
+    store: Store,
+    network: NetworkId,
+    cms: Kraken,
+    hub: Hub,
+    actor: AccountId,
+}
+
+impl Bench {
+    fn new() -> TestResult<Self> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let cms = Kraken::new(store.clone(), network);
+        cms.register_schema(Schema::new("message", 1, json!({"type":"string"})))?;
+        let hub = Hub::new(cms.clone(), "dev", 8)?;
+        let bench = Self {
+            _dir: dir,
+            store,
+            network,
+            cms,
+            hub,
+            actor: AccountId::generate(),
+        };
+        bench.publish("baseline")?;
+        Ok(bench)
+    }
+
+    fn generation(&self) -> TestResult<u64> {
+        Ok(self.cms.environment("dev")?.generation)
+    }
+
+    fn publish(&self, value: &str) -> TestResult {
+        let next = submit(&self.cms, self.actor, value)?;
+        self.cms.publish(next.draft, next.digest, self.actor)?;
+        Ok(())
+    }
+
+    /// Submit a candidate and schedule a gate for its generation.
+    fn guard(&self, value: &str, start_at: Option<Timestamp>) -> TestResult<Candidate> {
+        let next = submit(&self.cms, self.actor, value)?;
+        let plan = Rollout {
+            generation: self.generation()? + 1,
+            start_at,
+            reject_at: NonZeroU32::new(3).unwrap(),
+            ..plan()
+        };
+        self.hub.schedule_guarded(plan, next.digest, self.actor)?;
+        Ok(next)
+    }
+
+    fn guarded(&self, value: &str) -> TestResult<u64> {
+        let next = self.guard(value, None)?;
+        let release = self.cms.publish(next.draft, next.digest, self.actor)?;
+        Ok(release.generation)
+    }
+
+    fn state(&self) -> TestResult<serde_json::Value> {
+        let inspect: GetRollout = serde_json::from_value(json!({"environment":"dev"}))?;
+        Ok(self
+            .store
+            .read(|tx| Ok(json!(inspect.query(tx, &self.cms, None)?)))?)
+    }
+
+    /// Edit the stored gate the way an older version left it.
+    fn edit_gate(&self, edit: impl FnOnce(&mut serde_json::Value)) -> TestResult {
+        const POLICY: Table<(NetworkId, String), serde_json::Value> =
+            Table::new("kraken.distribution", 1);
+        let scope = (self.network, "dev".to_owned());
+        self.store.write(|tx| {
+            let mut row = tx.get(POLICY, &scope)?.unwrap().value;
+            edit(&mut row);
+            tx.put(POLICY, &scope, &row, None)?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// One pass at this controller uptime, with an ordinary wall clock.
+    fn pass(&self, controller: &mut Controller, minutes: u64) -> TestResult<Vec<Settled>> {
+        self.pass_at(controller, minutes, Timestamp::now())
+    }
+
+    fn pass_at(
+        &self,
+        controller: &mut Controller,
+        minutes: u64,
+        now: Timestamp,
+    ) -> TestResult<Vec<Settled>> {
+        let uptime = Duration::from_secs(minutes * 60);
+        controller
+            .pass(&self.store, uptime, now)?
+            .into_iter()
+            .map(|(_, environment, end)| {
+                assert_eq!(environment, "dev");
+                Ok(end?)
+            })
+            .collect()
+    }
+}
+
+fn hours(hours: u64) -> Timestamp {
+    Timestamp::now()
+        .checked_add(Duration::from_secs(hours * 60 * 60))
+        .unwrap()
+}
+
+fn activation(name: &str, view: &Snapshot) -> ClientMessage {
+    ClientMessage::Ack(Acknowledgement::new(
+        name,
+        view.cursor.generation,
+        Phase::Activated,
+    ))
+}
+
 #[tokio::test]
 async fn a_gate_that_nobody_decides_about_ends_and_never_blocks_the_next_release() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path())?;
-    let cms = Kraken::new(store.clone(), NetworkId::generate());
-    cms.register_schema(Schema::new("message", 1, json!({"type":"string"})))?;
-    let actor = AccountId::generate();
-    let publish = |value: &str| -> TestResult {
-        let next = submit(&cms, actor, value)?;
-        cms.publish(next.draft, next.digest, actor)?;
-        Ok(())
-    };
-    let after = |seconds: u64| Timestamp::now().checked_add(Duration::from_secs(seconds));
-    let hub = Hub::new(cms.clone(), "dev", 8)?;
-    publish("first")?;
-
-    // Nobody has ever followed this environment.
-    let next = submit(&cms, actor, "second")?;
-    hub.schedule_guarded(plan(), next.digest, actor)?;
-    cms.publish(next.draft, next.digest, actor)?;
-    let blocked = submit(&cms, actor, "third")?;
-    let error = cms
-        .publish(blocked.draft, blocked.digest, actor)
+    let bench = Bench::new()?;
+    let mut controller = Controller::new();
+    let generation = bench.guarded("second")?;
+    let blocked = submit(&bench.cms, bench.actor, "blocked")?;
+    let error = bench
+        .cms
+        .publish(blocked.draft, blocked.digest, bench.actor)
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
-    assert!(settle_rollouts(&store, Timestamp::now())?.is_empty());
-    let ended = settle_rollouts(&store, after(31).unwrap())?;
+    assert!(bench.pass(&mut controller, 0)?.is_empty());
+    let state = bench.state()?;
+    assert_eq!(state["completion"], "no_consumer");
+    assert!(state["completes_at"].is_string());
+
+    // Nobody has ever followed this environment, so nobody tried the release.
+    let ended = bench.pass(&mut controller, 1)?;
     assert_eq!(ended.len(), 1);
-    assert_eq!(ended[0].1, "dev");
-    assert_eq!(ended[0].2.reason, SettleReason::NoConsumer);
-    assert_eq!(ended[0].2.generation, 2);
-    assert!(hub.rollout()?.is_none());
-    cms.publish(blocked.draft, blocked.digest, actor)?;
-
-    // A consumer that stays silent gets a longer time, but not forever.
-    let (_session, _) = connect(&hub, grant("canary").group("canary")).await?;
-    let next = submit(&cms, actor, "fourth")?;
-    let gate = |generation| Rollout {
-        generation,
-        ..plan()
-    };
-    hub.schedule_guarded(gate(4), next.digest, actor)?;
-    cms.publish(next.draft, next.digest, actor)?;
-    assert!(settle_rollouts(&store, after(31).unwrap())?.is_empty());
-    let ended = settle_rollouts(&store, after(31 * 60).unwrap())?;
-    assert_eq!(ended[0].2.reason, SettleReason::TimedOut);
-
-    // An approved candidate that nobody publishes releases the environment.
-    let next = submit(&cms, actor, "fifth")?;
-    hub.schedule_guarded(gate(5), next.digest, actor)?;
-    assert!(settle_rollouts(&store, after(31 * 60).unwrap())?.is_empty());
-    let ended = settle_rollouts(&store, after(25 * 60 * 60).unwrap())?;
-    assert_eq!(ended[0].2.reason, SettleReason::NotPublished);
-    publish("sixth")?;
-    let evidence = cms.mutation_history(100, None)?;
+    assert_eq!(ended[0].reason, SettleReason::NoConsumer);
+    assert_eq!(ended[0].generation, generation);
+    let head = bench.cms.active_release("dev")?.unwrap();
+    assert_eq!(ended[0].restored, Some(head.release));
+    assert_eq!(head.generation, generation + 1);
+    assert!(bench.hub.rollout()?.is_none());
+    assert_eq!(bench.state()?["completed"]["reason"], "no_consumer");
+    bench.publish("third")?;
+    let evidence = bench.cms.mutation_history(100, None)?;
     let settled = evidence
         .items
         .iter()
         .filter(|row| row.action == "kraken.rollout.settle" && row.actor == Subject::System);
-    assert_eq!(settled.count(), 3);
+    assert_eq!(settled.count(), 1);
     Ok(())
+}
+
+#[tokio::test]
+async fn a_release_that_every_canary_rejects_never_reaches_the_others() -> TestResult {
+    let bench = Bench::new()?;
+    let baseline = bench.cms.active_release("dev")?.unwrap();
+    let (mut regular, before) = connect(&bench.hub, grant("regular")).await?;
+    let mut controller = Controller::new();
+    bench.guarded("broken")?;
+    // Two canaries exist, and the threshold of three is never reached.
+    let (mut a, _) = connect(&bench.hub, grant("a").group("canary")).await?;
+    let (mut b, _) = connect(&bench.hub, grant("b").group("canary")).await?;
+    a.receive(rejection("a")).await?;
+    b.receive(rejection("b")).await?;
+    assert!(!bench.hub.rollout()?.unwrap().halted());
+    assert!(bench.pass(&mut controller, 0)?.is_empty());
+    assert!(bench.pass(&mut controller, 29)?.is_empty());
+    let ended = bench.pass(&mut controller, 30)?;
+    assert_eq!(ended[0].reason, SettleReason::Rejected);
+    let head = bench.cms.active_release("dev")?.unwrap();
+    assert_eq!(ended[0].restored, Some(head.release));
+    assert_eq!(head.digest, baseline.digest);
+    // The others skip the rejected generation.
+    let after = loop {
+        match timeout(Duration::from_secs(5), regular.next()).await?? {
+            ServerMessage::Snapshot(view) => break view,
+            ServerMessage::Reset(_) => {}
+            other => return Err(format!("the rejected release was delivered: {other:?}").into()),
+        }
+    };
+    assert_eq!(after.release, Some(head.release));
+    assert_eq!(after.entries, before.entries);
+    bench.publish("replacement")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn time_without_a_running_controller_never_ends_a_gate() -> TestResult {
+    let bench = Bench::new()?;
+    let (_canary, _) = connect(&bench.hub, grant("canary").group("canary")).await?;
+    let mut controller = Controller::new();
+    let generation = bench.guarded("second")?;
+    assert!(bench.pass(&mut controller, 0)?.is_empty());
+
+    // The host stops for an hour. The next controller counts from its start.
+    let mut controller = Controller::new();
+    let later = hours(1);
+    assert!(bench.pass_at(&mut controller, 0, later)?.is_empty());
+    assert!(bench.pass_at(&mut controller, 29, later)?.is_empty());
+    // A clock that jumps ahead by a year does not count either.
+    assert!(
+        bench
+            .pass_at(&mut controller, 29, hours(365 * 24))?
+            .is_empty()
+    );
+    assert_eq!(bench.generation()?, generation);
+    let ended = bench.pass_at(&mut controller, 30, later)?;
+    assert_eq!(ended[0].reason, SettleReason::NotTried);
+    assert_eq!(bench.generation()?, generation + 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_activation_without_a_rejection_widens_the_release() -> TestResult {
+    let bench = Bench::new()?;
+    let mut controller = Controller::new();
+    let (mut regular, _) = connect(&bench.hub, grant("regular")).await?;
+    let generation = bench.guarded("second")?;
+    let (mut canary, view) = connect(&bench.hub, grant("canary").group("canary")).await?;
+    assert_eq!(view.cursor.generation, generation);
+    canary.receive(activation("canary", &view)).await?;
+    assert!(bench.pass(&mut controller, 0)?.is_empty());
+    assert_eq!(bench.state()?["completion"], "accepted");
+    let ended = bench.pass(&mut controller, 30)?;
+    assert_eq!(ended[0].reason, SettleReason::Accepted);
+    assert_eq!(ended[0].restored, None);
+    assert!(bench.hub.rollout()?.is_none());
+    assert_eq!(bench.generation()?, generation);
+    let message = timeout(Duration::from_secs(5), regular.next()).await??;
+    assert!(!matches!(message, ServerMessage::Reset(_)), "{message:?}");
+    assert_eq!(bench.hub.status("regular")?.unwrap().desired, generation);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expired_guard_still_protects_its_own_candidate() -> TestResult {
+    let bench = Bench::new()?;
+    let mut controller = Controller::new();
+    let next = bench.guard("friday", None)?;
+    let publish = |drop_guard: bool| -> TestResult<Publish> {
+        let mut input = json!({"draft_id": next.draft, "candidate": next.digest});
+        if drop_guard {
+            input["drop_guard"] = json!(true);
+        }
+        Ok(serde_json::from_value(input)?)
+    };
+    let staff = Actor {
+        account: bench.actor,
+        agent: None,
+        staff: true,
+    };
+    // An open gate cannot be dropped in passing.
+    let refused = |input: Publish| -> TestResult<ApiError> {
+        Ok(bench.store.read(|tx| {
+            Ok(input
+                .preview(tx, &bench.cms, staff)
+                .err()
+                .expect("publication accepted"))
+        })?)
+    };
+    assert_eq!(refused(publish(true)?)?.code, ErrorCode::InvalidInput);
+    assert!(bench.pass_at(&mut controller, 0, hours(23))?.is_empty());
+    let ended = bench.pass_at(&mut controller, 0, hours(25))?;
+    assert_eq!(ended[0].reason, SettleReason::NotPublished);
+    assert_eq!(bench.state()?["expired"], json!([next.digest]));
+    let error = refused(publish(false)?)?;
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.message.contains("drop_guard"), "{error:?}");
+    assert!(
+        bench
+            .cms
+            .publish(next.draft, next.digest, bench.actor)
+            .is_err()
+    );
+
+    // A new gate restores the protection, and cancelling it is a decision.
+    let head = bench.generation()?;
+    let plan = Rollout {
+        generation: head + 1,
+        ..plan()
+    };
+    bench.hub.schedule_guarded(plan, next.digest, bench.actor)?;
+    assert_eq!(bench.state()?["expired"], json!([]));
+    assert_eq!(
+        bench.pass_at(&mut controller, 0, hours(25))?[0].reason,
+        SettleReason::NotPublished
+    );
+
+    // The explicit decision is visible in the plan and then publishes.
+    let input = publish(true)?;
+    bench.store.write(|tx| {
+        let prepared = input.preview(tx, &bench.cms, staff)?;
+        assert!(
+            prepared
+                .impact
+                .warnings
+                .iter()
+                .any(|text| text.contains("without a canary"))
+        );
+        prepared.commit_audited(
+            tx,
+            &bench.cms,
+            "kraken.release.publish",
+            Attribution::account(bench.actor),
+        )?;
+        Ok(())
+    })?;
+    assert_eq!(bench.generation()?, head + 1);
+    assert_eq!(bench.state()?["expired"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expired_guard_does_not_stop_other_candidates() -> TestResult {
+    let bench = Bench::new()?;
+    let mut controller = Controller::new();
+    bench.guard("friday", None)?;
+    let other = submit(&bench.cms, bench.actor, "other")?;
+    assert_eq!(
+        bench.pass_at(&mut controller, 0, hours(25))?[0].reason,
+        SettleReason::NotPublished
+    );
+    bench.cms.publish(other.draft, other.digest, bench.actor)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gate_without_a_date_counts_from_the_first_pass() -> TestResult {
+    let bench = Bench::new()?;
+    let mut controller = Controller::new();
+    let next = bench.guard("second", None)?;
+    bench.edit_gate(|row| {
+        let recovery = row["rollout"]["recovery"].as_object_mut().unwrap();
+        assert!(recovery.remove("authorized_at").is_some());
+    })?;
+    assert!(bench.state()?["completes_at"].is_null());
+    assert!(bench.pass(&mut controller, 0)?.is_empty());
+    assert!(bench.state()?["completes_at"].is_string());
+    assert!(bench.pass(&mut controller, 1)?.is_empty());
+    let gate = bench.hub.rollout()?.unwrap();
+    assert_eq!(gate.recovery.unwrap().candidate, next.digest);
+    assert_eq!(
+        bench.pass_at(&mut controller, 1, hours(25))?[0].reason,
+        SettleReason::NotPublished
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_mistyped_start_can_be_cancelled_after_the_publication() -> TestResult {
+    let bench = Bench::new()?;
+    let baseline = bench.cms.active_release("dev")?.unwrap();
+    let error = bench.guard("far", Some(hours(31 * 24))).err().unwrap();
+    assert!(error.to_string().contains("30 days"), "{error}");
+
+    // An older version stored the year 2062.
+    let next = bench.guard("event", Some(hours(24)))?;
+    let far: Timestamp = "2062-12-24T18:00:00Z".parse()?;
+    bench.edit_gate(|row| row["rollout"]["plan"]["start_at"] = json!(far))?;
+    let release = bench.cms.publish(next.draft, next.digest, bench.actor)?;
+    let (_canary, view) = connect(&bench.hub, grant("canary").group("canary")).await?;
+    assert_eq!(view.release, Some(baseline.release));
+    assert!(bench.publish("blocked").is_err());
+
+    let finish: FinishRollout = serde_json::from_value(json!({
+        "environment": "dev", "generation": release.generation
+    }))?;
+    let staff = Actor {
+        account: bench.actor,
+        agent: None,
+        staff: true,
+    };
+    let state = bench.store.write(|tx| {
+        let prepared = finish.preview(tx, &bench.cms, staff)?;
+        assert!(prepared.impact.warnings[0].contains("withdraws"));
+        Ok(json!(prepared.commit_audited(
+            tx,
+            &bench.cms,
+            "kraken.rollout.finish",
+            Attribution::account(bench.actor),
+        )?))
+    })?;
+    let head = bench.cms.active_release("dev")?.unwrap();
+    assert_eq!(head.digest, baseline.digest);
+    assert_eq!(state["completed"]["reason"], "cancelled");
+    assert_eq!(state["completed"]["restored"], json!(head.release));
+    assert_eq!(state["generation"], release.generation + 1);
+
+    // Nothing blocks a restore or another publication any more.
+    let restore = bench.cms.rollback(baseline.release, bench.actor)?;
+    let candidate = bench.cms.submit_draft(restore.id, restore.edit_version)?;
+    bench
+        .cms
+        .publish(restore.id, candidate.digest, bench.actor)?;
+    bench.publish("next")
 }

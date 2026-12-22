@@ -28,7 +28,7 @@ pub(crate) use rollout::{
     retained_generations,
 };
 pub use settle::{
-    DECISION_TIME, NO_CONSUMER_GRACE, PUBLICATION_TIME, SettleReason, Settled, settle_rollouts,
+    Controller, DECISION_TIME, Ended, NO_CONSUMER_GRACE, PUBLICATION_TIME, SettleReason, Settled,
 };
 pub use transport::*;
 

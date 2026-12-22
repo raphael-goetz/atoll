@@ -250,7 +250,7 @@ contracts! {
         Promote => "release.promote", PUBLISH, "Submit a locked transfer for destination review as staff with confirmation for production";
         RestoreRelease => "release.restore", PUBLISH, "Submit retained pins for review as a new generation of the original environment";
         ScheduleRollout => "rollout.schedule", PUBLISH, "Gate an approved candidate and authorize automatic recovery to its verified parent";
-        FinishRollout => "rollout.finish", PUBLISH, "Cancel an unpublished gate or widen delivery of a successful or recovered release";
+        FinishRollout => "rollout.finish", PUBLISH, "Cancel an unpublished gate, withdraw a published release before its start time, or widen delivery of a successful or recovered release";
     }
     Write, register_mutation, Change, Destructive {
         ApplyRetention => "retention.apply", PUBLISH, "Reclaim the inspected history after rechecking all pins and consumer assignments";

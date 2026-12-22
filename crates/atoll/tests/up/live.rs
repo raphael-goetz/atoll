@@ -387,7 +387,10 @@ async fn a_deployment_environment_takes_content_and_a_gate_there_ends_by_itself(
     );
     let ended = completed(&staff, "event").await?;
     ensure!(
-        ended["completed"]["reason"] == "no_consumer" && ended["plan"].is_null(),
+        ended["completed"]["reason"] == "no_consumer"
+            && ended["completed"]["restored"].is_string()
+            && ended["generation"] == 3
+            && ended["plan"].is_null(),
         "{ended}"
     );
     patch(

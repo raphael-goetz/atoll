@@ -173,6 +173,7 @@ fn guarded_release_displays_the_exact_candidate_and_automatic_recovery_scope() {
                 restored: None,
                 completes_at: None,
                 completed: None,
+                expired: Vec::new(),
                 rejections: 0,
                 halted: false,
                 plan: Some(Schedule {
@@ -205,6 +206,34 @@ fn guarded_release_displays_the_exact_candidate_and_automatic_recovery_scope() {
     ] {
         assert!(html.contains(expected), "{expected} missing from {html}");
     }
+}
+
+#[test]
+fn an_expired_guard_is_dropped_only_by_a_labelled_decision() {
+    let publish = |expired: &[&str]| Action::Publish {
+        draft: "draft".into(),
+        candidate: "candidate".into(),
+        gate: Gate {
+            generation: 4,
+            plan: None,
+            candidate: None,
+            baseline: None,
+            rejections: 0,
+            halted: false,
+            restored: None,
+            completes_at: None,
+            completed: None,
+            expired: expired.iter().map(|id| (*id).to_owned()).collect(),
+        },
+    };
+    let ordinary = publish(&["another"]);
+    assert_eq!(
+        ordinary.input("dev"),
+        json!({"draft_id":"draft","candidate":"candidate"})
+    );
+    let dropped = publish(&["candidate"]);
+    assert_eq!(dropped.input("dev")["drop_guard"], true);
+    assert_eq!(dropped.label("dev"), "Publish without guard to dev");
 }
 
 #[test]

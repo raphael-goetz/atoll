@@ -96,8 +96,8 @@ after two distinct rejecting consumers.
 }
 ```
 
-Use a UTC timestamp for `start_at` to defer delivery. An empty group set
-selects all consumers. Group membership comes from the authenticated grant.
+Use a UTC timestamp at most 30 days ahead for `start_at` to defer delivery. An
+empty group set selects all consumers. Group membership comes from the authenticated grant.
 Publish through the normal operation after scheduling. A gate change
 invalidates a previous publication plan. The
 [hub](../../crates/atoll-kraken/src/distribution/rollout.rs) reserves this
@@ -116,19 +116,33 @@ resuming delivery.
 
 Apply `kraken.rollout.finish` with the environment and gated generation to
 expand a healthy release, acknowledge recovery or cancel an unpublished gate.
-A gate also ends without a decision, so it never blocks later publications
-for good. `kraken.rollout.get` shows when (`completes_at`), and afterwards why
+Before the start time of a published release, it withdraws that release and
+publishes the baseline again.
+
+A gate also ends without a decision, so it never blocks later publications for
+good. `kraken.rollout.get` shows when (`completes_at`), and afterwards why
 (`completed`):
 
 | Reason | When | Result |
 | --- | --- | --- |
-| `no_consumer` | 30 seconds after publication, if no server or proxy ever followed the environment | Nobody could reject the content release. It is open to everyone. |
-| `timed_out` | 30 minutes after publication, below the rejection threshold | The content release is open to everyone. |
-| `not_published` | 24 hours after scheduling, without a publication | The gate is gone. The candidate can still be published. |
+| `accepted` | 30 minutes, at least one activation by the canary and no rejection | The content release is open to everyone. |
+| `rejected` | 30 minutes, with rejections below the threshold | The baseline is published again. |
+| `not_tried` | 30 minutes without an activation by the canary | The baseline is published again. |
+| `no_consumer` | 30 seconds, if no server or proxy ever followed the environment | Nobody tried the content release. The baseline is published again. |
+| `not_published` | 24 hours after scheduling, without a publication | Other candidates can be published. This one stays guarded. |
+| `cancelled` | A person finished the gate before its start time | The baseline is published again. |
 
-A later `start_at` moves these times. A halted gate stays until a person
-decides, and it does not block a replacement. The host ends gates every five
-seconds and records `kraken.rollout.settle` in the history.
+The times after a publication count from the latest of the publication, a later
+`start_at` and the start of the host. Time while the host is off, or a jump of
+its clock, does not count. If the stored baseline is damaged, the gate halts
+instead. A halted gate stays until a person decides, and it does not block a
+replacement. The host checks gates every five seconds and records
+`kraken.rollout.settle` in the history.
+
+A candidate whose gate expired as `not_published` appears under `expired` in
+`kraken.rollout.get`. Schedule it again, or publish it with
+`"drop_guard": true`. The plan then warns that every consumer gets the release
+at once.
 
 Use `Hub::schedule_guarded` for the same automatic behavior in Rust.
 The earlier `Hub::schedule` API retains its manual halt behavior.
