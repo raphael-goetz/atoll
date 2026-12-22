@@ -10,7 +10,10 @@
 use std::{
     any::Any,
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex, PoisonError, Weak, atomic::Ordering},
+    sync::{
+        Arc, Mutex, PoisonError, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use atoll_types::PlayerId;
@@ -81,7 +84,8 @@ pub enum MenuEventKind {
 pub struct MenuEvent {
     /// Viewer.
     pub player: PlayerId,
-    /// Server-owned view revision the event refers to.
+    /// Server-owned view revision the event refers to. Never used twice, so
+    /// a late event of a closed window cannot match a newer one.
     pub revision: u64,
     /// Outcome.
     pub kind: MenuEventKind,
@@ -121,6 +125,7 @@ pub struct Menus {
     server: Weak<Server>,
     events: mpsc::UnboundedSender<MenuEvent>,
     open: Arc<Mutex<HashMap<Uuid, Arc<Mutex<MenuHandler>>>>>,
+    revisions: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for Menus {
@@ -293,7 +298,12 @@ impl Menus {
         })
     }
 
-    /// Open a menu, replacing any open window. Returns view revision 1.
+    fn next_revision(&self) -> u64 {
+        self.revisions.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Open a menu, replacing any open window. Returns its view revision.
+    /// Revisions increase over all windows of this runtime.
     pub fn open(&self, viewer: PlayerId, view: &MenuView) -> Result<u64, MenuError> {
         let (stacks, actions) = render(view)?;
         let window = window(view.rows).ok_or(MenuError::Invalid("rows"))?;
@@ -306,11 +316,12 @@ impl Menus {
         behaviour.allow_grab_items = false;
         behaviour.allow_put_items = false;
         behaviour.container_slots = inventory.size();
+        let revision = self.next_revision();
         let mut handler = MenuHandler {
             behaviour,
             inventory: Arc::clone(&inventory),
             actions,
-            revision: 1,
+            revision,
             rows: view.rows,
             title: view.title.clone(),
             viewer,
@@ -331,13 +342,14 @@ impl Menus {
             .insert(viewer.0, Arc::clone(&handler));
         let shared: Arc<Mutex<dyn ScreenHandler>> = handler;
         player.open_handled_screen_direct(shared, &title);
-        Ok(1)
+        Ok(revision)
     }
 
     /// Replace the contents of the open menu in place, for a page switch,
     /// a locale change or an updated binding. A different row count or
-    /// title reopens the window, since the client cannot retitle one. Returns the new view revision. Clicks
-    /// made against the previous contents are refused.
+    /// title reopens the window, since the client cannot retitle one.
+    /// Returns the new view revision. Clicks made against the previous
+    /// contents are refused.
     pub fn update(&self, viewer: PlayerId, view: &MenuView) -> Result<u64, MenuError> {
         let (stacks, actions) = render(view)?;
         let player = self.player(viewer)?;
@@ -361,32 +373,15 @@ impl Menus {
             return Err(MenuError::NotOpen);
         }
         if menu.rows != view.rows || menu.title != view.title {
-            let revision = menu.revision + 1;
             menu.closed = true;
             drop(menu);
-            self.open(viewer, view)?;
-            return self.set_revision(viewer, revision);
+            return self.open(viewer, view);
         }
-        menu.revision += 1;
+        menu.revision = self.next_revision();
         menu.actions = actions;
         menu.fill(stacks);
         menu.sync_state();
         Ok(menu.revision)
-    }
-
-    fn set_revision(&self, viewer: PlayerId, revision: u64) -> Result<u64, MenuError> {
-        let handler = self
-            .open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&viewer.0)
-            .cloned()
-            .ok_or(MenuError::NotOpen)?;
-        handler
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .revision = revision;
-        Ok(revision)
     }
 
     /// Close the open menu of this runtime, if any.
@@ -421,6 +416,7 @@ impl RunningEngine {
                 server: Arc::downgrade(&self.server),
                 events,
                 open: Arc::default(),
+                revisions: Arc::default(),
             },
             receiver,
         )

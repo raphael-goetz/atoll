@@ -182,6 +182,15 @@ fn add_paging(view: &mut MenuView, page: usize, pages: usize) -> bool {
 }
 
 impl State {
+    fn new(menus: Lookup, items: Option<ItemRegistry>, huds: Option<HudRegistry>) -> Self {
+        Self {
+            menus,
+            items,
+            huds,
+            open: BTreeMap::new(),
+        }
+    }
+
     fn menu(&self, id: ContentId) -> Result<Menu> {
         (self.menus)(id).context("menu not in the active release")
     }
@@ -333,12 +342,7 @@ fn start(
     huds: Option<HudRegistry>,
 ) -> Commands {
     let (menus, mut events) = engine.install_menus();
-    let state = Arc::new(Mutex::new(State {
-        menus: lookup,
-        items,
-        huds,
-        open: BTreeMap::new(),
-    }));
+    let state = Arc::new(Mutex::new(State::new(lookup, items, huds)));
     let (pump, shared) = (menus.clone(), Arc::clone(&state));
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
@@ -397,7 +401,7 @@ mod tests {
     use atoll_pumpkin::{Engine, EngineConfig, WorldKind};
     use atoll_testkit::{Bot, BotEvent, BotOptions};
     use atoll_wire::menus::{ClickMode, WindowPacket, WindowStack};
-    use tokio::time::{Instant, sleep};
+    use tokio::time::{Instant, sleep, timeout};
 
     use super::*;
 
@@ -450,6 +454,36 @@ mod tests {
         }
     }
 
+    /// The first contents after a menu window opened.
+    async fn menu_contents(bot: &mut Bot) -> Result<Window> {
+        bot.wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Open { .. })),
+            WAIT,
+        )
+        .await?;
+        contents(bot).await
+    }
+
+    async fn engine(dir: &std::path::Path) -> Result<RunningEngine> {
+        Ok(Engine::start(EngineConfig {
+            data_dir: dir.to_owned(),
+            port: 0,
+            online_mode: false,
+            view_distance: 2,
+            simulation_distance: 2,
+            world: WorldKind::Flat,
+            ..Default::default()
+        })
+        .await?)
+    }
+
+    fn menu(pages: Json) -> Result<Menu> {
+        Ok(serde_json::from_value(json!({
+            "locales": {"network_default": "en", "required": [], "fallbacks": {}},
+            "pages": pages,
+        }))?)
+    }
+
     async fn online(engine: &RunningEngine, count: usize) {
         let started = Instant::now();
         while engine.online_players().len() != count && started.elapsed() < WAIT {
@@ -461,28 +495,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pages_bind_the_viewer_and_turn_through_their_controls() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let engine = Engine::start(EngineConfig {
-            data_dir: dir.path().to_owned(),
-            port: 0,
-            online_mode: false,
-            view_distance: 2,
-            simulation_distance: 2,
-            world: WorldKind::Flat,
-            ..Default::default()
-        })
-        .await?;
+        let engine = engine(dir.path()).await?;
         let (shop, ranks, item) = (
             ContentId::generate(),
             ContentId::generate(),
             ContentId::generate(),
         );
         let text = |packaged: &str| json!({"translations": {}, "packaged": packaged});
-        let menu = |pages: Json| -> Result<Menu> {
-            Ok(serde_json::from_value(json!({
-                "locales": {"network_default": "en", "required": [], "fallbacks": {}},
-                "pages": pages,
-            }))?)
-        };
         let menus = BTreeMap::from([
             (
                 shop,
@@ -543,6 +562,51 @@ mod tests {
         online(&engine, 1).await;
         let back = click_to(&mut bot, second, 0, "Viewer: 1 online").await?;
         assert_eq!(back.name(7), Some("Next Page (2/2)"));
+        bot.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    // The runtime handles the close event of the first window only after the
+    // second one opened.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_close_event_leaves_the_reopened_window_usable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await?;
+        let shop = ContentId::generate();
+        let item = ContentId::generate();
+        let page = |name: &str| {
+            json!({"title": {"translations": {}, "packaged": name}, "rows": 1, "slots": [
+                {"index": 0, "item": item, "label": {"translations": {}, "packaged": name}}]})
+        };
+        let menu = menu(json!([page("One"), page("Two")]))?;
+        let lookup = Box::new(move |id| (id == shop).then(|| menu.clone()));
+        let mut state = State::new(lookup, None, None);
+        let (menus, mut events) = engine.install_menus();
+        let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+        online(&engine, 1).await;
+        let player = PlayerId(bot.uuid());
+
+        state.show(&menus, player, shop, 0, "en".into())?;
+        let first = menu_contents(&mut bot).await?;
+        bot.close_window(first.id).await?;
+        let closed = timeout(WAIT, events.recv()).await?.context("events")?;
+        assert_eq!(closed.kind, MenuEventKind::Closed);
+        state.show(&menus, player, shop, 0, "en".into())?;
+        state.event(&menus, closed)?;
+
+        let mut window = menu_contents(&mut bot).await?;
+        loop {
+            bot.click_window(window.id, window.state, 8, 0, ClickMode::Pickup)
+                .await?;
+            let event = timeout(WAIT, events.recv()).await?.context("events")?;
+            state.event(&menus, event)?;
+            if matches!(event.kind, MenuEventKind::Action(_)) {
+                break;
+            }
+            window = contents(&mut bot).await?;
+        }
+        assert_eq!(state.open.get(&player).map(|open| open.page), Some(1));
         bot.disconnect().await?;
         engine.shutdown().await?;
         Ok(())
