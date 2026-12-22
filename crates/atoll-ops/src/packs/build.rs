@@ -83,18 +83,84 @@ struct CheckResult {
 
 type Parent = Option<(ReleaseId, BlobId)>;
 
+/// The parent of a release. The history can start after a collected release.
+fn parent(cms: &Kraken, release: ReleaseId) -> Result<Option<ReleaseId>, ApiError> {
+    match cms.release(release) {
+        Ok(manifest) => Ok(manifest.parent),
+        Err(e) if e.code == ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The nearest ancestor with a build. A release without one, for example
+/// because no group followed it, does not end the search: a custom block
+/// must keep its carrier for as long as worlds may contain it.
+///
+/// `reserving` skips builds that a restored release took from an earlier
+/// one, because they lack what the releases in between reserved.
 fn predecessor(
     tx: &impl ReadTransaction,
+    cms: &Kraken,
     scope: &str,
     release: Option<ReleaseId>,
     target: Target,
+    reserving: bool,
 ) -> Result<Parent, ApiError> {
-    let Some(id) = release else { return Ok(None) };
-    match PackHost::inspect(tx, scope, id, target) {
-        Ok((info, _)) => Ok(Some((id, info.manifest))),
-        Err(HostError::NotFound) => Ok(None),
-        Err(e) => Err(e.into()),
+    let (mut next, mut fallback) = (release, None);
+    while let Some(id) = next {
+        match PackHost::inspect(tx, scope, id, target) {
+            Ok((info, _)) => {
+                let found = Some((id, info.manifest));
+                if !reserving || !PackHost::reused(tx, scope, id, target)? {
+                    return Ok(found);
+                }
+                fallback = fallback.or(found);
+            }
+            Err(HostError::NotFound) => {}
+            Err(e) => return Err(e.into()),
+        }
+        next = parent(cms, id)?;
     }
+    Ok(fallback)
+}
+
+/// An earlier release with a build and the same content digest. Library
+/// files are bound by path, so compiling a restored release again could give
+/// it another pack than it had. Releases of its own history come first.
+/// Another environment is asked only while this one has no build yet,
+/// since its builds can use other carriers.
+fn reusable(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    scope: &str,
+    release: ReleaseId,
+    target: Target,
+) -> Result<Option<ReleaseId>, ApiError> {
+    let manifest = cms.release(release)?;
+    let built = PackHost::built(tx, scope, target)?;
+    let same = |id: ReleaseId| match cms.release(id) {
+        Ok(earlier) => Ok(earlier.digest == manifest.digest),
+        Err(e) if e.code == ErrorCode::NotFound => Ok(false),
+        Err(e) => Err(e),
+    };
+    let (mut next, mut own) = (manifest.parent, false);
+    while let Some(id) = next {
+        if built.contains(&id) {
+            own = true;
+            if same(id)? {
+                return Ok(Some(id));
+            }
+        }
+        next = parent(cms, id)?;
+    }
+    if !own {
+        for id in built {
+            if id != release && same(id)? {
+                return Ok(Some(id));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn manifest(store: &Store, id: BlobId) -> Result<PackManifest, ApiError> {
@@ -197,6 +263,8 @@ impl AssetSource for Assets<'_> {
 struct Inputs {
     snapshot: PackSnapshot,
     parent: Option<(ReleaseId, PackManifest)>,
+    /// Build whose carrier table the next one extends.
+    reserved: Option<PackManifest>,
     staged: Option<(HostedRelease, bool)>,
 }
 
@@ -226,6 +294,13 @@ impl Site {
     }
 
     fn stage(&self, release: ReleaseId, target: Target) -> Result<PreparedBuild, ApiError> {
+        let host = PackHost::new(self.store.clone());
+        let earlier = self
+            .store
+            .read(|tx| Ok(reusable(tx, &self.cms, &self.scope, release, target)?))?;
+        if let Some(earlier) = earlier {
+            return Ok(host.prepare_reuse(&self.scope, earlier, release, target)?);
+        }
         let source = self.inputs(DiffTarget::Release(release), target)?;
         let (pack, issues) = compile_inputs(self, &source, target)?;
         let pack = pack.ok_or_else(|| {
@@ -236,13 +311,14 @@ impl Site {
             err.details = json!({"issues":issues});
             err
         })?;
-        Ok(PackHost::new(self.store.clone()).prepare_stage(&self.scope, release, &pack)?)
+        Ok(host.prepare_stage(&self.scope, release, &pack)?)
     }
 }
 
 /// Build and publish the Java pack of a release that a server group follows.
 /// The release has passed Kraken's review, and players cannot join a server
-/// that runs it before its pack is public. An existing build is kept. Each
+/// that runs it before its pack is public. An existing build is kept, and a
+/// restored release gets the one its content had before. Each
 /// step commits together with its audit entry.
 pub(crate) fn publish_followed(
     store: &Store,
@@ -319,9 +395,10 @@ fn read_inputs(
     source: DiffTarget,
     target: Target,
 ) -> Result<Inputs, ApiError> {
-    let (snapshot, base, staged) = store.read(|tx| {
+    let (snapshot, base, reserved, staged) = store.read(|tx| {
         let snapshot = cms.pack_snapshot(tx, source)?;
-        let base = predecessor(tx, scope, snapshot.base, target)?;
+        let base = predecessor(tx, cms, scope, snapshot.base, target, false)?;
+        let reserved = predecessor(tx, cms, scope, snapshot.base, target, true)?;
         let staged = match source {
             DiffTarget::Release(id) => match PackHost::inspect(tx, scope, id, target) {
                 Ok(pair) => Some(pair),
@@ -330,14 +407,18 @@ fn read_inputs(
             },
             _ => None,
         };
-        Ok((snapshot, base, staged))
+        Ok((snapshot, base, reserved, staged))
     })?;
     let parent = base
         .map(|(id, digest)| manifest(store, digest).map(|m| (id, m)))
         .transpose()?;
+    let reserved = reserved
+        .map(|(_, digest)| manifest(store, digest))
+        .transpose()?;
     Ok(Inputs {
         snapshot,
         parent,
+        reserved,
         staged,
     })
 }
@@ -409,7 +490,7 @@ fn compile_inputs(
         Err(e) => return Err(e),
     };
     let mut options = CompileOptions::new(target);
-    options.previous = inputs.parent.as_ref().map(|(_, m)| &m.allocations);
+    options.previous = inputs.reserved.as_ref().map(|m| &m.allocations);
     let (pack, findings) = match compile(&content, &assets, options) {
         Ok(mut pack) => {
             let issues = std::mem::take(&mut pack.warnings);
@@ -517,8 +598,10 @@ impl Mutation for Stage {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         kraken::actor(ctx)?;
-        let source = kraken::service(ctx)?.pack_snapshot(tx, DiffTarget::Release(input.release))?;
-        let base = predecessor(tx, &ctx.principal.scope, source.base, input.target)?;
+        let cms = kraken::service(ctx)?;
+        let source = cms.pack_snapshot(tx, DiffTarget::Release(input.release))?;
+        let scope = &ctx.principal.scope;
+        let base = predecessor(tx, &cms, scope, source.base, input.target, true)?;
         Ok(Preview {
             observed: encode((source.digest, base))?,
             impact: Impact {
@@ -553,4 +636,196 @@ impl Mutation for Stage {
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(Check)?;
     registry.register_mutation(Stage)
+}
+
+#[cfg(test)]
+mod tests {
+    use atoll_kraken::{
+        ContentRevision, DraftEdit,
+        builtin::{BLOCK, ITEM},
+    };
+    use atoll_types::{AccountId, NetworkId};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    use super::*;
+    use crate::AuditEvent;
+
+    /// Two plain textures, 16 by 16 pixels.
+    const RED: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mM4ISdHEmIY1TCqYfhqAADkYgQQ6ZuA8QAAAABJRU5ErkJggg==";
+    const BLUE: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mOQkztBEmIY1TCqYfhqAACQUwQQlNl6vgAAAABJRU5ErkJggg==";
+
+    struct Audit;
+
+    impl AuditSink for Audit {
+        fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+            Ok(())
+        }
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        store: Store,
+        network: NetworkId,
+        cms: Kraken,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path()).unwrap();
+            let network = NetworkId::generate();
+            let cms = Kraken::new(store.clone(), network);
+            cms.register_items().unwrap();
+            cms.register_blocks().unwrap();
+            Self {
+                _dir: dir,
+                store,
+                network,
+                cms,
+            }
+        }
+
+        fn scope(&self) -> String {
+            format!("network:{}", self.network)
+        }
+
+        fn item(&self, name: &str) -> ContentRevision {
+            let model =
+                br#"{"parent":"minecraft:item/generated","textures":{"layer0":"demo:coin"}}"#;
+            let path = format!("demo:{name}.json");
+            let hash = crate::assets::bind(&self.store, &self.scope(), &path, model);
+            let payload = json!({"display_name": [{"text": name}], "material": "minecraft:paper",
+                "model": {"path": path, "hash": hash}});
+            let key = format!("demo:{name}").parse().unwrap();
+            self.cms.create(key, ITEM, 1, payload).unwrap()
+        }
+
+        fn block(&self, name: &str) -> ContentRevision {
+            let model = br#"{"parent":"minecraft:block/stone"}"#;
+            let path = format!("demo:{name}.json");
+            let hash = crate::assets::bind(&self.store, &self.scope(), &path, model);
+            let payload = json!({"model": {"path": path, "hash": hash}, "hardness": 1.0,
+                "carrier": "note_block", "collision": "full"});
+            let key = format!("demo:{name}").parse().unwrap();
+            self.cms.create(key, BLOCK, 1, payload).unwrap()
+        }
+
+        fn release(&self, edits: &[DraftEdit]) -> ReleaseId {
+            let author = AccountId::generate();
+            let draft = self.cms.create_draft("dev", "Next", author).unwrap();
+            let draft = self
+                .cms
+                .save_draft(draft.id, draft.edit_version, edits)
+                .unwrap();
+            self.publish(draft)
+        }
+
+        fn restore(&self, release: ReleaseId) -> ReleaseId {
+            self.publish(self.cms.rollback(release, AccountId::generate()).unwrap())
+        }
+
+        fn publish(&self, draft: atoll_kraken::Draft) -> ReleaseId {
+            let candidate = self.cms.submit_draft(draft.id, draft.edit_version).unwrap();
+            self.cms
+                .publish(draft.id, candidate.digest, draft.author)
+                .unwrap()
+                .release
+        }
+
+        fn follow(&self, release: ReleaseId) -> HostedRelease {
+            // Another test may hold the only compiler of this process.
+            while let Err(error) = publish_followed(&self.store, &Audit, self.network, release) {
+                assert_eq!(error.code, ErrorCode::RateLimited, "{error:?}");
+                pause();
+            }
+            let build = self
+                .store
+                .read(|tx| {
+                    let scope = self.scope();
+                    Ok(PackHost::inspect(tx, &scope, release, pinned()))
+                })
+                .unwrap();
+            let (info, published) = build.unwrap();
+            assert!(published && info.release == release);
+            info
+        }
+
+        fn carrier(&self, build: &HostedRelease, block: &ContentRevision) -> Value {
+            let manifest = manifest(&self.store, build.manifest).unwrap();
+            let table = serde_json::to_value(manifest.allocations.blocks.assignments).unwrap();
+            let id = json!(block.id);
+            let mut rows = table.as_array().unwrap().iter();
+            rows.find(|row| row["id"] == id).unwrap()["slot"].clone()
+        }
+    }
+
+    // Free carriers go to blocks in ID order, so IDs must differ in time.
+    fn pause() {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+
+    #[test]
+    fn a_restored_release_gets_the_pack_it_had() {
+        let f = Fixture::new();
+        let bind = |png: &str| {
+            let bytes = STANDARD.decode(png).unwrap();
+            crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &bytes);
+        };
+        bind(RED);
+        let first = f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
+        let a = f.follow(first);
+        // The same path now holds another file.
+        bind(BLUE);
+        let second = f.release(&[DraftEdit::Pin(f.item("gem").reference())]);
+        let b = f.follow(second);
+        assert_ne!(a.packs, b.packs);
+
+        let restored = f.restore(first);
+        assert_ne!(restored, first);
+        let again = f.follow(restored);
+        assert_eq!(again.packs, a.packs);
+        assert_eq!((again.manifest, again.registry), (a.manifest, a.registry));
+        let host = PackHost::new(f.store.clone());
+        assert!(host.open(a.packs[0].pack.blake3).unwrap().is_some());
+        // Changed content is compiled with the current files again.
+        let row = f.item("ticket");
+        let next = f.follow(f.release(&[DraftEdit::Pin(row.reference())]));
+        assert_ne!(next.packs, a.packs);
+    }
+
+    #[test]
+    fn a_block_keeps_its_carrier_across_releases_without_a_build() {
+        let f = Fixture::new();
+        // A table built anew would hand the first carrier to the older ID.
+        let tile = f.block("tile");
+        pause();
+        let lamp = f.block("lamp");
+        let first = f.release(&[DraftEdit::Pin(lamp.reference())]);
+        let before = f.carrier(&f.follow(first), &lamp);
+        // Nobody follows these releases, so they have no build.
+        f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
+        f.release(&[DraftEdit::Pin(f.item("gem").reference())]);
+        let next = f.follow(f.release(&[DraftEdit::Pin(tile.reference())]));
+        assert_eq!(f.carrier(&next, &lamp), before);
+        assert_ne!(f.carrier(&next, &tile), before);
+    }
+
+    #[test]
+    fn a_restored_build_does_not_hide_later_carriers() {
+        let f = Fixture::new();
+        let brick = f.block("brick");
+        pause();
+        let lamp = f.block("lamp");
+        pause();
+        let tile = f.block("tile");
+        let first = f.release(&[DraftEdit::Pin(lamp.reference())]);
+        f.follow(first);
+        let second = f.follow(f.release(&[DraftEdit::Pin(tile.reference())]));
+        let before = [&lamp, &tile].map(|block| f.carrier(&second, block));
+        f.follow(f.restore(first));
+        // The tile returns together with a block that has an older ID.
+        let edits = [&brick, &tile].map(|row| DraftEdit::Pin(row.reference()));
+        let next = f.follow(f.release(&edits));
+        assert_eq!([&lamp, &tile].map(|block| f.carrier(&next, block)), before);
+    }
 }

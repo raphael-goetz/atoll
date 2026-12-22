@@ -91,6 +91,9 @@ pub struct HostedRelease {
 struct Build {
     info: HostedRelease,
     published: bool,
+    /// The files were built for an earlier release with the same content.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reused: bool,
 }
 
 // A reader needs only the public ZIP index, never a build or a user-supplied path.
@@ -112,6 +115,7 @@ pub struct PreparedBuild {
     scope: String,
     info: HostedRelease,
     archives: Vec<(BlobId, Archive)>,
+    reused: bool,
 }
 
 impl PreparedBuild {
@@ -135,6 +139,7 @@ impl PreparedBuild {
             &Build {
                 info: self.info.clone(),
                 published: false,
+                reused: self.reused,
             },
             Some(0),
         )?;
@@ -224,7 +229,60 @@ impl PackHost {
             scope: scope.to_owned(),
             info,
             archives,
+            reused: false,
         })
+    }
+
+    /// Give a release the files that were built for `source`, a release of
+    /// the same scope with identical content. Nothing is compiled, so the
+    /// pack stays byte for byte the one players already have.
+    pub fn prepare_reuse(
+        &self,
+        scope: &str,
+        source: ReleaseId,
+        release: ReleaseId,
+        target: Target,
+    ) -> Result<PreparedBuild, HostError> {
+        let (mut info, _) = self
+            .store
+            .read(|tx| Ok(Self::inspect(tx, scope, source, target)))??;
+        info.release = release;
+        Ok(PreparedBuild {
+            scope: scope.to_owned(),
+            info,
+            archives: Vec::new(),
+            reused: true,
+        })
+    }
+
+    /// Whether a build took its files from an earlier release. Its carrier
+    /// table then lacks what the releases in between reserved.
+    pub fn reused(
+        tx: &impl ReadTransaction,
+        scope: &str,
+        release: ReleaseId,
+        target: Target,
+    ) -> Result<bool, HostError> {
+        let build = tx
+            .get(BUILDS, &(scope.to_owned(), release, target))?
+            .ok_or(HostError::NotFound)?
+            .value;
+        Ok(build.reused)
+    }
+
+    /// Releases of a scope with a build for this target, oldest first.
+    pub fn built(
+        tx: &impl ReadTransaction,
+        scope: &str,
+        target: Target,
+    ) -> Result<Vec<ReleaseId>, HostError> {
+        let index = tx.get(INDEX, scope)?.map(|row| row.value);
+        Ok(index
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, built)| *built == target)
+            .map(|(release, _)| release)
+            .collect())
     }
 
     /// Inspect a scoped candidate and its current visibility in the plan's snapshot.
