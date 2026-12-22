@@ -1043,8 +1043,10 @@ fn record(
     })
 }
 
-/// The least a backup that ran out of space was short of, in bytes. A full
-/// disk does not say how much that is.
+/// What a backup that ran out of space was short of, in bytes. At the storage
+/// limit that is the size of everything it would have added. A full disk ends
+/// the backup at the first failed write and does not say how much was missing,
+/// so then the least possible is assumed.
 fn missing_space(error: &BackupError) -> Option<u64> {
     match error {
         BackupError::LimitReached { limit, needed } => Some(needed.saturating_sub(*limit)),
@@ -1062,6 +1064,12 @@ fn missing_space(error: &BackupError) -> Option<u64> {
 
 /// Write one generation. At the storage limit or on a full disk, remove what
 /// this generation replaces under the policy and try once more.
+///
+/// At the limit nothing is removed unless that makes enough room. Two gaps
+/// remain, in which generations go although the second attempt fails too: a
+/// full disk, whose missing size is unknown, and new content that only a
+/// removed generation held. The loss is bounded in both: only what the policy
+/// replaces with this generation goes, and never the newest one.
 fn back_up(
     store: &Store,
     config: &BackupConfig,

@@ -81,7 +81,7 @@ pub enum BackupError {
     LimitReached {
         /// Configured limit in bytes.
         limit: u64,
-        /// Bytes the repository would hold with this generation.
+        /// Bytes the repository would hold with this whole generation.
         needed: u64,
     },
     /// No such generation.

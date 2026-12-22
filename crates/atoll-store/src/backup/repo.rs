@@ -1153,6 +1153,10 @@ struct Writer<'a> {
     referenced: BTreeMap<String, u64>,
     base: u64,
     added: u64,
+    /// Bytes past the limit. From the first object that does not fit, the run
+    /// only counts what it would add, so that the error names the full size.
+    /// It never writes a generation then.
+    counted: u64,
     limit: Option<u64>,
     /// Told each path right before its content is read.
     observe: &'a mut dyn FnMut(&str),
@@ -1160,7 +1164,7 @@ struct Writer<'a> {
 
 impl Writer<'_> {
     fn check_limit(&self, more: u64) -> Result<(), BackupError> {
-        let needed = self.base + self.added + more;
+        let needed = self.base + self.added + self.counted + more;
         match self.limit {
             Some(limit) if needed > limit => Err(BackupError::LimitReached { limit, needed }),
             _ => Ok(()),
@@ -1176,8 +1180,10 @@ impl Writer<'_> {
         if !self.referenced.contains_key(&id) {
             let path = self.repo.object_path(&id);
             let intact = fs::read(&path).is_ok_and(|bytes| bytes == sealed);
-            if !intact {
-                self.check_limit(sealed.len() as u64)?;
+            let size = sealed.len() as u64;
+            if !intact && (self.counted > 0 || self.check_limit(size).is_err()) {
+                self.counted += size;
+            } else if !intact {
                 let dir = path.parent().ok_or(BackupError::Crypto)?;
                 let fresh = !path.exists();
                 fs::create_dir_all(dir)?;
@@ -1185,9 +1191,9 @@ impl Writer<'_> {
                 if fresh {
                     self.created.push(path);
                 }
-                self.added += sealed.len() as u64;
+                self.added += size;
             }
-            self.referenced.insert(id.clone(), sealed.len() as u64);
+            self.referenced.insert(id.clone(), size);
         }
         Ok(Chunk {
             object: id,
@@ -1259,6 +1265,7 @@ impl Writer<'_> {
     /// prune that checkpoint meanwhile; then start over with the current one.
     fn world(&mut self, world: &source::World) -> Result<Vec<Entry>, BackupError> {
         let referenced = self.referenced.clone();
+        let counted = self.counted;
         let mut last = BackupError::DamagedSource("world checkpoint".into());
         for _ in 0..WORLD_ATTEMPTS {
             match self.world_once(world) {
@@ -1269,6 +1276,9 @@ impl Writer<'_> {
                 done => return done,
             }
             self.referenced.clone_from(&referenced);
+            // What was written stays and is found again. What was only counted
+            // would be counted twice.
+            self.counted = counted;
         }
         Err(last)
     }
@@ -1335,6 +1345,7 @@ impl Store {
             referenced: BTreeMap::new(),
             base: repo.usage()?,
             added: 0,
+            counted: 0,
             limit: options.max_bytes,
             observe,
         };

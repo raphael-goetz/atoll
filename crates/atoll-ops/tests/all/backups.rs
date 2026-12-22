@@ -5,7 +5,7 @@ use atoll_auth::Authenticator;
 use atoll_ops::{Authority, Call, Context, Mode, Plan, Principal, PrincipalKind, Registry};
 use atoll_store::{
     Storage, Store, Table, WriteTransaction, WriteTx,
-    backup::{BackupOptions, RecoveryKey, Repository},
+    backup::{BackupError, BackupOptions, RecoveryKey, Repository},
 };
 use atoll_types::{AccountId, ApiError, ErrorCode, Timestamp, TokenId};
 use serde_json::{Value, json};
@@ -928,4 +928,63 @@ async fn a_repository_that_is_not_mounted_refuses_the_plan() {
     let plan = planned(&host, &owner, "backup.configure", config(&path, 1)).await;
     assert_eq!(ids(&plan.impact.changes["removed"]).len(), 1);
     assert_eq!(plan.impact.approvals, ["ops.production"]);
+}
+
+// Fails without the fix: the backup stopped at the first object that did not
+// fit, which was short by less than the old generation frees, so that one was
+// deleted although the rest never had room.
+#[tokio::test]
+async fn a_backup_far_over_the_limit_costs_no_generation() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    let config = |max: Option<u64>| {
+        json!({
+            "repository": path,
+            "recipient": key.recipient().to_string(),
+            "retention": {"hourly": 2, "daily": 0, "weekly": 0, "max_bytes": max},
+        })
+    };
+    host.change(&owner, "backup.configure", config(None))
+        .await
+        .unwrap();
+    let start = unix_now() / 3600 * 3600;
+    for (hour, letter) in ["a", "b"].into_iter().enumerate() {
+        fill(&host.store, letter);
+        assert!(atoll_ops::backups::tick(&host.store, start + hour as u64 * 3600).unwrap());
+    }
+    let repo = Repository::open(&path).unwrap();
+    let before = repo.generations().unwrap();
+    let held = repo.usage().unwrap();
+    // Room for the store of the next backup, and for a little of the rest.
+    let limit = held + 600_000;
+    host.change(&owner, "backup.configure", config(Some(limit)))
+        .await
+        .unwrap();
+    // Twenty files of 200 kB, each with content of its own. One generation
+    // frees about 400 kB, more than the first of them that does not fit needs.
+    for file in 0..20u8 {
+        let content = vec![file; 200_000];
+        std::fs::write(
+            host.store.data_dir().join(format!("fixture-{file}")),
+            content,
+        )
+        .unwrap();
+    }
+    assert!(atoll_ops::backups::tick(&host.store, start + 2 * 3600).unwrap());
+    assert_eq!(repo.generations().unwrap(), before);
+    // The failed run left nothing behind and says how much it needed.
+    assert_eq!(repo.usage().unwrap(), held);
+    let options = BackupOptions {
+        dedup_key: [7; 32].into(),
+        max_bytes: Some(limit),
+        created_at: Some(start + 2 * 3600),
+    };
+    let error = host.store.backup(&repo, &options).unwrap_err();
+    let BackupError::LimitReached { needed, .. } = error else {
+        panic!("{error:?}");
+    };
+    assert!(needed > held + 20 * 200_000, "{needed}");
 }
