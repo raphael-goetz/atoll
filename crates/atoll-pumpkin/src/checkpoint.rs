@@ -292,6 +292,11 @@ impl Writer {
             .ok_or(EngineError::StaleWriter)?;
         atomic_write(&control, "generation", &generation.to_string())?;
         sync_directory(root)?;
+        // Only a server that died can have left these. It costs space, not
+        // safety, so it never keeps the world from opening.
+        if let Err(error) = remove_staging(&control.join("checkpoints")) {
+            tracing::warn!(%error, "could not remove unfinished world checkpoints");
+        }
         Ok(Self {
             root: root.to_owned(),
             control,
@@ -457,6 +462,30 @@ fn named(manifest: &str) -> Option<&str> {
 
 fn checkpoint_name(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Remove what is not a finished checkpoint. The caller holds the lease and has
+/// published its generation, so nobody is still writing any of it.
+fn remove_staging(checkpoints: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(checkpoints) {
+        Ok(metadata) if metadata.is_dir() => {}
+        // A linked directory is refused when the first checkpoint is taken.
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    for entry in fs::read_dir(checkpoints)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(checkpoint_name) {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    sync_directory(checkpoints)
 }
 
 /// Remove every published checkpoint except those in `keep`. Staging copies
@@ -691,6 +720,28 @@ mod tests {
             }
         );
         // The final checkpoint of a shutdown has no limit.
+        assert!(matches!(writer.publish()?, SaveOutcome::Saved { .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn opening_a_world_removes_what_a_dead_server_left_unfinished()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let writer = Writer::acquire(root, None)?;
+        fs::write(root.join("level.dat"), b"first")?;
+        writer.publish()?;
+        let current = fs::read(root.join(".atoll/CURRENT"))?;
+        let checkpoints = root.join(".atoll/checkpoints");
+        // A killed process runs no destructor.
+        let staging = writer.draft()?.staging.keep();
+        assert!(staging.join("level.dat").is_file());
+        fs::write(checkpoints.join("stray"), b"file")?;
+        drop(writer);
+        let writer = Writer::acquire(root, None)?;
+        assert_eq!(fs::read_dir(&checkpoints)?.count(), 1);
+        assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
         assert!(matches!(writer.publish()?, SaveOutcome::Saved { .. }));
         Ok(())
     }
