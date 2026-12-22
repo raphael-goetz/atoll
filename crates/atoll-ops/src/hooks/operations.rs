@@ -280,7 +280,8 @@ impl Config {
         {
             return Err(denied());
         }
-        if self.url.contains('…') {
+        // URL libraries percent-encode the mask of an address they re-serialize.
+        if self.url.contains('…') || self.url.to_ascii_lowercase().contains("%e2%80%a6") {
             return Err(invalid(
                 "url: … stands for the hidden part of an address. Give the full address; webhook.update keeps the stored one if you leave url out",
             ));

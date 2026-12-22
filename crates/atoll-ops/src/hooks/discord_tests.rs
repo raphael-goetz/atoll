@@ -618,25 +618,32 @@ async fn updates_keep_what_they_leave_out_and_refuse_a_masked_address() {
     let id = created["id"].clone();
     let get = async || read(&registry, &ctx, "webhook.get", json!({ "id": id })).await;
 
-    // A client that edits a read and sends it back is told what to do.
-    let masked = get().await["url"].clone();
-    let refused = registry
-        .dispatch(
-            &ctx.fresh(),
-            "webhook.update",
-            Call {
-                mode: Mode::Plan,
-                input: json!({
-                    "id": id, "url": masked, "description": "Moderation channel",
-                    "events": ["case.opened"],
-                }),
-                plan_id: None,
-            },
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, ErrorCode::InvalidInput);
-    assert!(refused.message.contains("full address"));
+    // A client that edits a read and sends it back is told what to do, also
+    // when a URL library encoded the mask on the way.
+    let masked = get().await["url"].as_str().unwrap().to_owned();
+    for address in [
+        masked.clone(),
+        masked.replace('…', "%E2%80%A6"),
+        masked.replace('…', "%e2%80%a6"),
+    ] {
+        let refused = registry
+            .dispatch(
+                &ctx.fresh(),
+                "webhook.update",
+                Call {
+                    mode: Mode::Plan,
+                    input: json!({
+                        "id": id, "url": address, "description": "Moderation channel",
+                        "events": ["case.opened"],
+                    }),
+                    plan_id: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidInput, "{address}");
+        assert!(refused.message.contains("full address"), "{address}");
+    }
 
     // Only the events change; address, format and Studio link stay.
     report(&store, network, PlayerRef::generate(), "Before the update");
