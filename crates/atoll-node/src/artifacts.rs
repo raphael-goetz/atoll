@@ -42,6 +42,17 @@ impl PrepareError {
     }
 }
 
+/// The cache handle that checks `pin`. A runtime pin is an executable and may
+/// be far larger than the generic blob limit, so it is checked against
+/// `RUNTIME_ARTIFACT_MAX_BYTES`. Every other pin keeps the generic limit.
+pub(crate) fn for_pin(objects: &BlobStore, runtime: BlobId, pin: BlobId) -> BlobStore {
+    if pin == runtime {
+        objects.clone().for_runtime_artifacts()
+    } else {
+        objects.clone()
+    }
+}
+
 pub(crate) fn prepare(
     cache: &Path,
     directory: &Path,
@@ -60,7 +71,7 @@ pub(crate) fn prepare(
     }
     let objects = BlobStore::open(cache)?;
     for pin in manifest.retained_blobs() {
-        objects.verify(pin)?;
+        for_pin(&objects, manifest.runtime_digest, pin).verify(pin)?;
     }
     if manifest.map.is_some()
         && (manifest.distro != "arena" || !crate::arena_map::staged(directory))
@@ -176,6 +187,7 @@ mod tests {
     use super::*;
     use atoll_types::{GroupId, InstanceId, NodeId, TemplateId, Timestamp};
     use serde_json::json;
+    use std::io::Read as _;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -220,6 +232,56 @@ mod tests {
             run(&job),
             Err(PrepareError::Blob(BlobError::Corrupt))
         ));
+        Ok(())
+    }
+
+    /// Put a sparse object of `len` zero bytes into the cache at `id`.
+    fn sparse(cache: &Path, id: BlobId, len: u64) -> io::Result<()> {
+        let hex = id.to_string();
+        let dir = cache.join("blobs").join(&hex[..2]);
+        fs::create_dir_all(&dir)?;
+        fs::File::create(dir.join(&hex[2..]))?.set_len(len)
+    }
+
+    #[test]
+    fn runtime_larger_than_the_generic_limit_is_verified_but_not_beyond_its_own() -> TestResult {
+        let cache = tempfile::tempdir()?;
+        let stage = BlobStore::open(cache.path())?;
+        let config = stage.put(b"[server]")?;
+        let attempt = tempfile::tempdir()?;
+
+        let size = atoll_store::DEFAULT_BLOB_MAX_BYTES + 1;
+        let runtime = BlobId::digest_reader(io::repeat(0).take(size))?;
+        sparse(cache.path(), runtime, size)?;
+        let job = work(runtime, config)?;
+        let path = prepare(cache.path(), attempt.path(), &job, 5000, None)?;
+        assert_eq!(fs::metadata(path)?.len(), size);
+
+        // Only runtimes get the larger limit.
+        let mut job = job;
+        job.manifest.pack = Some(runtime);
+        job.manifest.runtime_digest = stage.put(b"runtime")?;
+        let error = prepare(cache.path(), attempt.path(), &job, 5000, None)
+            .expect_err("a pack keeps the generic limit");
+        assert!(matches!(
+            error,
+            PrepareError::Blob(BlobError::TooLarge { limit }) if limit == atoll_store::DEFAULT_BLOB_MAX_BYTES
+        ));
+
+        let huge = BlobId::digest(b"beyond the runtime limit");
+        sparse(
+            cache.path(),
+            huge,
+            atoll_store::RUNTIME_ARTIFACT_MAX_BYTES + 1,
+        )?;
+        let job = work(huge, config)?;
+        let error = prepare(cache.path(), attempt.path(), &job, 5000, None)
+            .expect_err("over the runtime limit");
+        assert!(matches!(
+            error,
+            PrepareError::Blob(BlobError::TooLarge { limit }) if limit == atoll_store::RUNTIME_ARTIFACT_MAX_BYTES
+        ));
+        assert_eq!(error.reason(), "artifact_unavailable");
         Ok(())
     }
 

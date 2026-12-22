@@ -37,7 +37,7 @@ use std::marker::PhantomData;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-pub use blob::{BlobError, BlobId, BlobStore};
+pub use blob::{BlobError, BlobId, BlobStore, DEFAULT_BLOB_MAX_BYTES, RUNTIME_ARTIFACT_MAX_BYTES};
 pub use embedded::{Snapshot, Store, WriteTx};
 pub use error::{Error, Result};
 pub use outbox::{Event, EventStream, Subscription};
