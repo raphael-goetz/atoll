@@ -41,6 +41,22 @@ impl Bot {
             .await
     }
 
+    /// Ask a creative server to put a claimed paper stack of `count` items
+    /// in a window slot, or to drop it with slot `-1`.
+    pub async fn creative_stack(
+        &self,
+        slot: i16,
+        count: u8,
+        identity: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<(), BotError> {
+        self.send(
+            items::creative_stack(slot, count, identity, model)?,
+            Change::None,
+        )
+        .await
+    }
+
     /// Use the item in the main hand (0) or off hand (1) without a block target.
     pub async fn use_item(&self, hand: i32, sequence: i32) -> Result<(), BotError> {
         self.send(items::use_item(hand, sequence, 0.0, 0.0)?, Change::None)

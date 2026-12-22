@@ -128,17 +128,24 @@ recorded wear, the stack becomes the retired fallback with its wear intact.
 
 ## Boundaries and tests
 
-The engine rebuilds from trusted local player saves against the installed
-release. It does not record which release wrote a save and keeps no earlier
-registries, so it cannot yet run the source-release check of the
-[pre-write contract](../development/custom-items.md#saves-and-viewer-state).
-A server switch needs the destination to receive that inventory from its
-owner. Installing a registry does not transport an inventory or push a pack.
-The proxy tracks pack readiness. [ViewerPacks](../../crates/atoll-server/src/packs.rs)
-can select an optional vanilla presentation, but per-viewer rewriting of
-inventory packets is still pending.
+A stack restored from a save is validated against the installed release.
+The engine does not record which release wrote a save. Identity lives only
+in the stack, so it does not depend on the instance that saved it: a
+replacement instance with another data directory or distro that loads the
+same world and player data restores the same IDs, counts and wear. Chests,
+hoppers and droppers keep custom stacks the same way. Each instance owns its
+inventories. Installing a registry neither transports an inventory nor
+pushes a pack.
+
+Known limit: per-viewer fallback rendering (CT-022) is not built. A
+forwarded player without the release's base pack receives no grants and no
+item behavior, but sees the packed stack, not the configured vanilla
+fallback. [ViewerPacks](../../crates/atoll-server/src/packs.rs) can select
+that presentation; nothing rewrites inventory packets per viewer yet.
 
 The [bot scenarios](../../crates/atoll-testkit/tests/items.rs) cover stock
-protocol delivery, policy and persistence. The
+protocol delivery, policy, persistence, replacement instances, drops and
+pickups. The [container tests](../../crates/atoll-pumpkin/src/items/containers.rs)
+cover dispensers, droppers, hoppers and saved chests. The
 [control tests](../../crates/atoll-ops/tests/control/items.rs) exercise
 generation checks, receipt replay and the node exchange.

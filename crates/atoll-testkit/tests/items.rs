@@ -463,17 +463,27 @@ async fn settle(
     player: Uuid,
     mut done: impl FnMut(&Slots) -> bool,
 ) -> Result<Slots> {
-    tokio::time::timeout(LIMIT, async {
+    let mut last = Slots::new();
+    let settled = tokio::time::timeout(LIMIT, async {
         loop {
-            let slots = engine.inventory(player)?;
-            if done(&slots) {
-                return Ok(slots);
+            last = engine.inventory(player)?;
+            if done(&last) {
+                return Ok::<_, anyhow::Error>(());
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await
-    .context("inventory never settled")?
+    .await;
+    match settled {
+        Ok(result) => result.map(|()| last),
+        Err(_) => {
+            let seen: Vec<_> = last
+                .iter()
+                .map(|(slot, stack)| (*slot, stack.material.clone(), stack.count))
+                .collect();
+            bail!("inventory never settled, last saw {seen:?}")
+        }
+    }
 }
 
 /// Count the items of `item` in the player's inventory and check that every
@@ -672,6 +682,249 @@ async fn durability_wear_is_kept_and_never_repaired_by_a_refresh() -> Result<()>
     let slots = settle(&engine, holder.uuid(), |slots| slots.contains_key(&5)).await?;
     assert_eq!(slots.get(&5), Some(&moved));
     holder.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// The wand after a release that renamed it and moved it to a new carrier
+/// and model selector. Its permanent ID is unchanged.
+fn remapped() -> Result<Arc<ItemRegistry>> {
+    let hash = "b".repeat(64);
+    let set: ContentSet = serde_json::from_value(json!({
+        "assets": {"port:models/staff.json": hash},
+        "entries": [item(1, "port:staff", json!({
+            "display_name": [{"text": "Staff"}],
+            "model": {"path": "port:models/staff.json", "hash": hash},
+            "material": "minecraft:stick",
+            "components": {"max_stack_size": 1}
+        }))?],
+    }))?;
+    Ok(Arc::new(
+        ItemRegistry::compile(&set, &BTreeMap::from([(id(1)?, "port:staff".parse()?)]))
+            .map_err(|error| anyhow!("{error:?}"))?,
+    ))
+}
+
+async fn instance(dir: &std::path::Path, distro: Distro) -> Result<RunningEngine> {
+    Ok(Engine::start(EngineConfig {
+        data_dir: dir.to_owned(),
+        port: 0,
+        online_mode: false,
+        world: WorldKind::Flat,
+        view_distance: 3,
+        simulation_distance: 2,
+        ..distro.settings()
+    })
+    .await?)
+}
+
+/// Join and wait until the restored inventory holds stacks in slots 0 and 1.
+/// The caller shuts the engine down while the bot is still connected, so
+/// the shutdown checkpoint saves the player, as in a rolling replacement.
+async fn restored(engine: &RunningEngine) -> Result<(Bot, Slots)> {
+    let bot = Bot::connect_embedded(engine, BotOptions::named("Traveller")).await?;
+    let slots = settle(engine, bot.uuid(), |slots| {
+        slots.contains_key(&0) && slots.contains_key(&1)
+    })
+    .await
+    .context("restored inventory")?;
+    Ok((bot, slots))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replacement_instance_restores_the_same_item_identity() -> Result<()> {
+    let first = tempfile::tempdir()?;
+    let engine = instance(first.path(), Distro::Build).await?;
+    engine
+        .install_items(registry(&[1, 5], false)?, "en")
+        .await?;
+    let mut bot = Bot::connect_embedded(&engine, BotOptions::named("Traveller")).await?;
+    let wand = engine.give_item(bot.uuid(), id(1)?, 1).await?.stack;
+    let runes = engine.give_item(bot.uuid(), id(5)?, 2).await?.stack;
+    received(&mut bot, &runes).await?;
+    engine.shutdown().await?;
+    drop(bot);
+
+    // A replacement in another data directory and distro loads the saved
+    // world and player data with the same release: identical stacks.
+    let second = tempfile::tempdir()?;
+    copy_tree(first.path(), second.path())?;
+    let engine = instance(second.path(), Distro::Dev).await?;
+    engine
+        .install_items(registry(&[1, 5], false)?, "en")
+        .await?;
+    let (bot, slots) = restored(&engine).await?;
+    assert_eq!((slots.get(&0), slots.get(&1)), (Some(&wand), Some(&runes)));
+    engine.shutdown().await?;
+    drop(bot);
+
+    // A third instance runs a release that renamed the wand and changed its
+    // carrier and model selector: same ID and count, new appearance.
+    let third = tempfile::tempdir()?;
+    copy_tree(second.path(), third.path())?;
+    let engine = instance(third.path(), Distro::Build).await?;
+    let release = remapped()?;
+    engine.install_items(release, "en").await?;
+    let (bot, slots) = restored(&engine).await?;
+    let moved = slots.get(&0).cloned().context("wand lost")?;
+    assert_eq!(moved, engine.describe_item(id(1)?, 1)?);
+    assert_eq!(
+        moved.component("minecraft:custom_data"),
+        wand.component("minecraft:custom_data")
+    );
+    assert_eq!(
+        (moved.material.as_str(), moved.count),
+        ("minecraft:stick", 1)
+    );
+    ensure!(
+        moved
+            .component("minecraft:item_model")
+            .is_some_and(|m| m.contains("port:staff"))
+    );
+    ensure!(
+        moved
+            .component("minecraft:custom_name")
+            .is_some_and(|n| n.contains("Staff"))
+    );
+    // The runes are not in this release, so they fall back and keep their ID.
+    let kept = slots.get(&1).cloned().context("runes lost")?;
+    ensure!(
+        kept.component("minecraft:custom_data")
+            .is_some_and(|d| d.contains("atoll:inert"))
+    );
+    assert_eq!((kept.material.as_str(), kept.count), ("minecraft:stone", 2));
+    engine.shutdown().await?;
+    drop(bot);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropped_custom_stacks_keep_identity_and_wait_for_a_free_slot() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    // Survival, so a full inventory really is full.
+    let running = Engine::start(EngineConfig {
+        data_dir: dir.path().to_owned(),
+        port: 0,
+        online_mode: false,
+        world: WorldKind::Flat,
+        view_distance: 3,
+        simulation_distance: 2,
+        ..EngineConfig::default()
+    })
+    .await?;
+    let engine = &running;
+    {
+        engine
+            .install_items(registry(&[1, 5], false)?, "en")
+            .await?;
+        let mut thrower = Bot::connect_embedded(engine, BotOptions::named("Thrower")).await?;
+        let mut catcher = Bot::connect_embedded(engine, BotOptions::named("Catcher")).await?;
+        let runes = engine.give_item(thrower.uuid(), id(5)?, 2).await?.stack;
+        received(&mut thrower, &runes).await?;
+        // Fill the catcher completely, then drop the runes.
+        let wand = engine.describe_item(id(1)?, 1)?;
+        for _ in 0..36 {
+            engine.give_item(catcher.uuid(), id(1)?, 1).await?;
+        }
+        received(&mut catcher, &wand).await?;
+        thrower.click(36, 1, Click::Throw).await?;
+        settle(engine, thrower.uuid(), |slots| slots.is_empty())
+            .await
+            .context("throwing the runes")?;
+        // Fill the thrower too. With both inventories full, the stack stays
+        // on the ground, past its pickup delay, with identity and count.
+        for _ in 0..36 {
+            engine.give_item(thrower.uuid(), id(1)?, 1).await?;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let ground = engine.item_entities();
+        let [(at, stack)] = ground.as_slice() else {
+            bail!("expected only the runes on the ground: {ground:?}");
+        };
+        assert_eq!(stack, &runes);
+        let [x, y, z] = *at;
+        for bot in [&thrower, &catcher] {
+            let slots = engine.inventory(bot.uuid())?;
+            assert_eq!(holdings(engine, &slots, id(5)?)?, 0);
+        }
+        // Throwing one wand frees a slot. The runes are past their pickup
+        // delay and the new wand is not, so the catcher takes the runes.
+        catcher.click(20, 1, Click::Throw).await?;
+        catcher.move_to(x, y, z).await?;
+        let slots = settle(engine, catcher.uuid(), |slots| {
+            slots.get(&20) == Some(&runes)
+        })
+        .await
+        .context("picking up the runes")?;
+        assert_eq!(holdings(engine, &slots, id(5)?)?, 2);
+        assert_eq!(holdings(engine, &slots, id(1)?)?, 35);
+        let ground: Vec<_> = engine.item_entities().into_iter().map(|(_, s)| s).collect();
+        assert_eq!(ground, vec![wand]);
+        thrower.disconnect().await?;
+        catcher.disconnect().await?;
+    }
+    running.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forged_creative_drops_mint_nothing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: dir.path().to_owned(),
+        port: 0,
+        online_mode: false,
+        view_distance: 3,
+        simulation_distance: 2,
+        ..Distro::Dev.settings()
+    })
+    .await?;
+    engine.install_items(registry(&[1], false)?, "en").await?;
+    let mut bot = Bot::connect_embedded(&engine, BotOptions::named("Forger")).await?;
+    let wand = engine.give_item(bot.uuid(), id(1)?, 1).await?.stack;
+    received(&mut bot, &wand).await?;
+    let forged = id(1)?.to_string();
+    // Slot -1 is a creative drop. A made-up identity, a real identity with a
+    // tampered count or model, and a stripped identity with the real model.
+    for (count, identity, model) in [
+        (1, Some(forged.as_str()), Some("port:wand")),
+        (64, Some(forged.as_str()), Some("port:wand")),
+        (1, Some(forged.as_str()), Some("minecraft:diamond")),
+        (1, Some(forged.as_str()), None),
+        (1, None, Some("port:wand")),
+    ] {
+        bot.creative_stack(-1, count, identity, model).await?;
+    }
+    // A plain creative drop after them proves the server handled them all.
+    bot.creative_stack(-1, 1, None, None).await?;
+    tokio::time::timeout(LIMIT, async {
+        while engine.item_entities().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("plain creative drop missing")?;
+    let dropped: Vec<_> = engine.item_entities().into_iter().map(|(_, s)| s).collect();
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert!(dropped[0].component("minecraft:custom_data").is_none());
+    assert!(dropped[0].component("minecraft:item_model").is_none());
+    let slots = engine.inventory(bot.uuid())?;
+    assert_eq!(holdings(&engine, &slots, id(1)?)?, 1);
+    bot.disconnect().await?;
     engine.shutdown().await?;
     Ok(())
 }

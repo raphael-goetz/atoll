@@ -7,6 +7,8 @@
 //! registry on join, so renames and tooltip edits reach saved stacks while the
 //! identity stays fixed. See `docs/architecture/items.md`.
 
+#[cfg(test)]
+mod containers;
 mod extra;
 
 use std::{
@@ -909,6 +911,29 @@ impl RunningEngine {
         let release = self.items.current().ok_or(ItemError::NoRegistry)?;
         let stack = release.stack(id, count)?;
         atoll_wire::items::describe(&stack).ok_or(ItemError::Unavailable)
+    }
+
+    /// The position and complete stack of every item entity in the loaded
+    /// worlds, vanilla or custom, for inspection tools and tests.
+    pub fn item_entities(&self) -> Vec<([f64; 3], SlotStack)> {
+        let mut found = Vec::new();
+        for world in self.server.worlds.load().iter() {
+            for entity in world.entities.load().iter() {
+                if let Some(item) = entity.get_item_entity() {
+                    let stack = item
+                        .get_item_stack()
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    let at = entity.get_entity().pos.load();
+                    found.extend(
+                        atoll_wire::items::describe(&stack)
+                            .map(|stack| ([at.x, at.y, at.z], stack)),
+                    );
+                }
+            }
+        }
+        found
     }
 
     /// Describe every non-empty slot of an online player's inventory.

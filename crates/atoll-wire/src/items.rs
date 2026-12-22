@@ -307,6 +307,17 @@ pub fn creative_paper(
     identity: Option<&str>,
     model: Option<&str>,
 ) -> Result<Vec<u8>, WireError> {
+    creative_stack(slot, 1, identity, model)
+}
+
+/// Encode a creative paper stack of `count` items. Slot `-1` drops it.
+/// The count, identity and model are whatever the client claims.
+pub fn creative_stack(
+    slot: i16,
+    count: u8,
+    identity: Option<&str>,
+    model: Option<&str>,
+) -> Result<Vec<u8>, WireError> {
     use pumpkin_data::{
         data_component_impl::{CustomDataImpl, ItemModelImpl},
         item::Item,
@@ -314,7 +325,7 @@ pub fn creative_paper(
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_protocol::java::server::play::SSetCreativeSlot;
 
-    let mut stack = ItemStack::new(1, &Item::PAPER);
+    let mut stack = ItemStack::new(count, &Item::PAPER);
     if let Some(identity) = identity {
         let mut data = NbtCompound::new();
         data.put_string("atoll:id", identity.to_owned());

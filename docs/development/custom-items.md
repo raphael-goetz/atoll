@@ -100,8 +100,8 @@ Review schema changes separately with
 ## RT-019 pre-write contract
 
 The full contract requires `registry.validate(&incoming, locale)` **before** a creative
-slot write, inventory move, craft, drop, pickup or same-release restore.
-For a release change use the storage procedure below. This check is synchronous
+slot write, inventory move, craft, drop, pickup or restore from a save.
+Restores follow the procedure below. This check is synchronous
 and needs no store, network or engine access.
 
 1. Pin the server's registry and locale for the transaction. Classify any
@@ -136,20 +136,19 @@ and needs no store, network or engine access.
 
 ## Saves and viewer state
 
-Persist the complete canonical stack and retain the trusted source release,
-target and rendering locale alongside it. On load call
-`current.restore(&saved, &source, saved_locale, current_locale)`. This
-validates against the source before rebuilding the same ID and count with
-the new material, model, components and tooltip. A known-source forgery
-fails even when the destination definition has been deleted.
+Persist the complete canonical stack. On load the engine validates every
+restored stack against the installed release, the same check as any other
+incoming stack: a matching definition, schema version, stack limit and wear
+rebuild the same ID and count with the current material, model, components
+and tooltip. An absent definition, incompatible schema, lower stack limit or
+wear beyond the durability keeps the identity, count and wear in the inert
+fallback, which never activates or is deleted. Restoring a compatible
+definition revives it. Never resolve by editable key, vanilla material or
+model. The engine does not record which release wrote a save.
 
-Keep `RestoredItem::Inert` with the original provenance in storage, outside
-usable inventory. An absent definition, incompatible schema or lower stack
-limit cannot activate or truncate an old save. If the source registry is
-unavailable or the bytes use an unknown format, retain the original bytes
-in quarantine. Retry with the original source after rollback to a compatible
-release, restoration of the definition or an explicit migration. Never
-resolve by editable key, vanilla material or model.
+Per-viewer fallback rendering is not built yet; see the
+[item runtime](../architecture/items.md#boundaries-and-tests) for the limit.
+The registry API below describes the intended viewer contract.
 
 Wait for `PackSession::active() == Some(release)` before presenting content.
 For each viewer pass `session.item_models_usable(release)` to
