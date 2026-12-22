@@ -32,6 +32,7 @@
 //! # }
 //! ```
 
+mod interactions;
 mod items;
 mod session;
 mod terrain;
@@ -52,6 +53,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub use atoll_wire::PROTOCOL_VERSION;
+pub use interactions::InteractionChange;
 
 /// Player identity and connection settings.
 #[derive(Clone, Debug)]
@@ -245,6 +247,8 @@ pub enum BotEvent {
         /// Fields present in the update.
         data: atoll_wire::DisplayData,
     },
+    /// A clickable box of an actor entered view, changed its size or moved.
+    Interaction(InteractionChange),
     /// The server released these entity IDs.
     EntitiesRemoved(Vec<i32>),
     /// An action bar, title, boss bar or sidebar packet as a stock client gets it.
