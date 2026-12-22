@@ -84,17 +84,33 @@ observation closes as cancelled.
 
 1. **Snapshot.** The current server records the staff character's
    server, world, position, rotation, game mode, camera and visibility.
-2. **Transfer.** The proxy moves the character to the target's server.
+2. **Transfer.** The proxy tells the target's server to expect the
+   character, then moves it there. It joins as a hidden spectator. If the
+   server does not agree, the character stays where it is.
 3. **Await readiness.** The destination confirms that both players are
-   loaded and reports the target's session epoch. Nothing changes on the
-   client before this acknowledgement.
-4. **Active.** Spectate switches to spectator mode, hides the character
-   and attaches the camera to the target. Teleport hides the character and
-   moves it next to the target.
+   loaded and reports the target's session epoch. The camera does not move
+   before this acknowledgement.
+4. **Active.** The character is moved to the target, see below.
 5. **Restore.** On stop, rejection, failure, timeout (15 seconds per
    stage, 30 minutes in total), a disconnect or a target that moved, the
    character returns to the snapshot: same server, position, rotation,
    game mode, camera and visibility.
+
+| Way | What the staff member gets |
+| --- | --- |
+| Spectate | Sees through the target's eyes |
+| Teleport | Appears next to the target and flies freely |
+
+In both ways the character is a spectator: it passes through blocks and
+cannot build, fight, pick up or open anything. Other players get no body,
+armour or held item, no entry in the player list and no join or leave
+message, from the moment it arrives. Players who are spectators themselves
+can see it. If the target is on the same server, the character
+disappears when the observation starts.
+
+The character's own place and game mode on the target's server are recorded
+on arrival. Every save writes that record while the observation runs, also
+after a disconnect, so the next normal visit starts where the last one ended.
 
 The authority also ends an observation when the target's session changes,
 the staff character leaves the target's server on its own, or the staff

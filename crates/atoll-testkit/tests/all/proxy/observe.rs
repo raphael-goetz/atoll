@@ -11,10 +11,12 @@ use atoll_auth::{
     Authenticator, Issued, Scope,
     players::{PlayerSession, Subject},
 };
-use atoll_moderation::observe::{Effect, GameMode, Notice, Outcome, Signal, Snapshot, Stage};
+use atoll_moderation::observe::{
+    Effect, GameMode, HostCommand, HostReply, Notice, Outcome, Signal, Snapshot, Stage,
+};
 use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
 use atoll_proxy::{Backend, Proxy, StaticDirectory};
-use atoll_pumpkin::RunningEngine;
+use atoll_pumpkin::{Engine, RunningEngine};
 use atoll_store::Store;
 use atoll_testkit::{Bot, BotEvent, BotOptions};
 use atoll_types::{
@@ -28,7 +30,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{Edge, Result, Sessions, WAIT, forwarded_engine, launch, offline, secret};
+use super::{Edge, Result, Sessions, WAIT, forwarded_config, launch, offline, secret};
 
 const LOBBY: usize = 0;
 const GAME: usize = 1;
@@ -108,12 +110,18 @@ fn apply_call(plan: &Plan, input: Value) -> Call {
 
 impl Rig {
     async fn new() -> Result<Self> {
+        Self::with_nether(false).await
+    }
+
+    async fn with_nether(nether: bool) -> Result<Self> {
         let key = secret()?;
         let mut dirs = Vec::new();
         let mut servers = Vec::new();
         for name in ["lobby", "game"] {
             let dir = tempfile::tempdir()?;
-            let engine = forwarded_engine(dir.path(), &key, Ipv4Addr::LOCALHOST.into()).await?;
+            let mut config = forwarded_config(dir.path(), &key, Ipv4Addr::LOCALHOST.into())?;
+            config.nether = nether;
+            let engine = Engine::start(config).await?;
             dirs.push(dir);
             servers.push(Server {
                 id: InstanceId::generate(),
@@ -450,6 +458,18 @@ impl Rig {
                 if index == usize::MAX {
                     return self.report(Signal::TransferFailed);
                 }
+                let expect = HostCommand::Expect {
+                    staff: staff.to_string().parse()?,
+                    expected: true,
+                };
+                let told = self.servers[index]
+                    .engine
+                    .commands()
+                    .try_enqueue(move |ctx| ctx.observe(expect, server))?
+                    .wait()
+                    .await?
+                    .1;
+                assert_eq!(told, HostReply::Done(true));
                 // The session hook advances the observation to the prepare step.
                 self.move_staff(index).await?;
                 self.pending()
@@ -707,15 +727,17 @@ async fn spectate_across_servers_applies_after_acknowledgement_and_always_restor
     assert_eq!(rig.run(effects, |_| false).await?, None);
     assert_eq!(rig.stage()?, Stage::Active);
     assert_eq!(rig.staff_on, GAME);
-    // Mode, then camera, both after the acknowledgement marker.
+    // It arrived as a spectator. The camera follows the acknowledgement.
     rig.staff_wait(|e| matches!(e, BotEvent::Camera(_))).await?;
-    assert!(rig.seen.contains(&Seen::Event(BotEvent::GameMode(3))));
+    let now = rig.snapshot(GAME).await?.ok_or("staff missing")?;
+    assert_eq!(now.game_mode, GameMode::Spectator);
+    assert!(!now.own_camera);
     let ready = rig.seen.iter().position(|s| *s == Seen::Ready);
-    let mode = rig
+    let camera = rig
         .seen
         .iter()
-        .position(|s| *s == Seen::Event(BotEvent::GameMode(3)));
-    assert!(ready < mode, "{:?}", rig.seen);
+        .position(|s| matches!(s, Seen::Event(BotEvent::Camera(_))));
+    assert!(ready.is_some() && ready < camera, "{:?}", rig.seen);
     assert_eq!(rig.notices, [Notice::Started]);
     let stop = rig
         .change(&rig.moderator, "observe.stop", json!({}))
@@ -884,5 +906,81 @@ async fn observing_leaves_the_own_place_on_the_targets_server_alone() -> Result 
     let effects = rig.pending()?;
     rig.run(effects, |_| false).await?;
     stands_at_own_place(&mut rig).await?;
+    rig.shutdown().await
+}
+
+// Both ways: a spectator the target's client never hears about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_target_never_sees_the_staff_character_arrive_or_leave() -> Result {
+    let mut rig = Rig::new().await?;
+    rig.settle().await?;
+    let staff = rig.uuid();
+    let noticed = move |event: &BotEvent| match event {
+        BotEvent::EntitySpawned { uuid, .. } => *uuid == staff,
+        BotEvent::SystemMessage(text) => text.contains("Warden"),
+        _ => false,
+    };
+    while rig.target.events().try_recv().is_ok() {}
+    for spectate in [true, false] {
+        let effects = rig.start(spectate).await?;
+        rig.run(effects, |_| false).await?;
+        assert_eq!(rig.stage()?, Stage::Active);
+        let now = rig.snapshot(GAME).await?.ok_or("staff missing")?;
+        assert_eq!(now.game_mode, GameMode::Spectator);
+        // Only spectate attaches the camera.
+        assert_eq!(now.own_camera, !spectate);
+        sleep(Duration::from_millis(300)).await;
+        rig.change(&rig.moderator, "observe.stop", json!({}))
+            .await?;
+        let effects = rig.pending()?;
+        rig.run(effects, |_| false).await?;
+        sleep(Duration::from_millis(300)).await;
+        while let Ok(event) = rig.target.events().try_recv() {
+            assert!(!noticed(&event), "the target saw {event:?}");
+        }
+    }
+    // The same client does notice an ordinary visit, so the check can fail.
+    rig.move_staff(GAME).await?;
+    rig.target.wait_for(noticed, WAIT).await?;
+    rig.shutdown().await
+}
+
+// The character can change worlds during an observation, for example through
+// a portal. It still comes back, and is a normal player on the way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_character_in_another_world_of_the_server_is_brought_back() -> Result {
+    let mut rig = Rig::with_nether(true).await?;
+    let before = rig.settle().await?;
+    rig.move_target(LOBBY).await?;
+    let effects = rig.start(false).await?;
+    rig.run(effects, |_| false).await?;
+    assert_eq!(rig.stage()?, Stage::Active);
+    rig.servers[LOBBY]
+        .engine
+        .run_console_command("execute in minecraft:the_nether run tp Warden 8 100 8")
+        .await?;
+    timeout(WAIT, async {
+        while rig
+            .snapshot(LOBBY)
+            .await?
+            .is_none_or(|now| now.world != "minecraft:the_nether")
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
+    .await??;
+    rig.change(&rig.moderator, "observe.stop", json!({}))
+        .await?;
+    timeout(WAIT, async {
+        while !matches!(rig.stage()?, Stage::Closed { .. }) {
+            let effects = rig.pending()?;
+            rig.run(effects, |_| false).await?;
+            sleep(Duration::from_millis(50)).await;
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
+    .await??;
+    rig.assert_restored(&before, Outcome::Ended).await?;
     rig.shutdown().await
 }

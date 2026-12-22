@@ -549,6 +549,7 @@ fn LinkCharacter() -> Element {
     rsx! {
         Card { title: "Your staff character",
             p { "Spectate and Teleport use the Minecraft character linked to your account. Create a code, type the command in the game with that character, then confirm with /link confirm." }
+            p { "Spectate shows what the player sees. Teleport puts you next to the player and lets you fly freely. Both ways you are a hidden spectator and cannot touch anything." }
             Button { id: "staff-link", label: "Create link code", variant: ButtonVariant::Secondary,
                 pending: pending().then(|| "Creating".to_string()),
                 on_press: move |_| {

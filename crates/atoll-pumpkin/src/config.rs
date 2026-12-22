@@ -160,6 +160,10 @@ pub struct EngineConfig {
     pub chat: Option<crate::ChatConfig>,
     /// Allow Pumpkin's April 1 chat randomization. Disable for repeatable scenarios.
     pub april_fools: bool,
+    /// Load the Nether as well. Not a setting: only tests have a second world.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub nether: bool,
     /// Generator to use on first boot.
     pub world: WorldKind,
     /// Maximum chunk view radius.
@@ -205,6 +209,7 @@ impl Default for EngineConfig {
             forwarding: None,
             chat: None,
             april_fools: true,
+            nether: false,
             world: WorldKind::Void,
             view_distance: 6,
             simulation_distance: 4,
@@ -245,7 +250,7 @@ impl EngineConfig {
         let basic = BasicConfiguration {
             default_gamemode: self.default_game_mode(),
             default_level_name: "world".into(),
-            allow_nether: false,
+            allow_nether: self.nether,
             allow_end: false,
             allow_chat_reports: false,
             use_favicon: false,

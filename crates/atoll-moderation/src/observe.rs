@@ -281,14 +281,24 @@ pub enum HostCommand {
         /// Staff character.
         staff: PlayerId,
     },
-    /// Confirm that both players are loaded here. Changes nothing.
+    /// The staff character's next login here is an observation, so it starts
+    /// as a hidden spectator. False takes that back.
+    Expect {
+        /// Staff character.
+        staff: PlayerId,
+        /// Whether the login is still coming.
+        expected: bool,
+    },
+    /// Confirm that both players are loaded here, and record the staff
+    /// character's own place. Changes nothing the players can see.
     Ready {
         /// Staff character.
         staff: PlayerId,
         /// Observed player.
         target: PlayerId,
     },
-    /// Hide the staff character and attach the camera or teleport.
+    /// Make the staff character a hidden spectator at the target. Spectate
+    /// also attaches the camera.
     Apply {
         /// Staff character.
         staff: PlayerId,

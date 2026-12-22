@@ -50,6 +50,10 @@ impl TickContext<'_> {
             HostCommand::Snapshot { staff } => {
                 HostReply::Snapshot(self.observer_snapshot(staff.0, server))
             }
+            HostCommand::Expect { staff, expected } => {
+                self.server.expect_observer(staff.0, expected);
+                HostReply::Done(true)
+            }
             HostCommand::Ready { staff, target } => {
                 HostReply::Done(self.observation_ready(staff.0, target.0))
             }
@@ -112,9 +116,9 @@ impl TickContext<'_> {
         self.present(target).is_some()
     }
 
-    /// Hide the staff character and move it to the target. Spectate also
-    /// switches to spectator mode and attaches the camera to the target.
-    /// Returns false, changing nothing, if either player is missing.
+    /// Make the staff character a hidden spectator, which cannot touch
+    /// anything, and move it to the target. Spectate also attaches the camera
+    /// to the target. Returns false, changing nothing, if either is missing.
     pub fn apply_observation(&self, staff: Uuid, target: Uuid, spectate: bool) -> bool {
         let (Some(observer), Some(observed)) = (self.present(staff), self.present(target)) else {
             return false;
@@ -125,10 +129,11 @@ impl TickContext<'_> {
         observer.keep_state();
         let entity = &observed.living_entity.entity;
         let to = entity.pos.load();
-        if spectate && !switch(&observer, Engine::Spectator) {
+        if !switch(&observer, Engine::Spectator) {
             return false;
         }
         observer.living_entity.entity.set_invisible(true);
+        observer.set_tab_list_listed(false);
         let offset = if spectate { 0.0 } else { 1.5 };
         observer.request_teleport(
             Vector3::new(to.x + offset, to.y, to.z),
@@ -210,6 +215,9 @@ impl TickContext<'_> {
         living
             .entity
             .set_invisible(living.has_effect(&StatusEffect::INVISIBILITY));
+        if !player.tab_list_listed.load(Relaxed) {
+            player.set_tab_list_listed(true);
+        }
         true
     }
 }

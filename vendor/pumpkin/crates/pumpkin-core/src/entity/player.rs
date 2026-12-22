@@ -7353,11 +7353,10 @@ impl Player {
     }
 
     /// Keeps the current place and game mode for every later save, whatever a staff
-    /// observation changes until [`Self::release_state`]. The first record stays (P073).
+    /// observation changes until [`Self::release_state`]. What is recorded already
+    /// stays; a repeated call only adds what is missing (P073).
     pub fn keep_state(&self) {
-        if self.kept().is_some() {
-            return;
-        }
+        // The write itself puts the recorded values on top.
         let mut now = NbtCompound::new();
         EntityBase::write_nbt(self, &mut now);
         now.child_tags.retain(|key, _| KEPT_TAGS.contains(&&**key));
@@ -7370,6 +7369,36 @@ impl Player {
             .as_ref()
             .and_then(|kept| kept.get_int("playerGameType"))
             .and_then(|mode| GameMode::try_from(mode).ok())
+    }
+
+    /// A spectator that staff observation put into this mode. Others are not told
+    /// that it joined or left (P075).
+    pub fn is_observing(&self) -> bool {
+        self.is_spectator() && self.kept().is_some()
+    }
+
+    /// Joins as a hidden spectator. Called after the player data was read and before
+    /// the player enters a world, so no other client is ever sent its body (P074).
+    pub(crate) fn join_observing(&self) {
+        self.keep_state();
+        if !self.has_played_before.load(Ordering::Relaxed)
+            && let Some(kept) = self.kept().as_mut()
+        {
+            // The first spawn is chosen later. The next `keep_state` records it.
+            for place in ["Pos", "Rotation", "Motion", "Dimension"] {
+                kept.child_tags.remove(place);
+            }
+        }
+        self.gamemode.store(GameMode::Spectator);
+        self.abilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_for_gamemode(GameMode::Spectator);
+        self.living_entity
+            .entity
+            .no_physics
+            .store(true, Ordering::Relaxed);
+        self.tab_list_listed.store(false, Ordering::Relaxed);
     }
 
     /// Saves store the actual place and game mode again (P073).

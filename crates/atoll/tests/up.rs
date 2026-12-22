@@ -1168,9 +1168,7 @@ async fn a_staff_member_links_a_character_and_spectates_across_deployed_servers(
         change(&staff, "observe.start", request(mode)).await?;
         let seen = until(&mut warden, |seen| {
             told(seen, "Observation started")
-                && (mode == "teleport"
-                    || seen.iter().any(|e| matches!(e, BotEvent::Camera(_)))
-                        && seen.contains(&BotEvent::GameMode(3)))
+                && (mode == "teleport" || seen.iter().any(|e| matches!(e, BotEvent::Camera(_))))
         })
         .await?;
         let arrived = seen

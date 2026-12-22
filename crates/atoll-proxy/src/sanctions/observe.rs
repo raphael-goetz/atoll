@@ -114,6 +114,22 @@ trait Way {
     async fn transfer(&self, work: &Work, server: InstanceId) -> Result<(), SwitchError>;
 }
 
+// Move the staff character to the target's server, which hides it from the
+// first moment. Without that promise it does not go.
+async fn depart(way: &impl Way, work: &Work, server: InstanceId) -> Result<(), SwitchError> {
+    let staff = work.player;
+    let expect = |expected| HostCommand::Expect { staff, expected };
+    if way.ask(server, expect(true)).await != Some(HostReply::Done(true)) {
+        return Err(SwitchError::Unavailable);
+    }
+    let moved = way.transfer(work, server).await;
+    if moved.is_err() {
+        // A later login of its own must not start as an observer.
+        way.ask(server, expect(false)).await;
+    }
+    moved
+}
+
 async fn put(way: &impl Way, work: &Work, snapshot: &Snapshot, place: bool) -> bool {
     let command = HostCommand::Restore {
         staff: work.player,
@@ -228,7 +244,7 @@ impl Driver {
                 }
             }
             // The completed transfer reaches the authority with the session.
-            Effect::Transfer { server } => match self.transfer(work, server).await {
+            Effect::Transfer { server } => match depart(self, work, server).await {
                 Ok(()) => return Ok(Vec::new()),
                 Err(SwitchError::Busy) => return Err(RETRY),
                 Err(_) => Signal::TransferFailed,
@@ -379,6 +395,31 @@ mod tests {
         };
         let found = restore(&network, &work(here, true), snapshot(home)).await;
         assert_eq!(found, Err(Duration::ZERO));
+    }
+
+    #[tokio::test]
+    async fn the_target_server_is_told_before_the_character_moves() {
+        let (here, there) = (InstanceId::generate(), InstanceId::generate());
+        let staff = player();
+        let expect = |expected| HostCommand::Expect { staff, expected };
+        let mut network = Fake {
+            known: true,
+            transfer: Ok(()),
+            place: true,
+            asked: Mutex::default(),
+        };
+        let moved = depart(&network, &work(here, false), there).await;
+        assert_eq!(moved, Ok(()));
+        assert_eq!(*network.asked.lock().unwrap(), [expect(true)]);
+
+        network.asked = Mutex::default();
+        network.transfer = Err(SwitchError::Full);
+        let moved = depart(&network, &work(here, false), there).await;
+        assert_eq!(moved, Err(SwitchError::Full));
+        assert_eq!(
+            *network.asked.lock().unwrap(),
+            [expect(true), expect(false)]
+        );
     }
 
     #[tokio::test]

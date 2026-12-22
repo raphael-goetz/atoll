@@ -5046,7 +5046,8 @@ impl World {
         let mut event = PlayerJoinEvent::new(player.clone(), msg_comp);
         event = server.plugin_manager.fire(server, event).await;
 
-        if !event.cancelled {
+        // Nobody is told about a staff observer (P075).
+        if !event.cancelled && !player.is_observing() {
             Self::broadcast_editioned_to(
                 &CSystemChatMessage::new(&event.join_message, false),
                 &Self::component_to_bedrock_text(
@@ -6778,7 +6779,8 @@ impl World {
                 if let Some(server) = self.server.upgrade() {
                     event = server.plugin_manager.fire(&server, event).await;
 
-                    if !event.cancelled {
+                    // Nobody was told that a staff observer joined (P075).
+                    if !event.cancelled && !player.is_observing() {
                         for recipient in server
                             .audience_for(player)
                             .iter()
