@@ -61,7 +61,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 34 | Pack hosting | Embedded pack host with hashes, required-pack push, full response lifecycle and live re-push | 33 | ✅ |
 | 35 | Custom items | Item models and components, registry and give operations, stable IDs across saves | 33 | 🔄 |
 | 36 | Item behaviors | Use, hit, consume and equip hooks, cooldowns, permission checks | 35 | ⬜ |
-| 37 | Custom blocks | Block-state substitution with allocation pools, place, break, drops and sounds, chunk correctness tests | 33 | 🔄 |
+| 37 | Custom blocks | Block-state substitution with allocation pools, place, break, drops and sounds, chunk correctness tests | 33 | ✅ |
 | 38 | Furniture | Display plus interaction entities, collision, rotation, persistence | 35 | ⬜ |
 | 39 | Fonts and HUD | Glyph allocator, measured advances, negative space, HUD layers, shader-free baseline | 33 | 🔄 |
 | 40 | Menus | Textured inventory menus, pagination, localization, bound to CMS data | 39 | ⬜ |
@@ -145,13 +145,15 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 91 | Game host | Wasmtime component host with capabilities, budgets and hot reload; the match is the unit of execution | 23 | ⬜ |
-| 92 | Game SDK and stdlib | Permissive guest SDK with macros and a standard library: lifecycle, teams, kits, objectives, cooldowns, stats | 91 | ⬜ |
+| 91 | Game host | Wasmtime component host with capabilities, budgets and hot reload; the match is the unit of execution | 23 | ✅ |
+| 92 | Game SDK and stdlib | Permissive guest SDK with macros and a standard library: lifecycle, teams, kits, objectives, cooldowns, stats | 91 | ✅ |
 | 93 | Example games | Two reference minigames and a lobby parkour built only on the SDK and CMS definitions, tested with bots | 92, 66 | ⬜ |
 | 94 | Game scaffolder | Studio, CLI and MCP go from template to build, bot test and deploy on a dev server | 93 | ⬜ |
 | 95 | MCP v1 | Full tool catalog, resources and prompts with plan and apply, scoped tokens and audit; tested with Claude Code and Codex | 13 | ✅ |
 | 96 | Tern (Studio assistant) | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ⬜ |
-| 97 | Operations hardening | Backups and restore, secrets, upgrades, optional container and Kubernetes/Agones drivers | 60 | ⬜ |
-| 98 | Packaging and docs | Single-binary releases for macOS and Linux, systemd units, container images, mdBook docs, quickstart | 20 | ⬜ |
+| 97 | Operations hardening | Backups and restore, secrets, upgrades | 60 | 🔄 |
+| 98 | Packaging and docs | Single-binary releases for macOS and Linux, systemd units, container images, mdBook docs, quickstart | 20 | ✅ |
 | 99 | Acceptance and cost report | A demo network the size of a mid-sized community network on one small VPS under bot load, with a published cost comparison | 98 | ⬜ |
 | 100 | v0.1 and org readiness | Licensing confirmed, governance, CONTRIBUTING, SECURITY, launch checklist | 99 | ⬜ |
+
+Step 97 no longer includes the optional container and Kubernetes/Agones drivers ([CL-037](requirements/cloud.md#deployment-and-durable-worlds)): Atoll is meant to run without Kubernetes, and the owner dropped them on 22 December 2026. What is still open in the step is listed in [the status](STATUS.md#known-issues-and-follow-ups).
