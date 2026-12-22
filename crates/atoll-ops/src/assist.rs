@@ -414,15 +414,23 @@ impl Mutation for Configure {
     ) -> Result<Preview, ApiError> {
         let (network, _) = cases::staff(ctx)?;
         let current = tx.get(SETTINGS, &network)?;
+        let provider = assistant::destination(tx, &network.to_string())?;
         let mut warnings = Vec::new();
         if input.allow_remote_evidence {
-            warnings.push(
-                "Redacted report reasons and chat evidence will be sent to a remote provider"
-                    .into(),
-            );
+            warnings.push(match &provider {
+                Some((ProviderKind::Remote, _, host)) => format!(
+                    "Redacted report reasons and chat evidence will be sent to the remote provider at {host}"
+                ),
+                _ => "No remote provider is configured. This approval ends when the provider's address changes, so approve again after setting one".into(),
+            });
         }
         Ok(Preview {
-            observed: json!({ "revision": current.map(|row| row.version) }),
+            // An approval holds for the provider the person saw, so a switch
+            // between plan and apply makes the plan stale.
+            observed: json!({
+                "revision": current.map(|row| row.version),
+                "provider": provider.map(|(kind, origin, _)| json!([kind, origin])),
+            }),
             impact: Impact {
                 changes: json!({ "enabled": input.enabled, "allow_remote_evidence": input.allow_remote_evidence }),
                 resources: vec![format!("moderation.assist:{network}")],

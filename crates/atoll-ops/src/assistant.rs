@@ -223,6 +223,20 @@ pub(crate) fn load(store: &Store, network: &str) -> Result<(Option<Settings>, Le
     })?)
 }
 
+/// The provider other approvals refer to: its kind, its origin (scheme, host
+/// and port) and its host for a person to read.
+pub(crate) fn destination(
+    tx: &impl ReadTransaction,
+    network: &str,
+) -> Result<Option<(ProviderKind, String, String)>, ApiError> {
+    Ok(tx.get(SETTINGS, network)?.and_then(|row| {
+        let provider = row.value.provider;
+        let url = provider.validate().ok()?;
+        let host = url.host_str()?.to_owned();
+        Some((provider.kind, url.origin().ascii_serialization(), host))
+    }))
+}
+
 struct GetStatus;
 
 impl Operation for GetStatus {

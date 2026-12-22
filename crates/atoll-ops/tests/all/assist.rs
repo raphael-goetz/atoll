@@ -15,7 +15,7 @@ use atoll_ops::{
 };
 use atoll_store::{Storage, Store, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, CaseId, NetworkId, Timestamp, TokenId, players::PlayerRef,
+    AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp, TokenId, players::PlayerRef,
     sanctions::Search,
 };
 use serde_json::{Value, json};
@@ -359,4 +359,48 @@ async fn a_new_provider_address_withdraws_the_approval_for_remote_evidence() {
     f.change("assistant.configure", off).await;
     f.change("assistant.configure", other).await;
     assert_eq!(reason().await, "remote_not_approved");
+}
+
+#[tokio::test]
+async fn an_approval_planned_for_one_provider_is_stale_for_another() {
+    let f = Fixture::new();
+    let remote = |endpoint: &str| {
+        json!({"provider":{"kind":"remote","endpoint":endpoint,"model":"m"},
+            "api_key":"sk-SYNTHETIC-not-a-key"})
+    };
+    let call = |mode, plan_id| Call {
+        input: json!({"enabled": true, "allow_remote_evidence": true}),
+        mode,
+        plan_id,
+    };
+    let name = "moderation.assist.configure";
+    f.change(
+        "assistant.configure",
+        remote("https://a.models.example.test/v1"),
+    )
+    .await;
+    let plan = f
+        .ops
+        .dispatch(&f.ctx.fresh(), name, call(Mode::Plan, None))
+        .await
+        .unwrap();
+    let warnings = plan["impact"]["warnings"].to_string();
+    assert!(warnings.contains("a.models.example.test"), "{warnings}");
+
+    f.change(
+        "assistant.configure",
+        remote("https://b.models.example.test/v1"),
+    )
+    .await;
+    let plan_id = Some(serde_json::from_value(plan["plan_id"].clone()).unwrap());
+    let stale = f
+        .ops
+        .dispatch(&f.ctx.fresh(), name, call(Mode::Apply, plan_id))
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code, ErrorCode::Conflict, "{stale:?}");
+    // Nothing was approved: turned on without approval, evidence stays here.
+    f.change(name, json!({"enabled": true})).await;
+    let status = f.read("moderation.assist.status", json!({})).await;
+    assert_eq!(status["off_reason"], "remote_not_approved");
 }
