@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use atoll_content::{Definition, SCHEMA_VERSION};
+use atoll_content::{Definition, SCHEMA_VERSION, Sound};
 use atoll_kraken::{
-    BuildOutput, DraftEdit, Kraken,
-    builtin::{SOUND, SOUND_EMITTER},
+    BuildOutput, DraftEdit, Kraken, Schema,
+    builtin::{BindingCatalog, SOUND, SOUND_EMITTER},
 };
 use atoll_store::Store;
 use atoll_types::{AccountId, ContentId, ErrorCode, NetworkId};
+use schemars::schema_for;
 use serde_json::{Value, json};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -77,6 +78,32 @@ fn drafts_report_the_field_and_link_the_emitter_to_its_sound() -> TestResult {
         )
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
+    Ok(())
+}
+
+// Before the sound schema was built in, the documentation told networks to
+// register it themselves, without a label.
+#[test]
+fn a_sound_schema_registered_by_hand_is_kept_unless_its_rules_differ() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let cms = Kraken::new(store.clone(), NetworkId::generate());
+    let by_hand = Schema::new(SOUND, SCHEMA_VERSION, schema_for!(Sound).into());
+    cms.register_schema(by_hand.clone())?;
+    cms.register_sounds()?;
+    cms.register_builtins(&BindingCatalog::default())?;
+    assert_eq!(cms.schema(SOUND, SCHEMA_VERSION)?, Some(by_hand));
+    assert!(cms.schema(SOUND_EMITTER, SCHEMA_VERSION)?.is_some());
+    cms.create("harbor:waves".parse()?, SOUND, SCHEMA_VERSION, waves())?;
+
+    let other = Kraken::new(store, NetworkId::generate());
+    other.register_schema(Schema::new(SOUND, SCHEMA_VERSION, json!({"type":"object"})))?;
+    let error = other.register_sounds().unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.details["schema"], SOUND);
+    assert!(error.message.contains(SOUND), "{}", error.message);
+    // Nothing of the set was installed.
+    assert!(other.schema(SOUND_EMITTER, SCHEMA_VERSION)?.is_none());
     Ok(())
 }
 

@@ -316,7 +316,8 @@ fn hud_schema() -> Schema {
 #[cfg(not(target_arch = "wasm32"))]
 impl<S: Storage> Kraken<S> {
     /// Install the complete set atomically. Safe to repeat on startup with
-    /// identical schemas. A conflicting schema or binding catalog is an error.
+    /// identical schemas. A saved version may differ in editor metadata only.
+    /// Any other difference is a conflict that names the schema.
     pub fn register_builtins(&self, catalog: &BindingCatalog) -> crate::Result<()> {
         self.install_schemas(&catalog.schemas(), true)
     }
