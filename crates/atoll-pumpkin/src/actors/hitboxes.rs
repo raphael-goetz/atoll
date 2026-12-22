@@ -50,6 +50,10 @@ pub struct HitboxId {
 /// Obstacles are not checked. A click can come through a wall within reach, as
 /// it can for entities in the plain game. A game that cares must check the
 /// line of sight itself.
+///
+/// There is no cooldown either. The only limit is one attack per player, actor
+/// and tick, so a modified client can cause 20 per second. Attack charge and
+/// invulnerability time are not applied. Limit the damage, not only the event.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ActorHit {
     /// Runtime tick whose boundary accepted the click.

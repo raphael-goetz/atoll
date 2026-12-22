@@ -69,8 +69,9 @@ compiler refuses a build whose hitbox names a bone the rig lacks or has twice.
   refusal is final. At most eight clicks per player wait at a time.
 - **Result:** `Actors::subscribe_hitboxes` receives one event per accepted
   click, for the box the ray meets first. A player causes at most one attack
-  and one use per actor and tick. Attack events carry no damage amount. Health,
-  death and drops belong to step 46.
+  and one use per actor and tick. There is no attack charge and no
+  invulnerability time. Attack events carry no damage amount. The
+  cooldown, health, death and drops belong to step 46.
 
 ## Animation
 
