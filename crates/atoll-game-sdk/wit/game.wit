@@ -153,6 +153,14 @@ interface scores {
     set-score: func(objective: string, player: player-id, value: s32) -> result<_, host-error>;
 }
 
+/// Capability `positions`: where players of this match are.
+interface positions {
+    use types.{player-id, vec3, host-error};
+
+    /// A player's position at the start of the current tick.
+    position: func(player: player-id) -> result<vec3, host-error>;
+}
+
 /// Capability `kits`: equip resolved kit layouts.
 interface kits {
     use types.{player-id, host-error};
@@ -167,7 +175,8 @@ interface kits {
         count: u32,
     }
 
-    /// Replace a player's loadout with a kit. Slots must be distinct.
+    /// Replace a player's inventory with a kit at the next tick boundary.
+    /// Slots must be distinct.
     equip: func(player: player-id, kit: string, slots: list<kit-slot>) -> result<_, host-error>;
 }
 
@@ -240,6 +249,7 @@ world game {
     import blocks;
     import timers;
     import scores;
+    import positions;
     import kits;
     import stats;
     import results;

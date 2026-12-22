@@ -55,10 +55,7 @@ fn capabilities(
         required.connection_limit == 0 || config.max_players == required.connection_limit,
         "runtime connection limit differs from assignment"
     );
-    ensure!(
-        !required.game && !required.pack,
-        "game or pack activation is unavailable"
-    );
+    ensure!(!required.pack, "pack activation is unavailable");
     let names: BTreeSet<String> = config
         .enabled_capabilities()
         .into_iter()
@@ -216,14 +213,14 @@ async fn serve(
         return Ok(());
     }
     let grace = Duration::from_secs(u64::from(server.drain_grace_seconds));
-    // Game builds staged next to the instance data. Delivery of a template's
-    // pinned component by the node agent is not wired yet. Only an arena with
+    // Game builds and manifests the node agent staged from the template's pins.
+    // Only an arena with
     // at least one valid staged build starts the game host and its driver:
     // without one no assignment can resolve, and other servers pay nothing.
     let staged = server.data_dir.join("games");
     let games = if server.arena.is_some() && staged.is_dir() {
         let games = MatchGames::new(HostPolicy::default()).context("starting the game host")?;
-        let activated = games.load_dir(&staged)?;
+        let activated = games.load_dir(&staged, link.assignment())?;
         info!(activated, "game builds loaded");
         (activated > 0).then_some(games)
     } else {
@@ -407,6 +404,9 @@ async fn supervise(
                             _ = interval.tick() => sample(engine, link, report, console, actors).await?,
                         }
                     };
+                    if let Err(error) = &result {
+                        warn!("arena command refused: {error:#}");
+                    }
                     if let Some(arena) = &mut report.arena {
                         arena.last_command = Some(ArenaAck {
                             sequence: command.sequence,
@@ -682,8 +682,9 @@ mod tests {
         required.connection_limit += 1;
         assert!(capabilities(&config, &required, false).is_err());
         required.connection_limit = config.max_players;
+        // Staged game builds are validated when the arena loads them.
         required.game = true;
-        assert!(capabilities(&config, &required, false).is_err());
+        assert!(capabilities(&config, &required, false).is_ok());
         required.game = false;
         required.pack = true;
         assert!(capabilities(&config, &required, true).is_err());

@@ -6235,6 +6235,20 @@ impl World {
         Some(entities)
     }
 
+    /// Makes the saved entities of a chunk live for a host that holds a ticket for it but has
+    /// no player there. Returns false if the entity chunk could not be loaded.
+    pub async fn load_held_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> bool {
+        // An unload that chose this chunk before the ticket was taken ends first. One that
+        // starts later sees the ticket.
+        drop(self.dimension_data_save_lock.lock().await);
+        let chunk = self.level.get_entity_chunk(pos).await;
+        self.activate_entity_chunk(&chunk);
+        // An unreadable chunk is never cached, so that nothing is saved over it.
+        self.level
+            .get_entity_chunk_sync(&pos)
+            .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
+    }
+
     /// Gets a `Player` by an entity id
     pub fn get_player_by_id(&self, id: i32) -> Option<Arc<Player>> {
         self.entity_index

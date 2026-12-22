@@ -428,6 +428,7 @@ version = "0.0.0"
 dependencies = [
  "argon2",
  "atoll-ai",
+ "atoll-control",
  "atoll-kraken",
  "atoll-moderation",
  "atoll-ops",
@@ -537,6 +538,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "ulid",
+ "uuid",
 ]
 
 [[package]]
@@ -911,6 +913,7 @@ dependencies = [
  "atoll-node",
  "atoll-ops",
  "atoll-pack",
+ "atoll-proxy",
  "atoll-pumpkin",
  "atoll-store",
  "atoll-testkit",
@@ -918,6 +921,7 @@ dependencies = [
  "atoll-wire",
  "atoll-world",
  "axum",
+ "blake3",
  "clap",
  "md5",
  "png",
