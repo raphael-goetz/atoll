@@ -170,11 +170,20 @@ async fn delegated_issue_requires_human_consent_and_an_independent_reversal() {
         auth.authenticate_agent(delegation["token"].as_str().unwrap(), scope)
             .unwrap(),
     );
+    let opened = confirmed(
+        &registry,
+        &issuer,
+        "moderation.case.open",
+        json!({"subject":subject, "reason":"Staff report"}),
+    )
+    .await
+    .unwrap();
+    let case: CaseId = serde_json::from_value(opened["case_id"].clone()).unwrap();
     let now = Timestamp::now();
     let reason = OperationId::generate().to_string();
     let message = "Access temporarily suspended";
     let input = json!({
-        "subject":subject, "case_id":CaseId::generate(), "expected_revision":0,
+        "subject":subject, "case_id":case, "expected_revision":0,
         "kind":"ban", "scope":"network", "reason":reason, "starts_at":now,
         "expires_at":now.checked_add(Duration::from_secs(300)).unwrap(),
         "explanation":Explanation::plain(message)
