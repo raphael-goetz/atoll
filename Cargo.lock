@@ -443,6 +443,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "tracing",
  "zip",
 ]
 

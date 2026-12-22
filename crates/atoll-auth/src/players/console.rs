@@ -30,8 +30,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    LIVE, PROFILES, STAFF_LINKS, Subject, links, operations::network, random, resolve, sessions,
-    with_current_session,
+    LIVE, PROFILES, REFERENCES, STAFF_LINKS, Subject, links, operations::network, random, resolve,
+    sessions, with_current_session,
 };
 use crate::{
     Authenticator, Service, conflict, credentials::privacy::StaffSession, denied, forbidden,
@@ -643,6 +643,11 @@ pub(super) fn arrived(
     signal(tx, subject, event, Timestamp::now()).map(drop)
 }
 
+// Error codes carry no player data.
+fn skipped(error: &ApiError) {
+    tracing::warn!(code = ?error.code, "Skipped an observation that could not be read");
+}
+
 /// Outstanding work for the proxy that holds the staff character.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Work {
@@ -708,31 +713,60 @@ impl Authenticator {
         proxy: InstanceId,
         now: Timestamp,
     ) -> Result<Vec<Work>, ApiError> {
-        let found = self.store.read(|tx| {
-            let mut found = Vec::new();
+        // One damaged observation must not stop the others of the network.
+        let (found, erased) = self.store.read(|tx| {
+            let (mut found, mut erased) = (Vec::new(), Vec::new());
             for (staff, observation) in observe::running(tx, network)? {
-                let subject = resolve(tx, network, staff)?;
+                let subject = match resolve(tx, network, staff) {
+                    Ok(subject) => subject,
+                    Err(error) if error.code == ErrorCode::NotFound => {
+                        erased.push(staff);
+                        continue;
+                    }
+                    Err(error) => {
+                        skipped(&error);
+                        continue;
+                    }
+                };
                 let Some(session) = tx.get(LIVE, &subject)?.map(|row| row.value) else {
                     continue;
                 };
                 if session.destination.proxy == proxy {
-                    let due = overdue(tx, subject, &observation, &session, now)?;
-                    found.push((staff, subject, session, observation, due));
+                    match overdue(tx, subject, &observation, &session, now) {
+                        Ok(due) => found.push((staff, subject, session, observation, due)),
+                        Err(error) => skipped(&error),
+                    }
                 }
             }
-            Ok(found)
+            Ok((found, erased))
         })?;
+        if !erased.is_empty() {
+            // Nobody is left to restore. Check again: a reference is never
+            // reused, but this transaction must not trust the earlier read.
+            self.store.write(|tx| {
+                for staff in erased {
+                    if tx.get(REFERENCES, &(network, staff))?.is_none() {
+                        observe::erase(tx, network, staff)?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
         let mut work = Vec::new();
         for (staff, subject, session, mut observation, due) in found {
             let mut effects: Vec<_> = observation.pending().into_iter().collect();
             if let Some(due) = due {
-                let Some((next, changed)) =
-                    self.store.write(|tx| Ok(signal(tx, subject, due, now)?))?
-                else {
-                    continue;
-                };
-                observation = next;
-                effects = changed;
+                match self.store.write(|tx| Ok(signal(tx, subject, due, now)?)) {
+                    Ok(Some((next, changed))) => {
+                        observation = next;
+                        effects = changed;
+                    }
+                    Ok(None) => continue,
+                    Err(error) => {
+                        skipped(&error.into());
+                        continue;
+                    }
+                }
             }
             if effects.is_empty() {
                 continue;

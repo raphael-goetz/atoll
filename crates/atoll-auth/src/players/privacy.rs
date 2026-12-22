@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use atoll_moderation::observe::{self, Observation};
 use atoll_store::{ReadTransaction, Snapshot, Table, WriteTransaction, WriteTx};
 use atoll_types::{
     AccountId, ApiError, NetworkId, PlayerId, Timestamp,
@@ -76,7 +77,9 @@ pub struct PrivacyRegistry {
 impl Default for PrivacyRegistry {
     fn default() -> Self {
         Self {
-            sources: vec![profiles(), sessions(), links(), pending()],
+            // Observations are keyed by the player reference, which the
+            // profile source removes. They have to go first.
+            sources: vec![observations(), profiles(), sessions(), links(), pending()],
         }
     }
 }
@@ -109,6 +112,7 @@ impl PrivacyRegistry {
         }
         if PLAYER_TABLES
             .iter()
+            .chain(std::iter::once(&observe::TABLE))
             .chain(additional)
             .any(|table| !covered.contains(table))
         {
@@ -239,7 +243,22 @@ fn expired(
                 .count(),
         )
     })?;
+    for (network, staff, observation) in observe::all(tx)? {
+        if forgettable(&observation, cutoff)
+            && let Some(row) = tx.get(REFERENCES, &(network, staff))?
+        {
+            count += 1;
+            subjects.insert(Subject {
+                network,
+                player: row.value,
+            });
+        }
+    }
     Ok((count, subjects))
+}
+
+fn forgettable(observation: &Observation, cutoff: Timestamp) -> bool {
+    observation.closed() && observation.since <= cutoff
 }
 
 pub(crate) fn preview(
@@ -290,6 +309,54 @@ fn erase_index<K: Serialize>(
         tx.delete(table, &key, Some(row.version))?;
     }
     Ok(())
+}
+
+// The staff character's own state before its last observation. The row also
+// names the observed player, which never leaves in an export.
+fn observations() -> PrivacySource {
+    fn own(
+        tx: &impl ReadTransaction,
+        subject: Subject,
+    ) -> Result<Option<(PlayerRef, Observation)>, ApiError> {
+        let Some(row) = tx.get(PROFILES, &subject)? else {
+            return Ok(None);
+        };
+        let staff = row.value.reference;
+        Ok(observe::load(tx, subject.network, staff)?.map(|found| (staff, found)))
+    }
+    PrivacySource {
+        table: observe::TABLE,
+        related: &[],
+        discover: |tx, subject| Ok(own(tx, subject)?.is_some()),
+        export: |tx, subject, cutoff, _| {
+            Ok(own(tx, subject)?
+                .filter(|(_, found)| cutoff.is_none_or(|at| !forgettable(found, at)))
+                .map(|(_, found)| json!(found)))
+        },
+        redact: |_, row| {
+            Ok(json!({
+                "mode": row["mode"],
+                "started_at": row["started"],
+                "world": row["snapshot"]["world"],
+                "position": row["snapshot"]["position"],
+                "game_mode": row["snapshot"]["game_mode"],
+            }))
+        },
+        erase: |tx, subject| {
+            if let Some((staff, _)) = own(tx, subject)? {
+                observe::erase(tx, subject.network, staff)?;
+            }
+            Ok(())
+        },
+        retain: |tx, subject, cutoff, _| {
+            if let Some((staff, found)) = own(tx, subject)?
+                && forgettable(&found, cutoff)
+            {
+                observe::erase(tx, subject.network, staff)?;
+            }
+            Ok(())
+        },
+    }
 }
 
 fn profiles() -> PrivacySource {
@@ -522,7 +589,15 @@ mod tests {
                 .is_err()
         );
         assert!(registry.register(profiles()).is_err());
-        registry.sources[0].related = &[REFERENCES.name];
+        let profiles = registry
+            .sources
+            .iter_mut()
+            .find(|source| source.table == PROFILES.name)
+            .unwrap();
+        profiles.related = &[REFERENCES.name];
+        assert!(registry.check_coverage(&[]).is_err());
+        let mut registry = PrivacyRegistry::default();
+        registry.sources.retain(|s| s.table != observe::TABLE);
         assert!(registry.check_coverage(&[]).is_err());
     }
 

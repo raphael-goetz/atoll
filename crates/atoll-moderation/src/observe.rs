@@ -26,6 +26,31 @@ use serde::{Deserialize, Serialize};
 const OBSERVATIONS: Table<(NetworkId, PlayerRef), Observation> =
     Table::new("moderation.observations", 1);
 
+/// Name of the observation table, for the privacy coverage check.
+pub const TABLE: &str = OBSERVATIONS.name;
+
+/// Every observation in the store, for retention.
+pub fn all(
+    tx: &impl ReadTransaction,
+) -> Result<Vec<(NetworkId, PlayerRef, Observation)>, ApiError> {
+    let mut found = Vec::new();
+    tx.visit(OBSERVATIONS, |(network, staff), row| {
+        found.push((network, staff, row.value));
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+/// Forget a staff character's observation, finished or not.
+pub fn erase(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    staff: PlayerRef,
+) -> Result<(), ApiError> {
+    tx.delete(OBSERVATIONS, &(network, staff), None)?;
+    Ok(())
+}
+
 /// The staff character's current observation, finished ones included.
 pub fn load(
     tx: &impl ReadTransaction,

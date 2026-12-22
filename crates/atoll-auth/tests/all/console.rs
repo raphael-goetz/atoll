@@ -655,3 +655,104 @@ async fn losing_the_grant_ends_a_running_observation() {
     let found = work().remove(0);
     assert_eq!(found.effects, [Effect::Restore(snapshot(f.lobby))]);
 }
+
+#[tokio::test]
+async fn erasing_a_staff_character_ends_only_its_own_observation() {
+    let f = fixture().await;
+    let network = f.host.network;
+    // A second staff member on the same proxy as the first.
+    let owner = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let keeper = f
+        .host
+        .account(&f.host.scoped(&owner, None), "keeper", "moderator")
+        .await;
+    let player = "00000000-0000-4000-8000-0000000000c3";
+    let second = f.host.login("KeeperAlt", player, f.lobby);
+    f.host
+        .link(&f.host.staff(&owner), &second, &keeper, "KeeperAlt")
+        .await;
+    let keeper = f.host.staff(&keeper);
+
+    let listing = directory(&f, &f.moderator, json!({"limit":10}))
+        .await
+        .unwrap();
+    let input = json!({"target":target_of(&listing, "Suspect"), "mode":"spectate"});
+    let work = |proxy, now| f.host.auth.observation_work(network, proxy, now).unwrap();
+    let begin = async |staff: &Context, session: &PlayerSession| {
+        f.host
+            .change(staff, "observe.start", input.clone())
+            .await
+            .unwrap();
+        let proxy = session.session().destination.proxy;
+        let found = work(proxy, atoll_types::Timestamp::now()).remove(0);
+        let taken = Signal::Snapshot(snapshot(f.lobby));
+        f.host
+            .auth
+            .observation_reported(network, proxy, found.staff, found.started, taken)
+            .unwrap();
+        (proxy, found)
+    };
+    let (_, first) = begin(&f.moderator, &f.staff).await;
+
+    // The first staff member leaves in the middle and is erased.
+    let subject = f.staff.subject();
+    f.host
+        .auth
+        .player_disconnect(subject, f.staff.session().epoch)
+        .unwrap();
+    let stage = |staff| {
+        let found = f.host.auth.observation(network, staff).unwrap();
+        found.map(|o| o.stage)
+    };
+    assert!(matches!(stage(first.staff), Some(Stage::Restoring { .. })));
+    f.host
+        .store
+        .write(|tx| {
+            atoll_auth::players::privacy::PrivacyRegistry::default().erase(tx, subject)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(stage(first.staff), None);
+
+    // A row an older version left behind neither stops nor outlives the poll.
+    let orphan = PlayerRef::generate();
+    let left = atoll_moderation::observe::Observation::start(
+        atoll_moderation::observe::Mode::Spectate,
+        orphan,
+        f.lobby,
+        f.target.session().epoch,
+        f.arena,
+        atoll_types::Timestamp::now(),
+    )
+    .0;
+    f.host
+        .store
+        .write(|tx| {
+            atoll_moderation::observe::save(tx, network, orphan, &left)?;
+            Ok(())
+        })
+        .unwrap();
+    let (proxy, second) = begin(&keeper, &second).await;
+    assert_eq!(stage(orphan), None);
+
+    // The other observation still times out and restores.
+    let later = atoll_types::Timestamp::now()
+        .checked_add(std::time::Duration::from_secs(16))
+        .unwrap();
+    let found = work(proxy, later).remove(0);
+    assert_eq!(found.effects, [Effect::Restore(snapshot(f.lobby))]);
+    f.host
+        .auth
+        .observation_reported(
+            network,
+            proxy,
+            second.staff,
+            second.started,
+            Signal::Restored,
+        )
+        .unwrap();
+    assert!(matches!(
+        stage(second.staff),
+        Some(Stage::Closed { restored: true, .. })
+    ));
+}
