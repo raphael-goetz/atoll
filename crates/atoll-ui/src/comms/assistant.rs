@@ -15,8 +15,12 @@ use crate::{
 pub const ASSISTANT_MODES: [(&str, &str); 3] =
     [("ask", "Ask"), ("draft", "Draft"), ("operate", "Operate")];
 
-/// Content families the assistant can draft.
-pub const ASSISTANT_KINDS: [(&str, &str); 3] = [("item", "Item"), ("mob", "Mob"), ("menu", "Menu")];
+/// Content families the assistant can draft to completion on a host today.
+///
+/// Mobs need a rigged model entry, which needs an uploaded asset, and menus
+/// need a schema no operation installs yet, so neither is offered: a kind in
+/// this list must be able to end in a staged, valid draft.
+pub const ASSISTANT_KINDS: &[(&str, &str)] = &[("item", "Item")];
 
 /// A validated content proposal, shown before it is staged.
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +144,14 @@ pub fn AssistantPanel(
     /// The signed-in role lacks `assistant.use`: say so instead of the controls.
     #[props(default)]
     denied: bool,
+    /// The exact input of the plan under review, pretty-printed. Shown
+    /// behind a "Show raw input" disclosure under the plan's fields.
+    #[props(default)]
+    plan_input: Option<String>,
+    /// What a person can do while no provider is configured, such as a link
+    /// to the provider form. Without it the panel says to ask an admin.
+    #[props(default)]
+    setup: Option<Element>,
 ) -> Element {
     if denied {
         return rsx! {
@@ -150,9 +162,9 @@ pub fn AssistantPanel(
         };
     }
     let drafting = mode == "draft";
-    let disabled_reason = usage.is_none().then(|| {
-        format!("{ASSISTANT_NAME} is off for this network. An operator can configure a provider with assistant.configure.")
-    });
+    let disabled_reason = usage
+        .is_none()
+        .then(|| format!("{ASSISTANT_NAME} is off for this network."));
     let blocked = plan.as_ref().is_some_and(|p| !p.approvals.is_empty());
     let approvals = plan
         .as_ref()
@@ -178,10 +190,19 @@ pub fn AssistantPanel(
                 selected: mode.clone(), on_select: move |m| on_mode.call(m) }
             if drafting {
                 div { class: "ui-assistant-context ui-row",
-                    Select { id: "{id}-kind", label: "Kind", value: kind.clone(), options: choices(&ASSISTANT_KINDS),
+                    Select { id: "{id}-kind", label: "Kind", value: kind.clone(), options: choices(ASSISTANT_KINDS),
                         on_select: move |k| on_kind.call(k) }
                     TextField { id: "{id}-environment", label: "Environment", value: environment.clone(),
                         on_edit: move |e| on_environment.call(e), required: true }
+                }
+            }
+            if usage.is_none() {
+                div { class: "ui-assistant-setup", role: "note",
+                    if let Some(setup) = setup {
+                        {setup}
+                    } else {
+                        p { class: "ui-caption", "{ASSISTANT_NAME} is off for this network. Ask an admin of this network to turn it on." }
+                    }
                 }
             }
             ol { class: "ui-assistant-log", aria_label: "Conversation", aria_live: "polite",
@@ -204,7 +225,17 @@ pub fn AssistantPanel(
                                 disabled: applying }
                         }
                     },
-                    KeyValue { items: plan.effects.clone(), compact_terms: true }
+                    if plan.effects.is_empty() {
+                        p { class: "ui-caption", "No fields to show." }
+                    } else {
+                        KeyValue { items: plan.effects.clone(), compact_terms: true }
+                    }
+                    if let Some(raw) = plan_input {
+                        details { class: "ui-disclosure ui-assistant-raw",
+                            summary { "Show raw input" }
+                            CodeBlock { code: raw, language: "json" }
+                        }
+                    }
                     for warning in plan.warnings.iter() {
                         p { class: "ui-caption", role: "note", "{warning}" }
                     }
@@ -266,6 +297,8 @@ pub(super) const CSS: &str = r#"
 .ui-assistant-log { display:grid; gap:var(--space-3); margin:0; padding:0; list-style:none }
 .ui-assistant-exchange { display:grid; gap:var(--space-2) }
 .ui-assistant-prompt { display:grid; gap:var(--space-1); margin:0; padding:var(--space-2) var(--space-3); background:var(--surface); border-inline-start:var(--stroke-strong) solid var(--accent) }
+.ui-assistant-setup { display:grid; gap:var(--space-2) }
+.ui-assistant-raw { display:grid; gap:var(--space-2) }
 .ui-assistant-answer { margin:0; white-space:pre-wrap; overflow-wrap:anywhere }
 "#;
 
@@ -349,6 +382,11 @@ mod tests {
     }
 
     #[test]
+    fn only_kinds_that_can_finish_are_offered() {
+        assert_eq!(ASSISTANT_KINDS, [("item", "Item")]);
+    }
+
+    #[test]
     fn a_plan_that_needs_a_reviewer_cannot_be_applied_here() {
         let html = panel(
             Some(plan(vec!["plans.approve".into()])),
@@ -382,6 +420,29 @@ mod tests {
     fn without_a_provider_the_composer_explains_why_it_is_off() {
         let html = panel(None, None, "ask");
         assert!(html.contains(&format!("{ASSISTANT_NAME} is off for this network")));
+        assert!(html.contains("Ask an admin"));
+        // A person cannot act on an operation name.
+        assert!(!html.contains("assistant.configure"));
         assert!(!html.contains("Review plan"));
+    }
+
+    #[test]
+    fn the_raw_input_sits_behind_a_disclosure() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                AssistantPanel { id: "tern", usage: None, mode: "operate", on_mode: |_| {}, kind: "item",
+                    on_kind: |_| {}, environment: "dev", on_environment: |_| {}, prompt: "",
+                    on_edit: |_| {}, on_send: |_| {}, plan: Some(plan(vec![])), on_apply: |_| {},
+                    on_discard: |_| {}, plan_input: Some("{\"agent\": null}".to_string()),
+                    setup: rsx! { a { href: "/settings", "Set up a provider" } } }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        let (fields, raw) = html.split_once("Show raw input").unwrap();
+        assert!(fields.contains("<details"));
+        assert!(raw.contains("agent"));
+        assert!(html.contains("Set up a provider"));
+        assert!(!html.contains("Ask an admin"));
     }
 }

@@ -526,7 +526,10 @@ impl PackManifest {
             return Err(integrity("/registry/item_patches"));
         }
         for entry in items.iter() {
-            let path = file(entry.item_model.as_str(), "items", ".json");
+            let Some(item_model) = &entry.item_model else {
+                continue;
+            };
+            let path = file(item_model.as_str(), "items", ".json");
             if !self.files.contains_key(&path) {
                 return Err(integrity(&format!("/allocations/item_models/{}", entry.id)));
             }

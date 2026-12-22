@@ -264,6 +264,9 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                 Banner { tone: AlertTone::Info, title: "Placing furniture in game is not available yet",
                     body: "Furniture definitions are drafted, reviewed and released here. The server places them once furniture support ships." }
             }
+            if let Some(text) = base_look(&schema, &payload) {
+                p { id: "ce-base-look", class: "ui-field-help", role: "note", "{text}" }
+            }
             p { class: "ui-field-help",
                 if path.is_empty() { "Choose the {noun}'s .bbmodel to preview it." }
                 else { "Choose {path} to preview it. Embedded textures are drawn as in game." }
@@ -292,6 +295,17 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
             }
         }
     }
+}
+
+/// An item without a model looks like its base material. The model is optional.
+pub(crate) fn base_look(schema: &str, payload: &Value) -> Option<String> {
+    if schema != "atoll.item" || !payload["model"].is_null() {
+        return None;
+    }
+    let material = payload["material"].as_str().unwrap_or("its base material");
+    Some(format!(
+        "No custom model: this item uses the look of {material} on every client and keeps its own name, lore and behaviors. Add a model only for a custom look."
+    ))
 }
 
 const GRID: [u8; 3] = [0x3a, 0x3a, 0x3a];

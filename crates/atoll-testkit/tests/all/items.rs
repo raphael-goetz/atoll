@@ -928,3 +928,59 @@ async fn forged_creative_drops_mint_nothing() -> Result<()> {
     engine.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bot_receives_an_item_without_a_model_as_its_base_material() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut holder = Bot::connect_embedded(engine, BotOptions::named("Plain")).await?;
+        // No model and no selector: the item keeps the iron sword's look.
+        let set: ContentSet = serde_json::from_value(json!({
+            "entries": [item(7, "port:ember", json!({
+                "display_name": [{"text": "Ember blade"}],
+                "lore": [[{"text": "Warm to the touch"}]],
+                "material": "minecraft:iron_sword",
+                "components": {"use_cooldown": {"seconds": 1.0}}
+            }))?],
+        }))?;
+        let registry = Arc::new(
+            ItemRegistry::compile(&set, &BTreeMap::new()).map_err(|error| anyhow!("{error:?}"))?,
+        );
+        ensure!(
+            registry
+                .get(id(7)?)
+                .is_some_and(|item| item.item_model.is_none())
+        );
+        engine.install_items(Arc::clone(&registry), "en").await?;
+        let given = engine.give_item(holder.uuid(), id(7)?, 1).await?;
+        received(&mut holder, &given.stack).await?;
+        assert_eq!(given.stack.material, "minecraft:iron_sword");
+        ensure!(
+            given.stack.component("minecraft:item_model").is_none(),
+            "an item without a model sends no item_model"
+        );
+        let identity = given
+            .stack
+            .component("minecraft:custom_data")
+            .context("identity")?;
+        ensure!(identity.contains(&id(7)?.to_string()), "{identity}");
+        let name = given
+            .stack
+            .component("minecraft:custom_name")
+            .context("name")?;
+        ensure!(name.contains("Ember blade"), "{name}");
+        ensure!(
+            given
+                .stack
+                .component("minecraft:lore")
+                .is_some_and(|l| l.contains("Warm"))
+        );
+        // Its cooldown is its own, never the iron sword's.
+        let cooldown = given
+            .stack
+            .component("minecraft:use_cooldown")
+            .context("cooldown")?;
+        ensure!(cooldown.contains("atoll:item/cnt_"), "{cooldown}");
+        Ok(())
+    })
+    .await
+}

@@ -2,6 +2,7 @@
 
 mod appeals;
 mod assist;
+mod assistant;
 mod blocks;
 mod cases;
 mod chat;

@@ -424,3 +424,300 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
     .await;
     server.abort();
 }
+
+/// A session for a new account holding one built-in role in `network`.
+async fn member(
+    owner: &Client,
+    store: &Store,
+    base: &str,
+    network: NetworkId,
+    role: &str,
+) -> Client {
+    let password = OperationId::generate().to_string();
+    let account = change(
+        owner,
+        "account.create",
+        json!({"handle":role,"display_name":role,"password":password}),
+    )
+    .await;
+    change(
+        owner,
+        "role.assign",
+        json!({"account_id":account,"scope":{"network":network},"role":role}),
+    )
+    .await;
+    let token = Authenticator::new(store.clone())
+        .login(role, &password, "fixture")
+        .unwrap()
+        .token;
+    Client::new(base).unwrap().cookie(token)
+}
+
+/// Load `path`, wait for `ready`, press the header's Tern button and return
+/// the page once `drawer` text shows.
+async fn open_tern(client: &Client, path: &str, drawer: &str) -> String {
+    use dioxus::dioxus_core::Mutations;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    let mut edits = dom.rebuild_to_vec();
+    timeout(Duration::from_secs(8), async {
+        while !dioxus::ssr::render(&dom).contains("studio-assistant-open") {
+            dom.wait_for_work().await;
+            edits.edits.extend(dom.render_immediate_to_vec().edits);
+        }
+    })
+    .await
+    .expect("the Tern button");
+    let all = Mutations {
+        edits: std::mem::take(&mut edits.edits),
+        ..Mutations::default()
+    };
+    click(&mut dom, &all, "studio-assistant-open");
+    timeout(Duration::from_secs(8), async {
+        while !dioxus::ssr::render(&dom).contains(drawer) {
+            dom.wait_for_work().await;
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("drawer never showed {drawer}"));
+    let html = dioxus::ssr::render(&dom);
+    assert_control_references(&html);
+    html
+}
+
+#[tokio::test]
+async fn the_off_state_links_admins_to_the_provider_form_and_tells_builders_to_ask() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let path = format!("/overview?network={id}");
+    let admin = member(&owner, &store, &base, id, "admin").await;
+    let html = open_tern(&admin, &path, "studio-tern-setup").await;
+    assert!(html.contains(&format!("/settings/tern?network={id}")));
+    assert!(!html.contains("assistant.configure"));
+    // The form itself, from the navigation entry the shell lists for admins.
+    open(
+        &admin,
+        &format!("/settings/tern?network={id}"),
+        &[
+            "Tern settings",
+            "tern-settings-kind",
+            "tern-settings-endpoint",
+            "tern-settings-model",
+            "tern-settings-tokens",
+            "tern-settings-save",
+            "Save first, then test the connection",
+        ],
+    )
+    .await;
+
+    let builder = member(&owner, &store, &base, id, "builder").await;
+    let html = open_tern(&builder, &path, "Ask an admin").await;
+    assert!(!html.contains("studio-tern-setup"));
+    assert!(!html.contains("/settings/tern"));
+    assert!(!html.contains("assistant.configure"));
+    open(
+        &builder,
+        &format!("/settings/tern?network={id}"),
+        &["Ask an admin of this network to set up Tern"],
+    )
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_saved_key_never_reaches_the_page_or_an_operation_output() {
+    const MARKER: &str = "sk-SYNTHETIC-STUDIO-MARKER-41c9";
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    // Nothing listens on the discard port, so the test reports a wrong address.
+    let input = json!({
+        "provider":{"kind":"remote","endpoint":"http://127.0.0.1:9/v1","model":"fake-remote"},
+        "api_key":MARKER,
+        "limits":{"max_completion_tokens":64,"max_prompt_bytes":32768,"token_budget":1000,
+            "cost_budget_micros":1000000,"max_rounds":2,"max_repairs":1}
+    });
+    let plan = scoped.plan("assistant.configure", &input).await.unwrap();
+    assert!(!serde_json::to_string(&plan).unwrap().contains(MARKER));
+    let saved = scoped
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>("assistant.configure", &input, plan.plan_id, None)
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(saved["key_configured"], true);
+    let status = scoped
+        .read::<Value>("assistant.status", &json!({}))
+        .await
+        .unwrap()
+        .output;
+    let test = scoped
+        .read::<Value>("assistant.test", &json!({}))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(test["outcome"], "unreachable", "{test}");
+    assert!(test["message"].as_str().unwrap().contains("base address"));
+    for output in [&saved, &status, &test] {
+        assert!(!output.to_string().contains(MARKER), "{output}");
+    }
+    let page = format!("/settings/tern?network={id}");
+    open(
+        &owner,
+        &page,
+        &[
+            "A key is saved",
+            "tern-settings-key-replace",
+            "tern-settings-key-remove",
+            "tern-settings-test",
+            "tern-settings-off",
+        ],
+    )
+    .await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&page));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    timeout(Duration::from_secs(8), async {
+        while !dioxus::ssr::render(&dom).contains("A key is saved") {
+            dom.wait_for_work().await;
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    })
+    .await
+    .unwrap();
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains(MARKER));
+    // The password field is not even rendered until the person replaces the key.
+    assert!(!html.contains("tern-settings-key\""));
+    server.abort();
+}
+
+/// The model's reply in the Draft flow below; the manual browser check uses
+/// the same object (see the step report).
+fn draft_reply() -> Value {
+    json!({
+        "key":"demo:ember_blade","name":"Ember blade",
+        "payload":{"material":"minecraft:iron_sword","display_name":[{"text":"Ember blade"}],
+            "lore":[[{"text":"Warm to the touch"}]]},
+        "assumptions":["Uses the iron sword look"],"questions":["Should it glow?"]
+    })
+}
+
+#[tokio::test]
+async fn tern_drafts_an_item_that_validates_and_publishes() {
+    use crate::assistant::{Flow, Next, reply_view};
+    use atoll_ai::fake::{FakeProvider, Reply};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = change(
+        &owner,
+        "network.create",
+        json!({"name":"tern","budget":{"cpu_millis":1000,"memory_mib":1024}}),
+    )
+    .await;
+    let id: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    change(&scoped, "kraken.schema.install_packs", json!({})).await;
+    let fake = FakeProvider::start([Reply::Answer(draft_reply().to_string())])
+        .await
+        .unwrap();
+    change(
+        &scoped,
+        "assistant.configure",
+        json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}}),
+    )
+    .await;
+    // The drawer's own sequence: turn, apply, stage, apply.
+    let turn = scoped
+        .read::<Value>(
+            "assistant.turn",
+            &json!({"mode":"draft","kind":"item","environment":"dev","prompt":"draft an item"}),
+        )
+        .await
+        .unwrap()
+        .output;
+    assert!(matches!(
+        reply_view(&turn),
+        atoll_ui::AssistantReply::Draft(_)
+    ));
+    let mut flow = Flow::default();
+    flow.turn(&turn);
+    let apply = |planned: Value| {
+        let scoped = scoped.clone();
+        async move {
+            let plan_id: atoll_types::PlanId =
+                serde_json::from_value(planned["plan"]["plan_id"].clone()).unwrap();
+            scoped
+                .approval_token(planned["plan"]["approval_token"].as_str().unwrap())
+                .apply::<Value>(
+                    planned["operation"].as_str().unwrap(),
+                    &planned["input"],
+                    plan_id,
+                    None,
+                )
+                .await
+                .unwrap()
+                .output
+        }
+    };
+    let opened = apply(flow.planned.clone().unwrap()).await;
+    let Next::Stage(stage) = flow.applied(&opened) else {
+        panic!("a draft turn stages next");
+    };
+    let staged = scoped
+        .read::<Value>("assistant.stage", &stage)
+        .await
+        .unwrap()
+        .output;
+    flow.stage_planned(staged);
+    let added = apply(flow.planned.clone().unwrap()).await;
+    assert!(matches!(flow.applied(&added), Next::Done(Some(_))));
+    let draft = opened["draft_id"].as_str().unwrap();
+    let entry = added["entry_id"].as_str().unwrap();
+    // The entry is in the draft without a model, and the editor says so.
+    let editor =
+        format!("/operations/kraken?network={id}&screen=entry&entry={entry}&draft={draft}");
+    open(
+        &owner,
+        &editor,
+        &["demo:ember_blade", "uses the look of minecraft:iron_sword"],
+    )
+    .await;
+    let check = scoped
+        .read::<Value>("pack.check", &json!({"source":{"draft":draft}}))
+        .await
+        .unwrap()
+        .output;
+    assert!(
+        check["diagnostics"].as_array().is_none_or(Vec::is_empty),
+        "{check}"
+    );
+    let current = scoped
+        .read::<Value>("kraken.draft.get", &json!({"draft_id":draft}))
+        .await
+        .unwrap()
+        .output;
+    let request = change(
+        &scoped,
+        "kraken.review.request",
+        json!({"draft_id":draft,"expected":current["edit_version"]}),
+    )
+    .await;
+    let candidate = json!({"draft_id":draft,"candidate":request["candidate"]});
+    change(&scoped, "kraken.review.approve", candidate.clone()).await;
+    let published = change(&scoped, "kraken.release.publish", candidate).await;
+    assert!(published["release_id"].is_string(), "{published}");
+    assert_eq!(fake.requests().len(), 1);
+    server.abort();
+}

@@ -188,28 +188,30 @@ fn encode_inner(
     if depth > 16 {
         return Err(ItemError::Unsupported("minecraft:use_remainder"));
     }
-    let mut patch = vec![
-        identity(stack.custom_data, false)?,
-        component(
+    let mut patch = vec![identity(stack.custom_data, false)?];
+    // Without a custom model the base material's own look applies.
+    if let Some(model) = &stack.item_model {
+        patch.push(component(
             DataComponent::ItemModel,
             ItemModelImpl {
-                id: stack.item_model.to_string().into(),
+                id: model.to_string().into(),
             }
             .to_dyn(),
-        ),
-        component(
-            DataComponent::CustomName,
-            CustomNameImpl {
-                name: text(&stack.display_name)?,
-            }
-            .to_dyn(),
-        ),
-    ];
+        ));
+    }
+    patch.extend([component(
+        DataComponent::CustomName,
+        CustomNameImpl {
+            name: text(&stack.display_name)?,
+        }
+        .to_dyn(),
+    )]);
     if !stack.lore.is_empty() {
         let lines = stack.lore.iter().map(text).collect::<Result<_, _>>()?;
         patch.push(component(DataComponent::Lore, LoreImpl { lines }.to_dyn()));
     }
-    components(&stack.patch, &stack.item_model, &mut patch)?;
+    let own = own_group(stack.item_model.as_ref(), stack.custom_data.id);
+    components(&stack.patch, &own, &mut patch)?;
     extra::components(registry, locale, &stack.patch, depth, &mut patch)?;
     Ok(ItemStack::new_with_component(
         stack.count,
@@ -220,7 +222,7 @@ fn encode_inner(
 
 fn components(
     patch: &ItemComponents,
-    model: &Key,
+    own_group: &str,
     out: &mut Vec<ComponentEntry>,
 ) -> Result<(), ItemError> {
     use DataComponent as C;
@@ -332,7 +334,7 @@ fn components(
     if let Some(cooldown) = &patch.use_cooldown {
         let mut compound = NbtCompound::new();
         compound.put_float("seconds", cooldown.seconds);
-        compound.put_string("cooldown_group", cooldown_group(patch, model));
+        compound.put_string("cooldown_group", cooldown_group(patch, own_group));
         out.push(decoded(
             C::UseCooldown,
             "minecraft:use_cooldown",
@@ -342,15 +344,23 @@ fn components(
     Ok(())
 }
 
-/// The explicit group, or the item's own selector so that items sharing a
+/// The explicit group, or the item's own group so that items sharing a
 /// material never share a cooldown.
-fn cooldown_group(patch: &ItemComponents, model: &Key) -> String {
+fn cooldown_group(patch: &ItemComponents, own_group: &str) -> String {
     patch
         .use_cooldown
         .as_ref()
         .and_then(|cooldown| cooldown.group.as_ref())
-        .unwrap_or(model)
-        .to_string()
+        .map_or_else(|| own_group.to_owned(), Key::to_string)
+}
+
+/// An item's own cooldown group: its model selector, or for an item without
+/// a model a group named after its permanent ID, never its base material.
+fn own_group(model: Option<&Key>, id: ContentId) -> String {
+    model.map_or_else(
+        || format!("atoll:item/{id}").to_ascii_lowercase(),
+        Key::to_string,
+    )
 }
 
 /// A canonical stack with the server-recorded wear of `damage`. Wear is the
@@ -497,7 +507,11 @@ impl Installed {
         for item in registry.iter() {
             let stack = registry.stack(item.id, 1, &locale)?;
             templates.insert(item.id, encode_inner(&registry, &locale, &stack, 0)?);
-            selectors.insert(item.item_model.to_string());
+            // Items without a model reserve nothing: their stacks carry no
+            // item_model, and vanilla stacks of the material stay usable.
+            if let Some(model) = &item.item_model {
+                selectors.insert(model.to_string());
+            }
         }
         Ok(Self {
             release,
@@ -645,7 +659,7 @@ impl ItemRuntime {
         if kind == ItemActionKind::Use
             && let Some(cooldown) = &item.patch.use_cooldown
         {
-            let group = cooldown_group(&item.patch, &item.item_model);
+            let group = cooldown_group(&item.patch, &own_group(item.item_model.as_ref(), item.id));
             if player.is_on_cooldown(&group) {
                 event.refused = Some(Refusal::Cooldown);
                 self.emit(&event);

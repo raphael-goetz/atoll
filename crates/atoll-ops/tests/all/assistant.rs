@@ -1,6 +1,5 @@
 //! Tern through the operation registry, against a deterministic fake
 //! OpenAI-compatible provider on a local HTTP endpoint.
-#![cfg(test)]
 
 use std::sync::{Arc, Mutex};
 
@@ -116,8 +115,8 @@ impl Fixture {
     }
 
     fn item(&self) -> Value {
+        // No model: Tern drafts items that keep the look of their material.
         json!({"material":"minecraft:iron_sword","display_name":[{"text":"Ember blade"}],
-            "model":{"path":"demo:ember_blade.json","hash":self.model_hash},
             "lore":[[{"text":"Warm to the touch"}]]})
     }
 
@@ -285,6 +284,34 @@ async fn a_prompt_produces_a_mob_draft_through_operations() {
 #[tokio::test]
 async fn a_prompt_produces_a_menu_draft_through_operations() {
     draft_through_operations("menu", builtin::MENU, "demo:shop", Fixture::menu).await;
+}
+
+#[tokio::test]
+async fn an_invented_item_model_is_repaired_away() {
+    let f = Fixture::new();
+    let mut modeled = f.item();
+    modeled["model"] = json!({"path":"demo:blade.json","hash":f.model_hash});
+    let fake = FakeProvider::start([
+        answer("demo:blade", modeled),
+        answer("demo:blade", f.item()),
+    ])
+    .await
+    .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let turn = user
+        .turn(json!({"mode":"draft","kind":"item","environment":"dev","prompt":"A sword"}))
+        .await
+        .unwrap();
+    assert!(turn["draft"]["payload"].get("model").is_none());
+    assert_eq!(turn["steps"].as_array().unwrap().len(), 2);
+    let repair = fake.requests()[1].body.to_string();
+    assert!(repair.contains("/payload/model"), "{repair}");
+    let system = fake.requests()[0].body["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(system.contains("Leave out the model field"));
 }
 
 #[tokio::test]
@@ -521,4 +548,53 @@ async fn keys_never_appear_in_plans_results_errors_audit_or_storage() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn the_connection_test_explains_the_provider_answer_in_plain_words() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([
+        Reply::Answer(r#"{"ok":true}"#.into()),
+        Reply::Status(401),
+        Reply::Status(404),
+    ])
+    .await
+    .unwrap();
+    let user = f.user(&ALL);
+    let missing = user
+        .call("assistant.test", Mode::DryRun, json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::Unavailable);
+    user.configure(json!({
+        "provider":{"kind":"remote","endpoint":fake.endpoint(),"model":"fake-remote"},
+        "api_key":MARKER,
+        "limits":{"max_completion_tokens":64,"max_prompt_bytes":32768,"token_budget":1000,
+            "cost_budget_micros":1000000,"max_rounds":2,"max_repairs":1}
+    }))
+    .await;
+    let mut outcomes = Vec::new();
+    for _ in 0..4 {
+        let result = user
+            .call("assistant.test", Mode::DryRun, json!({}))
+            .await
+            .unwrap();
+        assert!(!result.to_string().contains(MARKER), "{result}");
+        outcomes.push(result["outcome"].as_str().unwrap().to_owned());
+    }
+    // The script is empty for the fourth request: the fake answers 503.
+    assert_eq!(outcomes, ["ok", "wrong_key", "model_unknown", "rejected"]);
+    // The key went only to the provider, in the header.
+    assert_eq!(
+        fake.requests()[0].authorization.as_deref(),
+        Some(format!("Bearer {MARKER}").as_str())
+    );
+    // A role without assistant.manage cannot run it.
+    let builder = f.user(&["assistant.use", "content.read", "cms.write"]);
+    assert!(
+        builder
+            .call("assistant.test", Mode::DryRun, json!({}))
+            .await
+            .is_err()
+    );
 }

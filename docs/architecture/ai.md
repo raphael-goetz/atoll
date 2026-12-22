@@ -273,7 +273,7 @@ Two capabilities gate the assistant, and the built-in roles carry them:
 | Capability | Built-in roles | Covers |
 | --- | --- | --- |
 | `assistant.use` | `builder`, `developer`, `admin`, `owner` | `assistant.status`, `assistant.turn`, `assistant.stage` |
-| `assistant.manage` | `admin`, `owner` | `assistant.configure`: provider, key and budgets |
+| `assistant.manage` | `admin`, `owner` | `assistant.configure`: provider, key and budgets; `assistant.test` |
 
 `viewer`, `supporter`, `moderator` and the duty templates have neither.
 Holding `assistant.use` adds no authority over content: each turn still runs
@@ -281,7 +281,9 @@ with the rights of the signed-in user, and Tern stays off until someone with
 `assistant.manage` has configured a provider. The grant only lets these
 roles spend the network's model budget. A signed-in user without
 `assistant.use` sees a note in the Tern drawer that their role does not
-include the assistant. A test walks the operation registry and fails when
+include the assistant. While no provider is configured, the drawer links
+admins and owners to the provider form and tells everyone else to ask an
+admin. A test walks the operation registry and fails when
 an operation needs a capability that no built-in role grants.
 
 ### Configure a provider
@@ -317,6 +319,23 @@ stays charged, is counted under `uncertain_micros` and is never retried
 automatically. A turn sends only the system instructions, the selected
 content schema and the user's prompt. No project content leaves the host.
 
+### The provider form in Studio
+
+**Tern settings** (`/settings/tern`, listed under Network for sessions that
+may call `assistant.configure`, and linked from the drawer while Tern is off)
+sets the provider kind (local endpoint or OpenAI-compatible endpoint), base
+address, model name, API key, token budget and, for a remote provider, the
+cost budget. The key field is a password field that appears only while no
+key is saved or after **Replace key**. The page never receives the key: it
+only shows "A key is saved", and the typed key is cleared from page state
+before Save sends it. **Remove key** drops it on the next save, which only
+succeeds for a local endpoint. **Test connection** calls `assistant.test`,
+which sends one small request to the saved provider and answers in plain
+words: working, nothing at this address, wrong key, unknown model or wrong
+path, another error status, not an OpenAI-compatible answer, no answer in
+time, or a spent budget. It spends a few tokens. **Turn off** applies
+`assistant.configure` with `provider: null`.
+
 ### Modes and operations
 
 | Operation | Grant | Effect |
@@ -324,6 +343,7 @@ content schema and the user's prompt. No project content leaves the host.
 | `assistant.status` | `assistant.use` | Provider, limits and usage, never the key |
 | `assistant.turn` | `assistant.use` | One bounded turn in `ask`, `draft` or `operate` mode |
 | `assistant.stage` | `assistant.use` | Revalidate a draft proposal and plan `kraken.draft.add` |
+| `assistant.test` | `assistant.manage` | One small request to the saved provider, explained in plain words |
 
 - **Ask** returns a text answer and calls no operation.
 - **Draft** turns a brief into an item, mob or menu proposal. The answer is
@@ -334,8 +354,13 @@ content schema and the user's prompt. No project content leaves the host.
   and open questions, is planned as `kraken.draft.create`. After the user
   applies it, `assistant.stage` plans `kraken.draft.add` in that draft. The
   draft then follows the normal Kraken review. Tern never requests review
-  or release.
-- **Operate** plans one mutation the model proposes. The operation must be
+  or release. Studio offers only the Item kind: an item proposal must leave
+  out `model` (Tern cannot see or upload assets, so a reference would be
+  invented), and the item keeps the look of its base material. Mobs need a
+  rigged model entry and menus a schema no operation installs yet, so the
+  API still accepts those kinds but Studio does not offer them.
+- **Operate** plans one mutation the model proposes. Applying it ends the
+  exchange; Studio continues to staging only after a Draft turn. The operation must be
   visible to the user and allowed on agent surfaces, so credential
   exchanges, `plan.approve` and Tern's own operations are refused. A
   denied operation ends the turn without a repair.
@@ -343,8 +368,10 @@ content schema and the user's prompt. No project content leaves the host.
 Tern issues every plan through the registry on the `assistant` agent
 surface, exactly like MCP. Each plan returns a single-use `approval_token`
 bound to the plan, its input and the user. Dry-runs and plans are audited
-with redacted arguments and `surface: "assistant"`. Studio shows the plan
-and applies it only when the user presses **Apply**, sending the token in
+with redacted arguments and `surface: "assistant"`. Studio shows the plan's
+changes with field titles from the operation's input schema, hides absent
+values, keeps the exact input behind **Show raw input**, and applies it only
+when the user presses **Apply**, sending the token in
 the `x-atoll-approval-token` header. Protected changes still need a staff
 reviewer's `plan.approve`. The turn operations are not listed on MCP.
 
@@ -357,10 +384,10 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
    `atoll.menu` belongs to the network's binding catalog and is installed
    with the other built-in schemas by `Kraken::register_builtins`; no
    registry operation installs it yet.
-3. Plan and apply `assistant.configure` from the operations console. For a
-   remote provider, use `"kind":"remote"`, the provider's base URL, a model
-   name, `api_key`, `pricing` and a cost budget above zero.
-4. Open **Tern** in the header, choose Draft, a kind and the environment,
+3. Open **Tern settings** under Network, choose the provider, enter the base
+   address and model (and for a remote provider the key and a cost budget
+   above zero), save, then press **Test connection**.
+4. Open **Tern** in the header, choose Draft, the Item kind and the environment,
    and describe the content. Review the plan, apply it, then apply the
    staging plan. Inspect the result under Kraken drafts.
 

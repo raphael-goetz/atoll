@@ -561,6 +561,13 @@ pub fn validate_draft(kind: DraftKind, answer: &str) -> Result<DraftProposal, Re
 
 fn check_payload(draft: &DraftProposal) -> Result<(), Rejection> {
     match draft.kind {
+        // Tern cannot see or upload assets, so a model reference it writes
+        // could only be invented. Without one the item uses the look of its
+        // base material, which is complete content on its own.
+        DraftKind::Item if !draft.payload["model"].is_null() => Err(Rejection::new(
+            "/payload/model",
+            "Leave out model; the item uses the look of its base material",
+        )),
         DraftKind::Item => decode::<atoll_content::Item>(&draft.payload),
         DraftKind::Mob => decode::<atoll_content::Mob>(&draft.payload),
         DraftKind::Menu => decode::<atoll_kraken::builtin::Menu>(&draft.payload),
@@ -574,8 +581,13 @@ fn system_prompt(input: &TurnInput) -> String {
             "{base} Use the shape {{\"answer\": string}}. Explain how to do things in Atoll Studio; do not invent state."
         ),
         (AssistantMode::Draft, Some(kind)) => format!(
-            "{base} Draft one {label}. Use the shape {{\"key\": \"namespace:path\", \"name\": string, \"payload\": object, \"assumptions\": [string], \"questions\": [string]}}. Record every choice the brief left open under assumptions and every unresolved point under questions. The payload must match this JSON Schema exactly:\n{schema}",
+            "{base} Draft one {label}.{extra} Use the shape {{\"key\": \"namespace:path\", \"name\": string, \"payload\": object, \"assumptions\": [string], \"questions\": [string]}}. Record every choice the brief left open under assumptions and every unresolved point under questions. The payload must match this JSON Schema exactly:\n{schema}",
             label = kind.label(),
+            extra = match kind {
+                DraftKind::Item =>
+                    " Leave out the model field: the item keeps the look of its base material.",
+                _ => "",
+            },
             schema = payload_schema(kind),
         ),
         _ => format!(
@@ -817,6 +829,137 @@ impl ReadOperation for TakeTurn {
     }
 }
 
+/// Input of `assistant.test`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestInput {}
+
+/// What the provider answered to a connection test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TestOutcome {
+    /// The provider answered a chat completion.
+    Ok,
+    /// Nothing answered at the base address.
+    Unreachable,
+    /// The provider refused the key.
+    WrongKey,
+    /// The provider does not know the model, or the address has the wrong path.
+    ModelUnknown,
+    /// The provider answered with another error status.
+    Rejected,
+    /// Something answered, but not as an OpenAI-compatible endpoint.
+    Unreadable,
+    /// No answer arrived in time.
+    Timeout,
+    /// A budget or limit of this network stopped the request.
+    Limit,
+}
+
+/// Result of `assistant.test`, in plain words. Never includes the key or
+/// the provider's response body.
+#[derive(Serialize, JsonSchema)]
+pub struct TestResult {
+    /// Machine-readable outcome.
+    pub outcome: TestOutcome,
+    /// What happened and what to check, for a person.
+    pub message: String,
+    /// Model the provider reported, after a successful answer.
+    pub model: Option<String>,
+}
+
+/// Fixed explanation of a failed connection test.
+pub fn explain(error: &TurnError) -> (TestOutcome, String) {
+    use atoll_ai::ProviderError;
+    match error {
+        TurnError::Provider(ProviderError::Unavailable, _) => (
+            TestOutcome::Unreachable,
+            "Nothing answered at this address. Check the base address and that the server is running.".into(),
+        ),
+        TurnError::Provider(ProviderError::Rejected(401 | 403), _) => (
+            TestOutcome::WrongKey,
+            "The provider refused the key. Check the API key or replace it.".into(),
+        ),
+        TurnError::Provider(ProviderError::Rejected(404), _) => (
+            TestOutcome::ModelUnknown,
+            "The provider does not know this model, or the base address has the wrong path. Check the model name and that the address ends before /chat/completions.".into(),
+        ),
+        TurnError::Provider(ProviderError::Rejected(status), _) => (
+            TestOutcome::Rejected,
+            format!("The provider rejected the request with status {status}."),
+        ),
+        TurnError::Provider(ProviderError::Protocol, _) => (
+            TestOutcome::Unreadable,
+            "Something answered, but not as an OpenAI-compatible endpoint. Check the base address.".into(),
+        ),
+        TurnError::Provider(ProviderError::Uncertain, _) | TurnError::Deadline(_) => (
+            TestOutcome::Timeout,
+            "The provider did not answer in time.".into(),
+        ),
+        TurnError::Meter(error, _) => (TestOutcome::Limit, error.to_string()),
+        // The test accepts any answer, so these cannot happen.
+        TurnError::Invalid(..) | TurnError::Repeated(..) => (
+            TestOutcome::Unreadable,
+            "The provider returned an unreadable answer.".into(),
+        ),
+    }
+}
+
+/// Longest wait for a connection test.
+const TEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+struct TestConnection;
+
+impl Operation for TestConnection {
+    type Input = TestInput;
+    type Output = TestResult;
+    const NAME: &'static str = "assistant.test";
+    const SUMMARY: &'static str = "Send one short request to the configured assistant provider";
+    const DESCRIPTION: &'static str = "Checks the saved provider settings and key with one small chat completion and explains the answer in plain words: working, wrong address, wrong key, unknown model or no answer in time. Spends a few tokens of the network's budget. Never returns the key or the provider's response body.";
+    const CAPABILITY: &'static str = MANAGE;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = false;
+}
+
+impl ReadOperation for TestConnection {
+    async fn execute(&self, ctx: &Context, _: TestInput) -> Result<TestResult, ApiError> {
+        let (network, store) = scope(ctx)?;
+        let (settings, _) = load(&store, &network)?;
+        let settings =
+            settings.ok_or_else(|| unavailable("No assistant provider is configured"))?;
+        let (provider, meter) = connect(&store, &network, &settings, TEST_TIMEOUT)?;
+        let limits = Limits {
+            max_completion_tokens: 16,
+            max_rounds: 1,
+            max_repairs: 0,
+            ..settings.limits
+        };
+        let messages = vec![
+            Message::new(
+                Role::System,
+                "Connection test. Answer with the JSON object {\"ok\": true}.",
+            ),
+            Message::new(Role::User, "ping"),
+        ];
+        let deadline = Instant::now() + TEST_TIMEOUT;
+        match atoll_ai::run(&provider, &meter, &limits, messages, deadline, |_| Ok(())).await {
+            Ok(outcome) => Ok(TestResult {
+                outcome: TestOutcome::Ok,
+                message: "The provider answered. Tern is ready.".into(),
+                model: outcome.steps.last().map(|step| step.model.clone()),
+            }),
+            Err(error) => {
+                let (outcome, message) = explain(&error);
+                Ok(TestResult {
+                    outcome,
+                    message,
+                    model: None,
+                })
+            }
+        }
+    }
+}
+
 /// Input of `assistant.stage`.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -872,5 +1015,6 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read_hidden(GetStatus, None)?;
     registry.register_read_hidden(TakeTurn, Some(TURN_BUDGET))?;
     registry.register_read_hidden(Stage, None)?;
+    registry.register_read_hidden(TestConnection, Some(TEST_TIMEOUT + Duration::from_secs(5)))?;
     registry.register_mutation(Configure)
 }
