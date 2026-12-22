@@ -219,8 +219,8 @@ pub enum Signal {
     },
     /// The server restored the snapshot.
     Restored,
-    /// The snapshot's server no longer exists, so nothing can be restored
-    /// there. Mode, camera and visibility were reset where the character is.
+    /// The snapshot's server is gone or did not take the character in time.
+    /// Mode, camera and visibility were reset where the character is.
     HomeLost,
     /// Control clock tick.
     Tick,
@@ -267,7 +267,7 @@ pub enum Notice {
     Restored(Outcome),
     /// Observation never changed anything.
     Cancelled(Outcome),
-    /// Observation over, but the previous server no longer exists.
+    /// Observation over, but the previous place is not available.
     HomeLost,
 }
 
@@ -318,7 +318,7 @@ pub enum HostCommand {
         staff: PlayerId,
         /// Recorded state.
         snapshot: Snapshot,
-        /// False when the recorded server is gone: reset mode, camera and
+        /// False when the recorded place is given up: reset mode, camera and
         /// visibility, but keep the position.
         place: bool,
     },

@@ -145,7 +145,7 @@ does not complete is repeated each stage timeout.
 Observations are stored in `moderation.observations`, keyed by network
 and staff character. The audit log records each end as
 `observe.restored`, `observe.interrupted`, `observe.cancelled` or
-`observe.unrestored` (the previous server is gone).
+`observe.unrestored` (the previous place was not available).
 
 The built-in moderator role grants `moderation.chat` and
 `moderation.observe`.
