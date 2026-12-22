@@ -433,3 +433,16 @@ fn a_hitbox_follows_exactly_one_known_bone() {
         "/entries/4/definition/data/hitboxes/0/bone",
     );
 }
+
+#[test]
+fn a_mob_has_no_more_hitboxes_than_the_runtime_accepts() {
+    let boxes = "/entries/4/definition/data/hitboxes";
+    let with = |count: usize| -> ContentSet {
+        let mut json = serde_json::to_value(release()).unwrap();
+        let list = json.pointer_mut(boxes).unwrap();
+        *list = json!(vec![list[0].clone(); count]);
+        serde_json::from_value(json).unwrap()
+    };
+    assert!(with(MAX_HITBOXES).validate().is_empty());
+    assert_diagnostic(&with(MAX_HITBOXES + 1), DiagnosticCode::InvalidRange, boxes);
+}

@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use atoll_content::Hitbox;
+pub use atoll_content::MAX_HITBOXES;
 
 use super::{ActorId, Affine, Rig, RigError, ViewerId, WorldId};
 use crate::{Bone, bake::sin_cos_degrees};
@@ -13,8 +14,6 @@ use crate::{Bone, bake::sin_cos_degrees};
 pub const REACH_MARGIN: f64 = 1.;
 /// Poses a click may refer to: the newest and the four before it, 200 ms back.
 pub const POSE_HISTORY: usize = 5;
-/// Boxes per actor. Each one is an entity every paired client tracks.
-pub const MAX_HITBOXES: usize = 64;
 
 /// A box in the frame of its actor, or of one bone when `node` is set.
 #[derive(Clone, Copy, Debug, PartialEq)]

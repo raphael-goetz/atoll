@@ -37,6 +37,10 @@ fn inspect_corners(cx: &mut Inspect<'_>, min: &Vec3, max: &Vec3) {
     }
 }
 
+/// Most hitboxes one actor can have. Each one is an entity that every client
+/// in range tracks.
+pub const MAX_HITBOXES: usize = 64;
+
 /// One damage target of an actor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -305,6 +309,12 @@ impl Mob {
             if !value.is_finite() || value < 0.0 {
                 cx.invalid(path, "Stat must be finite and nonnegative");
             }
+        }
+        if self.hitboxes.len() > MAX_HITBOXES {
+            cx.invalid(
+                "/hitboxes",
+                format!("An actor can have at most {MAX_HITBOXES} hitboxes"),
+            );
         }
         for (i, hitbox) in self.hitboxes.iter().enumerate() {
             cx.at(&format!("/hitboxes/{i}"), |cx| hitbox.inspect(cx));

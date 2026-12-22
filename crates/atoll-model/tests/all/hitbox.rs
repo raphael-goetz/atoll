@@ -255,3 +255,10 @@ fn only_a_miss_waits_for_the_next_boundary() {
         assert_eq!(result, Some(Err(refusal)));
     }
 }
+
+#[test]
+fn the_runtime_limit_is_the_authored_limit() {
+    let build = |count| Hitboxes::new(ACTOR, WORLD, 1, vec![cube(0., None); count]);
+    assert!(build(atoll_content::MAX_HITBOXES).is_ok());
+    assert!(build(atoll_content::MAX_HITBOXES + 1).is_err());
+}
