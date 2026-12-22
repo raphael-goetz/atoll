@@ -94,6 +94,14 @@ pub enum EngineError {
         /// Most bytes one tick may wait for.
         limit: u64,
     },
+    /// A copy of the world could fill the disk the running world writes to.
+    #[error("no room for a world checkpoint: {needed} bytes needed, {available} bytes free")]
+    CheckpointSpace {
+        /// Size of the world with a reserve for what it writes meanwhile.
+        needed: u64,
+        /// Free bytes on its disk.
+        available: u64,
+    },
     /// The pre-tick checkpoint request was not accepted or completed.
     #[error(transparent)]
     Command(#[from] CommandError),

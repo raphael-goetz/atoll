@@ -246,6 +246,53 @@ impl Draft {
     }
 }
 
+/// Bytes of a live world without its checkpoints.
+fn size(root: &Path) -> io::Result<u64> {
+    let mut bytes = 0;
+    let mut pending = vec![root.to_owned()];
+    while let Some(directory) = pending.pop() {
+        let entries = match fs::read_dir(&directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if directory == root && entry.file_name() == ".atoll" {
+                continue;
+            }
+            match fs::symlink_metadata(entry.path()) {
+                Ok(metadata) if metadata.is_dir() => pending.push(entry.path()),
+                Ok(metadata) => bytes += metadata.len(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+/// Free bytes on the disk that holds `root`, if the system names it.
+fn available(root: &Path) -> Option<u64> {
+    let root = fs::canonicalize(root).ok()?;
+    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
+    disks
+        .iter()
+        .filter(|disk| root.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().components().count())
+        .map(|disk| disk.available_space())
+}
+
+/// Leave a tenth of the world's size for what the server writes meanwhile.
+fn check_space(world: u64, available: Option<u64>) -> Result<(), EngineError> {
+    let needed = world + world / 10;
+    match available {
+        Some(available) if available < needed => {
+            Err(EngineError::CheckpointSpace { needed, available })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Flush a private copy to disk before anything names it.
 fn sync_tree(root: &Path, stop: &impl Fn() -> bool) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
@@ -350,8 +397,10 @@ impl Writer {
         self.latest.fetch_add(1, SeqCst) + 1
     }
 
-    /// Copy the world as it is now, ahead of the tick boundary.
+    /// Copy the world as it is now, ahead of the tick boundary. Refused when
+    /// the disk has no room for the copy beside the running world.
     pub(crate) fn draft(&self) -> Result<Draft, EngineError> {
+        check_space(size(&self.root)?, available(&self.root))?;
         let mut draft = Draft {
             staging: TempDir::new_in(self.checkpoints()?)?,
             files: BTreeMap::new(),
@@ -776,6 +825,29 @@ mod tests {
         drop(reader);
         publish("five")?;
         assert!(!first.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_checkpoint_needs_room_for_the_whole_world() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::create_dir_all(root.join(".atoll/checkpoints"))?;
+        fs::create_dir_all(root.join("region"))?;
+        fs::write(root.join(".atoll/checkpoints/old"), [0; 5000])?;
+        fs::write(root.join("region/r.0.0.pump"), [0; 700])?;
+        fs::write(root.join("level.dat"), [0; 300])?;
+        assert_eq!(size(root)?, 1000);
+        assert!(matches!(
+            check_space(1000, Some(1099)),
+            Err(EngineError::CheckpointSpace {
+                needed: 1100,
+                available: 1099
+            })
+        ));
+        check_space(1000, Some(1100))?;
+        // An unknown disk is no reason to go without checkpoints.
+        check_space(1000, None)?;
         Ok(())
     }
 
