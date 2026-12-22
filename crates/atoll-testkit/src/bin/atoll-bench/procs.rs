@@ -267,13 +267,15 @@ pub(crate) fn rcon(addr: SocketAddr, password: &str, command: &str) -> Result<St
     Ok(plain)
 }
 
-/// The most recent average in the answer to Paper's `tps`, for example
+/// The one-minute average in the answer to Paper's `tps`, for example
 /// `TPS from last 1m, 5m, 15m: 20.0, *20.0, 19.8`.
 pub(crate) fn tps(report: &str) -> Option<f64> {
     let (_, answer) = report.split_once("TPS from last")?;
-    let (_, values) = answer.split_once(':')?;
-    let newest = values.split(',').next()?.trim().trim_start_matches('*');
-    newest.parse().ok().filter(|rate: &f64| rate.is_finite())
+    let (spans, values) = answer.split_once(':')?;
+    let minute = spans.split(',').position(|span| span.trim() == "1m")?;
+    let value = values.split(',').nth(minute)?;
+    let value = value.trim().trim_start_matches('*');
+    value.parse().ok().filter(|rate: &f64| rate.is_finite())
 }
 
 /// Start a sampling profile of `pid` into `file`: macOS `sample`, or `perf` on
@@ -375,10 +377,15 @@ mod tests {
             Some(20.0)
         );
         assert_eq!(
-            tps("TPS from last 5s, 1m, 5m, 15m: 8.3, 9, 9, 9"),
-            Some(8.3)
+            tps("TPS from last 5s, 1m, 5m, 15m: 8.3, 19.0, 9, 9"),
+            Some(19.0)
         );
-        for missing in ["", "error: RCON login refused", "TPS from last 1m: ?"] {
+        for missing in [
+            "",
+            "error: RCON login refused",
+            "TPS from last 1m: ?",
+            "TPS from last 5s: 20.0",
+        ] {
             assert_eq!(tps(missing), None, "{missing}");
         }
     }

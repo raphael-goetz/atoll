@@ -288,7 +288,9 @@ fetches the Mojang server jar and generates the world. Pass the JDK and the
 directory with `--java` and `--paper-dir`, and the RCON password in a file with
 `--rcon-password-file`.
 
-**The next comparison** runs `atoll` against `paper`, and `atoll-proxy` against
+**The next comparison** uses a warm-up of 90 seconds and a window of 60 seconds
+for every scenario, so the tick rates of Atoll and Paper cover the same minute. It
+runs `atoll` against `paper`, and `atoll-proxy` against
 `velocity`, on the machine described in
 [Benchmarks per distro](benchmarks.md#results), with Paper 26.4.1 build 80,
 Velocity 4.4.1 build 1 and Temurin 25.0.5.1+2 for Linux x86_64. Every round uses

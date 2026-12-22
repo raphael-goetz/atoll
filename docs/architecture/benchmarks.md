@@ -134,8 +134,10 @@ read-only, the way they serve a real map. The flight check is unchanged.
     2 % of the switches of the session failed;
   - more than 0.1 % of the play packets did not decode;
   - a server ran fewer than 19.5 ticks per second. Atoll counts its ticks in the
-    window. Paper answers `tps` over RCON, whose shortest average covers the
-    last minute. Without an answer the record is refused;
+    window. Paper is asked for `tps` over RCON at the end of the window, and its
+    average over the last minute counts. The driver therefore refuses a window
+    shorter than 60 seconds for Paper, which would mix in the warm-up. Without
+    an answer the record is refused;
   - the driver was too late for more than 2 % of the bots' ticks, or used more
     than 80 % of its four threads.
 
