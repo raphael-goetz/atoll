@@ -428,7 +428,7 @@ with the assigned instance ID, generation and a `MapRuntime` adapter before
 reporting `ready`. A ready heartbeat requires both a valid, accepting runtime
 report and a verified map pin for this generation. The adapter owns the
 private world and must finish loading each spawn. The in-memory adapter
-exercises this contract in [the allocation test](tests/maps.rs). Engine mounting
+exercises this contract in [the allocation test](tests/all/maps.rs). Engine mounting
 is a separate integration.
 
 ## Reconciliation and cost
@@ -512,8 +512,8 @@ The [runtime report](src/runtime.rs) includes the effective release,
 capabilities, occupancy and bounded engine metrics. Routing still owns
 reservations and admission.
 
-The [fake-node acceptance tests](../atoll-ops/tests/control.rs) exercise
+The [fake-node acceptance tests](../atoll-ops/tests/all/control.rs) exercise
 restart, concurrent plans, node isolation and migration through the registry.
-The [delegation test](../atoll-auth/tests/control.rs) covers staff review of
+The [delegation test](../atoll-auth/tests/all/control.rs) covers staff review of
 production scale, drain and stop plans and withdrawal of the agent's project grant.
-The [pure tests](tests/reconcile.rs) cover startup, headroom and override timing.
+The [pure tests](tests/all/reconcile.rs) cover startup, headroom and override timing.

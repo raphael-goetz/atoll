@@ -25,7 +25,7 @@ fn denied() -> ApiError {
     ApiError::new(ErrorCode::Forbidden, "Case access denied")
 }
 
-fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
+pub(super) fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
     ctx.principal
         .scope
         .strip_prefix("network:")
@@ -33,7 +33,7 @@ fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
         .ok_or_else(denied)
 }
 
-fn staff(ctx: &Context) -> Result<(NetworkId, AccountId), ApiError> {
+pub(super) fn staff(ctx: &Context) -> Result<(NetworkId, AccountId), ApiError> {
     if !matches!(
         ctx.principal.kind(),
         PrincipalKind::Staff | PrincipalKind::Api | PrincipalKind::Agent
@@ -47,7 +47,7 @@ fn staff(ctx: &Context) -> Result<(NetworkId, AccountId), ApiError> {
 }
 
 // A linked web session of the reporting player, never a staff account.
-fn player(ctx: &Context) -> Result<(NetworkId, PlayerRef), ApiError> {
+pub(super) fn player(ctx: &Context) -> Result<(NetworkId, PlayerRef), ApiError> {
     let principal = &ctx.principal;
     if principal.kind() != PrincipalKind::Local
         || principal.credential().is_none()
@@ -407,7 +407,43 @@ edit!(
     Change::Resolve { .. }
 );
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SummaryInput {}
+
+struct Summary;
+
+impl Operation for Summary {
+    type Input = SummaryInput;
+    type Output = atoll_moderation::stats::SupportSummary;
+    const NAME: &'static str = "moderation.support.summary";
+    const SUMMARY: &'static str = "Count cases and appeals for the support dashboard";
+    const DESCRIPTION: &'static str = "Returns counts by state, unresolved and resolution ages in seconds, case outcomes and appeal outcomes of the network. Numbers only, no text or identities.";
+    const RISK: Risk = Risk::Read;
+    const CAPABILITY: &'static str = "moderation.read";
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Summary {
+    async fn execute(
+        &self,
+        ctx: &Context,
+        _: SummaryInput,
+    ) -> Result<atoll_moderation::stats::SupportSummary, ApiError> {
+        let (network, _) = staff(ctx)?;
+        let services = ctx.service::<WriteServices>()?;
+        Ok(services.store.read(|tx| {
+            Ok(atoll_moderation::stats::support(
+                tx,
+                network,
+                Timestamp::now(),
+            )?)
+        })?)
+    }
+}
+
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    registry.register_read(Summary)?;
     registry.register_mutation(FileReport)?;
     registry.register_read(Get)?;
     registry.register_read(List)?;

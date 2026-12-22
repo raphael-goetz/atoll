@@ -201,6 +201,7 @@ fn reserved(id: &str) -> bool {
             | "atoll.item"
             | "atoll.font"
             | "atoll.hud"
+            | "atoll.mob"
             | "atoll.game"
             | "atoll.map"
             | "atoll.kit"

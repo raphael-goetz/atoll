@@ -87,16 +87,12 @@ Consequences:
   use offline bots that send synthetic 256-byte signatures before and after a
   switch, and assert that recipients only ever receive unsigned disguised chat
   and never a player chat packet
-  ([bot scenario](../../crates/atoll-testkit/tests/proxy/sanctions/chat.rs)).
+  ([bot scenario](../../crates/atoll-testkit/tests/all/proxy/sanctions/chat.rs)).
 
 Remaining limits:
 
-- Channel fan-out is local to one listener (one proxy process). Global, staff,
-  party and direct chat reach the players connected through the same proxy,
-  across all of its backends. A network that runs several proxies has no
-  proxy-to-proxy chat relay yet, so those channels do not cross proxies.
-  This leaves MD-017 and MD-018 open for multi-proxy networks. An audience
-  request is limited to 4,096 candidates.
+- An audience request is limited to 4,096 candidates, and a relayed
+  message evaluates at most 4,096 remote candidates.
 - Clan chat has no membership source. The social authority
   ([atoll-social](../../crates/atoll-social/src/lib.rs)) has parties but no
   clans, so `clan` exists only as a policy route and a command classification.
@@ -106,6 +102,56 @@ Remaining limits:
   [command policy](../../crates/atoll-proxy/src/commands.rs) before forwarding
   them. Filters, rate limits, delivery records and evidence do not cover them
   until backends get a final dispatch hook (MD-017, programmatic dispatch).
+
+## Cross-proxy relay
+
+Several proxies of one network share one session authority: the
+[authority](../../crates/atoll-proxy/src/sanctions/authority.rs) behind
+`POST /sanctions` that already owns every player session, the
+[cluster](../../crates/atoll-proxy/src/sanctions/authority/cluster.rs) leases
+and the social audience checks. The relay runs on that link because it is the
+only component that knows which proxy owns which session and on which backend
+each player is. It authenticates each proxy by its server credential, the
+same way as every other session call. The relay needs no broker, no new
+service and no new dependency. In `atoll up` and other single-proxy networks
+the authority reports no peers, and the listener relays nothing.
+
+1. **Origin.** The sender's proxy runs the full pipeline: sanctions, rate
+   limits and filters. Only an approved message reaches the relay, through
+   `Pipeline::dispatch_relaying`. A rejected, filtered or held attempt is
+   never relayed. The approved representation goes into a bounded local
+   queue (256 messages). The record gets `relayed` if the queue took it and
+   `relay_unavailable` if not. One task posts the queue in order, at most 32
+   messages per request. A refused message, or one that a full mailbox
+   dropped, adds `relay_unavailable` to the sender's record. The record never
+   claims delivery on another proxy.
+2. **Authority.** For each message the authority checks that the posting
+   proxy owns the sender's current session and epoch and that the session's
+   player reference is the stated sender. A proxy cannot inject chat for a
+   player it does not own. The authority then groups the players of other
+   proxies by owning proxy. It keeps only the players on the sender's backend
+   for server chat and only the target for a direct message. For each
+   receiving proxy it evaluates the same social check as a local send
+   (blocks in both directions, visibility, party membership and party mutes,
+   message preferences). The envelope it queues carries only that proxy's
+   permitted players. No proxy learns about players it does not host.
+3. **Recipient.** Each proxy polls only its own mailbox (1,024 envelopes) with
+   a cursor that acknowledges what it processed. It delivers through
+   `Pipeline::receive`, which applies local membership, staff status and
+   client chat settings, records a `received` delivery record and captures
+   evidence under the original message ID. A `/report` on the receiving proxy
+   therefore preserves relayed server chat. Message IDs seen recently are
+   delivered once.
+
+Order is kept per sender and channel, because one task posts in order, the
+authority numbers envelopes under one lock and each proxy reads its mailbox
+in sequence. A proxy that stops polling fills only its own mailbox. Further
+envelopes for it are dropped and reported to the sender's proxy. Other proxies
+and the sender never wait for it. A restarted or replacement process polls
+without a cursor and starts at the head. Envelopes for sessions of the
+previous process are discarded, so nothing is delivered twice.
+`/msg`, `/reply` and `/report` resolve a name on other proxies through the
+authority, which answers only for a player the requester may see.
 
 ## Standalone Java servers
 
@@ -302,7 +348,7 @@ Restarting the process discards ordinary buffers and local quota state. Preserve
 
 ```sh
 cargo test -p atoll-chat
-cargo test -p atoll-ops --test chat
+cargo test -p atoll-ops --test all chat::
 cargo test -p atoll-chat --test evidence public_burst -- --nocapture
 cargo run -p atoll-chat --release --example filter_bench
 ```

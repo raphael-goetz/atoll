@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use atoll_store::{ReadTransaction, Table, WriteTransaction};
 use atoll_types::{
-    AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp,
+    AccountId, ApiError, AppealId, CaseId, ErrorCode, NetworkId, Timestamp,
     chat::{CaseSnapshot, MessageId, Outcome},
     moderation::SanctionId,
     players::PlayerRef,
@@ -18,9 +18,10 @@ use serde::{Deserialize, Serialize};
 
 pub mod privacy;
 
-const CASES: Table<(NetworkId, CaseId), Case> = Table::new("moderation.cases", 1);
+pub(crate) const CASES: Table<(NetworkId, CaseId), Case> = Table::new("moderation.cases", 1);
 // One open case per subject. Later reports about the same player join it.
-const OPEN: Table<(NetworkId, PlayerRef), CaseId> = Table::new("moderation.cases.open", 1);
+pub(crate) const OPEN: Table<(NetworkId, PlayerRef), CaseId> =
+    Table::new("moderation.cases.open", 1);
 // Recent filing times per reporter, pruned on every report.
 const QUOTA: Table<(NetworkId, Reporter), Vec<Timestamp>> = Table::new("moderation.cases.quota", 1);
 
@@ -140,6 +141,23 @@ pub enum EventKind {
         /// Literal closing note.
         note: String,
     },
+    /// The sanctioned player appealed a sanction of this case. The case
+    /// reopens. The statement stays in the appeal record, not the timeline.
+    AppealFiled {
+        /// Appeal record.
+        appeal: AppealId,
+        /// Appealed sanction.
+        sanction: SanctionId,
+    },
+    /// An independent reviewer decided the appeal and closed the case.
+    AppealDecided {
+        /// Appeal record.
+        appeal: AppealId,
+        /// Confirming reviewer.
+        by: AccountId,
+        /// Outcome applied to the sanction.
+        outcome: crate::appeals::Outcome,
+    },
 }
 
 /// A timeline entry in revision order.
@@ -207,18 +225,18 @@ fn invalid(message: &'static str) -> ApiError {
     ApiError::new(ErrorCode::InvalidInput, message)
 }
 
-fn missing() -> ApiError {
+pub(crate) fn missing() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "Case not found")
 }
 
-fn conflict() -> ApiError {
+pub(crate) fn conflict() -> ApiError {
     ApiError::new(
         ErrorCode::Conflict,
         "The case changed. Refresh it and retry with the current revision",
     )
 }
 
-fn text(value: &str, max: usize) -> Result<String, ApiError> {
+pub(crate) fn text(value: &str, max: usize) -> Result<String, ApiError> {
     let value = value.trim();
     if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
         return Err(invalid("Supply a short plain-text reason"));
@@ -319,7 +337,7 @@ fn eligible(filing: &Filing, snapshot: &CaseSnapshot) -> bool {
         && verify(snapshot)
 }
 
-fn push(case: &mut Case, at: Timestamp, kind: EventKind) -> Result<(), ApiError> {
+pub(crate) fn push(case: &mut Case, at: Timestamp, kind: EventKind) -> Result<(), ApiError> {
     case.revision = case
         .revision
         .checked_add(1)
@@ -472,12 +490,21 @@ pub fn report(
         .collect();
     reporters.sort();
     reporters.dedup();
+    let escalated = reporters.len() >= 3 && case.priority != Priority::High;
     if reporters.len() >= 3 {
         case.priority = Priority::High;
     }
     let created = open.is_none();
     if created {
         tx.put(OPEN, &(network, case.subject), &case.id, Some(0))?;
+    }
+    if created || escalated {
+        let change = if created {
+            crate::notify::CaseChange::Opened
+        } else {
+            crate::notify::CaseChange::Escalated
+        };
+        crate::notify::case(tx, network, &case, change, filing.at)?;
     }
     tx.put(CASES, &(network, case.id), &case, version)?;
     Ok(Filed {
@@ -498,6 +525,21 @@ fn status(evidence: &[CaseSnapshot]) -> EvidenceStatus {
 /// Read one case.
 pub fn get(tx: &impl ReadTransaction, network: NetworkId, id: CaseId) -> Result<Case, ApiError> {
     Ok(tx.get(CASES, &(network, id))?.ok_or_else(missing)?.value)
+}
+
+/// Visit every case of a network, in storage order.
+pub fn visit(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    mut f: impl FnMut(&Case),
+) -> Result<(), ApiError> {
+    tx.visit(CASES, |(owner, _), row| {
+        if owner == network {
+            f(&row.value);
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// Newest cases first, optionally in one state. `limit` is 1 to 100.
@@ -554,10 +596,18 @@ pub fn edit(
     if case.revision != expected_revision {
         return Err(conflict());
     }
+    let appeal = crate::appeals::pending(tx, network, &case)?;
     match change {
         Edit::Claim => {
             if case.status != Status::Open {
                 return Err(conflict());
+            }
+            // The issuer of an appealed sanction never handles its appeal.
+            if appeal
+                .as_ref()
+                .is_some_and(|appeal| appeal.excluded.contains(&staff))
+            {
+                return Err(crate::appeals::not_independent());
             }
             case.status = Status::Claimed;
             case.assignee = Some(staff);
@@ -572,6 +622,12 @@ pub fn edit(
                 return Err(ApiError::new(
                     ErrorCode::Forbidden,
                     "Claim the case before resolving it",
+                ));
+            }
+            if appeal.is_some() {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "Decide the pending appeal through moderation.appeal.decide",
                 ));
             }
             if let Resolution::Sanctioned(id) = resolution {
@@ -591,9 +647,25 @@ pub fn edit(
                     note,
                 },
             )?;
-            tx.delete(OPEN, &(network, case.subject), None)?;
+            close(tx, network, &case)?;
         }
     }
     tx.put(CASES, &(network, id), &case, Some(row.version))?;
     Ok(case)
+}
+
+// A case reopened by an appeal is not in the open index. Never remove the
+// entry of a newer case about the same subject.
+pub(crate) fn close(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    case: &Case,
+) -> Result<(), ApiError> {
+    let key = (network, case.subject);
+    if let Some(row) = tx.get(OPEN, &key)?
+        && row.value == case.id
+    {
+        tx.delete(OPEN, &key, Some(row.version))?;
+    }
+    Ok(())
 }

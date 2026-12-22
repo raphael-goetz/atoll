@@ -57,7 +57,7 @@ and their dependencies. Build on a worker with [the pack compiler](../../crates/
 Verify the archive and retain the complete registry, manifest, allocations and
 source blobs with the release. Load `PackManifest::registries` together or use
 `PackHost::block_registry` for a published build. The
-[operation test](../../crates/atoll-ops/tests/blocks.rs) follows this path
+[operation test](../../crates/atoll-ops/tests/all/blocks.rs) follows this path
 through publication and inspection.
 
 ## Select pools per world
@@ -99,7 +99,7 @@ It cannot back a custom cell in the chunk model.
 
 [Java state translation](../../crates/atoll-pack/src/compiler/carriers.rs)
 uses stable family slots, independent of engine state numbers. The
-[pin test](../../crates/atoll-pack/tests/carrier_pin.rs) checks the selected
+[pin test](../../crates/atoll-pack/tests/all/carrier_pin.rs) checks the selected
 states and substitutes against the vendored geometry. Compiler revision 4
 introduced world and pool bindings. Rebuild older releases with the
 [current compiler](../../crates/atoll-pack/README.md#custom-items) and retained inputs.
@@ -178,6 +178,33 @@ outputs. Never substitute an encoded value again.
   holds delivery. A backing mismatch or stale binding requires reconciliation
   before retry. Refresh views after pack activation or withdrawal.
 
-The [chunk tests](../../crates/atoll-content/tests/chunk.rs) compare fresh
+The [chunk tests](../../crates/atoll-content/tests/all/chunk.rs) compare fresh
 views with clients receiving only committed single and section deltas.
-Part B must also decode real packets and test simulation and effects in game.
+
+## Engine
+
+Part B binds this model to Pumpkin. The [block runtime](../architecture/block-runtime.md)
+describes the write guard (patch P052), the gameplay hooks, the per-viewer
+packet rewrite (patch P053) and the world sidecar. Install a release with:
+
+```rust
+engine.install_blocks(BlockContent {
+    registry: Arc::new(blocks),     // BlockRegistry of the release and world
+    items: Arc::new(items),         // ItemRegistry of the same release
+    states: atoll_pack::compiler::carrier_state,
+    release: Some(release),         // viewers need this base pack applied
+    direct_pack: false,             // true only without a pack-aware proxy
+    locale: "en".into(),
+})?;
+```
+
+Give the block an `item` so players can place it. Managed servers do this
+automatically from the release's `registry` artifact. Inspect assignments with
+the `block.allocations` operation. It lists every active appearance with its
+carrier slot, the Java state that servers send and, for custom note, mushroom,
+tripwire and slab slots, the reserved state that genuine vanilla blocks are
+shown as. The [bot tests](../../crates/atoll-testkit/tests/all/blocks.rs) place
+and mine blocks through real Java packets, check the drop, sounds and the
+removal after a restart, swap releases and compare chunk, single and section
+forms at section boundaries. Bots must stand outside spawn protection (16
+blocks by default) unless they are operators.

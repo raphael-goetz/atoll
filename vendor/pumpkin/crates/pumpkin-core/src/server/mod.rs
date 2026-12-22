@@ -128,6 +128,8 @@ pub trait PlayerAccess: Send + Sync {
 pub struct Server {
     pub paths: ServerPaths,
     pub player_access: std::sync::OnceLock<Arc<dyn PlayerAccess>>,
+    /// Item interaction policy installed by an embedding host (P036).
+    pub item_hook: std::sync::OnceLock<Arc<dyn crate::item::hooks::ItemHook>>,
     /// Set before accepting connections, only on a trusted proxy listener.
     pub pack_channel: std::sync::OnceLock<crate::net::java::PackChannel>,
     level_options: LevelOptions,
@@ -469,6 +471,7 @@ impl Server {
             ticker_done: std::sync::OnceLock::new(),
             pack_channel: std::sync::OnceLock::new(),
             player_access: std::sync::OnceLock::new(),
+            item_hook: std::sync::OnceLock::new(),
             basic_config,
             advanced_config,
             telemetry_config,

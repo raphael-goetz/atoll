@@ -1,3 +1,4 @@
+// Own test program: the node agent re-runs this executable as its detached monitor.
 //! The reference games on a real managed arena: the control plane pins the
 //! game component and its manifest, the enrolled node stages both, the server
 //! process loads the build, test bots play, and the sealed round results reach
@@ -137,7 +138,6 @@ impl Drop for Attempt {
 /// The public listener: a proxy with the network's admission authority and a
 /// directory that follows the instances, wired as `atoll up` does.
 struct Edge {
-    address: SocketAddr,
     publisher: DirectoryPublisher,
     revision: u64,
     tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -240,7 +240,6 @@ impl Host {
             let _ = proxy.serve(listener).await;
         });
         self.edge = Some(Edge {
-            address,
             publisher,
             revision: 0,
             tasks: vec![api, java],
@@ -380,12 +379,19 @@ impl Host {
         mut accept: impl FnMut(&str) -> bool,
     ) -> Result<String> {
         let deadline = Instant::now() + Duration::from_secs(60);
+        let mut last = None;
         loop {
             self.tick().await?;
             if let Ok(Ok(BotEvent::SystemMessage(body))) = timeout(
                 Duration::from_millis(250),
                 bot.wait_for(
-                    |event| matches!(event, BotEvent::SystemMessage(body) if accept(body)),
+                    |event| match event {
+                        BotEvent::SystemMessage(body) => {
+                            last = Some(body.clone());
+                            accept(body)
+                        }
+                        _ => false,
+                    },
                     Duration::from_millis(250),
                 ),
             )
@@ -395,7 +401,7 @@ impl Host {
             }
             ensure!(
                 Instant::now() < deadline,
-                "{} did not see {what}",
+                "{} did not see {what}; last message: {last:?}",
                 bot.uuid()
             );
         }
@@ -1040,10 +1046,9 @@ async fn parkour_runs() -> Result<()> {
     walk(bot, 5.0, 146.5, 0.5).await?;
     host.message(bot, "Back to checkpoint 1").await?;
     host.moved_to(bot, [5.0, 154.0, 0.5]).await?;
-    host.message_where(bot, "a slow run timer", |body| {
-        body.starts_with("Run time ") && ticks_in(body).is_ok_and(|ticks| ticks >= SLOW_RUN)
-    })
-    .await?;
+    // Each timer message has its own bound, so a slow server only has to keep
+    // the game running, not to reach the tick in a fixed time.
+    while ticks_in(&host.message(bot, "Run time ").await?)? < SLOW_RUN {}
     walk(bot, 10.0, 154.0, 0.5).await?;
     let first = ticks_in(&host.message(bot, "Runner finished in").await?)?;
     ensure!(first > SLOW_RUN, "first run took {first} ticks");

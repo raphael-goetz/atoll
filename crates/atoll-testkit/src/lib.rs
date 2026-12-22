@@ -32,6 +32,7 @@
 //! # }
 //! ```
 
+mod items;
 mod session;
 mod terrain;
 
@@ -185,6 +186,20 @@ pub enum BotEvent {
     },
     /// The server processed block actions up through this sequence number.
     BlockAck(i32),
+    /// Block states as sent, when chunk observation is enabled.
+    BlocksChanged {
+        /// True for a section update, false for a single block update.
+        section: bool,
+        /// Absolute positions and protocol state IDs.
+        states: Vec<([i32; 3], u16)>,
+    },
+    /// A positioned sound, when chunk observation is enabled.
+    Sound {
+        /// Inline sound identifier, or `#` and the registry index.
+        name: String,
+        /// Source position in blocks.
+        position: [f64; 3],
+    },
     /// Initial spawn or a server-initiated position correction.
     PositionSync {
         /// Position after applying relative coordinates.
@@ -212,6 +227,8 @@ pub enum BotEvent {
         /// Position after applying the movement.
         position: [f64; 3],
     },
+    /// An inventory slot, window or item cooldown update.
+    Item(atoll_wire::items::ItemPacket),
     /// An item display entered view, such as one bone of a rigged actor.
     DisplaySpawned {
         /// Entity ID within this world.

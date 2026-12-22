@@ -117,6 +117,6 @@ the same revision. There is currently no automatic expiry for published
 builds. Abandoned checkpoints and unreferenced artifacts can be reclaimed
 after the store's grace period.
 
-The [offline operations test](../../crates/atoll-ops/tests/maps.rs) exercises
+The [offline operations test](../../crates/atoll-ops/tests/all/maps.rs) exercises
 a synthetic Anvil revision, scope checks, pressure, cancellation, budget
 failure, worker replacement, collection and verified artifact reads.

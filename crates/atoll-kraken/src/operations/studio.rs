@@ -320,6 +320,7 @@ impl Change for RegisterSchema {
                     | builtin::BLOCK
                     | builtin::FONT
                     | builtin::HUD
+                    | builtin::MOB
             )
         {
             let mut error = invalid("choose a custom schema ID outside the built-in families");

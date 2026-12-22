@@ -4,7 +4,8 @@
 `d93303e89fb90750181d11867d7492383399a1c2` ([vendor/PATCHES.md](../../vendor/PATCHES.md)).
 It supports Java **26.4.1**, protocol **779**, world data **5141** and resource
 pack format **104.0**. [Pumpkin-MC/Pumpkin/crates/pumpkin-data/src/generated/game_version.rs](../../vendor/pumpkin/crates/pumpkin-data/src/generated/game_version.rs)
-supplies the version constants. The Atoll content schema is scheduled for step 31.
+supplies the version constants. See the [item runtime](../../docs/architecture/items.md)
+for inventory behavior and hooks.
 
 ## Run locally
 
@@ -114,8 +115,9 @@ schema = "atoll.message"
 
 The [loader](src/content.rs) supports Kraken's default JSON compiler profile
 and built-in presentation schemas. It checks the release of the compiled
-entry against the template pin. An unavailable or incompatible release,
-unimplemented game component or required pack blocks readiness. Omit both
+entry against the template pin. An unavailable or incompatible release or a
+required pack blocks readiness, as does a [staged game
+build](../../docs/architecture/game-host.md) that the arena rejects. Omit both
 the table and the release pin for a world without managed content.
 
 On drain the server closes admission before acknowledging the request.
@@ -124,6 +126,77 @@ engine then disconnects remaining players and completes its coordinated
 shutdown. The node receives a saved checkpoint generation and digest, a
 discard acknowledgement or a failure. The [acceptance test](tests/runtime_link.rs)
 drives these stages through an enrolled node and a real Java bot.
+
+## Custom items
+
+Add a top-level table to the server configuration to install a Java 26.4.1
+item registry at startup. Omit it to run without a custom registry.
+
+```toml
+[items]
+release = "<release ID>"
+manifest = "<64 lowercase hex digits>"
+locale = "en"
+```
+
+Use the release ID and `manifest` digest from the same
+[published build](../atoll-pack/src/host/mod.rs). The digest is the BLAKE3
+of the exact private manifest bytes. Keep the original JSON encoding.
+`locale` defaults to `en` and selects names and lore for the whole instance.
+Restart the server to change these settings.
+
+- **Standalone** servers read `data_dir/items/manifest.json` and
+  `data_dir/items/registry.json`. Copy both private artifacts from the build.
+  Keep them separate from publicly hosted ZIPs.
+- **Managed** servers also require the verified `[content]` cache described
+  above. Its required entry, the template's `content_release` and
+  `items.release` must resolve to the same release. The
+  [loader](src/items.rs) uses the entry's `manifest` and `registry` artifacts
+  when the Kraken projection includes both. If it includes neither, provision
+  the two private files as for standalone. A partial pair fails startup.
+
+The [managed loader](src/content.rs) uses Kraken's default JSON compiler
+profile. Choose a projection with a compatible required entry such as
+`atoll.message`. The loader does not register required pack UUIDs, so
+[pack-dependent schema rows](../atoll-kraken/src/builtin/client.rs) such as
+`atoll.item` cannot appear in that projection. Installing the registry leaves
+the template's required-pack restriction in force. The
+[proxy](#pack-dependent-content) handles client downloads separately.
+
+The server checks the manifest digest, Java target and
+[registry integrity](../atoll-pack/src/compiler/archive.rs) before binding.
+After a successful tick-boundary installation, the [managed runtime](src/runtime.rs)
+reports `items` and the full manifest digest in its capabilities.
+
+### Give an item on a managed server
+
+Use the [engine operations](../atoll-ops/src/items/engine.rs) with
+`network_id`, `group_id`, `instance_id`, `generation` and `release`.
+They require an unrestricted content view and a current runtime report
+matching the published build. With `content.read`, call `item.engine.list`
+or add the permanent item `id` for `item.engine.get`.
+
+With `content.write`, add `id`, `player` (UUID) and `count` for one stack.
+Plan and apply `item.deliver`. [`item.give`](../atoll-ops/src/items.rs)
+only previews a stack. Apply returns a queue receipt and a `request` ID.
+Grants share the [console queue](../atoll-control/src/access.rs) with other
+commands. Each instance accepts up to five commands per ten seconds and
+commands expire after one minute. The [server](src/console.rs) rechecks
+the release, manifest, recipient and inventory space at execution.
+Forwarded players must also have the matching base pack applied.
+Direct logins rely on the operator to provide the pack. See
+[custom items at runtime](../../docs/architecture/items.md) for the item
+hooks, cooldowns and retired-item fallback.
+
+Call [`item.delivery.get`](../atoll-ops/src/instances/item_status.rs) with
+`content.write`, the same network, group, instance and generation, and
+`request` in place of `release`. Only `delivered` confirms insertion.
+Other outcomes are `offline`, `inventory_full`, `rejected` and `unavailable`.
+The owning node reads the last 32 results for this generation from
+[`data_dir/item-deliveries-v1.json`](../atoll-ops/src/item_delivery.rs).
+An `unknown` result may be pending or no longer retained.
+Check again with the same request ID. Never issue a second grant based on
+`unknown` alone.
 
 ## Behind the proxy
 
@@ -169,6 +242,16 @@ configured vanilla item material and label. Read `visible()` for layer-specific
 decisions. Use `RunningEngine::pack_gate` outside the ticker to inspect the
 latest proxy state. A player's gate cannot establish that the server has
 installed or verified a template's required pack artifacts.
+
+### Custom blocks
+
+When the pinned release has blocks, the [block loader](src/blocks.rs) installs
+them right after the engine starts. It reads the same `registry` artifact as
+the actor loader, so grant it the same way. Items and blocks come from one
+release. Viewers see carriers only once the proxy reports that release's base
+pack usable. Others see each block's fallback. Read-only terrain skips
+installation. The [block runtime](../../docs/architecture/block-runtime.md)
+covers placement, breaking, views and the world sidecar.
 
 ### Testing released actors
 
@@ -238,10 +321,10 @@ and produced no download warnings.
 
 ```sh
 cargo build --frozen -p atoll-server
-cargo test --frozen -p atoll-server --test boot
+cargo test --frozen -p atoll-server --test all boot::
 ```
 
-[crates/atoll-server/tests/boot.rs](tests/boot.rs)
+[crates/atoll-server/tests/all/boot.rs](tests/all/boot.rs)
 starts a temporary offline void world on a loopback port, checks Java status
 and the pong echo through `atoll-wire`, then allows ten seconds for shutdown.
 
@@ -319,7 +402,7 @@ fresh directory. Set `directory` to that copy. For an overlay, keep the same
 
 See [crates/atoll-pumpkin/src/storage.rs](../atoll-pumpkin/src/storage.rs),
 [crates/atoll-pumpkin/src/checkpoint.rs](../atoll-pumpkin/src/checkpoint.rs),
-[crates/atoll-testkit/tests/storage.rs](../atoll-testkit/tests/storage.rs)
+[crates/atoll-testkit/tests/all/storage.rs](../atoll-testkit/tests/all/storage.rs)
 and [Pumpkin-MC/Pumpkin/crates/pumpkin-world/src/level.rs](../../vendor/pumpkin/crates/pumpkin-world/src/level.rs).
 
 ## Runtime controls
@@ -331,7 +414,7 @@ writable directories. Startup waits for the first complete tick.
 For in-process Java clients, `RunningEngine::connect_java()` opens a bounded
 duplex stream with the usual login and admission checks. Forwarding-only
 backends require a trusted TCP peer. Call `request_stop()` repeatedly if needed
-and await `wait()` to verify teardown. The [sibling test](../atoll-testkit/tests/embedded.rs)
+and await `wait()` to verify teardown. The [sibling test](../atoll-testkit/tests/all/embedded.rs)
 joins two engines with `Bot::connect_embedded` and checks a broadcast on one
 after the other fails its final save.
 

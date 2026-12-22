@@ -177,6 +177,6 @@ player state. For a moderation decision, retain the rendered explanation and
 `view.revision(id)` at decision time. Subsequent template edits create new
 revisions. Sanction storage and support message delivery are separate steps.
 
-The [authoring fixtures](../../crates/atoll-kraken/tests/builtin.rs) show
-complete JSON for all five types. The [SDK test](../../crates/atoll-kraken/tests/builtin_sdk.rs)
+The [authoring fixtures](../../crates/atoll-kraken/tests/all/builtin.rs) show
+complete JSON for all five types. The [SDK test](../../crates/atoll-kraken/tests/all/builtin_sdk.rs)
 demonstrates publication, pinned and updated views, rejection and offline reads.

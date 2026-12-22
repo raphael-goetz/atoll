@@ -3,6 +3,7 @@
 pub mod actors;
 mod arena;
 mod arrival;
+mod blocks;
 mod build;
 mod capabilities;
 mod chat;
@@ -11,6 +12,7 @@ mod config;
 mod console;
 mod distro;
 mod instance;
+pub mod items;
 mod lighting;
 mod lobby;
 mod packs;
@@ -47,6 +49,7 @@ pub use arena::{
     ArenaConfig, ArenaError, MAX_MATCHES, MatchId, MatchInfo, MatchSlots, MatchState, MatchTemplate,
 };
 pub use arrival::{ArrivalError, Redemption, ReservedSeat};
+pub use blocks::{BlockContent, BlockEditError, CarrierStates, PlacedBlock};
 pub use build::{BuildAccess, BuildChunk, BuildRole};
 pub use capabilities::SubsystemCapabilities;
 pub use chat::ChatConfig;
@@ -202,6 +205,7 @@ impl Engine {
             prepared = prepared.with_static_world(policy.for_level());
         }
         let server = prepared.load_worlds().await.map_err(setup_error)?;
+        let items = items::install(&server);
         if config.distro == Some(Distro::Build) {
             build::install(&server, build)?;
         }
@@ -230,6 +234,8 @@ impl Engine {
         // the directory lock until the ticker and storage have been shut down.
         let (ready, started) = oneshot::channel();
         let active_storage = Arc::downgrade(&storage);
+        let blocks = Arc::new(blocks::Slot::default());
+        let saved_blocks = Arc::clone(&blocks);
         let next_local_client = Arc::new(AtomicU64::new(u64::MAX));
         let local_clients = Arc::clone(&next_local_client);
         let task = tokio::spawn(async move {
@@ -259,6 +265,7 @@ impl Engine {
                 .await
                 .map_err(|error| EngineError::Shutdown(Box::new(error)))?;
             transport::verify_disconnects(&pumpkin.server, &local_clients)?;
+            saved_blocks.save()?;
             tokio::task::spawn_blocking(move || {
                 Arc::try_unwrap(storage)
                     .map_err(|_| {
@@ -276,7 +283,9 @@ impl Engine {
             next_local_client,
             ticks,
             storage: active_storage,
+            blocks,
             arena,
+            items,
             outcome: None,
             task: Some(task),
         };
@@ -319,7 +328,9 @@ pub struct RunningEngine {
     next_local_client: Arc<AtomicU64>,
     ticks: tick::Ticks,
     storage: Weak<storage::Storage>,
+    blocks: Arc<blocks::Slot>,
     arena: Option<Arc<arena::Arena>>,
+    items: Arc<items::ItemRuntime>,
     outcome: Option<SaveOutcome>,
     task: Option<JoinHandle<Result<SaveOutcome, EngineError>>>,
 }
@@ -369,6 +380,7 @@ impl RunningEngine {
             ));
         }
         let server = Arc::clone(&self.server);
+        let blocks = Arc::clone(&self.blocks);
         let receipt = self.commands().try_enqueue(move |_| {
             let Some(writer) = &storage.writer else {
                 return Ok(SaveOutcome::Discarded);
@@ -376,7 +388,10 @@ impl RunningEngine {
             writer.check()?;
             server
                 .runtime
-                .block_on(server.checkpoint(|| storage.publish().map_err(|e| e.to_string())))
+                .block_on(server.checkpoint(|| {
+                    blocks.save().map_err(|e| e.to_string())?;
+                    storage.publish().map_err(|e| e.to_string())
+                }))
                 .map_err(EngineError::Checkpoint)
         })?;
         receipt.wait().await?.1

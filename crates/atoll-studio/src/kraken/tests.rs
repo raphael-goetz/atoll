@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod designer;
+mod models;
 
 use atoll_api::Limits;
 use atoll_client::Client;
@@ -21,6 +22,7 @@ fn routes_round_trip_without_carrying_a_draft_across_networks() {
     for view in [
         View::Explorer,
         View::Packs,
+        View::Models,
         View::Designer {
             schema: "game.quest".into(),
             version: 3,
@@ -407,7 +409,13 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     let installed = change(&staff, "kraken.schema.install_packs", json!({})).await;
     assert_eq!(
         installed["added"],
-        json!(["atoll.item", "atoll.block", "atoll.font", "atoll.hud"])
+        json!([
+            "atoll.item",
+            "atoll.block",
+            "atoll.font",
+            "atoll.hud",
+            "atoll.mob"
+        ])
     );
     let again = change(&staff, "kraken.schema.install_packs", json!({})).await;
     assert_eq!(again["added"], json!([]));

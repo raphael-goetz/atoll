@@ -3,10 +3,16 @@
 //! Management clients use the operation registry. Trusted edge adapters use
 //! [feed] and [edge] to replicate player-facing restrictions without case notes.
 //! [cases] holds reports, case timelines and preserved evidence.
+//! [appeals] lets a sanctioned player contest a decision in its case.
+//! [notify] records outbox facts for optional notifications.
+//! [stats] counts cases and appeals for the support dashboard.
 
+pub mod appeals;
 pub mod cases;
 pub mod decisions;
 pub mod edge;
 pub mod feed;
+pub mod notify;
 pub mod policy;
+pub mod stats;
 pub use decisions::privacy;

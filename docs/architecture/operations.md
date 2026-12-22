@@ -97,7 +97,7 @@ services. The local demo grants only `system.read`.
    commit with the same scoped request ID and payload. Credential issuance
    is single-use. Retrying it returns a conflict to avoid persisting secrets.
 
-See `crates/atoll-ops/tests/registry.rs` for a working
+See `crates/atoll-ops/tests/all/registry.rs` for a working
 mutation and `docs/adr/0005-operation-registry.md` for the
 shared client contract.
 
@@ -196,6 +196,22 @@ produces a reset. Access is checked before delivery and during idle periods,
 so revocation also terminates quiet streams. Native and WASM callers use
 `atoll_client::Client::events` and persist the last processed cursor for
 recovery across restarts.
+
+## Runtime artifact limit
+
+A server runtime is an executable, and a debug build is several hundred MiB.
+`atoll_store::RUNTIME_ARTIFACT_MAX_BYTES` (2 GiB) is the one per-object limit
+for runtimes. The control store opens its blob store with it, and the node
+checks the runtime pin of an assignment against it, both when it fetches the
+artifact and when it prepares an instance. Every other pin on the node, and
+every blob that a fresh `BlobStore::open` handles, keeps the generic
+`DEFAULT_BLOB_MAX_BYTES` (256 MiB). User-supplied content is bounded where it
+enters: the pack compiler (256 MiB), world import (1 GiB archive, 16 MiB per
+NBT file) and chat configuration (256 MiB). An object over the runtime limit
+fails with `BlobError::TooLarge`, which a node reports as
+`artifact_unavailable`. The node transfer encodes an artifact as base64 in one
+response and holds it in memory, so a node on a small machine should receive
+its runtime through the cache seed or an image until the transfer streams.
 
 ## Outbound webhooks
 

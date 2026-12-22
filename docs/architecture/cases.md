@@ -2,8 +2,8 @@
 
 Step 84 adds durable [cases](../../crates/atoll-moderation/src/cases.rs) and
 [registry operations](../../crates/atoll-ops/src/cases.rs). The boundaries
-follow [MD-024 to MD-029](../requirements/moderation.md). Appeals belong to
-step 85.
+follow [MD-024 to MD-029](../requirements/moderation.md).
+[Appeals](appeals.md) (step 85) join the case that owns the sanction.
 
 ## File a report
 
@@ -62,8 +62,10 @@ its claim gets the case unchanged. An example claim follows.
 {"id": "case_01J0000000000000000000000", "expected_revision": 1, "change": "claim"}
 ```
 
-The timeline records `reported`, `evidence_attached`, `claimed`, `commented`
-and `resolved` events. Resolution clears the open-case index, so a later
+The timeline records `reported`, `evidence_attached`, `claimed`, `commented`,
+`resolved`, `appeal_filed` and `appeal_decided` events. A case with a
+pending appeal cannot be resolved with `moderation.case.resolve`; the appeal
+decision closes it. Resolution clears the open-case index, so a later
 report opens a new case. The registry and in-game writer use the same
 hashed case reference for audit. In-game reports commit their audit row,
 private event and evidence in the same transaction.
@@ -119,3 +121,10 @@ reasons, never other reporters, recipients, evidence or staff notes.
 Staff-note retention (`staff_notes`) is not applied separately yet. Notes go
 with the case record. This belongs to the retention review of step 90
 (MD-050).
+
+## Notifications and AI moderation assist
+
+Opening or escalating a case and filing or deciding an appeal notify webhook
+and Discord destinations with identifiers only. Optional, advisory triage and
+summaries of a case are described in
+[moderation integrations](moderation-integrations.md).

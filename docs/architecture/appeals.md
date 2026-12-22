@@ -1,0 +1,91 @@
+# Appeals
+
+Step 85 lets a sanctioned player contest a decision. The
+[appeal model](../../crates/atoll-moderation/src/appeals.rs) reuses the
+[case](cases.md) of the sanction, its claim and revision rules, the
+[sanction decisions](../../crates/atoll-moderation/README.md#make-and-review-a-decision)
+for any change and the privacy registry. It covers
+[MD-028, MD-030 and MD-031](../requirements/moderation.md#reports-cases-and-appeals).
+
+## File an appeal
+
+Only the sanctioned player can appeal, and only their own sanction.
+
+- On the web, a linked player session calls `moderation.appeal.mine` to
+  see their sanctions, the player-facing explanation, whether an appeal is
+  accepted now and each outcome, then `moderation.appeal.file`. Linked
+  sessions are not subject to sanctions, so this works while banned.
+- In game, `/appeal <reason>`, `/appeal <sanction> <reason>` and
+  `/appeal status` run [before the sanction gate](../../crates/atoll-proxy/README.md#appeals-in-game),
+  so they work while muted or confined.
+
+A sanction of another player, or an unknown one, returns the same
+not-found error. Staff identities and notes never reach the player.
+
+| Limit | Value |
+| --- | --- |
+| Pending appeals per sanction | One |
+| Appeals per sanction | Three (`MAX_APPEALS`) |
+| New appeal after a decision | Fourteen days later (`COOLDOWN`) |
+| Statement and response | 1,024 plain-text characters |
+| Lifted sanction | Not appealable |
+
+Filing appends an `appeal_filed` event to the sanction's case and reopens
+it. A sanction issued without a report gets a case with the sanction's
+case ID on its first appeal. If an issuer still holds the claim, the claim
+is released.
+
+## Decide an appeal
+
+| Operation | Grant | Effect |
+| --- | --- | --- |
+| `moderation.appeal.list` | `moderation.read` | Newest appeals, optionally only pending ones |
+| `moderation.appeal.get` | `moderation.read` | Statement, excluded issuers and verdict |
+| `moderation.case.claim` | `moderation.read` | Claim the appeal's case |
+| `moderation.appeal.decide` | `moderation.sanction` | Uphold, reduce or lift after a staff-confirmed plan |
+| `moderation.appeal.file` | Linked player's `social.write` | File an appeal |
+| `moderation.appeal.mine` | Linked player's `social.read` | Own sanctions, appeal status and reasoned outcomes |
+
+Decide with the appeal `id`, the case `expected_revision`, an `outcome`
+(`uphold`, `lift` or `{"reduce": {"expires_at": ...}}`), a staff `reason`
+and a player-facing `response`. The requester must hold the claim on the
+case and have authority to change the sanction under the network policy,
+even to uphold it. A permanent restriction needs `moderation.permanent`
+for both parties when it is reduced or lifted.
+
+Separation of duties: the issuance's requester and confirming staff member
+are excluded from claiming the case, proposing the decision and confirming
+it, whatever their role. The registry refuses an excluded reviewer before
+apply and the model checks both parties again in the transaction. Every
+sanction has a human confirmer, including one proposed by an agent or an
+automation, so those parties are excluded the same way. A future
+automation that issues without a human confirmer would record its own
+service account, which is excluded and can never decide.
+
+A reduction or lift is an ordinary `sanction.reduce` or `sanction.revoke`
+decision in the same transaction. It appends to the sanction history and
+the network journal, so every proxy applies it from its edge cache: a
+lifted mute lets the open session chat again without reconnecting and a
+lifted ban admits the player on their next join. An
+uphold leaves the sanction unchanged. The decision appends
+`appeal_decided` to the case and resolves it. The registry audits filing
+and decision with hashed appeal references and the confirming reviewer;
+the in-game writer commits its audit row with the appeal.
+
+## Retention and erasure
+
+The [appeal privacy owner](../../crates/atoll-moderation/src/appeals/privacy.rs)
+is registered as the `appeals` source of the
+[privacy registry](../../crates/atoll-auth/src/privacy/appeals.rs).
+
+| Record | Kept | Then |
+| --- | --- | --- |
+| Pending appeal | Until decided | Never expires while pending |
+| Decided appeal with statement and response | `audit` days from the decision | Deleted with its index entry |
+
+An erasure request deletes the player's decided appeals, replaces an erased
+staff account in other verdicts and defers pending appeals with an
+`active_case` exception reviewed every 30 days. An export lists the
+player's own statements, outcomes and responses, and only the role and date
+for staff. The case timeline keeps only appeal IDs, outcomes and the
+deciding account, which follow [case retention](cases.md#retention-and-erasure).
