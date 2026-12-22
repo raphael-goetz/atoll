@@ -901,12 +901,13 @@ pub struct BeginRollout {
     pub revision: u64,
     /// Canary, batch size, gates and migration declaration.
     pub settings: RolloutSettings,
-    /// The rollout brings a followed release, so the group keeps following.
-    /// Set by the installation's controller. A manual rollout to another
-    /// content release stops the group from following, or the controller
-    /// would undo it.
-    #[serde(default)]
-    pub following: bool,
+    /// The Kraken environment whose release this rollout brings, so that the
+    /// group keeps following it. Set by the installation's controller, and
+    /// refused when the group no longer follows that environment. A manual
+    /// rollout to another content release stops the group from following, or
+    /// the controller would undo it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub following: Option<String>,
 }
 
 impl Change for BeginRollout {
@@ -936,6 +937,11 @@ impl Change for BeginRollout {
             return Err(conflict(
                 "Finish the pending deployment and remove the manual override first",
             ));
+        }
+        if self.following.is_some()
+            && self.following.as_ref() != group.content.as_ref().map(|c| &c.follow)
+        {
+            return Err(conflict("The group no longer follows this environment"));
         }
         if group.revision != self.expected_revision || group.revision == self.revision {
             return Err(conflict(
@@ -990,7 +996,7 @@ impl Change for BeginRollout {
         let output = {
             let g = group_mut(&mut s, self.group_id)?;
             g.rollout = Some(rollout);
-            if self.following {
+            if self.following.is_some() {
                 if let Some(policy) = &mut g.content {
                     policy.retry = false;
                 }

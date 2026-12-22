@@ -254,6 +254,8 @@ pub struct FollowStep {
     pub network_id: NetworkId,
     /// Following group.
     pub group_id: GroupId,
+    /// Kraken environment the group followed when this step was planned.
+    pub follow: String,
     /// The group's template.
     pub template_id: atoll_types::TemplateId,
     /// Revision the group serves now.
@@ -524,6 +526,7 @@ fn next(s: &Snapshot, cms: &Kraken, group: &Group, policy: &ContentPolicy, now: 
     Next::Step(Box::new(FollowStep {
         network_id: s.desired.network.id,
         group_id: group.id,
+        follow: policy.follow.clone(),
         template_id: group.template_id,
         expected_revision: group.revision,
         revision,

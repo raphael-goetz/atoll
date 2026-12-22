@@ -254,6 +254,53 @@ async fn a_manual_rollout_to_another_pin_stops_following() {
 }
 
 #[tokio::test]
+async fn a_group_that_stopped_following_is_not_rolled() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    op.change(FOLLOW, follow(&f, Some("dev"))).await;
+    next_release(&host.store, f.network);
+    // The controller reads the policy, then compiles the pack for a while.
+    let now = Timestamp::now();
+    let steps = host
+        .store
+        .read(|tx| Ok(atoll_control::pending_follows(tx, &host.store, now)?))
+        .unwrap()
+        .steps;
+    let [step] = &steps[..] else {
+        panic!("{steps:?}")
+    };
+    let published = op
+        .change(
+            "template.publish",
+            json!({"network_id":f.network, "template_id":step.template_id,
+                "manifest":step.manifest}),
+        )
+        .await;
+    let mut begin = f.group.clone();
+    begin["expected_revision"] = json!(step.expected_revision);
+    begin["revision"] = published["revision"].clone();
+    begin["settings"] = json!({
+        "canary": 1, "batch": 1,
+        "limits": {"max_startup_seconds": 120, "max_tick_ns": 50_000_000,
+            "max_rss_bytes": 1_048_576, "min_tps_milli": 18_000}
+    });
+    begin["following"] = json!(step.follow);
+    op.plan("group.rollout.begin", &begin).await;
+    for other in [None, Some("production")] {
+        op.change(FOLLOW, follow(&f, other)).await;
+        let error = op
+            .preview("group.rollout.begin", begin.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(error.message.contains("no longer follows"));
+    }
+    assert_eq!(group(&host, &f).await["revision"], 1);
+}
+
+#[tokio::test]
 async fn following_a_writable_or_production_group_is_reviewed() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

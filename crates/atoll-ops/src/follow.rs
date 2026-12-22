@@ -339,7 +339,7 @@ async fn advance(
         json!({
             "network_id": step.network_id, "group_id": step.group_id,
             "expected_revision": step.expected_revision, "revision": revision,
-            "settings": settings, "following": true,
+            "settings": settings, "following": step.follow,
         }),
     )
     .await?;
