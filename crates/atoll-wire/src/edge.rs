@@ -82,6 +82,37 @@ pub fn status_response(
     encode(&CStatusResponse::new(status.to_string()))
 }
 
+/// A complete server list presentation. The caller supplies validated text
+/// components. The protocol number is never part of the presentation.
+#[derive(Clone, Debug)]
+pub struct ServerStatus {
+    /// Java text component of both lines.
+    pub description: serde_json::Value,
+    /// Version label for clients of another protocol, or the pinned version.
+    pub version: Option<String>,
+    /// Displayed online and maximum counts. Absent for a hidden count.
+    pub players: Option<(u32, u32)>,
+    /// PNG data URI of 64 by 64 pixels.
+    pub favicon: Option<String>,
+}
+
+/// Validate a status request and respond with authored presentation data.
+pub fn status_presentation(packet: &[u8], status: &ServerStatus) -> Result<Vec<u8>, WireError> {
+    decode::<SStatusRequest>(packet)?;
+    let version = status.version.as_deref().unwrap_or(GAME_VERSION);
+    let mut body = json!({
+        "version": { "name": version, "protocol": PROTOCOL_VERSION },
+        "description": status.description,
+    });
+    if let Some((online, max)) = status.players {
+        body["players"] = json!({ "online": online, "max": max });
+    }
+    if let Some(icon) = &status.favicon {
+        body["favicon"] = json!(icon);
+    }
+    encode(&CStatusResponse::new(body.to_string()))
+}
+
 /// Return the exact nonce from the server list ping.
 pub fn pong(packet: &[u8]) -> Result<Vec<u8>, WireError> {
     encode(&CPingResponse::new(

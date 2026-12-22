@@ -22,7 +22,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
-const ENVIRONMENT: &str = "dev";
+pub(super) const ENVIRONMENT: &str = "dev";
 const LOBBY: &str = "lobby";
 const BUDGET: Resources = Resources {
     cpu_millis: 2_500,

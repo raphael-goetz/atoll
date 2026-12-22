@@ -3,6 +3,8 @@
 #![cfg(test)]
 #![cfg(unix)]
 
+#[path = "up/live.rs"]
+mod live;
 mod support;
 
 use std::{
@@ -1082,7 +1084,7 @@ async fn publish_lobby_pack(staff: &Client) -> Result<Value> {
 }
 
 #[tokio::test]
-async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -> Result<()> {
+async fn a_pinned_lobby_pack_must_exist_and_reports_real_replies() -> Result<()> {
     use atoll_wire::packs::Status;
     let data = tempfile::tempdir()?;
     let password = bootstrap(data.path(), true).await?;
@@ -1101,14 +1103,7 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
             .as_str()
             .is_some_and(|url| url.starts_with(&format!("{origin}/packs/")))
     );
-    // Publishing alone must leave the bundled lobby vanilla.
-    let mut vanilla = Bot::connect(ready.public, BotOptions::named("Vanilla"))
-        .await
-        .context("joining the lobby without a pack")?;
-    lobby_echo(&mut vanilla, "unmodified lobby")
-        .await
-        .context("waiting for chat without a pack")?;
-    vanilla.disconnect().await?;
+    // No client reported anything yet. The live offers have their own tests.
     let reports = staff
         .read::<Value>("pack.sessions", &selection)
         .await?
@@ -1124,7 +1119,7 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
 
     let release = selection["release"]
         .as_str()
-        .context("missing Kraken release")?;
+        .context("missing content release")?;
     let (network, ready) =
         Network::start_with_args(data.path(), true, &["--lobby-pack", release]).await?;
     let staff = ready.studio(&password).await?.with_scope(scope);

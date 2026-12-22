@@ -50,7 +50,7 @@ pub(super) fn command() -> Command {
                 .value_parser(value_parser!(atoll_api::PublicBaseUrl)),
         )
         .arg(
-            arg!(--"lobby-pack" <RELEASE> "Offer a published Java pack on the bundled lobby")
+            arg!(--"lobby-pack" <RELEASE> "Pin one published Java pack on the bundled lobby instead of the current one")
                 .value_parser(value_parser!(atoll_types::ReleaseId)),
         )
         .arg(arg!(--"offline-dev" "Skip Mojang verification for loopback development only"))
@@ -145,7 +145,31 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     }
     let studio = studio::router(axum::Router::new(), origin.clone(), dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
-    let (service, packs) = packs::configure(args, service, &store, &seed, public, &origin).await?;
+    // A new network can hold every kind of content at once. Later runs add the
+    // types that this build brings and leave installed ones alone.
+    let types = atoll_ops::environments::install_types(&seed.context, seed.network_id).await?;
+    if !types.is_empty() {
+        tracing::info!(count = types.len(), "Installed built-in content types");
+    }
+    let proxy_id = InstanceId::from_ulid(seed.node_id.into_ulid());
+    // The proxy runs the same content environment as the bundled lobby.
+    let (consumer, content) = atoll_proxy::content::follow(atoll_proxy::content::FollowConfig {
+        store: store.clone(),
+        network: seed.network_id,
+        environment: seed::ENVIRONMENT.into(),
+        consumer: format!("proxy.{proxy_id}"),
+        cache: seed.proxy_dir.join("content"),
+    });
+    let (service, packs) = packs::configure(
+        args,
+        service,
+        &store,
+        &seed,
+        public,
+        &origin,
+        content.pack(),
+    )
+    .await?;
     // The listener checks the committed head over HTTP before accepting Java.
     let chat =
         atoll_proxy::ChatHandle::new(seed.network_id, Default::default()).map_err(proxy_error)?;
@@ -153,7 +177,6 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         .with_chat_history(chat.history())
         .router()
         .merge(studio);
-    let proxy_id = InstanceId::from_ulid(seed.node_id.into_ulid());
     let (authority, token) = local_authority(store.clone(), seed.network_id, proxy_id);
     let router = router
         .merge(authority)
@@ -191,7 +214,8 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     )
     .await
     .map_err(proxy_error)?
-    .with_authority(seats);
+    .with_authority(seats)
+    .with_content(content);
     let proxy = match packs {
         Some(config) => proxy.with_packs(config).map_err(proxy_error)?,
         None => proxy,
@@ -225,6 +249,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         _ = &mut server => Err(unavailable("Management listener stopped")),
         // The proxy reconciles over the management listener before serving Java.
         result = async { proxy.with_sanctions(sanctions).await?.with_chat_handle(chat)?.serve(java).await } => result.map_err(proxy_error),
+        () = consumer.run() => Err(unavailable("Proxy content worker stopped")),
         () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
         () = crate::serve::rollouts(&registry, auth.clone()) => Err(unavailable("Rollout worker stopped")),
         result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,

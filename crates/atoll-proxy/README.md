@@ -147,6 +147,8 @@ them out of logs and operator views.
 For the bundled network see [offering a release with
 `atoll up`](../../docs/architecture/pack-hosting.md). The optional
 `--lobby-pack` selection is scoped to the otherwise unpinned seed lobby.
+Without it `PackConfig::follow` offers the published pack of the content
+release that the [content consumer](src/content.rs) runs.
 It uses the ordinary seat deadline and never replaces a different
 runtime pin.
 
