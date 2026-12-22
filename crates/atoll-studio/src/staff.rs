@@ -73,6 +73,15 @@ fn column(label: &str, numeric: bool, secondary: bool) -> TableColumn {
     }
 }
 
+// The proxy confirms the server, not the world, so most sessions have none.
+fn world(name: &str) -> &str {
+    match name {
+        "atoll:unknown" => "Not reported",
+        "atoll:holding" => "Waiting room",
+        name => name,
+    }
+}
+
 fn action_label(action: &str) -> Option<&'static str> {
     match action {
         "observe.spectate" => Some("Spectate"),
@@ -113,7 +122,7 @@ pub(crate) fn directory_rows(listing: &Listing) -> Vec<TableRow> {
                     .min(session.backend_confirmed_at)
                     .min(session.world_confirmed_at);
                 cells.extend([
-                    TableCell::Text(session.destination.world.clone()),
+                    TableCell::Text(world(&session.destination.world).into()),
                     TableCell::Text(short(&session.destination.proxy.to_string())),
                     TableCell::Text(short(&session.epoch.to_string())),
                     TableCell::Text(clock(confirmed)),
@@ -168,7 +177,7 @@ pub(crate) fn pending(entry: &Entry, action: &str, scope: atoll_ui::Scope) -> Op
                 "{} on {} · {} · session {}",
                 entry.name,
                 short(&route.backend.to_string()),
-                route.world,
+                world(&route.world),
                 short(&session.epoch.to_string())
             ),
             ..scope
@@ -434,7 +443,7 @@ fn Directory(network: NetworkId) -> Element {
                     }
                 }
             }
-            if permitted { Observation {} }
+            if permitted { Observation {} LinkCharacter {} }
         }
     }
 }
@@ -452,8 +461,26 @@ pub(crate) fn stage_label(stage: &Value) -> &'static str {
         Some("awaiting_ready") => "Waiting for the destination server to confirm",
         Some("active") => "Observing",
         _ if stage.get("restoring").is_some() => "Restoring your character",
-        _ if stage.get("closed").is_some() => "Finished, your character was restored",
+        _ if stage.get("closed").is_some() => finished_label(&stage["closed"]),
         _ => "Unknown",
+    }
+}
+
+// Say why it ended. Never claim a restore that did not happen.
+fn finished_label(closed: &Value) -> &'static str {
+    let restored = closed["restored"] == true;
+    match (closed["outcome"].as_str(), restored) {
+        (Some("ended"), true) => "Finished. Your character was restored",
+        (Some("target_moved"), true) => {
+            "The player changed servers or left. Your character was restored"
+        }
+        (Some("rejected"), true) => "The destination server refused. Your character was restored",
+        (Some("timed_out"), true) => {
+            "The destination server did not confirm in time. Your character was restored"
+        }
+        (Some("disconnected"), true) => "You disconnected. Your character was restored",
+        (_, true) => "The transfer failed. Your character was restored",
+        (_, false) => "Not started, or your previous server is gone. Check your character's place",
     }
 }
 
@@ -500,6 +527,60 @@ fn Observation() -> Element {
                             stopping.set(false);
                         });
                     } }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct LinkCode {
+    command: String,
+    expires_at: Timestamp,
+}
+
+/// Spectate and teleport move the staff member's own character. This card
+/// creates the one-time command that links it from inside the game.
+#[component]
+fn LinkCharacter() -> Element {
+    let client = use_context::<Workspace>().client;
+    let mut code = use_signal(|| None::<LinkCode>);
+    let mut problem = use_signal(|| None::<String>);
+    let mut pending = use_signal(|| false);
+    rsx! {
+        Card { title: "Your staff character",
+            p { "Spectate and Teleport use the Minecraft character linked to your account. Create a code, then type the command in the game with that character." }
+            Button { id: "staff-link", label: "Create link code", variant: ButtonVariant::Secondary,
+                pending: pending().then(|| "Creating".to_string()),
+                on_press: move |_| {
+                    pending.set(true);
+                    problem.set(None);
+                    spawn(async move {
+                        let client = client();
+                        let input = json!({});
+                        let result = async {
+                            let plan = client.plan("observe.link", &input).await?;
+                            client.clone().confirm(&plan.digest)
+                                .apply::<LinkCode>("observe.link", &input, plan.plan_id, None).await
+                        }.await;
+                        match result {
+                            Ok(found) => code.set(Some(found.output)),
+                            Err(error) => {
+                                code.set(None);
+                                problem.set(Some(match error.code {
+                                    ErrorCode::Conflict => "Your account already has a linked character.".into(),
+                                    _ => "Could not create a code. Try again.".into(),
+                                }));
+                            }
+                        }
+                        pending.set(false);
+                    });
+                } }
+            div { role: "status",
+                if let Some(code) = code() {
+                    p { code { id: "staff-link-command", "{code.command}" } }
+                    p { class: "ui-caption", "Works once, until {clock(code.expires_at)}. Do not share it." }
+                }
+                if let Some(problem) = problem() { p { "{problem}" } }
             }
         }
     }

@@ -7,6 +7,7 @@ use atoll_auth::{
     players::{
         PlayerSession, Subject,
         console::{DIRECTORY_TOPIC, DirectoryEvent},
+        game::Command,
     },
     registry,
 };
@@ -166,6 +167,7 @@ struct Fixture {
     target: PlayerSession,
     lobby: InstanceId,
     arena: InstanceId,
+    password: String,
     _dir: tempfile::TempDir,
 }
 
@@ -200,6 +202,7 @@ async fn fixture() -> Fixture {
         target,
         lobby,
         arena,
+        password,
         _dir: dir,
     }
 }
@@ -496,4 +499,159 @@ async fn observation_requires_a_linked_online_character_and_restores_on_disconne
         .await
         .unwrap();
     assert_eq!(stopped["stage"]["closed"]["restored"], true);
+}
+
+#[tokio::test]
+async fn a_code_from_studio_links_the_character_that_types_it_once() {
+    let f = fixture().await;
+    // The fixture's moderator is linked already.
+    let linked = f.host.plan(&f.moderator, "observe.link", &json!({})).await;
+    assert_eq!(linked.unwrap_err().code, ErrorCode::Conflict);
+    let refused = f.host.plan(&f.supporter, "observe.link", &json!({})).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+
+    let owner = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let admin = f.host.scoped(&owner, None);
+    let scout = f.host.account(&admin, "scout", "moderator").await;
+    let staff = f.host.staff(&scout);
+    let game = f
+        .host
+        .login("ScoutAlt", "00000000-0000-4000-8000-0000000000c3", f.lobby);
+    let listing = directory(&f, &staff, json!({"limit":10})).await.unwrap();
+    let start = json!({"target":target_of(&listing, "Suspect"), "mode":"spectate"});
+    let unlinked = f.host.plan(&staff, "observe.start", &start).await;
+    assert_eq!(unlinked.unwrap_err().code, ErrorCode::Conflict);
+
+    let first = f
+        .host
+        .change(&staff, "observe.link", json!({}))
+        .await
+        .unwrap();
+    let second = f
+        .host
+        .change(&staff, "observe.link", json!({}))
+        .await
+        .unwrap();
+    let code = |answer: &Value| {
+        let command = answer["command"].as_str().unwrap();
+        command.strip_prefix("/link ").unwrap().to_owned()
+    };
+    let redeem = |code: String| {
+        f.host
+            .auth
+            .game_command(&game, Command::Link(code))
+            .unwrap()
+    };
+    // A newer code replaces the first, and an unknown one links nothing.
+    assert!(redeem(code(&first)).starts_with("Unknown or expired"));
+    assert!(redeem("AAAAAAAAAAAA".into()).starts_with("Unknown or expired"));
+    assert!(f.host.plan(&staff, "observe.start", &start).await.is_err());
+    assert!(redeem(code(&second)).contains("now linked"));
+    assert!(redeem(code(&second)).starts_with("Unknown or expired"));
+    f.host.plan(&staff, "observe.start", &start).await.unwrap();
+}
+
+#[tokio::test]
+async fn only_the_proxy_holding_the_staff_character_gets_and_reports_its_work() {
+    let f = fixture().await;
+    let network = f.host.network;
+    let proxy = f.staff.session().destination.proxy;
+    let work = |proxy| {
+        f.host
+            .auth
+            .observation_work(network, proxy, atoll_types::Timestamp::now())
+            .unwrap()
+    };
+    assert!(work(proxy).is_empty());
+    let listing = directory(&f, &f.moderator, json!({"limit":10}))
+        .await
+        .unwrap();
+    let input = json!({"target":target_of(&listing, "Suspect"), "mode":"spectate"});
+    f.host
+        .change(&f.moderator, "observe.start", input.clone())
+        .await
+        .unwrap();
+    assert!(work(InstanceId::generate()).is_empty());
+    let found = work(proxy).remove(0);
+    assert_eq!(found.effects, [Effect::CaptureSnapshot { server: f.lobby }]);
+    assert_eq!(found.epoch, f.target.session().epoch);
+    let report = |proxy, started, signal| {
+        f.host
+            .auth
+            .observation_reported(network, proxy, found.staff, started, signal)
+    };
+    let taken = Signal::Snapshot(snapshot(f.lobby));
+    // Another proxy, or a report about an earlier observation, does nothing.
+    let other = InstanceId::generate();
+    let earlier = "2026-01-01T00:00:00Z".parse().unwrap();
+    assert!(
+        report(other, found.started, taken.clone())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(report(proxy, earlier, taken.clone()).unwrap().is_empty());
+    // A proxy cannot claim a transfer or a stop.
+    assert!(report(proxy, found.started, Signal::Stop).is_err());
+    assert_eq!(
+        report(proxy, found.started, taken.clone()).unwrap(),
+        [Effect::Transfer { server: f.arena }]
+    );
+    // The target leaves while the staff character is on its way: the next
+    // look ends the handoff without waiting for the stage's timeout.
+    f.host.transfer(&f.target, f.lobby);
+    let found = work(proxy).remove(0);
+    assert_eq!(found.effects, [Effect::Restore(snapshot(f.lobby))]);
+    let effects = report(proxy, found.started, Signal::HomeLost).unwrap();
+    assert_eq!(effects.len(), 1);
+    let view = f
+        .host
+        .read(&f.moderator, "observe.get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(view["stage"]["closed"]["restored"], false);
+    assert!(work(proxy).is_empty());
+}
+
+#[tokio::test]
+async fn losing_the_grant_ends_a_running_observation() {
+    let f = fixture().await;
+    let listing = directory(&f, &f.moderator, json!({"limit":10}))
+        .await
+        .unwrap();
+    let input = json!({"target":target_of(&listing, "Suspect"), "mode":"spectate"});
+    f.host
+        .change(&f.moderator, "observe.start", input)
+        .await
+        .unwrap();
+    let proxy = f.staff.session().destination.proxy;
+    let work = || {
+        f.host
+            .auth
+            .observation_work(f.host.network, proxy, atoll_types::Timestamp::now())
+            .unwrap()
+    };
+    let found = work().remove(0);
+    f.host
+        .auth
+        .observation_reported(
+            f.host.network,
+            proxy,
+            found.staff,
+            found.started,
+            Signal::Snapshot(snapshot(f.lobby)),
+        )
+        .unwrap();
+    let owner = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let admin = f.host.scoped(&owner, None);
+    f.host
+        .change(
+            &admin,
+            "role.assign",
+            json!({"account_id":f.moderator.principal.id, "role":"moderator",
+                "scope":{"network":f.host.network}, "remove":true}),
+        )
+        .await
+        .unwrap();
+    let found = work().remove(0);
+    assert_eq!(found.effects, [Effect::Restore(snapshot(f.lobby))]);
 }

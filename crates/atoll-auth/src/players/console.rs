@@ -8,29 +8,34 @@
 //! | `observe.start` | `moderation.observe` | `target` (exact session), `mode` |
 //! | `observe.stop` | `moderation.observe` | none |
 //! | `observe.get` | `moderation.observe` | none |
+//! | `observe.link` | `moderation.observe` | none |
 //!
 //! `players.sessions` adds the session epoch, proxy, world and the three
 //! confirmation times to each directory row. Without it a row shows only the
 //! name, server and how long the player has been online.
 
+use std::time::Duration;
+
 use atoll_moderation::observe::{self, Effect, Mode, Observation, Signal, Stage};
 use atoll_ops::{
     Context, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry, Risk,
 };
-use atoll_store::{ReadTransaction, Snapshot, Storage, WriteTransaction, WriteTx};
+use atoll_store::{ReadTransaction, Snapshot, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, ErrorCode, InstanceId, NetworkId, OperationId, Timestamp,
-    players::{PlayerRef, Session, SessionTarget},
+    AccountId, ApiError, ErrorCode, InstanceId, NetworkId, OperationId, PlayerId, Timestamp,
+    players::{PlayerRef, Session, SessionEpoch, SessionTarget},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    LIVE, PROFILES, STAFF_LINKS, Subject, operations::network, resolve, sessions,
+    LIVE, PROFILES, STAFF_LINKS, Subject, links, operations::network, random, resolve, sessions,
     with_current_session,
 };
-use crate::{Authenticator, Service, conflict, forbidden};
+use crate::{
+    Authenticator, Service, conflict, credentials::privacy::StaffSession, denied, forbidden,
+};
 
 /// Outbox topic written on every login, transfer and disconnect. Carries the
 /// network only, never a player, so a subscriber learns just "refresh".
@@ -39,6 +44,12 @@ pub const DIRECTORY_TOPIC: &str = "player.directory.changed";
 pub const DIRECTORY: &str = "player.directory";
 const SESSIONS_GRANT: &str = "players.sessions";
 const OBSERVE_GRANT: &str = "moderation.observe";
+
+/// One unused link code per staff account. Holds no player data.
+const STAFF_CODES: Table<AccountId, StaffCode> = Table::new("players.staff_codes", 1);
+const CODE_LIFETIME: Duration = Duration::from_secs(300);
+const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const CODE_LEN: usize = 12;
 
 /// Directory change notification. Resolve visibility before delivery.
 #[derive(Serialize, Deserialize)]
@@ -360,6 +371,129 @@ impl Mutation for StartObservation {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
+#[derive(Serialize, Deserialize)]
+struct StaffCode {
+    network: NetworkId,
+    verifier: [u8; 32],
+    staff: StaffSession,
+    expires_at: Timestamp,
+}
+
+fn verifier(code: &str) -> [u8; 32] {
+    blake3::derive_key("atoll staff character link v1", code.as_bytes())
+}
+
+/// Single-use code for the staff member's own character.
+#[derive(Serialize, JsonSchema)]
+struct LinkCode {
+    /// Type this in the game chat while connected with that character.
+    command: String,
+    expires_at: Timestamp,
+}
+
+struct LinkCharacter;
+
+impl Operation for LinkCharacter {
+    type Input = Empty;
+    type Output = LinkCode;
+    const NAME: &'static str = "observe.link";
+    const SUMMARY: &'static str = "Create a code that links your staff character";
+    const DESCRIPTION: &'static str = "Returns a command to type in the game with the character you want to use for spectate and teleport. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.";
+    const CAPABILITY: &'static str = OBSERVE_GRANT;
+    const RISK: Risk = Risk::Write;
+    const IDEMPOTENT: bool = false;
+}
+
+// Only the account's own interactive session may vouch for its character.
+fn link_owner(
+    tx: &impl ReadTransaction,
+    ctx: &Context,
+) -> Result<(NetworkId, AccountId, StaffSession), ApiError> {
+    let network = network(ctx)?;
+    let account: AccountId = ctx.principal.id.parse().map_err(|_| forbidden())?;
+    let staff = StaffSession::new(&ctx.principal)?;
+    staff.check(tx, account)?;
+    if tx.get(STAFF_LINKS, &account)?.is_some() {
+        return Err(conflict("Your account already has a linked character"));
+    }
+    Ok((network, account, staff))
+}
+
+impl Mutation for LinkCharacter {
+    const ONE_TIME_OUTPUT: bool = true;
+
+    fn preview(
+        &self,
+        ctx: &Context,
+        _: &Empty,
+        tx: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let (_, account, _) = link_owner(tx, ctx)?;
+        let version = tx.get(STAFF_CODES, &account)?.map_or(0, |row| row.version);
+        Ok(crate::preview(
+            account,
+            json!(version),
+            json!({"link": "own staff character"}),
+        ))
+    }
+
+    fn apply(&self, ctx: &Context, _: Empty, tx: &mut WriteTx) -> Result<LinkCode, ApiError> {
+        let (network, account, staff) = link_owner(tx, ctx)?;
+        let code: String = random::<CODE_LEN>()?
+            .iter()
+            .map(|byte| char::from(ALPHABET[usize::from(byte % 32)]))
+            .collect();
+        let expires_at = Timestamp::now()
+            .checked_add(CODE_LIFETIME)
+            .ok_or_else(denied)?;
+        let row = StaffCode {
+            network,
+            verifier: verifier(&code),
+            staff,
+            expires_at,
+        };
+        tx.put(STAFF_CODES, &account, &row, None)?;
+        Ok(LinkCode {
+            command: format!("/link {code}"),
+            expires_at,
+        })
+    }
+}
+
+/// Redeem a code typed by the character on `subject`'s live session.
+pub(super) fn link(tx: &mut WriteTx, subject: Subject, code: &str) -> Result<String, ApiError> {
+    let now = Timestamp::now();
+    let presented = verifier(&code.to_ascii_uppercase());
+    let mut found = None;
+    tx.visit(STAFF_CODES, |account: AccountId, row| {
+        if row.value.network == subject.network && row.value.verifier == presented {
+            found = Some((account, row.value));
+        }
+        Ok(())
+    })?;
+    let Some((account, row)) = found else {
+        return Ok("Unknown or expired code. Create a new one in Studio.".into());
+    };
+    tx.delete(STAFF_CODES, &account, None)?;
+    if row.expires_at <= now {
+        return Ok("Unknown or expired code. Create a new one in Studio.".into());
+    }
+    match links::link_staff(tx, subject, account, &row.staff, now) {
+        Ok(()) => {
+            super::record(tx, subject, "player.link.staff")?;
+            Ok("This character is now linked to your staff account.".into())
+        }
+        // The code stays consumed. Nothing was linked.
+        Err(error) if error.code == ErrorCode::Conflict => {
+            Ok("This character or account is already linked.".into())
+        }
+        Err(error) if matches!(error.code, ErrorCode::Unauthorized | ErrorCode::Forbidden) => {
+            Ok("The staff session behind this code has ended. Create a new one in Studio.".into())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 struct StopObservation;
 
 impl Operation for StopObservation {
@@ -478,6 +612,7 @@ fn signal(
     let effects = observation.step(signal, now);
     if let Stage::Closed { outcome, restored } = observation.stage {
         let name = match (restored, outcome) {
+            (false, _) if observation.snapshot.is_some() => "observe.unrestored",
             (false, _) => "observe.cancelled",
             (true, observe::Outcome::Ended) => "observe.restored",
             (true, _) => "observe.interrupted",
@@ -508,7 +643,166 @@ pub(super) fn arrived(
     signal(tx, subject, event, Timestamp::now()).map(drop)
 }
 
+/// Outstanding work for the proxy that holds the staff character.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Work {
+    /// Staff character.
+    pub staff: PlayerRef,
+    /// Its game identity on the proxy.
+    pub player: PlayerId,
+    /// Server it is on now. The proxy itself while in transit.
+    pub server: InstanceId,
+    /// Observed player's game identity.
+    pub target: PlayerId,
+    /// Selected target session.
+    pub epoch: SessionEpoch,
+    /// Spectate or teleport.
+    pub mode: Mode,
+    /// Identifies this observation in reports about it.
+    pub started: Timestamp,
+    /// The previous server may be given up if it still accepts nobody.
+    pub stranded: bool,
+    /// Steps to carry out in order.
+    pub effects: Vec<Effect>,
+}
+
+// The clock, a target that moved, a staff character that left on its own, a
+// removed link or a revoked grant all end an observation without a report.
+fn overdue(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+    observation: &Observation,
+    staff: &Session,
+    now: Timestamp,
+) -> Result<Option<Signal>, ApiError> {
+    if !matches!(observation.stage, Stage::Restoring { .. }) {
+        if !links::staff_allows(tx, subject, OBSERVE_GRANT)? {
+            return Ok(Some(Signal::Stop));
+        }
+        let current = resolve(tx, subject.network, observation.player)
+            .ok()
+            .map(|subject| tx.get(LIVE, &subject))
+            .transpose()?
+            .flatten()
+            .is_some_and(|row| {
+                row.value.epoch == observation.target
+                    && row.value.destination.backend == observation.destination
+            });
+        if !current {
+            return Ok(Some(Signal::TargetMoved));
+        }
+    }
+    if observation.applied() && staff.destination.backend != observation.destination {
+        return Ok(Some(Signal::Stop));
+    }
+    Ok(observation.expired(now).then_some(Signal::Tick))
+}
+
 impl Authenticator {
+    /// Everything `proxy` has to do for running observations of the staff
+    /// characters connected to it. Also ends observations whose stage timed
+    /// out or whose target moved. Reads only while nothing is running.
+    pub fn observation_work(
+        &self,
+        network: NetworkId,
+        proxy: InstanceId,
+        now: Timestamp,
+    ) -> Result<Vec<Work>, ApiError> {
+        let found = self.store.read(|tx| {
+            let mut found = Vec::new();
+            for (staff, observation) in observe::running(tx, network)? {
+                let subject = resolve(tx, network, staff)?;
+                let Some(session) = tx.get(LIVE, &subject)?.map(|row| row.value) else {
+                    continue;
+                };
+                if session.destination.proxy == proxy {
+                    let due = overdue(tx, subject, &observation, &session, now)?;
+                    found.push((staff, subject, session, observation, due));
+                }
+            }
+            Ok(found)
+        })?;
+        let mut work = Vec::new();
+        for (staff, subject, session, mut observation, due) in found {
+            let mut effects: Vec<_> = observation.pending().into_iter().collect();
+            if let Some(due) = due {
+                let Some((next, changed)) =
+                    self.store.write(|tx| Ok(signal(tx, subject, due, now)?))?
+                else {
+                    continue;
+                };
+                observation = next;
+                effects = changed;
+            }
+            if effects.is_empty() {
+                continue;
+            }
+            // A forgotten target needs no identity to restore from.
+            let target = self.store.read(|tx| {
+                Ok(resolve(tx, network, observation.player).map_or(subject.player, |t| t.player))
+            })?;
+            work.push(Work {
+                staff,
+                player: subject.player,
+                server: session.destination.backend,
+                target,
+                epoch: observation.target,
+                mode: observation.mode,
+                started: observation.started,
+                stranded: observation.stranded(now),
+                effects,
+            });
+        }
+        Ok(work)
+    }
+
+    /// Whether any observation in the network is unfinished.
+    pub fn observations_running(&self, network: NetworkId) -> Result<bool, ApiError> {
+        self.store
+            .read(|tx| Ok(!observe::running(tx, network)?.is_empty()))
+            .map_err(Into::into)
+    }
+
+    /// A report from the proxy that holds the staff character, about the
+    /// observation that began at `started`. Returns the following steps. A
+    /// report about another observation, or from another proxy, changes
+    /// nothing.
+    pub fn observation_reported(
+        &self,
+        network: NetworkId,
+        proxy: InstanceId,
+        staff: PlayerRef,
+        started: Timestamp,
+        report: Signal,
+    ) -> Result<Vec<Effect>, ApiError> {
+        if !matches!(
+            report,
+            Signal::Snapshot(_)
+                | Signal::TransferFailed
+                | Signal::Ready { .. }
+                | Signal::Rejected
+                | Signal::Restored
+                | Signal::HomeLost
+        ) {
+            return Err(forbidden());
+        }
+        self.store
+            .write(|tx| {
+                let subject = resolve(tx, network, staff)?;
+                let held = tx
+                    .get(LIVE, &subject)?
+                    .is_some_and(|row| row.value.destination.proxy == proxy);
+                let same = observe::load(tx, network, staff)?.is_some_and(|o| o.started == started);
+                if !held || !same {
+                    return Ok(Vec::new());
+                }
+                Ok(signal(tx, subject, report, Timestamp::now())?
+                    .map(|(_, effects)| effects)
+                    .unwrap_or_default())
+            })
+            .map_err(Into::into)
+    }
+
     /// Report a trusted server observation for a staff character: snapshot
     /// captured, destination ready or refused, snapshot restored. Returns
     /// the resulting observation and the work for the host, or none when
@@ -573,6 +867,7 @@ impl Authenticator {
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(List)?;
     registry.register_read(GetObservation)?;
+    registry.register_mutation(LinkCharacter)?;
     registry.register_mutation(StartObservation)?;
     registry.register_mutation(StopObservation)?;
     atoll_ops::chat::register_stream::<Service>(registry)

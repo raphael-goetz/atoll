@@ -3,8 +3,8 @@
 Step 86 gives staff a live view of the network and a safe way to watch a
 player. It covers
 [MD-002 and MD-033 to MD-036](../requirements/moderation.md#staff-console-and-live-support).
-Studio shows it on two pages, **Players** and **Chat**, both in the
-network navigation.
+Studio shows it on two pages, **Live players** (`/players/live`) and
+**Chat** (`/chat`), both in the network navigation.
 
 ## Player directory
 
@@ -21,7 +21,7 @@ reads the session authority, so it shows what the proxy last reported.
 
 Supporters see the first row; moderators see all three. Every login,
 transfer and disconnect appends a `player.directory.changed` event. The
-Players page subscribes to `player.directory` on the event socket and
+Live players page subscribes to `player.directory` on the event socket and
 reloads on each event, so a join, a move or a leave appears without a
 manual reload. Pausing keeps the list and counts missed changes.
 
@@ -51,6 +51,31 @@ An observation moves the linked staff character to the target. The
 each step; the [engine hooks](../../crates/atoll-pumpkin/src/tick/observe.rs)
 carry them out at the tick boundary.
 
+### Link a character
+
+**Create link code** on the Live players page (`observe.link`) returns a
+command such as `/link K7…`. The staff member types it in the game with the
+character to use. The proxy consumes the command, so no server and no other
+player sees it. A code works once, for five minutes, and only while the
+staff session that created it is valid. Remove a link with `player.unlink`.
+
+### Who carries out the steps
+
+The [worker](../../crates/atoll-proxy/src/sanctions/observe.rs) on the
+proxy that holds the staff character asks the session authority for
+outstanding steps, runs them and reports back. It keeps no state: after a
+restart it continues from the stored stage. Transfers use the normal
+admission path, including sanctions and seats.
+
+A step for a game server travels over the
+[handoff preface](../../crates/atoll-control/src/handoff.rs) of its Java
+port. Both sides prove the forwarding key for that server and generation,
+and the server's challenge makes each request single use. Only servers that
+the node agent manages answer these requests; with standalone servers the
+observation closes as cancelled.
+
+### Steps
+
 1. **Snapshot.** The current server records the staff character's
    server, world, position, rotation, game mode, camera and visibility.
 2. **Transfer.** The proxy moves the character to the target's server.
@@ -65,6 +90,19 @@ carry them out at the tick boundary.
    character returns to the snapshot: same server, position, rotation,
    game mode, camera and visibility.
 
+The authority also ends an observation when the target's session changes,
+the staff character leaves the target's server on its own, or the staff
+account loses `moderation.observe` or its link.
+
+If the snapshot's server no longer exists, or accepts nobody for 60 seconds,
+the character stays where it is.
+Its game mode, camera and visibility are reset, and the observation closes
+as not restored.
+
+Limits: the staff character uses a normal seat on the target's server, and
+it cannot follow a target into a separate arena match world. The server then
+refuses and the character is restored.
+
 Only an acknowledgement from the destination with the current target
 epoch activates the observation. A different server counts as a failure
 and a different epoch as a moved target. Without a snapshot there is
@@ -74,7 +112,8 @@ does not complete is repeated each stage timeout.
 
 Observations are stored in `moderation.observations`, keyed by network
 and staff character. The audit log records each end as
-`observe.restored`, `observe.interrupted` or `observe.cancelled`.
+`observe.restored`, `observe.interrupted`, `observe.cancelled` or
+`observe.unrestored` (the previous server is gone).
 
 The built-in moderator role grants `moderation.chat` and
 `moderation.observe`.

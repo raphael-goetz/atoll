@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use anyhow::{Context, Result, bail, ensure};
 use atoll_control::{
     ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, MatchReport,
-    RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements, handoff,
+    RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
 use atoll_game_host::{HostPolicy, RoundOutcome};
 use atoll_node::{ArenaMap, RuntimeLink};
@@ -208,13 +208,16 @@ async fn serve(
     } else {
         None
     };
+    let staff = crate::observe::Staff::default();
     let mut engine = if server.forwarding.is_some() {
         let assignment = link.assignment();
+        let staff = staff.clone();
         Engine::start_managed(
             server,
             Arc::new(move |socket, key| {
+                let staff = staff.clone();
                 Box::pin(async move {
-                    let pending = handoff::accept(socket, key, assignment).await?;
+                    let pending = staff.accept(socket, key, assignment).await?;
                     Ok(ManagedArrival {
                         slot: pending
                             .claim()
@@ -233,6 +236,7 @@ async fn serve(
         Engine::start(server).await
     }
     .context("starting server")?;
+    staff.serve(&engine);
     crate::blocks::install(&engine, blocks.as_ref())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.

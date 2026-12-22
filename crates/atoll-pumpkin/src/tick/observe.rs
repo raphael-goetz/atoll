@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 
-use atoll_moderation::observe::{GameMode, Snapshot};
+use atoll_moderation::observe::{GameMode, HostCommand, HostReply, Mode, Snapshot};
 use atoll_types::InstanceId;
 use pumpkin_core::entity::player::Player;
 use pumpkin_util::{GameMode as Engine, math::vector3::Vector3};
@@ -36,6 +36,41 @@ fn world_name(player: &Player) -> String {
 }
 
 impl TickContext<'_> {
+    /// Carry out one step of an observation on this server. `server` names
+    /// this instance in a snapshot.
+    pub fn observe(&self, command: HostCommand, server: InstanceId) -> HostReply {
+        match command {
+            HostCommand::Snapshot { staff } => {
+                HostReply::Snapshot(self.observer_snapshot(staff.0, server))
+            }
+            HostCommand::Ready { staff, target } => {
+                HostReply::Done(self.observation_ready(staff.0, target.0))
+            }
+            HostCommand::Apply {
+                staff,
+                target,
+                mode,
+            } => HostReply::Done(self.apply_observation(staff.0, target.0, mode == Mode::Spectate)),
+            HostCommand::Release { staff } => HostReply::Done(self.release_observer(staff.0)),
+            HostCommand::Restore {
+                staff,
+                snapshot,
+                place: true,
+            } => HostReply::Done(self.restore_observer(staff.0, &snapshot)),
+            HostCommand::Restore {
+                staff,
+                snapshot,
+                place: false,
+            } => HostReply::Done(self.reset_observer(staff.0, &snapshot)),
+        }
+    }
+
+    fn release_observer(&self, staff: Uuid) -> bool {
+        self.present(staff)
+            .inspect(|player| player.reset_camera())
+            .is_some()
+    }
+
     fn present(&self, uuid: Uuid) -> Option<Arc<Player>> {
         self.server
             .get_player_by_uuid(uuid)
@@ -99,9 +134,20 @@ impl TickContext<'_> {
         let Some(player) = self.present(staff) else {
             return false;
         };
-        if world_name(&player) != snapshot.world {
+        if world_name(&player) != snapshot.world || !self.reset_observer(staff, snapshot) {
             return false;
         }
+        let [x, y, z] = snapshot.position;
+        let [yaw, pitch] = snapshot.rotation;
+        player.request_teleport(Vector3::new(x, y, z), yaw, pitch);
+        true
+    }
+
+    /// Give back the recorded game mode, camera and visibility only.
+    fn reset_observer(&self, staff: Uuid, snapshot: &Snapshot) -> bool {
+        let Some(player) = self.present(staff) else {
+            return false;
+        };
         if snapshot.own_camera {
             player.reset_camera();
         }
@@ -110,9 +156,6 @@ impl TickContext<'_> {
             return false;
         }
         player.living_entity.entity.set_invisible(!snapshot.visible);
-        let [x, y, z] = snapshot.position;
-        let [yaw, pitch] = snapshot.rotation;
-        player.request_teleport(Vector3::new(x, y, z), yaw, pitch);
         true
     }
 }

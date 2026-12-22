@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use atoll_store::{ReadTransaction, Table, WriteTransaction};
 use atoll_types::{
-    ApiError, InstanceId, NetworkId, Timestamp,
+    ApiError, InstanceId, NetworkId, PlayerId, Timestamp,
     players::{PlayerRef, SessionEpoch},
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,21 @@ pub fn load(
         .map(|row| row.value))
 }
 
+/// Every unfinished observation of a network.
+pub fn running(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<Vec<(PlayerRef, Observation)>, ApiError> {
+    let mut found = Vec::new();
+    tx.visit(OBSERVATIONS, |(at, staff), row| {
+        if at == network && !row.value.closed() {
+            found.push((staff, row.value));
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+
 /// Persist the observation in the caller's transaction.
 pub fn save(
     tx: &mut impl WriteTransaction,
@@ -50,6 +65,8 @@ pub fn save(
 
 /// How long one handoff stage may take before the observation fails.
 pub const STAGE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a restore waits for a previous server that accepts nobody.
+pub const HOME_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longest observation before the control plane ends it.
 pub const MAX_OBSERVATION: Duration = Duration::from_secs(30 * 60);
 
@@ -132,7 +149,8 @@ pub enum Stage {
         /// Reason for ending.
         outcome: Outcome,
     },
-    /// Finished. Restored is false only when nothing had changed yet.
+    /// Finished. Restored is false when nothing had changed yet, or when the
+    /// snapshot's server no longer exists.
     Closed {
         /// Reason for ending.
         outcome: Outcome,
@@ -142,7 +160,8 @@ pub enum Stage {
 }
 
 /// Trusted inputs from servers, the proxy and the control plane's clock.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Signal {
     /// The staff character's current server captured its state.
     Snapshot(Snapshot),
@@ -175,12 +194,16 @@ pub enum Signal {
     },
     /// The server restored the snapshot.
     Restored,
+    /// The snapshot's server no longer exists, so nothing can be restored
+    /// there. Mode, camera and visibility were reset where the character is.
+    HomeLost,
     /// Control clock tick.
     Tick,
 }
 
 /// Work for the host. Effects run in order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Effect {
     /// Ask the staff character's server for a [Snapshot].
     CaptureSnapshot {
@@ -219,6 +242,61 @@ pub enum Notice {
     Restored(Outcome),
     /// Observation never changed anything.
     Cancelled(Outcome),
+    /// Observation over, but the previous server no longer exists.
+    HomeLost,
+}
+
+/// One step a game server carries out at its tick boundary. Sent only over
+/// the authenticated staff channel between the proxy and a managed server.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostCommand {
+    /// Record the staff character's state. Changes nothing.
+    Snapshot {
+        /// Staff character.
+        staff: PlayerId,
+    },
+    /// Confirm that both players are loaded here. Changes nothing.
+    Ready {
+        /// Staff character.
+        staff: PlayerId,
+        /// Observed player.
+        target: PlayerId,
+    },
+    /// Hide the staff character and attach the camera or teleport.
+    Apply {
+        /// Staff character.
+        staff: PlayerId,
+        /// Observed player.
+        target: PlayerId,
+        /// Spectate or teleport.
+        mode: Mode,
+    },
+    /// Give the staff character its own camera back before it moves away.
+    Release {
+        /// Staff character.
+        staff: PlayerId,
+    },
+    /// Put the staff character back as the snapshot says.
+    Restore {
+        /// Staff character.
+        staff: PlayerId,
+        /// Recorded state.
+        snapshot: Snapshot,
+        /// False when the recorded server is gone: reset mode, camera and
+        /// visibility, but keep the position.
+        place: bool,
+    },
+}
+
+/// Answer to a [HostCommand].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostReply {
+    /// Recorded state, or none while the character is not loaded here.
+    Snapshot(Option<Snapshot>),
+    /// Whether the step was carried out. False means nothing changed.
+    Done(bool),
 }
 
 /// Persisted observation. Keyed by the staff account.
@@ -244,6 +322,9 @@ pub struct Observation {
     pub started: Timestamp,
     /// The staff character's server changed during the handoff.
     pub moved: bool,
+    /// When restoring began. A repeated restore does not move it.
+    #[serde(default)]
+    pub ended: Option<Timestamp>,
 }
 
 impl Observation {
@@ -267,6 +348,7 @@ impl Observation {
             since: now,
             started: now,
             moved: false,
+            ended: None,
         };
         (
             observation,
@@ -307,7 +389,16 @@ impl Observation {
         self.since = now;
     }
 
-    fn expired(&self, now: Timestamp) -> bool {
+    /// Restoring has waited so long that the recorded server may be given up
+    /// if it still accepts nobody.
+    pub fn stranded(&self, now: Timestamp) -> bool {
+        self.ended
+            .and_then(|at| now.duration_since(at))
+            .is_some_and(|age| age >= HOME_TIMEOUT)
+    }
+
+    /// The current stage has used up its time.
+    pub fn expired(&self, now: Timestamp) -> bool {
         let limit = match self.stage {
             Stage::Active => MAX_OBSERVATION,
             _ => STAGE_TIMEOUT,
@@ -319,6 +410,7 @@ impl Observation {
     // End the observation. Restore whenever the staff character may have
     // changed: after the snapshot, any transfer or prepare can have moved it.
     fn finish(&mut self, outcome: Outcome, now: Timestamp) -> Vec<Effect> {
+        self.ended = Some(now);
         match self.snapshot.clone() {
             Some(snapshot) => {
                 self.enter(Stage::Restoring { outcome }, now);
@@ -353,6 +445,16 @@ impl Observation {
                         now,
                     );
                     vec![Effect::Notify(Notice::Restored(outcome))]
+                }
+                Signal::HomeLost => {
+                    self.enter(
+                        Stage::Closed {
+                            outcome,
+                            restored: false,
+                        },
+                        now,
+                    );
+                    vec![Effect::Notify(Notice::HomeLost)]
                 }
                 // A reconnect or a lost restore repeats it from the snapshot.
                 Signal::Reconnected { .. } => self

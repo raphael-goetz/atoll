@@ -414,6 +414,17 @@ impl Hub {
         })
     }
 
+    /// Show a local player one private line. Dropped if they left.
+    pub(crate) fn tell(&self, player: PlayerRef, text: &str) {
+        if let Ok(state) = self.state.lock()
+            && let Some(member) = state.members.get(&player)
+            && let Ok(packet) = atoll_wire::limbo::status(text)
+            && member.outbox.try_send(packet).is_err()
+        {
+            tracing::debug!("Staff notice dropped");
+        }
+    }
+
     fn find(&self, name: &str) -> Option<PlayerRef> {
         let state = self.state.lock().ok()?;
         state

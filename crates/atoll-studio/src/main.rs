@@ -98,7 +98,7 @@ enum Route {
         path: Option<String>,
         file: Option<String>,
     },
-    #[route("/players?:network")]
+    #[route("/players/live?:network")]
     Players { network: Option<String> },
     #[route("/chat?:network")]
     Chat { network: Option<String> },

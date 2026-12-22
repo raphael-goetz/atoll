@@ -53,6 +53,8 @@ pub enum Command {
     Mute(String, bool),
     /// Change one of the actor's contact settings.
     Privacy(Setting, Visibility),
+    /// Link this character to the staff account that created the code.
+    Link(String),
 }
 
 /// Player-controlled preferences. This deliberately excludes staff concealment.
@@ -242,7 +244,9 @@ fn change(
             }
             return Ok(Change::Preferences(preferences));
         }
-        Command::Friends | Command::Party | Command::Lookup(_) => return Err(unavailable()),
+        Command::Friends | Command::Party | Command::Lookup(_) | Command::Link(_) => {
+            return Err(unavailable());
+        }
     }))
 }
 
@@ -279,6 +283,10 @@ impl Authenticator {
                     None => "offline",
                 };
                 Ok(format!("{} is {status}.", display(tx, network, target)?))
+            }),
+            Command::Link(code) => self.store.write(|tx| {
+                actor(tx, session)?;
+                Ok(super::console::link(tx, subject, &code)?)
             }),
             _ => self.store.write(|tx| {
                 let player = actor(tx, session)?;

@@ -898,6 +898,7 @@ dependencies = [
  "atoll-game-host",
  "atoll-kraken",
  "atoll-model",
+ "atoll-moderation",
  "atoll-node",
  "atoll-ops",
  "atoll-pack",

@@ -112,7 +112,7 @@ fn destinations(
         links.insert(
             links.len() - 1,
             Destination {
-                name: "Players".into(),
+                name: "Live players".into(),
                 href: Route::players(network).to_string(),
                 icon: Glyph::Players,
                 count: None,
@@ -255,7 +255,7 @@ pub(super) fn Workspace(
     let (title, current) = match &route {
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
         Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
-        Route::Players { .. } => ("Players", Route::players(network)),
+        Route::Players { .. } => ("Live players", Route::players(network)),
         Route::Chat { .. } => ("Chat", Route::chat(network)),
         Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
         Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),

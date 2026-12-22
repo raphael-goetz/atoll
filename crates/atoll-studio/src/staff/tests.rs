@@ -168,7 +168,7 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
     let store = Store::open(tmp.path()).unwrap();
     let (host, mut pipeline) = serve(&store).await;
     let network = host.network;
-    let players = format!("/players?network={network}");
+    let players = format!("/players/live?network={network}");
     let chat = format!("/chat?network={network}");
     let target = host.join("Mariner", "00000000-0000-4000-8000-0000000000d4");
     host.join("Lookout", "00000000-0000-4000-8000-0000000000d5");
@@ -180,7 +180,7 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
         &[
             &format!("href=\"{players}\""),
             &format!("href=\"{chat}\""),
-            ">Players<",
+            ">Live players<",
             ">Chat<",
         ],
     )
@@ -228,6 +228,7 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
             "Actions for Mariner",
             short_epoch.as_str(),
             "Last confirmed",
+            "Create link code",
         ],
     )
     .await;
@@ -365,6 +366,11 @@ fn a_row_action_reviews_and_targets_the_exact_session_it_showed() {
         stage_label(&json!({"restoring":{"outcome":"rejected"}})),
         "Restoring your character"
     );
+    let closed = |outcome: &str, restored: bool| {
+        stage_label(&json!({"closed":{"outcome":outcome,"restored":restored}}))
+    };
+    assert!(closed("rejected", true).contains("refused"));
+    assert!(!closed("failed", false).contains("restored"));
 }
 
 #[test]

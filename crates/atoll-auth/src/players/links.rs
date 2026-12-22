@@ -508,6 +508,78 @@ fn confirmation(
     Ok((subject, row))
 }
 
+// Both proofs were checked in this transaction, and the pair is available.
+fn bind(
+    tx: &mut WriteTx,
+    subject: Subject,
+    account: ExternalAccount,
+    now: Timestamp,
+) -> Result<(), ApiError> {
+    tx.put(
+        EXTERNAL,
+        &(subject.network, account.clone()),
+        &subject.player,
+        Some(0),
+    )?;
+    let mut links = accounts(tx, subject)?;
+    let generation = LinkId::generate();
+    if let Some(id) = local_id(&account)? {
+        tx.put(STAFF_LINKS, &id, &(subject, generation), Some(0))?;
+        tx.delete(LINKED_SESSIONS, &subject, None)?;
+    }
+    links.push(AccountLink {
+        account,
+        generation,
+        linked_at: now,
+    });
+    tx.put(LINKS, &subject, &links, None)?;
+    Ok(())
+}
+
+/// Whether the staff account linked to this character is active and still
+/// holds `grant` in the character's network.
+pub(super) fn staff_allows(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+    grant: &str,
+) -> Result<bool, ApiError> {
+    for link in accounts(tx, subject)? {
+        let Some(id) = local_id(&link.account)? else {
+            continue;
+        };
+        let staff = match crate::accounts::account(tx, id) {
+            Ok(row) => row.value,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if staff.state != crate::AccountState::Active {
+            return Ok(false);
+        }
+        let scope = Scope::Network(subject.network);
+        return Ok(crate::roles::grants(tx, &staff.assignments, Some(&scope))?.contains(grant));
+    }
+    Ok(false)
+}
+
+/// Bind a staff account to the character whose live session presented that
+/// account's code. The interactive staff session that created the code must
+/// still be valid.
+pub(super) fn link_staff(
+    tx: &mut WriteTx,
+    subject: Subject,
+    id: AccountId,
+    staff: &StaffSession,
+    now: Timestamp,
+) -> Result<(), ApiError> {
+    let account = ExternalAccount {
+        provider: LOCAL_PROVIDER.into(),
+        subject: id.to_string(),
+    };
+    staff.check(tx, id)?;
+    available(tx, subject, &account)?;
+    bind(tx, subject, account, now)
+}
+
 impl Mutation for Confirm {
     const SENSITIVE_INPUT: bool = true;
 
@@ -538,25 +610,7 @@ impl Mutation for Confirm {
             // Refusal must commit consumption rather than rolling it back.
             return Ok(Outcome::Refused);
         }
-        let account = row.value.account;
-        tx.put(
-            EXTERNAL,
-            &(subject.network, account.clone()),
-            &subject.player,
-            Some(0),
-        )?;
-        let mut links = accounts(tx, subject)?;
-        let generation = LinkId::generate();
-        if let Some(id) = local_id(&account)? {
-            tx.put(STAFF_LINKS, &id, &(subject, generation), Some(0))?;
-            tx.delete(LINKED_SESSIONS, &subject, None)?;
-        }
-        links.push(AccountLink {
-            account,
-            generation,
-            linked_at: now,
-        });
-        tx.put(LINKS, &subject, &links, None)?;
+        bind(tx, subject, row.value.account, now)?;
         Ok(Outcome::Linked)
     }
 }
