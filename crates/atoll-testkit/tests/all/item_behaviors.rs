@@ -734,6 +734,46 @@ async fn one_click_on_a_block_is_one_use() -> Result<()> {
     .await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_use_with_a_cooldown_performs_the_use_of_its_carrier() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let pearls = stage.give(PEARL, 3).await?;
+        stage.step().await?;
+        let left = |seen: &Seen| seen.slots.get(&0).map(|stack| stack.count);
+
+        // Denied: nothing is thrown and nothing cools down.
+        stage.actor.use_item().await?;
+        let seen = stage.step().await?;
+        seen.refused(Use, PEARL, Permission)?;
+        assert_eq!(seen.slots.get(&0), Some(&pearls));
+
+        // Allowed once. The second use is in flight at the same time, so it
+        // meets the running cooldown on any machine.
+        stage.permit(PEARL, true);
+        stage.actor.use_item().await?;
+        stage.actor.use_item().await?;
+        let seen = stage.step().await?;
+        assert_eq!(
+            seen.events,
+            [(Use, id(PEARL)?, None), (Use, id(PEARL)?, Some(Cooldown))]
+        );
+        assert_eq!(seen.cooldowns, [("port:pearl".to_owned(), 20)]);
+        assert_eq!(left(&seen), Some(2));
+        ensure!(seen.effects.contains(&Effect::Sound), "a silent throw");
+
+        // Allowed again once the cooldown is over.
+        stage.ticks(25).await?;
+        stage.actor.use_item().await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(PEARL)?, None)]);
+        assert_eq!(seen.cooldowns, [("port:pearl".to_owned(), 20)]);
+        assert_eq!(left(&seen), Some(1));
+        stage.finish().await
+    })
+    .await
+}
+
 /// The player window after a click: result, four grid slots, armor, storage,
 /// hotbar and off hand. The server answers every click with all of it.
 async fn window(client: &mut Client) -> Result<Vec<Option<SlotStack>>> {
