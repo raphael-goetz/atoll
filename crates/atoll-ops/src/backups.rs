@@ -545,7 +545,7 @@ impl Operation for Configure {
     const NAME: &'static str = "backup.configure";
     const SUMMARY: &'static str =
         "Set the backup repository, recipient key, interval and retention";
-    const DESCRIPTION: &'static str = "Creates the repository directory on apply. A repository that already belongs to another recipient is refused. Retention keeps the newest generation of each of the latest hourly, daily and weekly periods and never deletes objects a kept generation references. It applies within seconds, also while backups are disabled. The plan names every generation it deletes, and such a plan needs production approval like backup.prune.";
+    const DESCRIPTION: &'static str = "This can delete backups: when the new retention does not keep every existing generation, the plan names each one it deletes and applying it needs the production approval (ops.production), like backup.prune. Creates the repository directory on apply. A repository that already belongs to another recipient is refused. Retention keeps the newest generation of each of the latest hourly, daily and weekly periods and never deletes objects a kept generation references. It applies within seconds, also while backups are disabled.";
     const CAPABILITY: &'static str = "backups.manage";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
