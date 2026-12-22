@@ -107,8 +107,11 @@ promotion or restore, and without a restart:
 - the server list shows the `atoll.server_list` entry, or the `atoll.motd`
   entry without one. With several entries of one type the first key counts.
   A server list ping carries no language, so the default language applies.
-  An icon must be a registered asset, a PNG of 64 × 64 pixels and at most
-  24 KiB. The maintenance variant is not shown yet, because the proxy does
+  An icon must be a registered asset and a PNG of 64 × 64 pixels. The whole
+  answer has room for 32,767 bytes, so keep the icon below 10 KiB. One that
+  does not fit is left out, and the proxy log names the content release.
+  Player counts change once per `refresh_ticks`. If a line gets too long for
+  its values, the last answer that fits stays. The maintenance variant is not shown yet, because the proxy does
   not evaluate the network settings.
 
 The proxy keeps the last content release on disk and shows it after a restart.

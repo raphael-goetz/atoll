@@ -351,8 +351,10 @@ impl Proxy {
                 let online = self
                     .cluster_counts()
                     .map_or_else(|| self.online.load(Relaxed), sanctions::Counts::total);
+                edge::status_request(&packet)?;
+                // Content never decides whether there is an answer.
                 let response = match self.content_status(online) {
-                    Some(status) => edge::status_presentation(&packet, &status)?,
+                    Some(answer) => answer.to_vec(),
                     None => edge::status_response(
                         &packet,
                         &self.config.motd,
