@@ -185,6 +185,16 @@ game host and its driver start only on arena servers, which own matches,
 rosters and per-match worlds; a lobby has none of these. A parkour arena
 match holds any number of players, each on their own timed run.
 
+A queue plays the game its arena group's template pins. When a match lease
+of a matchmaking room creates a match on an arena whose template revision
+has `manifest.game`, the lease sends `ArenaAction::Game` with that build
+after the creation acknowledgement and seats nobody until the arena
+acknowledged it; then the usual handoff and `ArenaAction::Start` follow, and
+the start begins the game's round. If the arena refuses the build, the lease
+records the reason on its match (`reason` in `queue.inspect`), closes the
+match and returns the tickets with `Preparation`, which the proxy shows as
+"Game unavailable. Retrying."
+
 Operator console lines (`instance.console.send`) control matches of a
 managed arena that has no proxy in front: `game place <match> <uuid>...`
 places players into a match before they join, and `game start <match>`
@@ -194,9 +204,7 @@ starts the match and the next round of its game.
 - Synchronous decisions for cancellable actions (GM-005), engine events from
   items and rigs, and scoreboard rendering.
 - Placement into matches and round starts in a managed arena without the
-  proxy and queues use console lines (`game place`, `game start`). The queue
-  path creates, fills and starts matches but never sends `ArenaAction::Game`,
-  so a queued match runs no game yet.
+  proxy use console lines (`game place`, `game start`).
 - Game settings come from the staged JSON manifest only. Nothing turns a
   published Kraken game definition (typed settings, kit, map and locale
   references) into those settings yet.

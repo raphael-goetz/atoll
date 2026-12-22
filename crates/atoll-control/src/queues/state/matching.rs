@@ -11,7 +11,7 @@ use atoll_routing::{
     matchmaking::{Deferred, Rules},
     seats::{Claim, Ledger, Member, PartyRevision, RequestId, ReservationId, Status},
 };
-use atoll_store::{Storage, Store, WriteTransaction, WriteTx};
+use atoll_store::{BlobId, Storage, Store, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, NetworkId, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +44,13 @@ pub(super) struct Lease {
     existing_slots: BTreeSet<u32>,
     sequence: Option<u64>,
     roster: Vec<Participant>,
+    /// Game build the template pins, until the arena acknowledged running it
+    /// in the created match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    game: Option<BlobId>,
+    /// Sequence of the game assignment command once submitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    game_sequence: Option<u64>,
 }
 
 impl Lease {
@@ -250,6 +257,31 @@ impl Round<'_> {
                     })))
         {
             self.abort(book, ledger, lease);
+        }
+        // Run the template's game in the created match before seating anyone.
+        // A refused assignment (unknown build, no game host) closes the
+        // match; the tickets show `Preparation` and are offered again.
+        if lease.view.phase == MatchPhase::Preparing
+            && let (Some(build), Some(match_id)) = (lease.game, lease.view.slot)
+        {
+            if lease.game_sequence.is_none() {
+                if current.is_some_and(|m| m.state == "ready")
+                    && let Some(seq) =
+                        self.submit(tx, instance, ArenaAction::Game { match_id, build })?
+                {
+                    lease.sequence = Some(seq);
+                    lease.game_sequence = Some(seq);
+                }
+                return Ok(true);
+            }
+            match ack {
+                Some(ack) if ack.match_id == Some(match_id) => lease.game = None,
+                Some(_) => {
+                    lease.view.reason = Some(format!("The arena refused to run game {build}"));
+                    self.abort(book, ledger, lease);
+                }
+                None => return Ok(true),
+            }
         }
         match lease.view.phase {
             MatchPhase::Preparing => {

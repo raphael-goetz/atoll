@@ -125,14 +125,25 @@ impl Round<'_> {
         } else {
             None
         };
+        // An arena whose template pins a game runs it in the new match: the
+        // lease assigns the build after the creation acknowledgement and
+        // before any seat is handed over.
+        let manifest = crate::maps::assigned_manifest(tx, &snapshot.desired, a)?;
+        let game = if sequence.is_some() {
+            manifest.game
+        } else {
+            None
+        };
         Ok(Some(Lease {
+            game,
+            game_sequence: None,
             revision: a.revision,
             existing_slots: instance
                 .serving_runtime(self.now)
                 .and_then(|r| r.arena.as_ref())
                 .map(|report| report.matches.iter().map(|m| m.id).collect())
                 .unwrap_or_default(),
-            map: crate::maps::assigned_manifest(tx, &snapshot.desired, a)?
+            map: manifest
                 .map
                 .map_or_else(|| "empty".to_owned(), |id| id.to_string()),
             roster,
@@ -146,6 +157,7 @@ impl Round<'_> {
                 phase: MatchPhase::Preparing,
                 deadline: after(self.now, self.rules.prepare_seconds),
                 players: self.rules.seats(),
+                reason: None,
             },
         }))
     }

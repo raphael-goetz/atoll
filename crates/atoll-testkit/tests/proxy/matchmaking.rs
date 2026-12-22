@@ -42,6 +42,7 @@ struct Node {
 
 impl Node {
     fn new(store: Store) -> Result<Self> {
+        let game = store.blobs().put(b"game component")?;
         let admin = Boundary::Installation;
         let network = apply::<control::CreateNetwork>(
             &store,
@@ -83,7 +84,7 @@ impl Node {
                 "manifest":{
                     "runtime_digest":store.blobs().put(b"runtime")?,
                     "configuration":store.blobs().put(b"config")?,
-                    "protocol":atoll_wire::PROTOCOL_VERSION,"distro":"arena",
+                    "protocol":atoll_wire::PROTOCOL_VERSION,"distro":"arena","game":game,
                     "capacity":{"players":1,"matches":1},
                     "resources":{"steady":{"cpu_millis":200,"memory_mib":256},"startup":{"cpu_millis":300,"memory_mib":512}}
                 }
@@ -152,7 +153,13 @@ impl Node {
         }
     }
 
-    async fn report(&self, server: &RunningEngine, completed: Option<(u64, MatchId)>) -> Result {
+    /// Report the arena; `completed` acknowledges a command, with no match
+    /// when the arena refused it.
+    async fn report(
+        &self,
+        server: &RunningEngine,
+        completed: Option<(u64, Option<MatchId>)>,
+    ) -> Result {
         let snapshot = self.poll()?;
         let work = &snapshot.assignments[0];
         let a = &work.assignment;
@@ -190,7 +197,7 @@ impl Node {
             matches,
             last_command: completed.map(|(sequence, id)| control::ArenaAck {
                 sequence,
-                match_id: Some(id.0),
+                match_id: id.map(|id| id.0),
             }),
         });
         apply::<control::Heartbeat>(
@@ -211,6 +218,21 @@ impl Node {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn listener_timer_runs_a_managed_match_through_an_authenticated_world_handoff() -> Result {
+    queued_match(true).await
+}
+
+/// The arena refuses the template's game: the match closes before any seat
+/// is handed over and the ticket shows why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_game_closes_the_match_with_a_visible_reason() -> Result {
+    queued_match(false).await
+}
+
+/// The queue creates a match, assigns the template's game to it, hands the
+/// player over and starts it. With `game_ok` false the arena refuses the
+/// game instead.
+#[allow(clippy::too_many_lines)]
+async fn queued_match(game_ok: bool) -> Result {
     let root = tempfile::tempdir()?;
     let node = Node::new(Store::open(root.path().join("control"))?)?;
     let assignment = node.poll()?.assignments.remove(0).assignment;
@@ -300,15 +322,49 @@ async fn listener_timer_runs_a_managed_match_through_an_authenticated_world_hand
             })
             .await?
             .id;
-        node.report(&server, Some((1, slot))).await?;
+        node.report(&server, Some((1, Some(slot)))).await?;
+        // The template pins a game: it is assigned before anyone is seated.
+        let ArenaAction::Game { match_id, build } = node.command(2).await? else {
+            panic!("expected the game assignment")
+        };
+        assert_eq!(match_id, slot.0);
+        assert_eq!(Some(build), node.poll()?.assignments[0].manifest.game);
+        assert_eq!(server.match_info(slot)?.players, 0);
+        if !game_ok {
+            node.report(&server, Some((2, None))).await?;
+            // The lease closes its match and tells the waiting player why.
+            assert_eq!(
+                node.command(3).await?,
+                ArenaAction::Close { match_id: slot.0 }
+            );
+            // The close stays unacknowledged, so the lease keeps its record.
+            let queues = seats.inspect_queues()?;
+            let closed = queues
+                .matches
+                .iter()
+                .find(|lease| lease.slot == Some(slot.0))
+                .ok_or("no lease for the refused match")?;
+            assert_eq!(closed.phase, MatchPhase::Closing, "{queues:?}");
+            assert!(
+                closed
+                    .reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("refused to run game")),
+                "{queues:?}"
+            );
+            assert_eq!(server.match_info(slot)?.players, 0);
+            bot.disconnect().await?;
+            return Result::Ok(());
+        }
+        node.report(&server, Some((2, Some(slot)))).await?;
         switched(&mut bot, &server).await?;
         assert_eq!(
-            node.command(2).await?,
+            node.command(3).await?,
             ArenaAction::Start { match_id: slot.0 }
         );
         assert_eq!(server.match_info(slot)?.players, 1);
         server.start_match(slot)?;
-        node.report(&server, Some((2, slot))).await?;
+        node.report(&server, Some((3, Some(slot)))).await?;
         while !seats
             .inspect_queues()?
             .matches

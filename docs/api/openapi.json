@@ -55703,6 +55703,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "reason": {
+                "description": "Why the lease closed before its round, such as a game the arena\nrefused to run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "slot": {
                 "description": "Selected arena slot after creation.",
                 "format": "uint32",

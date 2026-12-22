@@ -280,4 +280,8 @@ pub struct MatchView {
     pub deadline: Timestamp,
     /// Number of players in the frozen roster.
     pub players: u32,
+    /// Why the lease closed before its round, such as a game the arena
+    /// refused to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
