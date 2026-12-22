@@ -46,6 +46,8 @@ pub(crate) struct Loaded {
     pub hashes: BTreeMap<AssetHash, usize>,
     /// BLAKE3 of the uploaded file, comparable with a definition's `model.hash`.
     pub digest: String,
+    /// The original file, kept to store it in the asset library.
+    pub bytes: std::rc::Rc<Vec<u8>>,
 }
 
 impl std::fmt::Debug for Loaded {
@@ -148,6 +150,7 @@ impl Loaded {
             images,
             hashes,
             digest: blake3::hash(bytes).to_hex().to_string(),
+            bytes: std::rc::Rc::new(bytes.to_vec()),
         })
     }
 

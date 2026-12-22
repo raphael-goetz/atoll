@@ -1,6 +1,6 @@
 //! Operator console lines relayed by the node monitor over the authenticated,
 //! generation-fenced runtime link (`instance.console.send`). Reserved item
-//! grants and actor operations are consumed here and never reach Pumpkin's
+//! grants, menu and HUD lines and actor operations are consumed here and never reach Pumpkin's
 //! text command dispatcher. Ordinary lines go to that dispatcher.
 
 use std::{
@@ -36,8 +36,8 @@ impl Console {
     }
 
     /// Run the lines received with the last report, oldest first. Item
-    /// grants come first, then game and actor operations, then ordinary
-    /// commands.
+    /// grants come first, then game lines, menu and HUD lines, then actor
+    /// operations, then ordinary commands.
     pub(crate) async fn run(
         &mut self,
         engine: &RunningEngine,
@@ -62,6 +62,25 @@ impl Console {
                 Ok(true) => continue,
                 Err(error) => {
                     warn!(%error, "game command rejected");
+                    continue;
+                }
+                Ok(false) => {}
+            }
+            match actors
+                .menu
+                .handle(&line, |player| engine.player_locale(player))
+            {
+                Ok(true) => continue,
+                Err(error) => {
+                    warn!(%error, "menu command rejected");
+                    continue;
+                }
+                Ok(false) => {}
+            }
+            match actors.hud.handle(&line) {
+                Ok(true) => continue,
+                Err(error) => {
+                    warn!(%error, "HUD command rejected");
                     continue;
                 }
                 Ok(false) => {}

@@ -402,6 +402,16 @@ impl Play {
             });
             return Ok(PlayPacket::Other);
         }
+        match atoll_wire::hud::decode(bytes) {
+            Ok(Some(hud)) => self.emit(BotEvent::Hud(hud)),
+            Err(error) if !self.lenient => return Err(error),
+            _ => {}
+        }
+        match atoll_wire::menus::decode(bytes) {
+            Ok(Some(window)) => self.emit(BotEvent::Window(window)),
+            Err(error) if !self.lenient => return Err(error),
+            _ => {}
+        }
         let packet = match decode_play(bytes) {
             Err(_) if self.lenient => PlayPacket::Other,
             result => result?,

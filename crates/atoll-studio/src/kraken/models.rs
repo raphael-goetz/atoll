@@ -13,6 +13,7 @@ use crate::content::{
     rig::{self as timeline, RigInspector, Timeline, TimelineControls},
     viewport::{Placeholder, Viewport},
 };
+use crate::library;
 
 #[derive(Clone, Default, PartialEq)]
 struct Target {
@@ -95,8 +96,11 @@ pub(super) fn Models() -> Element {
                         }
                         Findings { findings: loaded.0.findings() }
                     },
-                    Upload::Reading(_) => rsx! { p { aria_busy: "true", "Importing model…" } },
+                    Upload::Reading(..) => rsx! { p { aria_busy: "true", "Importing model…" } },
                     Upload::Empty => rsx! {},
+                }
+                if let Upload::Loaded(name, loaded) = &state {
+                    SaveToLibrary { key: "{loaded.0.digest}", name: name.clone(), loaded: loaded.clone() }
                 }
             }
             if let Some(loaded) = state.loaded() {
@@ -107,6 +111,66 @@ pub(super) fn Models() -> Element {
             PreviewInGame { clip: timeline.read().clip.clone() }
             FurnitureSetup {}
             if !cms.can("schema.list") { p { "Kraken access is required to save models as drafts." } }
+        }
+    }
+}
+
+/// Store the checked project in the network's asset library.
+#[component]
+fn SaveToLibrary(name: String, loaded: Shared<content::model::Loaded>) -> Element {
+    let cms = use_context::<Cms>();
+    let size = loaded.0.bytes.len() as u64;
+    let phase = use_signal(|| library::Phase::Chosen {
+        name: name.clone(),
+        size,
+    });
+    let mut path = use_signal(|| library::suggest_path("custom", "models", &name));
+    let mut replace = use_signal(|| false);
+    let can = cms
+        .session
+        .catalog
+        .read()
+        .iter()
+        .any(|op| op.name == "asset.register");
+    let current = phase();
+    let save = move |_| {
+        let client = (cms.session.client)();
+        let source = library::Source::Bytes(loaded.0.bytes.clone());
+        let target = path.peek().clone();
+        let overwrite = *replace.peek();
+        spawn(async move {
+            let kind = "blockbench".to_owned();
+            let _ = library::upload_asset(client, phase, source, target, kind, overwrite).await;
+        });
+    };
+    rsx! {
+        div { class: "k-stack", role: "group", aria_label: "Save to the asset library",
+            h4 { "Asset library" }
+            match &current {
+                library::Phase::Done { result, .. } => rsx! {
+                    p { role: "status", "Uploaded as " code { {result["path"].as_str().unwrap_or_default().to_owned()} }
+                        " · " code { {result["hash"].as_str().unwrap_or_default().to_owned()} } }
+                    library::EmbeddedTextures { entry: result.clone() }
+                    p { class: "ui-field-help", "Choose this path in an item, block or furniture model field." }
+                },
+                library::Phase::Sending { percent, .. } => rsx! {
+                    atoll_ui::Progress { label: "Uploading {name}", value: f64::from(*percent) }
+                },
+                library::Phase::Confirming { .. } => rsx! { p { aria_busy: "true", "The host is checking the project…" } },
+                _ => rsx! {
+                    TextField { id: "ce-library-path", label: "Library path", value: path(),
+                        hint: "Where content finds this model, for example mynetwork:models/lantern.bbmodel.",
+                        on_edit: move |v| path.set(v) }
+                    atoll_ui::Checkbox { id: "ce-library-replace", label: library::REPLACE_LABEL, checked: replace(),
+                        hint: library::REPLACE_HINT, on_toggle: move |on| replace.set(on) }
+                    if let library::Phase::Failed { message, .. } = &current {
+                        p { class: "ui-field-error", role: "alert", "{message}" }
+                    }
+                    Button { label: "Save to library", icon: Glyph::Plus, variant: ButtonVariant::Primary,
+                        disabled: !can || path().trim().is_empty(), on_press: save }
+                    if !can { p { class: "ui-field-help", "Saving models needs the content.write permission." } }
+                },
+            }
         }
     }
 }

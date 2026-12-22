@@ -2,6 +2,7 @@
 
 mod appeals;
 mod assist;
+mod backups;
 mod blocks;
 mod cases;
 mod chat;

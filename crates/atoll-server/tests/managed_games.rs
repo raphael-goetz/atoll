@@ -1046,9 +1046,10 @@ async fn parkour_runs() -> Result<()> {
     walk(bot, 5.0, 146.5, 0.5).await?;
     host.message(bot, "Back to checkpoint 1").await?;
     host.moved_to(bot, [5.0, 154.0, 0.5]).await?;
-    // Each timer message has its own bound, so a slow server only has to keep
-    // the game running, not to reach the tick in a fixed time.
-    while ticks_in(&host.message(bot, "Run time ").await?)? < SLOW_RUN {}
+    host.message_where(bot, "a slow run timer", |body| {
+        body.starts_with("Run time ") && ticks_in(body).is_ok_and(|ticks| ticks >= SLOW_RUN)
+    })
+    .await?;
     walk(bot, 10.0, 154.0, 0.5).await?;
     let first = ticks_in(&host.message(bot, "Runner finished in").await?)?;
     ensure!(first > SLOW_RUN, "first run took {first} ticks");

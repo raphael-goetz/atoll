@@ -355,6 +355,7 @@ dependencies = [
  "clap",
  "console",
  "getrandom 0.4.4",
+ "png",
  "rcgen",
  "reqwest 0.13.5",
  "rustls",
@@ -366,6 +367,8 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -404,6 +407,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "jsonschema",
+ "png",
  "reqwest 0.13.5",
  "rmcp",
  "schemars",
@@ -415,6 +419,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tower",
+ "zip",
 ]
 
 [[package]]
@@ -755,6 +760,7 @@ dependencies = [
  "atoll-import",
  "atoll-kraken",
  "atoll-mapgen",
+ "atoll-model",
  "atoll-moderation",
  "atoll-pack",
  "atoll-routing",
@@ -948,12 +954,17 @@ version = "0.0.0"
 dependencies = [
  "atoll-types",
  "blake3",
+ "getrandom 0.4.4",
  "redb",
+ "ring",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]

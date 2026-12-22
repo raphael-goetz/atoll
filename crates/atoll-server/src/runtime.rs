@@ -177,7 +177,7 @@ async fn serve(
     let pinned = active
         .as_ref()
         .map(|active| (active.view.clone(), active.release));
-    let actors = actors::Commands::new(pinned.clone());
+    let mut actors = actors::Commands::new(pinned.clone());
     let revision = required.map;
     let writable = required.writable;
     let prepared = preparing(
@@ -254,6 +254,8 @@ async fn serve(
     .context("starting server")?;
     let mut engine = items::install(engine, prepared, Some(report)).await?;
     crate::blocks::install(&engine, pinned.as_ref())?;
+    actors.hud = crate::hud::install(&engine, pinned.as_ref())?;
+    actors.menu = crate::menus::install(&engine, pinned.as_ref())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));

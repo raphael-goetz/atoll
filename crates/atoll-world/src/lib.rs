@@ -22,6 +22,7 @@ mod workspace;
 
 pub use access::*;
 pub use allocation::*;
+pub use archive::{SkipReason, Skipped};
 pub use catalog::*;
 pub use comparison::*;
 pub use delivery::*;
