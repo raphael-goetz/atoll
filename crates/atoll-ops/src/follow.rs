@@ -339,7 +339,7 @@ async fn advance(
         json!({
             "network_id": step.network_id, "group_id": step.group_id,
             "expected_revision": step.expected_revision, "revision": revision,
-            "settings": settings,
+            "settings": settings, "following": true,
         }),
     )
     .await?;
@@ -365,7 +365,7 @@ pub async fn follow_content(
     let services = ctx.service::<WriteServices>()?;
     let (store, audit) = (services.store.clone(), services.audit.clone());
     let worker = store.clone();
-    let (pending, settled) = tokio::task::spawn_blocking(move || {
+    let (pending, mut outcomes) = tokio::task::spawn_blocking(move || {
         let follows =
             worker.read(|tx| Ok(domain::pending_follows(tx, &worker, Timestamp::now())?))?;
         let steps: Vec<_> = follows
@@ -376,27 +376,35 @@ pub async fn follow_content(
                 (step, prepared)
             })
             .collect();
-        Ok::<_, ApiError>((steps, follows.settled))
+        for (network, error) in follows.unreadable {
+            tracing::error!(%network, code = ?error.code, "deployment state unreadable, its groups do not follow");
+        }
+        let blocked = follows.blocked.into_iter().map(|(key, b)| (key, Some(b)));
+        let outcomes: Vec<_> = follows.settled.into_iter().map(|key| (key, None)).collect();
+        Ok::<_, ApiError>((steps, outcomes.into_iter().chain(blocked).collect::<Vec<_>>()))
     })
     .await
     .map_err(|_| ApiError::new(ErrorCode::Internal, "Content worker stopped"))??;
     let mut errors = BTreeMap::new();
-    let mut outcomes: Vec<_> = settled.into_iter().map(|key| (key, None)).collect();
     for (step, prepared) in pending {
         let (key, release) = ((step.network_id, step.group_id), step.release);
         let result = match prepared {
             Ok(()) => advance(registry, ctx, step).await,
             Err(error) => Err(error),
         };
-        outcomes.push((key, result.err().map(|error| (release, error))));
+        let blocked = |error| domain::Blocked::new(Some(release), error);
+        outcomes.push((key, result.err().map(blocked)));
     }
     // An operator sees the reason on the group, not only in this log.
     tokio::task::spawn_blocking(move || {
         for (key, blocked) in outcomes {
-            let reason = blocked.as_ref().map(|(release, error)| (*release, error));
-            store.write(|tx| Ok(domain::record_follow(tx, key, reason)?))?;
-            if let Some((_, error)) = blocked {
-                errors.insert(key.1, error);
+            let now = Timestamp::now();
+            let recorded =
+                store.write(|tx| Ok(domain::record_follow(tx, key, blocked.as_ref(), now)?));
+            if let Err(error) = recorded {
+                errors.insert(key.1, error.into());
+            } else if let Some(blocked) = blocked {
+                errors.insert(key.1, blocked.error);
             }
         }
         Ok(errors)
@@ -412,8 +420,8 @@ mod tests {
     use atoll_kraken::{
         DraftEdit,
         builtin::{
-            BLOCK, FONT, GAME, HUD, ITEM, KIT, MENU, MESSAGE, MOB, MOTD, NETWORK_SETTINGS, NPC,
-            REWARD, SERVER_LIST, SIDEBAR, TAB_LIST, MapImport,
+            BLOCK, FONT, GAME, HUD, ITEM, KIT, MENU, MESSAGE, MOB, MOTD, MapImport,
+            NETWORK_SETTINGS, NPC, REWARD, SERVER_LIST, SIDEBAR, TAB_LIST,
         },
         client::{Cache, Client},
         distribution::ServerMessage,

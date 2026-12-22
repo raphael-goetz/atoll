@@ -1,14 +1,34 @@
 //! Groups that follow a Kraken environment, and the ports their rollouts need.
 
 use super::*;
+use std::collections::BTreeMap;
+
 use atoll_ops::follow::follow_content;
+use atoll_types::GroupId;
+
+const FOLLOW: &str = "group.content.set";
+
+/// Run the controller once and return each group's problem.
+async fn problems(host: &Host) -> BTreeMap<GroupId, ApiError> {
+    let controller = host.client(Principal::new("rollout-controller", ["network.write"]));
+    follow_content(&host.registry, &controller.ctx)
+        .await
+        .unwrap()
+}
 
 async fn pass(host: &Host) {
-    let controller = host.client(Principal::new("rollout-controller", ["network.write"]));
-    let errors = follow_content(&host.registry, &controller.ctx)
-        .await
-        .unwrap();
+    let errors = problems(host).await;
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+async fn group(host: &Host, f: &Fixture) -> Value {
+    host.operator().read("group.get", f.group.clone()).await
+}
+
+fn follow(f: &Fixture, environment: Option<&str>) -> Value {
+    let mut input = f.group.clone();
+    input["follow"] = json!(environment);
+    input
 }
 
 /// Publish another entry on top of the fixture's first release.
@@ -59,9 +79,7 @@ async fn a_followed_release_rolls_out_again_only_after_an_interruption() {
     op.change("group.scale", f.scale(1)).await;
     f.ready_replica(&host).await;
     let release = next_release(&host.store, f.network);
-    let mut follow = f.group.clone();
-    follow["follow"] = json!("dev");
-    op.change("group.content.set", follow.clone()).await;
+    op.change(FOLLOW, follow(&f, Some("dev"))).await;
 
     pass(&host).await;
     let group = op.read("group.get", f.group.clone()).await;
@@ -82,11 +100,27 @@ async fn a_followed_release_rolls_out_again_only_after_an_interruption() {
 
     // A replacement that fails is the last word on this release.
     end_replacement(&host, &f, release, &["preparing", "failed"]).await;
+    assert_eq!(problems(&host).await.len(), 1);
+    // The reason stays on the group and is not reported again.
     pass(&host).await;
     let group = op.read("group.get", f.group.clone()).await;
     assert_eq!(group["rollout"]["status"], "rolled_back");
     assert_eq!(group["rollout"]["failure"]["gate"], "exited");
     assert_eq!(group["revision"], 1);
+    let blocked = &group["content"]["blocked"];
+    assert_eq!(blocked["release"], json!(release));
+    assert_eq!(blocked["retrying"], false);
+    let message = blocked["message"].as_str().unwrap();
+    assert!(message.contains("exited"), "{message}");
+
+    // The same policy again releases it for one more rollout.
+    op.change(FOLLOW, follow(&f, Some("dev"))).await;
+    pass(&host).await;
+    let group = op.read("group.get", f.group.clone()).await;
+    assert_eq!(group["rollout"]["status"], "running");
+    assert!(group["content"]["blocked"].is_null());
+    end_replacement(&host, &f, release, &["preparing", "failed"]).await;
+    assert_eq!(problems(&host).await.len(), 1);
 
     let rows = op.read("instance.list", f.group.clone()).await;
     let pins: Vec<_> = rows
@@ -97,6 +131,162 @@ async fn a_followed_release_rolls_out_again_only_after_an_interruption() {
         .collect();
     let first = &f.template["manifest"]["content_release"];
     assert!(pins.contains(&first) && pins.contains(&&json!(release)));
+}
+
+#[tokio::test]
+async fn one_broken_group_or_network_does_not_stop_the_others() {
+    const DESIRED: Table<NetworkId, Value> = Table::new("control.desired", 1);
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let op = host.operator();
+    let mut fixtures = Vec::new();
+    for name in ["one", "two", "three"] {
+        let f = Fixture::named(&host, name, json!({"players":20}), "lobby", 0).await;
+        op.change(FOLLOW, follow(&f, Some("dev"))).await;
+        next_release(&host.store, f.network);
+        fixtures.push(f);
+    }
+    fixtures.sort_by_key(|f| f.network);
+    let [damaged, unknown, healthy] = &fixtures[..] else {
+        unreachable!()
+    };
+    let edit = |f: &Fixture, change: &dyn Fn(&mut Value)| {
+        host.store
+            .write(|tx| {
+                let mut row = tx.get(DESIRED, &f.network)?.unwrap().value;
+                change(&mut row);
+                tx.put(DESIRED, &f.network, &row, None)
+            })
+            .unwrap();
+    };
+    edit(damaged, &|row| *row = json!({}));
+    let id = unknown.group["group_id"].as_str().unwrap();
+    edit(unknown, &|row| {
+        row["groups"][id]["content"]["follow"] = json!("gone");
+    });
+
+    let errors = problems(&host).await;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let state = group(&host, unknown).await;
+    let blocked = &state["content"]["blocked"];
+    assert_eq!(blocked["code"], "not_found");
+    assert!(blocked["release"].is_null());
+    assert_eq!(state["revision"], 1);
+    let state = group(&host, healthy).await;
+    assert_eq!(state["rollout"]["status"], "completed");
+    assert_eq!(state["revision"], 2);
+}
+
+#[tokio::test]
+async fn a_passing_problem_is_retried_after_a_pause() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    f.node.inventory(&host, json!({})).await;
+    let op = host.operator();
+    // The one replica is not ready, so no rollout can begin.
+    op.change("group.scale", f.scale(1)).await;
+    let release = next_release(&host.store, f.network);
+    op.change(FOLLOW, follow(&f, Some("dev"))).await;
+    assert_eq!(problems(&host).await.len(), 1);
+    let first = group(&host, &f).await["content"]["blocked"].clone();
+    assert_eq!(first["release"], json!(release));
+    assert_eq!(first["retrying"], true);
+    assert_eq!(first["attempts"], 1);
+    let at: Timestamp = first["retry_at"].as_str().unwrap().parse().unwrap();
+    assert!(at > Timestamp::now());
+    // The next pass comes too early and changes nothing.
+    pass(&host).await;
+    assert_eq!(group(&host, &f).await["content"]["blocked"], first);
+}
+
+#[tokio::test]
+async fn a_manual_rollout_to_another_pin_stops_following() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    op.change(FOLLOW, follow(&f, Some("dev"))).await;
+    next_release(&host.store, f.network);
+    pass(&host).await;
+    let state = group(&host, &f).await;
+    assert_eq!(state["revision"], 2);
+    assert_eq!(state["content"]["follow"], "dev");
+
+    let mut back = f.group.clone();
+    back["expected_revision"] = json!(2);
+    back["revision"] = json!(1);
+    back["settings"] = json!({
+        "canary": 1, "batch": 1,
+        "limits": {"max_startup_seconds": 120, "max_tick_ns": 50_000_000,
+            "max_rss_bytes": 1_048_576, "min_tps_milli": 18_000}
+    });
+    let plan = op.plan("group.rollout.begin", &back).await;
+    assert_eq!(plan.impact.changes["content"]["before"], "dev");
+    assert!(
+        plan.impact
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("stops following dev"))
+    );
+    op.apply("group.rollout.begin", back, &plan).await.unwrap();
+    pass(&host).await;
+    let state = group(&host, &f).await;
+    assert!(state["content"].is_null());
+    assert_eq!(state["revision"], 1, "the controller undid the rollback");
+}
+
+#[tokio::test]
+async fn following_a_writable_or_production_group_is_reviewed() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    // Read-only worlds need no extra field, and the plan has no warning.
+    let plan = op.plan(FOLLOW, &follow(&f, Some("dev"))).await;
+    assert!(plan.impact.warnings.is_empty());
+
+    let mut writable = f.template.clone();
+    writable["manifest"]["distro"] = json!("survival");
+    writable["manifest"]["world"] = json!("writable");
+    writable["manifest"]["content_release"] = Value::Null;
+    let revision = op.change("template.publish", writable).await["revision"].clone();
+    let world = op
+        .change(
+            "group.create",
+            json!({"network_id":f.network,"name":"world","environment":"dev","kind":"survival",
+                "template_id":f.template["template_id"],"revision":revision,
+                "policy":{"fixed":{"replicas":0}}}),
+        )
+        .await;
+    let mut input = json!({"network_id":f.network,"group_id":world["id"],"follow":"dev"});
+    let error = op.preview(FOLLOW, input.clone()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(error.details["path"], "accept_replacement");
+    input["accept_replacement"] = json!(true);
+    let plan = op.plan(FOLLOW, &input).await;
+    assert_eq!(plan.impact.warnings.len(), 2);
+    assert!(plan.impact.warnings[1].contains("checkpoint"));
+    let state = op.apply(FOLLOW, input, &plan).await.unwrap();
+    assert_eq!(state["content"]["accept_replacement"], true);
+
+    op.change(
+        "environment.create",
+        json!({"network_id":f.network,"name":"prod"}),
+    )
+    .await;
+    let live = op
+        .change(
+            "group.create",
+            json!({"network_id":f.network,"name":"live","environment":"prod","kind":"lobby",
+                "template_id":f.template["template_id"],"revision":1,
+                "policy":{"fixed":{"replicas":0}}}),
+        )
+        .await;
+    let input = json!({"network_id":f.network,"group_id":live["id"],"follow":"dev"});
+    let error = op.preview(FOLLOW, input).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(error.message.contains("approval"), "{}", error.message);
 }
 
 #[tokio::test]

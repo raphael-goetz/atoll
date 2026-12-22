@@ -901,6 +901,12 @@ pub struct BeginRollout {
     pub revision: u64,
     /// Canary, batch size, gates and migration declaration.
     pub settings: RolloutSettings,
+    /// The rollout brings a followed release, so the group keeps following.
+    /// Set by the installation's controller. A manual rollout to another
+    /// content release stops the group from following, or the controller
+    /// would undo it.
+    #[serde(default)]
+    pub following: bool,
 }
 
 impl Change for BeginRollout {
@@ -939,6 +945,7 @@ impl Change for BeginRollout {
         let before = s.desired.manifest(group.template_id, group.revision)?;
         let after = s.desired.manifest(group.template_id, self.revision)?;
         let strategy = compatible(&group, before, after, self.settings)?;
+        let repinned = before.content_release != after.content_release;
         // Both the rollback and the upgrade inputs must stay verifiable.
         before.validate_runtime(store, self.network_id)?;
         after.validate_runtime(store, self.network_id)?;
@@ -979,13 +986,28 @@ impl Change for BeginRollout {
             rollout.status = RolloutStatus::Completed;
             group_mut(&mut s, self.group_id)?.revision = self.revision;
         }
+        let mut unfollowed = None;
         let output = {
             let g = group_mut(&mut s, self.group_id)?;
             g.rollout = Some(rollout);
+            if self.following {
+                if let Some(policy) = &mut g.content {
+                    policy.retry = false;
+                }
+            } else if repinned {
+                unfollowed = g.content.take();
+            }
             g.clone()
         };
         s.dirty = true;
         let mut impact = effects.finish(output.rollout.as_ref());
+        if let Some(policy) = unfollowed {
+            impact.changes["content"] = json!({"before": policy.follow, "after": null});
+            impact.warnings.push(format!(
+                "The target revision pins another content release, so the group stops following {}. Call group.content.set to follow it again",
+                policy.follow
+            ));
+        }
         impact.migration = Some(migration_note(strategy, self.settings.migration));
         impact.recovery.push(
             "Plan group.rollout.rollback to restore the previous revision at any time".into(),
@@ -1373,7 +1395,7 @@ impl Change for RollbackRollout {
             }
             Some(RolloutStatus::Completed) => {
                 return Err(conflict(
-                    "Begin another rollout to the previous revision instead",
+                    "Begin another rollout to the previous revision instead. If that pins another content release, the group stops following its Kraken environment",
                 ));
             }
             _ => return Err(conflict("No running rollout for this group")),

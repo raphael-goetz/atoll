@@ -34,12 +34,24 @@ generation, the release, the player and the item.
 
 Restore an earlier release in Kraken (`kraken.release.restore`), then
 review, approve and publish it like any other release. The lobby
-follows the new head back to the earlier content.
+follows the new head back to the earlier content. Players get the pack
+that was built for that content the first time.
+
+You can also move only the servers with `group.rollout.begin` and an earlier
+template revision. If that revision pins another release, the group stops
+following its environment, so your rollback holds. The plan says so. Call
+`group.content.set` when the group should follow again.
 
 ## Pin or follow
 
 - `group.content.set` with `follow` set to an environment makes a group
   follow it. Use `production` for live servers and `dev` for testing.
+  These are Kraken environments. A group in a deployment environment that
+  needs staff approval cannot follow; roll releases out there by hand.
+- A group with writable worlds, such as survival, needs
+  `accept_replacement: true` as well. Every publication then disconnects its
+  players and restarts its servers in place, and a rollback does not undo
+  changes to the world.
 - `group.content.set` without `follow` stops following. The group keeps
   the release of its current revision. Publish a template revision to pin
   another release by hand, or none to run vanilla.
@@ -52,7 +64,9 @@ A lobby created before this version does not follow anything yet. Call
 If the controller cannot use a release, for example because its pack does
 not build, no server is touched. `group.get` shows the release and the
 reason under `content.blocked`. Publish a corrected release, or call
-`group.content.set` again to retry the same one.
+`group.content.set` again to retry the same one. A release whose rollout
+failed shows up there too. Short errors go away by themselves: the entry
+says `retrying` and when the next attempt is due.
 
 A server that cannot fetch or verify its release does not start. Its
 status shows `failed` with a reason such as `content_unavailable`, and

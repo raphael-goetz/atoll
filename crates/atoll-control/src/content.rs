@@ -7,6 +7,8 @@
 //! instance still runs an exact, immutable pin. Without a policy the
 //! template revision's own pin applies, which may be none.
 
+use std::time::Duration;
+
 use atoll_kraken::Kraken;
 use atoll_store::{ReadTransaction, Store, WriteTx};
 use atoll_types::{
@@ -17,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    Boundary, Change, Group, Manifest, Prepared, forbidden, invalid, repository::Snapshot,
+    Boundary, Change, Group, Manifest, Prepared, WorldPolicy, forbidden, invalid,
+    repository::Snapshot,
 };
 
 /// Follow the current release of one Kraken environment.
@@ -26,6 +29,14 @@ use crate::{
 pub struct ContentPolicy {
     /// Kraken environment, such as `dev` or `production`.
     pub follow: String,
+    /// The operator accepted that each publication restarts the servers of a
+    /// group with writable worlds in place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accept_replacement: bool,
+    /// Begin once more although the last rollout of the release rolled back.
+    /// Set by `group.content.set`, cleared when that rollout begins.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
     /// Why the environment's current release has not reached the group.
     /// Absent once the group follows it, or while a rollout is under way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,8 +46,10 @@ pub struct ContentPolicy {
 /// A followed release the controller could not pin.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FollowBlock {
-    /// Release the group should run.
-    pub release: ReleaseId,
+    /// Release the group should run. Absent if the environment itself could
+    /// not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<ReleaseId>,
     /// Stable error category.
     pub code: ErrorCode,
     /// What an operator has to correct.
@@ -44,6 +57,12 @@ pub struct FollowBlock {
     /// The controller tries again on its own. Otherwise it waits for another
     /// release or for `group.content.set`.
     pub retrying: bool,
+    /// Failed attempts in a row for this release.
+    #[serde(default)]
+    pub attempts: u32,
+    /// Earliest time of the next attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<Timestamp>,
 }
 
 /// Set or clear the content release policy of one group.
@@ -57,6 +76,59 @@ pub struct SetContentPolicy {
     /// Kraken environment to follow. Omit to keep the revision's own pin.
     #[serde(default)]
     pub follow: Option<String>,
+    /// Required to follow with a group whose worlds are writable: every
+    /// publication then stops its servers and starts them again in place.
+    #[serde(default)]
+    pub accept_replacement: bool,
+}
+
+impl ContentPolicy {
+    /// Check that this group can follow the environment by itself.
+    pub(crate) fn new(
+        store: &Store,
+        desired: &crate::Desired,
+        group: &Group,
+        follow: &str,
+        accept_replacement: bool,
+    ) -> Result<Self, ApiError> {
+        Kraken::new(store.clone(), desired.network.id)
+            .environment(follow)
+            .map_err(|error| {
+                if error.code == ErrorCode::NotFound || error.code == ErrorCode::InvalidInput {
+                    invalid("follow", "Select an existing Kraken environment")
+                } else {
+                    error
+                }
+            })?;
+        if desired
+            .environments
+            .get(&group.environment)
+            .is_some_and(|environment| environment.production)
+        {
+            return Err(invalid(
+                "follow",
+                "Rollouts in this group's environment need staff approval, so it cannot follow. Pin a release with template.publish and group.rollout.begin",
+            ));
+        }
+        let writable = writable(desired, group)?;
+        if writable && !accept_replacement {
+            return Err(invalid(
+                "accept_replacement",
+                "This group has writable worlds. Accept that each publication restarts its servers in place, or pin releases by hand",
+            ));
+        }
+        Ok(Self {
+            follow: follow.into(),
+            accept_replacement: writable,
+            retry: false,
+            blocked: None,
+        })
+    }
+}
+
+fn writable(desired: &crate::Desired, group: &Group) -> Result<bool, ApiError> {
+    let manifest = desired.manifest(group.template_id, group.revision)?;
+    Ok(manifest.world == WorldPolicy::Writable)
 }
 
 impl Change for SetContentPolicy {
@@ -70,33 +142,44 @@ impl Change for SetContentPolicy {
         _: Timestamp,
     ) -> Result<Prepared<Group>, ApiError> {
         scope.group(self.network_id, self.group_id)?;
-        if let Some(name) = &self.follow {
-            Kraken::new(store.clone(), self.network_id)
-                .environment(name)
-                .map_err(|error| {
-                    if error.code == ErrorCode::NotFound || error.code == ErrorCode::InvalidInput {
-                        invalid("follow", "Select an existing Kraken environment")
-                    } else {
-                        error
-                    }
-                })?;
-        }
         let mut s = Snapshot::load(tx, self.network_id)?;
+        let group = s.desired.group(self.group_id)?;
+        let mut content = self
+            .follow
+            .as_deref()
+            .map(|follow| {
+                ContentPolicy::new(store, &s.desired, group, follow, self.accept_replacement)
+            })
+            .transpose()?;
+        // Setting the policy again is how an operator releases a parked one.
+        if let Some(policy) = &mut content {
+            policy.retry = group
+                .rollout
+                .as_ref()
+                .is_some_and(|r| r.status == crate::RolloutStatus::RolledBack);
+        }
+        let mut warnings = Vec::new();
+        if content.as_ref().is_some_and(|c| c.accept_replacement) {
+            warnings.push(
+                "Every publication stops the servers of this group and starts them again in place. Players are disconnected each time".to_owned(),
+            );
+            warnings.push(
+                "No checkpoint is restored on a rollback. World changes made on the new release stay"
+                    .to_owned(),
+            );
+        }
         let group = s
             .desired
             .groups
             .get_mut(&self.group_id)
             .ok_or_else(|| crate::missing("Unknown group"))?;
-        let content = self.follow.clone().map(|follow| ContentPolicy {
-            follow,
-            blocked: None,
-        });
         s.dirty = group.content != content;
         group.content = content;
         let output = group.clone();
         let impact = Impact {
             resources: vec![self.group_id.to_string()],
             changes: json!({"group_id": self.group_id, "follow": self.follow}),
+            warnings,
             recovery: vec![
                 "Plan group.content.set again with the previous environment or none".into(),
             ],
@@ -183,13 +266,51 @@ pub struct FollowStep {
     pub release: ReleaseId,
 }
 
+/// Why a pass did not begin the rollout of a followed release.
+#[derive(Clone, Debug)]
+pub struct Blocked {
+    /// Release the environment points to, if it could be read.
+    pub release: Option<ReleaseId>,
+    /// Cause.
+    pub error: ApiError,
+    /// Another attempt can succeed without a change by an operator.
+    pub retrying: bool,
+}
+
+impl Blocked {
+    /// Errors in the request or the release are final. Any other can pass.
+    pub fn new(release: Option<ReleaseId>, error: ApiError) -> Self {
+        let retrying = !matches!(
+            error.code,
+            ErrorCode::InvalidInput | ErrorCode::NotFound | ErrorCode::Forbidden
+        );
+        Self {
+            release,
+            error,
+            retrying,
+        }
+    }
+
+    // The only final conflict is a rollout that rolled back.
+    fn rolled_back(&self) -> bool {
+        !self.retrying && self.error.code == ErrorCode::Conflict
+    }
+}
+
+/// Pause after this many failed attempts: 5 seconds, doubled up to 5 minutes.
+fn pause(attempts: u32) -> Duration {
+    let factor = 1_u64 << attempts.saturating_sub(1).min(6);
+    Duration::from_secs(5 * factor).min(Duration::from_secs(300))
+}
+
 /// Show on the group why its followed release was not pinned, or clear an
 /// earlier reason. Unchanged reasons do not write. For the installation's
 /// controller only, like the scaling pass.
 pub fn record_follow(
     tx: &mut WriteTx,
     (network_id, group_id): (NetworkId, GroupId),
-    blocked: Option<(ReleaseId, &ApiError)>,
+    blocked: Option<&Blocked>,
+    now: Timestamp,
 ) -> Result<(), ApiError> {
     let mut s = Snapshot::load(tx, network_id)?;
     let Some(policy) = s
@@ -200,14 +321,33 @@ pub fn record_follow(
     else {
         return Ok(());
     };
-    let blocked = blocked.map(|(release, error)| FollowBlock {
-        release,
-        code: error.code,
-        message: error.message.clone(),
-        retrying: !matches!(
-            error.code,
-            ErrorCode::InvalidInput | ErrorCode::NotFound | ErrorCode::Forbidden
-        ),
+    // An operator released the rolled back rollout during this pass.
+    if policy.retry && blocked.is_some_and(Blocked::rolled_back) {
+        return Ok(());
+    }
+    let blocked = blocked.map(|b| {
+        let earlier = policy
+            .blocked
+            .as_ref()
+            .filter(|old| old.release == b.release && old.retrying)
+            .map_or(0, |old| old.attempts);
+        let attempts = if b.retrying {
+            earlier.saturating_add(1)
+        } else {
+            1
+        };
+        FollowBlock {
+            release: b.release,
+            code: b.error.code,
+            message: b.error.message.clone(),
+            retrying: b.retrying,
+            attempts,
+            retry_at: if b.retrying {
+                now.checked_add(pause(attempts))
+            } else {
+                None
+            },
+        }
     });
     if policy.blocked == blocked {
         return Ok(());
@@ -224,12 +364,24 @@ pub struct Follows {
     pub steps: Vec<FollowStep>,
     /// Groups that run the followed release but still show an old reason.
     pub settled: Vec<(NetworkId, GroupId)>,
+    /// Groups that cannot get their release now, with the reason.
+    pub blocked: Vec<((NetworkId, GroupId), Blocked)>,
+    /// Networks whose deployment state could not be read. Their groups wait.
+    pub unreadable: Vec<(NetworkId, ApiError)>,
+}
+
+enum Next {
+    Step(Box<FollowStep>),
+    Settled,
+    Blocked(Blocked),
+    Wait,
 }
 
 /// Groups whose followed environment points to a release other than their
 /// serving pin. A group waits while a canary, a running or halted rollout or
 /// a manual override is pending, so a failed rollout keeps the previous
-/// instances serving until an operator acts.
+/// instances serving until an operator acts. A problem of one group or
+/// network never stops the pass for the others.
 pub fn pending_follows(
     tx: &impl ReadTransaction,
     store: &Store,
@@ -240,74 +392,144 @@ pub fn pending_follows(
         return Ok(follows);
     };
     for &network_id in networks.value.keys() {
-        let s = Snapshot::load(tx, network_id)?;
+        let s = match Snapshot::load(tx, network_id) {
+            Ok(s) => s,
+            Err(error) => {
+                follows.unreadable.push((network_id, error));
+                continue;
+            }
+        };
         let cms = Kraken::new(store.clone(), network_id);
         for group in s.desired.groups.values() {
             let Some(policy) = &group.content else {
                 continue;
             };
-            if group.canary.is_some()
-                || group
-                    .rollout
-                    .as_ref()
-                    .is_some_and(crate::Rollout::pauses_scaling)
-                || group.manual.is_some_and(|m| m.expires_at > now)
-            {
-                continue;
+            let key = (network_id, group.id);
+            match next(&s, &cms, group, policy, now) {
+                Next::Step(step) => follows.steps.push(*step),
+                Next::Settled => follows.settled.push(key),
+                Next::Blocked(blocked) => follows.blocked.push((key, blocked)),
+                Next::Wait => {}
             }
-            let Ok(environment) = cms.environment(&policy.follow) else {
-                continue;
-            };
-            let Some(release) = environment.active else {
-                continue;
-            };
-            let serving = s.desired.manifest(group.template_id, group.revision)?;
-            if serving.content_release == Some(release) {
-                if policy.blocked.is_some() {
-                    follows.settled.push((network_id, group.id));
-                }
-                continue;
-            }
-            if policy
-                .blocked
-                .as_ref()
-                .is_some_and(|b| b.release == release && !b.retrying)
-            {
-                continue;
-            }
-            let manifest = follow(&cms, serving, release)?;
-            let revision = s.desired.templates.get(&group.template_id).and_then(|t| {
-                t.revisions
-                    .iter()
-                    .find(|(_, m)| **m == manifest)
-                    .map(|(revision, _)| *revision)
-            });
-            // A rollout to this pin that rolled back stays the last word until
-            // the environment moves again or an operator rolls the group. One
-            // that only a shutdown interrupted starts again.
-            if revision.is_some()
-                && group.rollout.as_ref().is_some_and(|r| {
-                    r.status == crate::RolloutStatus::RolledBack
-                        && Some(r.to) == revision
-                        && r.failure
-                            .as_ref()
-                            .is_none_or(|f| f.gate != crate::GateFailure::Interrupted)
-                })
-            {
-                continue;
-            }
-            follows.steps.push(FollowStep {
-                network_id,
-                group_id: group.id,
-                template_id: group.template_id,
-                expected_revision: group.revision,
-                revision,
-                manifest,
-                release,
-            });
         }
     }
     Ok(follows)
+}
+
+fn next(s: &Snapshot, cms: &Kraken, group: &Group, policy: &ContentPolicy, now: Timestamp) -> Next {
+    if group.canary.is_some()
+        || group
+            .rollout
+            .as_ref()
+            .is_some_and(crate::Rollout::pauses_scaling)
+        || group.manual.is_some_and(|m| m.expires_at > now)
+    {
+        return Next::Wait;
+    }
+    // A known problem waits for its next attempt, or for an operator.
+    let waiting = |release: Option<ReleaseId>| {
+        policy.blocked.as_ref().is_some_and(|b| {
+            b.release == release && (!b.retrying || b.retry_at.is_some_and(|at| at > now))
+        })
+    };
+    let blocked = |release: Option<ReleaseId>, error: ApiError| {
+        if waiting(release) {
+            Next::Wait
+        } else {
+            Next::Blocked(Blocked::new(release, error))
+        }
+    };
+    let release = match cms.environment(&policy.follow) {
+        Ok(environment) => environment.active,
+        Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::InvalidInput) => {
+            return blocked(
+                None,
+                crate::missing("The followed Kraken environment does not exist"),
+            );
+        }
+        Err(error) => return blocked(None, error),
+    };
+    let Some(release) = release else {
+        // Nothing is published there yet, which is no problem.
+        return if policy.blocked.is_some() {
+            Next::Settled
+        } else {
+            Next::Wait
+        };
+    };
+    let serving = match s.desired.manifest(group.template_id, group.revision) {
+        Ok(serving) => serving,
+        Err(error) => return blocked(Some(release), error),
+    };
+    if serving.content_release == Some(release) {
+        return if policy.blocked.is_some() {
+            Next::Settled
+        } else {
+            Next::Wait
+        };
+    }
+    if waiting(Some(release)) {
+        return Next::Wait;
+    }
+    if serving.world == WorldPolicy::Writable && !policy.accept_replacement {
+        return blocked(
+            Some(release),
+            invalid(
+                "accept_replacement",
+                "The group now has writable worlds. Call group.content.set with accept_replacement, or pin releases by hand",
+            ),
+        );
+    }
+    let manifest = match follow(cms, serving, release) {
+        Ok(manifest) => manifest,
+        Err(error) => return blocked(Some(release), error),
+    };
+    let revision = s.desired.templates.get(&group.template_id).and_then(|t| {
+        t.revisions
+            .iter()
+            .find(|(_, m)| **m == manifest)
+            .map(|(revision, _)| *revision)
+    });
+    // A rollout to this pin that rolled back stays the last word until the
+    // environment moves again or an operator sets the policy again. One that
+    // only a shutdown interrupted starts again.
+    let rolled_back = group.rollout.as_ref().filter(|r| {
+        r.status == crate::RolloutStatus::RolledBack
+            && Some(r.to) == revision
+            && r.failure
+                .as_ref()
+                .is_none_or(|f| f.gate != crate::GateFailure::Interrupted)
+    });
+    if let Some(rollout) = rolled_back
+        && !policy.retry
+    {
+        let gate = rollout
+            .failure
+            .as_ref()
+            .and_then(|f| serde_json::to_value(f.gate).ok())
+            .and_then(|gate| gate.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "requested".into());
+        let error = ApiError::new(
+            ErrorCode::Conflict,
+            format!(
+                "The rollout of this release was rolled back (gate: {gate}). Publish another release, or call group.content.set again to retry this one"
+            ),
+        );
+        return Next::Blocked(Blocked {
+            release: Some(release),
+            error,
+            retrying: false,
+        });
+    }
+    Next::Step(Box::new(FollowStep {
+        network_id: s.desired.network.id,
+        group_id: group.id,
+        template_id: group.template_id,
+        expected_revision: group.revision,
+        revision,
+        manifest,
+        release,
+    }))
 }
 
 // Pin the release and the pack it declares. A pack that only the previous
@@ -329,4 +551,15 @@ fn follow(cms: &Kraken, serving: &Manifest, release: ReleaseId) -> Result<Manife
     };
     manifest.content_release = Some(release);
     Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attempts_double_their_pause_up_to_five_minutes() {
+        let seconds = [1, 2, 3, 6, 7, 40].map(|attempts| pause(attempts).as_secs());
+        assert_eq!(seconds, [5, 10, 20, 160, 300, 300]);
+    }
 }

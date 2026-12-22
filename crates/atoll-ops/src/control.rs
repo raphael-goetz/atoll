@@ -123,10 +123,13 @@ impl ReadOperation for Artifact {
             // A direct pin, or an output of the pinned content release.
             let manifest = store.read(|tx| Ok(input.assigned(tx, scope)?))?;
             if !manifest.retained_blobs().any(|pin| pin == input.digest)
-                && !manifest.content_release.is_some_and(|release| {
-                    crate::follow::content_pin(&store, input.network_id, release, input.digest)
-                        .unwrap_or(false)
-                })
+                && !match manifest.content_release {
+                    // A failed lookup is an error of its own, not a refusal.
+                    Some(release) => {
+                        crate::follow::content_pin(&store, input.network_id, release, input.digest)?
+                    }
+                    None => false,
+                }
             {
                 return Err(ApiError::new(
                     ErrorCode::Forbidden,

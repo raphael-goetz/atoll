@@ -59,8 +59,27 @@ not change the pack: the release needs a content change.
 A release that cannot be used is not pinned: its pack does not build, it
 targets another distro, or it requires a capability the distro lacks. The
 group then shows `content.blocked` with the release, the error code, its
-message and whether the controller retries. Input errors are final for that
-release. Another release or another `group.content.set` clears them.
+message, the number of attempts and whether the controller retries. Input
+errors are final for that release. Any other error is tried again after 5
+seconds, then after twice as long each time, up to 5 minutes. A release whose
+rollout rolled back is final too, and the message names the gate that failed.
+Another release clears a final reason, and `group.content.set` with the same
+environment tries the same release once more. An environment that does not
+exist is recorded in the same place, without a release. A problem of one group
+or network never stops the others.
+
+A group stops following in two cases:
+
+- `group.content.set` without `follow`.
+- A manual `group.rollout.begin` to a revision with another content release.
+  The controller would otherwise undo an operator's rollback within seconds.
+  The plan says so, and the same change clears the policy.
+
+Following is refused for a group in an environment that needs staff approval
+for its rollouts, because the controller cannot give that approval. A group
+with writable worlds needs `accept_replacement`: each publication stops its
+servers and starts them again in place, and no checkpoint is restored on a
+rollback. `group.create` can set `follow` in the same change.
 
 ## Consumer identity
 
@@ -101,8 +120,7 @@ server does not become ready.
   `failed` with a reason in its status: `content_unavailable`,
   `content_forbidden`, `content_rejected` or `content_staging_failed`. During a rollout the replacement never becomes
   ready, the health gate rolls the group back and the previous instances
-  keep serving. The controller does not retry a pin whose rollout rolled
-  back until the environment moves again.
+  keep serving. The controller does not retry that release by itself.
 - **Host stopped during a rollout:** the rollout rolls back with the gate
   `interrupted`, which says nothing about the release. The next start
   restores the previous revision and the controller begins again.

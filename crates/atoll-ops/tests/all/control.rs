@@ -334,12 +334,16 @@ impl Fixture {
     }
 
     async fn with_replicas(host: &Host, capacity: Value, distro: &str, replicas: u32) -> Self {
+        Self::named(host, "test", capacity, distro, replicas).await
+    }
+
+    async fn named(host: &Host, name: &str, capacity: Value, distro: &str, replicas: u32) -> Self {
         let op = host.operator();
         let created = op
             .change(
                 "network.create",
                 json!({
-                    "name":"test","budget":{"cpu_millis":8000,"memory_mib":8192}
+                    "name":name,"budget":{"cpu_millis":8000,"memory_mib":8192}
                 }),
             )
             .await;
