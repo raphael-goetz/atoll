@@ -150,6 +150,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "ops.production",
             "content.import",
             "webhooks.private",
+            "assistant.private",
             "auth.agent_policy",
             "moderation.permanent",
             "audit.export",
@@ -167,6 +168,12 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     );
     roles
 });
+
+/// Grants to reach loopback and private addresses from this host. Only an
+/// owner of the whole installation holds them, never a custom or scoped role.
+pub(crate) fn private_target(grant: &str) -> bool {
+    matches!(grant, "webhooks.private" | "assistant.private")
+}
 
 pub(crate) fn roles(state: &impl ReadTransaction) -> Result<Vec<Role>, ApiError> {
     let mut all: Vec<_> = BUILTINS.values().cloned().collect();
@@ -207,7 +214,7 @@ pub(crate) fn validate_new(state: &impl ReadTransaction, role: &Role) -> Result<
     if role.name.len() > 64
         || !role.name.split('-').all(valid_segment)
         || role.capabilities.len() > 256
-        || role.capabilities.contains("webhooks.private")
+        || role.capabilities.iter().any(|grant| private_target(grant))
         || !role.capabilities.iter().all(|grant| valid_grant(grant))
     {
         return Err(ApiError::new(
@@ -243,7 +250,7 @@ pub(crate) fn grants(
         }
         let role = role(state, &assignment.role)?;
         effective.extend(role.capabilities.into_iter().filter(|grant| {
-            if grant == "webhooks.private" {
+            if private_target(grant) {
                 return !scoped && assignment.role == "owner";
             }
             !(scoped && (grant.starts_with("auth.") || grant.starts_with("audit.")))
@@ -274,6 +281,7 @@ mod tests {
         assert!(!has("viewer", "webhooks.read"));
         for &name in BUILTINS.keys() {
             assert_eq!(has(name, "webhooks.private"), name == "owner");
+            assert_eq!(has(name, "assistant.private"), name == "owner");
             assert_eq!(has(name, "ops.production"), name == "owner");
             assert!(
                 BUILTINS[name]

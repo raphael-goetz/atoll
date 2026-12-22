@@ -189,7 +189,9 @@ impl<'a> Renderer<'a> {
             let key = &entry.key;
             let empty = BTreeMap::new();
             let appearance = match &entry.definition {
-                Definition::Item(item) => Some((&item.model, &empty, "item")),
+                // An item without a model keeps its base material's look and
+                // gets no selector, model or item definition in the pack.
+                Definition::Item(item) => item.model.as_ref().map(|model| (model, &empty, "item")),
                 Definition::Furniture(furniture) => Some((&furniture.model, &empty, "furniture")),
                 Definition::Rig(rig) => Some((&rig.model, &rig.textures, "rig")),
                 _ => None,

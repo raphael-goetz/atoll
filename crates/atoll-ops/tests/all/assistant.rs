@@ -17,9 +17,11 @@ use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, OperationId, PlanId
 use serde_json::{Value, json};
 
 const MARKER: &str = "sk-SYNTHETIC-MARKER-7f3a";
-const ALL: [&str; 6] = [
+const ALL: [&str; 7] = [
     "assistant.use",
     "assistant.manage",
+    // Only an installation-wide owner holds it; the fake runs on loopback.
+    "assistant.private",
     "content.read",
     "cms.write",
     "cms.review",
@@ -116,8 +118,8 @@ impl Fixture {
     }
 
     fn item(&self) -> Value {
+        // No model: Tern drafts items that keep the look of their material.
         json!({"material":"minecraft:iron_sword","display_name":[{"text":"Ember blade"}],
-            "model":{"path":"demo:ember_blade.json","hash":self.model_hash},
             "lore":[[{"text":"Warm to the touch"}]]})
     }
 
@@ -288,6 +290,34 @@ async fn a_prompt_produces_a_menu_draft_through_operations() {
 }
 
 #[tokio::test]
+async fn an_invented_item_model_is_repaired_away() {
+    let f = Fixture::new();
+    let mut modeled = f.item();
+    modeled["model"] = json!({"path":"demo:blade.json","hash":f.model_hash});
+    let fake = FakeProvider::start([
+        answer("demo:blade", modeled),
+        answer("demo:blade", f.item()),
+    ])
+    .await
+    .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let turn = user
+        .turn(json!({"mode":"draft","kind":"item","environment":"dev","prompt":"A sword"}))
+        .await
+        .unwrap();
+    assert!(turn["draft"]["payload"].get("model").is_none());
+    assert_eq!(turn["steps"].as_array().unwrap().len(), 2);
+    let repair = fake.requests()[1].body.to_string();
+    assert!(repair.contains("/payload/model"), "{repair}");
+    let system = fake.requests()[0].body["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(system.contains("leave out the model field"));
+}
+
+#[tokio::test]
 async fn an_invalid_model_answer_is_rejected_with_a_reason() {
     let f = Fixture::new();
     let mut wrong = f.item();
@@ -356,7 +386,6 @@ async fn a_mutation_needs_plan_approval_and_the_token_is_single_use() {
 async fn a_user_without_a_grant_cannot_get_it_through_the_assistant() {
     let f = Fixture::new();
     let fake = FakeProvider::start([
-        answer("demo:ember_blade", f.item()),
         Reply::Answer(
             json!({"operation":"assistant.configure","input":{"provider":null}}).to_string(),
         ),
@@ -375,6 +404,18 @@ async fn a_user_without_a_grant_cannot_get_it_through_the_assistant() {
         .await
         .unwrap_err();
     assert_eq!(denied.code, ErrorCode::Forbidden);
+    // The model is not asked for a draft this role could never save.
+    assert!(
+        denied.message.contains("may not create content drafts"),
+        "{denied:?}"
+    );
+    assert!(fake.requests().is_empty());
+    let status = reader
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["usage"]["requests"], 0);
+    assert_eq!(status["usage"]["tokens_used"], 0);
     for _ in 0..3 {
         let denied = reader
             .turn(json!({"mode":"operate","prompt":"Turn yourself up"}))
@@ -389,7 +430,7 @@ async fn a_user_without_a_grant_cannot_get_it_through_the_assistant() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Forbidden);
-    assert_eq!(fake.requests().len(), 4);
+    assert_eq!(fake.requests().len(), 3);
     assert!(!f.ops.mcp_allowed("assistant.turn"));
     assert!(!f.ops.mcp_allowed("assistant.configure"));
 }
@@ -524,16 +565,70 @@ async fn keys_never_appear_in_plans_results_errors_audit_or_storage() {
 }
 
 #[tokio::test]
-async fn an_item_draft_prompt_lists_the_network_assets() {
-    use base64::{Engine, engine::general_purpose::STANDARD};
+async fn the_connection_test_explains_the_provider_answer_in_plain_words() {
     let f = Fixture::new();
-    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
+    let fake = FakeProvider::start([
+        Reply::Answer(r#"{"ok":true}"#.into()),
+        Reply::Status(401),
+        Reply::Status(404),
+    ])
+    .await
+    .unwrap();
+    let user = f.user(&ALL);
+    let missing = user
+        .call("assistant.test", Mode::DryRun, json!({}))
         .await
-        .unwrap();
-    let mut grants = ALL.to_vec();
-    grants.push("content.write");
-    let user = f.user(&grants);
-    user.configure(local(&fake)).await;
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::Unavailable);
+    user.configure(json!({
+        "provider":{"kind":"remote","endpoint":fake.endpoint(),"model":"fake-remote"},
+        "api_key":MARKER,
+        "limits":{"max_completion_tokens":64,"max_prompt_bytes":32768,"token_budget":100000,
+            "cost_budget_micros":1000000,"max_rounds":2,"max_repairs":1}
+    }))
+    .await;
+    let mut outcomes = Vec::new();
+    for _ in 0..4 {
+        let result = user
+            .call("assistant.test", Mode::DryRun, json!({}))
+            .await
+            .unwrap();
+        assert!(!result.to_string().contains(MARKER), "{result}");
+        outcomes.push(result["outcome"].as_str().unwrap().to_owned());
+    }
+    // The script is empty for the fourth request: the fake answers 503.
+    // A private address reveals only whether a usable provider answered; the
+    // detailed outcomes of public providers are unit-tested next to `explain`.
+    assert_eq!(outcomes, ["ok", "not_usable", "not_usable", "not_usable"]);
+    let turn = user
+        .turn(json!({"mode":"ask","prompt":"Hi"}))
+        .await
+        .unwrap_err();
+    // The message, the details and the recorded rounds.
+    let whole = serde_json::to_string(&turn).unwrap();
+    assert!(turn.details["steps"].is_array(), "{whole}");
+    for detail in ["status 503", "unreachable", "rejected the request"] {
+        assert!(!whole.contains(detail), "{detail} in {whole}");
+    }
+    assert!(turn.message.contains("No usable provider"), "{turn:?}");
+    // The key went only to the provider, in the header.
+    assert_eq!(
+        fake.requests()[0].authorization.as_deref(),
+        Some(format!("Bearer {MARKER}").as_str())
+    );
+    // A role without assistant.manage cannot run it.
+    let builder = f.user(&["assistant.use", "content.read", "cms.write"]);
+    assert!(
+        builder
+            .call("assistant.test", Mode::DryRun, json!({}))
+            .await
+            .is_err()
+    );
+}
+
+/// Register `demo:models/ember.json` in the network's library.
+async fn upload_model(user: &User<'_>) -> Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     // The model arrives through the chunked upload operations, as an agent's would.
     let model = br#"{"parent":"minecraft:item/generated","textures":{"layer0":"demo:item/ember"}}"#;
     let begun = user
@@ -550,13 +645,25 @@ async fn an_item_draft_prompt_lists_the_network_assets() {
         .change("upload.finish", json!({"upload":begun["upload"]}))
         .await
         .unwrap();
-    let asset = user
-        .change(
-            "asset.register",
-            json!({"upload":receipt["upload"],"path":"demo:models/ember.json","used_as":"model"}),
-        )
+    user.change(
+        "asset.register",
+        json!({"upload":receipt["upload"],"path":"demo:models/ember.json","used_as":"model"}),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_item_draft_prompt_lists_the_network_assets() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
         .await
         .unwrap();
+    let mut grants = ALL.to_vec();
+    grants.push("content.write");
+    let user = f.user(&grants);
+    user.configure(local(&fake)).await;
+    let asset = upload_model(&user).await;
     user.turn(json!({"mode":"draft","kind":"item","environment":"dev",
         "prompt":"An ember blade"}))
         .await
@@ -565,4 +672,306 @@ async fn an_item_draft_prompt_lists_the_network_assets() {
     assert!(prompt.contains("demo:models/ember.json"), "{prompt}");
     assert!(prompt.contains(asset["hash"].as_str().unwrap()));
     assert!(prompt.contains("Never invent a hash"));
+
+    // A listed model is accepted; the same path with another hash is not.
+    let mut listed = f.item();
+    listed["model"] = json!({"path":"demo:models/ember.json","hash":asset["hash"]});
+    let mut invented = listed.clone();
+    invented["model"]["hash"] = json!("ab".repeat(32));
+    fake.push(answer("demo:ember_blade", invented.clone()));
+    fake.push(answer("demo:ember_blade", listed.clone()));
+    let turn = user
+        .turn(json!({"mode":"draft","kind":"item","environment":"dev",
+            "prompt":"An ember blade with its own model"}))
+        .await
+        .unwrap();
+    assert_eq!(turn["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(turn["draft"]["payload"]["model"], listed["model"]);
+    // Staging checks an edited proposal against the library again.
+    let mut edited = turn["draft"].clone();
+    edited["payload"] = invented;
+    let refused = user
+        .call(
+            "assistant.stage",
+            Mode::DryRun,
+            json!({"draft":edited,"draft_id":"unused","expected":0}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.details["path"], "/draft/payload/model");
+}
+
+#[tokio::test]
+async fn a_kept_key_never_moves_to_another_address() {
+    let f = Fixture::new();
+    let user = f.user(&ALL);
+    let remote =
+        |endpoint: &str| json!({"provider":{"kind":"remote","endpoint":endpoint,"model":"m"}});
+    let mut first = remote("https://models.example.test/v1");
+    first["api_key"] = json!(MARKER);
+    user.configure(first).await;
+    for moved in [
+        "https://other.example.test/v1",
+        "https://models.example.test:8443/v1",
+        "http://127.0.0.1:9/v1",
+    ] {
+        let mut input = remote(moved);
+        input["keep_key"] = json!(true);
+        let refused = user
+            .call("assistant.configure", Mode::Plan, input)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidInput, "{moved}");
+        assert_eq!(refused.details["path"], "/api_key", "{moved}");
+        assert_eq!(refused.message, "Enter the key for the new address");
+    }
+    // The same scheme, host and port keep it, also with another path.
+    for same in [
+        "https://models.example.test/v1",
+        "https://models.example.test:443/v2",
+    ] {
+        let mut input = remote(same);
+        input["keep_key"] = json!(true);
+        let saved = user.change("assistant.configure", input).await.unwrap();
+        assert_eq!(saved["key_configured"], true, "{same}");
+    }
+}
+
+#[tokio::test]
+async fn private_and_metadata_addresses_need_the_grant_or_are_refused() {
+    let f = Fixture::new();
+    let owner = f.user(&ALL);
+    let admin = f.user(&["assistant.use", "assistant.manage"]);
+    let provider = |kind: &str, endpoint: &str| {
+        let mut input = json!({"provider":{"kind":kind,"endpoint":endpoint,"model":"m"}});
+        if kind == "remote" {
+            input["api_key"] = json!(MARKER);
+        }
+        input
+    };
+    for (kind, endpoint) in [
+        ("local", "http://127.0.0.1:9/v1"),
+        ("local", "http://localhost:9/v1"),
+        ("local", "http://10.0.0.5:8080/x"),
+        ("local", "http://models.internal/v1"),
+        ("remote", "http://127.0.0.1:9/v1"),
+        ("remote", "https://localhost/v1"),
+        ("remote", "https://192.168.1.4/v1"),
+        ("remote", "https://[fd12:3456::1]/v1"),
+    ] {
+        let input = provider(kind, endpoint);
+        let refused = admin
+            .call("assistant.configure", Mode::Plan, input.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Forbidden, "{endpoint}");
+        owner
+            .call("assistant.configure", Mode::Plan, input)
+            .await
+            .unwrap_or_else(|e| panic!("{endpoint}: {e:?}"));
+    }
+    // Nobody reaches link-local or metadata addresses.
+    for (kind, endpoint) in [
+        ("local", "http://169.254.169.254/latest"),
+        ("local", "http://[fd00:ec2::254]/latest"),
+        ("remote", "https://169.254.169.254/latest"),
+        ("remote", "https://168.63.129.16/v1"),
+        ("remote", "https://[fe80::1]/v1"),
+        ("remote", "https://[::ffff:169.254.169.254]/v1"),
+        ("remote", "https://100.100.100.200/v1"),
+    ] {
+        for user in [&owner, &admin] {
+            let refused = user
+                .call("assistant.configure", Mode::Plan, provider(kind, endpoint))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code, ErrorCode::InvalidInput, "{endpoint}");
+        }
+    }
+    // A public provider needs no more than assistant.manage, and an admin can
+    // still turn a private one off.
+    admin
+        .configure(provider("remote", "https://models.example.test/v1"))
+        .await;
+    owner
+        .configure(provider("local", "http://127.0.0.1:9/v1"))
+        .await;
+    admin.configure(json!({"provider":null})).await;
+}
+
+#[tokio::test]
+async fn an_older_item_schema_stops_a_draft_before_the_model_is_called() {
+    let mut f = Fixture::new();
+    f.network = NetworkId::generate();
+    f.cms = Kraken::new(f.store.clone(), f.network);
+    // As installed before items without a model existed.
+    let mut old = built_in(builtin::ITEM);
+    old.json_schema["description"] = json!("An earlier definition of version 1");
+    f.cms.register_schema(old).unwrap();
+    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let draft = json!({"mode":"draft","kind":"item","environment":"dev","prompt":"A blade"});
+    let error = user.turn(draft).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert!(error.message.contains("older content schema"), "{error:?}");
+    assert_eq!(error.details["schema"], builtin::ITEM);
+    assert!(fake.requests().is_empty());
+    let status = user
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["usage"]["requests"], 0);
+    assert_eq!(status["usage"]["tokens_used"], 0);
+    let drafts = user
+        .call(
+            "kraken.draft.list",
+            Mode::DryRun,
+            json!({"environment":"dev"}),
+        )
+        .await
+        .unwrap();
+    assert!(!drafts.to_string().contains("draft_id"), "{drafts}");
+}
+
+#[tokio::test]
+async fn library_files_are_named_to_a_remote_provider_only_with_permission() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([
+        answer("demo:ember_blade", f.item()),
+        answer("demo:ember_blade", f.item()),
+    ])
+    .await
+    .unwrap();
+    let mut grants = ALL.to_vec();
+    grants.push("content.write");
+    let user = f.user(&grants);
+    let asset = upload_model(&user).await;
+    let hash = asset["hash"].as_str().unwrap();
+    let mut remote = json!({
+        "provider":{"kind":"remote","endpoint":fake.endpoint(),"model":"fake-remote"},
+        "api_key":MARKER,
+        "limits":{"max_completion_tokens":200,"max_prompt_bytes":65536,"token_budget":1000000,
+            "cost_budget_micros":1000000,"max_rounds":2,"max_repairs":1}
+    });
+    let draft = json!({"mode":"draft","kind":"item","environment":"dev","prompt":"An ember blade"});
+    let warnings = async |input: &Value| {
+        user.call("assistant.configure", Mode::Plan, input.clone())
+            .await
+            .unwrap()["impact"]["warnings"]
+            .to_string()
+    };
+
+    // Off unless someone turns it on.
+    assert!(
+        warnings(&remote)
+            .await
+            .contains("File names of the asset library are not sent")
+    );
+    user.configure(remote.clone()).await;
+    user.turn(draft.clone()).await.unwrap();
+    let prompt = fake.requests()[0].body.to_string();
+    assert!(!prompt.contains("demo:models/ember.json") && !prompt.contains(hash));
+    assert!(prompt.contains("leave out the model field"), "{prompt}");
+
+    remote["share_library"] = json!(true);
+    assert!(
+        warnings(&remote)
+            .await
+            .contains("names, hashes and kinds of up to 40 files")
+    );
+    user.configure(remote).await;
+    let status = user
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["share_library"], true);
+    user.turn(draft).await.unwrap();
+    let prompt = fake.requests()[1].body.to_string();
+    assert!(prompt.contains("demo:models/ember.json") && prompt.contains(hash));
+}
+
+#[tokio::test]
+async fn a_provider_named_localhost_answers_on_ipv4_only() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([Reply::Answer(json!({"answer":"Hello."}).to_string())])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    let endpoint = fake.endpoint().replace("127.0.0.1", "localhost");
+    user.configure(json!({"provider":{"kind":"local","endpoint":endpoint,"model":"m"}}))
+        .await;
+    let turn = user
+        .turn(json!({"mode":"ask","prompt":"Hi"}))
+        .await
+        .unwrap();
+    assert_eq!(turn["answer"], "Hello.");
+}
+
+#[tokio::test]
+async fn a_draft_that_cannot_be_planned_never_reaches_the_model() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    // A custom role may hold cms.write without content.read.
+    let writer = f.user(&["assistant.use", "cms.write"]);
+    let mut draft = json!({"mode":"draft","kind":"item","environment":"dev","prompt":"A blade"});
+    let refused = writer.turn(draft.clone()).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden, "{refused:?}");
+    assert!(refused.message.contains("may not create content drafts"));
+    draft["environment"] = json!("nowhere");
+    let unknown = user.turn(draft).await.unwrap_err();
+    assert_eq!(unknown.code, ErrorCode::InvalidInput, "{unknown:?}");
+    assert_eq!(unknown.details["path"], "/environment");
+    assert!(fake.requests().is_empty());
+    let status = user
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["usage"]["requests"], 0);
+    assert_eq!(status["usage"]["tokens_used"], 0);
+}
+
+fn built_in(id: &str) -> atoll_kraken::Schema {
+    let schemas = builtin::BindingCatalog::default().schemas();
+    schemas.into_iter().find(|schema| schema.id == id).unwrap()
+}
+
+#[tokio::test]
+async fn a_missing_or_older_menu_schema_stops_a_draft_before_the_model_is_called() {
+    let mut f = Fixture::new();
+    f.network = NetworkId::generate();
+    f.cms = Kraken::new(f.store.clone(), f.network);
+    let fake = FakeProvider::start([answer("demo:shop", f.menu())])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let draft = json!({"mode":"draft","kind":"menu","environment":"dev","prompt":"A shop"});
+    let missing = user.turn(draft.clone()).await.unwrap_err();
+    assert_eq!(missing.code, ErrorCode::Unavailable);
+    let operation = "kraken.schema.install_interactions";
+    assert!(missing.message.contains(operation), "{missing:?}");
+
+    // As installed before a menu could be opened by an item.
+    let mut old = built_in(builtin::MENU);
+    let fields = old.json_schema["properties"].as_object_mut().unwrap();
+    fields.remove("opened_by").unwrap();
+    f.cms.register_schema(old).unwrap();
+    let older = user.turn(draft).await.unwrap_err();
+    assert_eq!(older.code, ErrorCode::Unavailable);
+    assert!(older.message.contains("older content schema"), "{older:?}");
+    assert_eq!(older.details["schema"], builtin::MENU);
+    assert!(fake.requests().is_empty());
+    let status = user
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["usage"]["requests"], 0);
+    assert_eq!(status["usage"]["tokens_used"], 0);
 }

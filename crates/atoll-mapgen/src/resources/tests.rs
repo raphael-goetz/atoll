@@ -240,6 +240,33 @@ fn rig_composes_parent_pivot_rotation_and_display_only_compensation() {
     assert_eq!(model.diagnostic, None);
     assert_eq!(model.quads[0].positions[0], [3., 3., -2.]);
     assert_eq!(model.quads[0].cull, None);
+    // The represented item may have no model; it must still be a live item.
+    let with = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut document: serde_json::Value = serde_json::from_slice(&registry).unwrap();
+        edit(&mut document["content"]);
+        let bytes = serde_json::to_vec(&document).unwrap();
+        let mut resources = Resources::new(None, Some(&pack), Some(&bytes)).unwrap();
+        resources.placement(&placement).diagnostic.is_none()
+    };
+    let bare = |content: &mut serde_json::Value| {
+        content["entries"][1]["definition"]["data"] = json!({"material":"minecraft:paper"});
+    };
+    assert!(with(&bare));
+    assert!(!with(&|content| {
+        bare(content);
+        content["retired"] = json!([placement.item]);
+    }));
+    assert!(!with(&|content| {
+        bare(content);
+        content["entries"][1]["definition"]["kind"] = json!("block");
+    }));
+    assert!(!with(&|content| {
+        content["assets"]["test:item"] = json!(BlobId::digest(b"other"));
+    }));
+    // The placed asset itself still needs its model.
+    assert!(!with(&|content| {
+        content["entries"][0]["definition"]["data"] = json!({});
+    }));
     let mut changed = placement;
     changed.revision = BlobId::digest(b"new model");
     assert!(resources.placement(&changed).diagnostic.is_some());

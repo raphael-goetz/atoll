@@ -23,6 +23,7 @@ mod support;
 mod theme;
 mod workspace;
 
+use assistant::settings::TernSettings;
 use atoll_client::Client;
 use atoll_types::{NetworkId, Scope};
 use atoll_ui::{Button, EmptyKind, EmptyState};
@@ -95,6 +96,8 @@ enum Route {
     },
     #[route("/players?:network")]
     PlayerStats { network: Option<String> },
+    #[route("/settings/tern?:network")]
+    TernSettings { network: Option<String> },
     #[route("/groups?:network")]
     Groups { network: Option<String> },
     #[route("/groups/:group?:network")]
@@ -148,6 +151,7 @@ impl Route {
             | Self::Chat { network }
             | Self::Support { network, .. }
             | Self::PlayerStats { network }
+            | Self::TernSettings { network }
             | Self::Group { network, .. }
             | Self::Instance { network, .. }
             | Self::Kraken { network, .. }
@@ -192,6 +196,7 @@ impl Route {
             Self::PlayerStats { .. } => Self::PlayerStats {
                 network: id.map(|id| id.to_string()),
             },
+            Self::TernSettings { .. } => assistant::settings::route(id),
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
             Self::Kraken { .. } => Self::kraken(id),
             Self::Groups { .. } | Self::Group { .. } | Self::Instance { .. } => Self::groups(id),
