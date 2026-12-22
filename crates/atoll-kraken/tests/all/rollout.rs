@@ -11,7 +11,8 @@ use atoll_kraken::{
     },
     history::{Attribution, Reason, Subject},
     operations::{
-        Actor, Change, FinishRollout, GetRelease, GetRollout, Publish, Query, ScheduleRollout,
+        Actor, Change, DiscardDraft, FinishRollout, GetRelease, GetRollout, Publish, Query,
+        ScheduleRollout,
     },
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction};
@@ -659,6 +660,10 @@ async fn discarding_a_draft_ends_its_expired_guard() -> TestResult {
     let next = bench.guard("friday", None)?;
     bench.pass_at(&mut Controller::new(), 0, hours(25))?;
     assert_eq!(bench.state()?["expired"], json!([next.draft]));
+    // An archive has no guards, so it must not carry this draft.
+    let refused = bench.cms.export_history().unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert!(refused.message.contains(&next.draft.to_string()));
     let version = bench.cms.draft(next.draft)?.edit_version;
     let discard: DiscardDraft =
         serde_json::from_value(json!({"draft_id": next.draft, "expected": version}))?;
@@ -677,6 +682,7 @@ async fn discarding_a_draft_ends_its_expired_guard() -> TestResult {
         Ok(())
     })?;
     assert_eq!(bench.state()?["expired"], json!([]));
+    bench.cms.export_history()?;
     Ok(())
 }
 

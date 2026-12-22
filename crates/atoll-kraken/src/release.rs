@@ -194,7 +194,7 @@ pub struct ReleaseAudit {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guard_recovery: bool,
     /// Distinct rejecting consumers that led to a guard recovery. Absent if
-    /// no consumer tried the release or a person cancelled it.
+    /// there was no rejection or a person cancelled it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_rejections: Option<usize>,
     /// Network containing the deployment.

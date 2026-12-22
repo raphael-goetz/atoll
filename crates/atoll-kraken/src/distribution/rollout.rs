@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, num::NonZeroU32, time::Duration};
 
 use atoll_store::{BlobId, ReadTransaction, Storage, Table, WriteTransaction};
-use atoll_types::{AccountId, NetworkId, OperationId, ReleaseId, Timestamp};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, OperationId, ReleaseId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::{Acknowledgement, Grant, Hub, Phase, grant::denied};
@@ -377,11 +377,17 @@ pub(crate) fn check_backup(
     network: NetworkId,
     name: &str,
 ) -> atoll_store::Result<()> {
-    if Policy::load(tx, &(network, name.to_owned()))?
-        .rollout
-        .is_some_and(|gate| !gate.recovered())
-    {
+    let policy = Policy::load(tx, &(network, name.to_owned()))?;
+    if policy.rollout.is_some_and(|gate| !gate.recovered()) {
         return Err(conflict("resolve the rollout before exporting this network").into());
+    }
+    // The archive carries drafts but no guards. Every draft here can still be
+    // published, so an import would let it reach everyone without a warning.
+    if let Some(draft) = policy.expired.first() {
+        return Err(ApiError::new(ErrorCode::Conflict, format!(
+            "draft {draft} has an expired rollout guard, which an export would lose. Publish or discard the draft before exporting this network"
+        ))
+        .into());
     }
     Ok(())
 }

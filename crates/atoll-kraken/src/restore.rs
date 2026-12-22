@@ -191,7 +191,8 @@ impl<S: Storage> Kraken<S> {
 
 /// Called only by the guard that authenticated and deduplicated the triggering
 /// rejection, or ended without success, or was cancelled by a person. The
-/// caller names the account responsible for this decision, verified the baseline bytes and rechecked the policy in this writer.
+/// caller verified the baseline bytes, rechecked the policy in this writer and
+/// passes the account responsible for the decision as `actor`.
 /// Record a distinct policy decision. Never manufacture human review votes.
 pub(crate) fn automatic(
     tx: &mut impl WriteTransaction,

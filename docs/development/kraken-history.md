@@ -191,7 +191,9 @@ even when the rest of the release audit was already anonymized.
 ## Back up and recover an embedded store
 
 Use the [offline Rust API](../../crates/atoll-kraken/src/retention/archive.rs).
-Resolve open rollout gates and pause physical GC. Export one network with
+Resolve open rollout gates, publish or discard drafts with an expired guard,
+and pause physical GC. The export refuses both, because the archive has no
+guards. Export one network with
 `Kraken::export_history`, serialize the returned `HistoryArchive` with Serde,
 and protect it as sensitive editorial data. It includes schemas, revisions,
 tombstones, drafts, review history, candidates, deployment and mutation
