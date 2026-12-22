@@ -275,6 +275,12 @@ pub(crate) fn pack_schemas() -> [Schema; 5] {
     ]
 }
 
+/// The definition this build installs for one pack compiler family, such as
+/// [ITEM]. A network may still hold an earlier one under the same version.
+pub fn pack_schema(id: &str) -> Option<Schema> {
+    pack_schemas().into_iter().find(|schema| schema.id == id)
+}
+
 fn mob_schema() -> Schema {
     definition::<atoll_content::Mob>(MOB, "Mob")
 }

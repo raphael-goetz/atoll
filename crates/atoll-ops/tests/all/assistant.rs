@@ -386,7 +386,6 @@ async fn a_mutation_needs_plan_approval_and_the_token_is_single_use() {
 async fn a_user_without_a_grant_cannot_get_it_through_the_assistant() {
     let f = Fixture::new();
     let fake = FakeProvider::start([
-        answer("demo:ember_blade", f.item()),
         Reply::Answer(
             json!({"operation":"assistant.configure","input":{"provider":null}}).to_string(),
         ),
@@ -405,6 +404,18 @@ async fn a_user_without_a_grant_cannot_get_it_through_the_assistant() {
         .await
         .unwrap_err();
     assert_eq!(denied.code, ErrorCode::Forbidden);
+    // The model is not asked for a draft this role could never save.
+    assert!(
+        denied.message.contains("may not create content drafts"),
+        "{denied:?}"
+    );
+    assert!(fake.requests().is_empty());
+    let status = reader
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["usage"]["requests"], 0);
+    assert_eq!(status["usage"]["tokens_used"], 0);
     for _ in 0..3 {
         let denied = reader
             .turn(json!({"mode":"operate","prompt":"Turn yourself up"}))
@@ -419,7 +430,7 @@ async fn a_user_without_a_grant_cannot_get_it_through_the_assistant() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Forbidden);
-    assert_eq!(fake.requests().len(), 4);
+    assert_eq!(fake.requests().len(), 3);
     assert!(!f.ops.mcp_allowed("assistant.turn"));
     assert!(!f.ops.mcp_allowed("assistant.configure"));
 }
@@ -777,4 +788,41 @@ async fn private_and_metadata_addresses_need_the_grant_or_are_refused() {
         .configure(provider("local", "http://127.0.0.1:9/v1"))
         .await;
     admin.configure(json!({"provider":null})).await;
+}
+
+#[tokio::test]
+async fn an_older_item_schema_stops_a_draft_before_the_model_is_called() {
+    let mut f = Fixture::new();
+    f.network = NetworkId::generate();
+    f.cms = Kraken::new(f.store.clone(), f.network);
+    // As installed before items without a model existed.
+    let mut old = builtin::pack_schema(builtin::ITEM).unwrap();
+    old.json_schema["description"] = json!("An earlier definition of version 1");
+    f.cms.register_schema(old).unwrap();
+    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let draft = json!({"mode":"draft","kind":"item","environment":"dev","prompt":"A blade"});
+    let error = user.turn(draft).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert!(error.message.contains("older content schema"), "{error:?}");
+    assert_eq!(error.details["schema"], builtin::ITEM);
+    assert!(fake.requests().is_empty());
+    let status = user
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["usage"]["requests"], 0);
+    assert_eq!(status["usage"]["tokens_used"], 0);
+    let drafts = user
+        .call(
+            "kraken.draft.list",
+            Mode::DryRun,
+            json!({"environment":"dev"}),
+        )
+        .await
+        .unwrap();
+    assert!(!drafts.to_string().contains("draft_id"), "{drafts}");
 }

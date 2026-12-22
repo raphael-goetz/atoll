@@ -847,6 +847,36 @@ fn proposable(host: &AssistantHost, ctx: &Context, name: &str) -> Result<(), Api
     Ok(())
 }
 
+/// Check everything that would make a draft fail after the model answered:
+/// the caller's grants and the content schema stored for the network. A
+/// refused turn calls no model, charges nothing and leaves no draft.
+fn draftable(host: &AssistantHost, ctx: &Context, kind: DraftKind) -> Result<(), ApiError> {
+    for operation in ["kraken.draft.create", "kraken.draft.add"] {
+        proposable(host, ctx, operation).map_err(|_| {
+            let mut error = ApiError::new(
+                ErrorCode::Forbidden,
+                "Your role may not create content drafts. Ask an admin for a role that may, such as developer",
+            );
+            error.details = json!({ "operation": operation });
+            error
+        })?;
+    }
+    let (schema, version) = draft_schema(kind);
+    let stored = kraken::service(ctx)?.schema(schema, version)?;
+    let message = match (stored, atoll_kraken::builtin::pack_schema(schema)) {
+        (None, _) => {
+            "The content schema for this kind is not installed. Open Kraken CMS and choose Install pack schemas"
+        }
+        (Some(stored), Some(current)) if stored != current => {
+            "This network has an older content schema for this kind, which cannot store what Tern drafts. Atoll cannot upgrade an installed schema yet, so drafts of this kind are not available here"
+        }
+        _ => return Ok(()),
+    };
+    let mut error = unavailable(message);
+    error.details = json!({ "schema": schema, "version": version });
+    Err(error)
+}
+
 struct TakeTurn;
 
 impl Operation for TakeTurn {
@@ -870,15 +900,7 @@ impl ReadOperation for TakeTurn {
         }
         let kind = match (input.mode, input.kind, &input.environment) {
             (AssistantMode::Draft, Some(kind), Some(env)) if !env.is_empty() => {
-                let (schema, version) = draft_schema(kind);
-                let cms = kraken::service(ctx)?;
-                if cms.schema(schema, version)?.is_none() {
-                    let mut error = unavailable(
-                        "The content schema for this kind is not installed. Open Kraken CMS and choose Install pack schemas",
-                    );
-                    error.details = json!({ "schema": schema, "version": version });
-                    return Err(error);
-                }
+                draftable(&host, ctx, kind)?;
                 Some(kind)
             }
             (AssistantMode::Draft, ..) => {

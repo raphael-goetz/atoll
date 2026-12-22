@@ -531,6 +531,7 @@ async fn the_off_state_links_admins_to_the_provider_form_and_tells_builders_to_a
     let admin = member(&owner, &store, &base, id, "admin").await;
     let html = open_tern(&admin, &path, "studio-tern-setup").await;
     assert!(html.contains(&format!("/settings/tern?network={id}")));
+    assert!(html.contains("tern-mode-option-draft"));
     assert!(!html.contains("assistant.configure"));
     // The form itself, from the navigation entry the shell lists for admins.
     open(
@@ -550,6 +551,9 @@ async fn the_off_state_links_admins_to_the_provider_form_and_tells_builders_to_a
 
     let builder = member(&owner, &store, &base, id, "builder").await;
     let html = open_tern(&builder, &path, "Ask an admin").await;
+    // Builders use Tern but may not create content drafts.
+    assert!(html.contains("tern-mode-option-ask"));
+    assert!(!html.contains("tern-mode-option-draft"));
     assert!(!html.contains("studio-tern-setup"));
     assert!(!html.contains("/settings/tern"));
     assert!(!html.contains("assistant.configure"));
@@ -858,6 +862,7 @@ async fn a_turn_and_an_apply_never_overlap() {
     let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
     let id = sample_network(&owner, &store).await;
     let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    change(&scoped, "kraken.schema.install_packs", json!({})).await;
     let operate = json!({"operation":"kraken.draft.create",
         "input":{"environment":"dev","name":"Overlap check","brief":{"source":null}},
         "summary":"Open an empty draft"});

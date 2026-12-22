@@ -329,6 +329,12 @@ fn applied_note(staged: bool) -> &'static str {
     }
 }
 
+/// Drafting ends in `kraken.draft.create`; the catalog lists it for exactly
+/// the sessions that may run it.
+fn can_draft(catalog: &[atoll_types::OperationDescriptor]) -> bool {
+    catalog.iter().any(|op| op.name == "kraken.draft.create")
+}
+
 /// The Tern drawer opened from the header button.
 #[component]
 pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<()>) -> Element {
@@ -346,6 +352,12 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
     let network = session.as_ref().and_then(|s| s.network);
     let catalog = session.map(|s| s.catalog);
     let manage = catalog.is_some_and(|c| settings::can_manage(&c.read()));
+    let drafts = catalog.is_none_or(|c| can_draft(&c.read()));
+    // Draft is the first choice, but only where it can succeed.
+    let selected = move || match mode() {
+        mode if mode == "draft" && !drafts => "ask".to_owned(),
+        mode => mode,
+    };
     let mut status = use_resource(move || async move {
         client()
             .read::<Value>("assistant.status", &json!({}))
@@ -366,7 +378,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         if pending() || applying() || text.trim().is_empty() {
             return;
         }
-        let turn_mode = mode();
+        let turn_mode = selected();
         let mut input = json!({"mode": turn_mode, "prompt": text});
         if turn_mode == "draft" {
             input["kind"] = json!(kind());
@@ -482,7 +494,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
     rsx! {
         Drawer { id: "studio-assistant", title: ASSISTANT_NAME, kind: DrawerKind::Assistant, on_dismiss,
             AssistantPanel { id: "tern", usage,
-                mode: mode(), on_mode: move |m| mode.set(m),
+                mode: selected(), can_draft: drafts, on_mode: move |m| mode.set(m),
                 kind: kind(), on_kind: move |k| kind.set(k),
                 environment: environment(), on_environment: move |e| environment.set(e),
                 prompt: prompt(), on_edit: move |text| prompt.set(text), on_send: send,

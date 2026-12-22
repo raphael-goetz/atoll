@@ -145,6 +145,9 @@ pub fn AssistantPanel(
     /// The signed-in role lacks `assistant.use`: say so instead of the controls.
     #[props(default)]
     denied: bool,
+    /// Offer Draft mode. Off for a role that may not create content drafts.
+    #[props(default = true)]
+    can_draft: bool,
     /// The exact input of the plan under review, pretty-printed. Shown
     /// behind a "Show raw input" disclosure under the plan's fields.
     #[props(default)]
@@ -162,7 +165,13 @@ pub fn AssistantPanel(
             }
         };
     }
-    let drafting = mode == "draft";
+    let drafting = mode == "draft" && can_draft;
+    let modes: Vec<Choice> = choices(&ASSISTANT_MODES)
+        .into_iter()
+        .zip(ASSISTANT_MODES)
+        .filter(|(_, (id, _))| can_draft || *id != "draft")
+        .map(|(choice, _)| choice)
+        .collect();
     let disabled_reason = usage
         .is_none()
         .then(|| format!("{ASSISTANT_NAME} is off for this network."))
@@ -188,7 +197,7 @@ pub fn AssistantPanel(
                     }
                 }
             }
-            SegmentedControl { id: "{id}-mode", label: "Mode", options: choices(&ASSISTANT_MODES),
+            SegmentedControl { id: "{id}-mode", label: "Mode", options: modes,
                 selected: mode.clone(), on_select: move |m| on_mode.call(m) }
             if drafting {
                 div { class: "ui-assistant-context ui-row",
@@ -418,6 +427,23 @@ mod tests {
         assert!(!html.contains("forbidden"));
         assert!(!html.contains("is off for this network"));
         assert!(!html.contains("textarea"));
+    }
+
+    #[test]
+    fn a_role_that_cannot_create_drafts_is_not_offered_draft_mode() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                AssistantPanel { id: "tern", usage: Some(usage()), mode: "ask", on_mode: |_| {}, kind: "item",
+                    on_kind: |_| {}, environment: "dev", on_environment: |_| {}, prompt: "",
+                    on_edit: |_| {}, on_send: |_| {}, plan: None, on_apply: |_| {},
+                    on_discard: |_| {}, can_draft: false }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(!html.contains("tern-mode-option-draft"));
+        assert!(html.contains("tern-mode-option-ask") && html.contains("tern-mode-option-operate"));
+        assert!(panel(None, Some(usage()), "draft").contains("tern-mode-option-draft"));
     }
 
     #[test]

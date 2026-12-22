@@ -363,7 +363,10 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
 | `assistant.test` | `assistant.manage` | One small request to the saved provider, explained in plain words |
 
 - **Ask** returns a text answer and calls no operation.
-- **Draft** turns a brief into an item, mob or menu proposal. The answer is
+- **Draft** needs the grant for `kraken.draft.create` and the content schema
+  of this build. Both are checked before the model is called, so a turn that
+  could not end in a draft costs nothing. Studio offers Draft only to roles
+  that may create drafts, so not to `builder`. It turns a brief into an item, mob or menu proposal. The answer is
   decoded against the content type (`atoll.item`, `atoll.mob`, `atoll.menu`)
   and rejected with a field path and reason if it does not fit. Tern sends
   the rejection back for at most `max_repairs` repairs and stops early on a
