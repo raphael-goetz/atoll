@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use atoll_store::ReadTransaction;
-use atoll_types::ApiError;
+use atoll_types::{ApiError, ErrorCode};
 use serde_json::{Value, json};
 
 use super::{DESTINATIONS, Destination, Id, View, internal};
@@ -16,6 +16,14 @@ const KEY_FILE: &str = "webhook-urls.key";
 
 fn aad(id: Id) -> String {
     format!("atoll.webhook.url.v1\0{id}")
+}
+
+/// The key file is missing, damaged or not the one that sealed the address.
+fn key_unusable() -> ApiError {
+    ApiError::new(
+        ErrorCode::Unavailable,
+        "webhook-urls.key in the data directory is missing or does not fit the stored addresses. Restore it from the backup, or delete the webhook destinations and create them again",
+    )
 }
 
 /// Scheme and host only, safe to display.
@@ -70,7 +78,7 @@ pub(super) fn store(
     } else {
         sealing::open_or_create(data_dir, KEY_FILE)
     }
-    .map_err(|_| internal())?;
+    .map_err(|_| key_unusable())?;
     dest.sealed_url =
         Some(sealing::seal(&key, &aad(dest.view.id), url.as_bytes()).map_err(|_| internal())?);
     dest.view.url = masked(url);
@@ -82,8 +90,9 @@ pub(super) fn target(data_dir: &Path, dest: &Destination) -> Result<String, ApiE
     match &dest.sealed_url {
         None => Ok(dest.view.url.clone()),
         Some(sealed) => {
-            let key = sealing::existing(data_dir, KEY_FILE).map_err(|_| internal())?;
-            let raw = sealing::open(&key, &aad(dest.view.id), sealed).map_err(|_| internal())?;
+            let key = sealing::existing(data_dir, KEY_FILE).map_err(|_| key_unusable())?;
+            let raw =
+                sealing::open(&key, &aad(dest.view.id), sealed).map_err(|_| key_unusable())?;
             String::from_utf8(raw.to_vec()).map_err(|_| internal())
         }
     }

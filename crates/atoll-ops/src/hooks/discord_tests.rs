@@ -785,3 +785,83 @@ async fn an_update_without_environments_keeps_the_limit() {
     let view = read(&registry, &ctx, "webhook.get", json!({ "id": id })).await;
     assert_eq!(view["environments"], json!([]));
 }
+
+#[tokio::test]
+async fn a_missing_address_key_is_named_and_never_replaced_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let ctx = staff(
+        &store,
+        NetworkId::generate(),
+        &["webhooks.manage", "webhooks.read", "ops.production"],
+    );
+    let registry = Registry::standard().unwrap();
+    let create = json!({
+        "url": "https://receiver.invalid/events", "description": "Releases",
+        "events": ["map.release.published"],
+    });
+    let id = apply(&registry, &ctx, "webhook.create", create.clone()).await["id"].clone();
+    let update = json!({
+        "id": id, "description": "Maps", "events": ["map.release.published"],
+    });
+    let key = dir.path().join("webhook-urls.key");
+    let aside = dir.path().join("aside.key");
+    std::fs::rename(&key, &aside).unwrap();
+
+    // An update already needs the key to plan, a create only to apply.
+    let plan = Call {
+        mode: Mode::Plan,
+        input: update.clone(),
+        plan_id: None,
+    };
+    let updating = registry
+        .dispatch(&ctx.fresh(), "webhook.update", plan)
+        .await
+        .unwrap_err();
+    let mut call = Call {
+        mode: Mode::Plan,
+        input: create.clone(),
+        plan_id: None,
+    };
+    let planned = registry
+        .dispatch(&ctx.fresh(), "webhook.create", call.clone())
+        .await
+        .unwrap();
+    call.mode = Mode::Apply;
+    call.plan_id = Some(serde_json::from_value::<Plan>(planned).unwrap().plan_id);
+    let creating = registry
+        .dispatch(&ctx.fresh(), "webhook.create", call)
+        .await
+        .unwrap_err();
+    for error in [updating, creating] {
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(error.message.contains("webhook-urls.key"));
+    }
+    assert!(!key.exists(), "no silent replacement");
+
+    // First way out: the original file.
+    std::fs::rename(&aside, &key).unwrap();
+    apply(&registry, &ctx, "webhook.update", update).await;
+
+    // Second way out: without the file, delete and create again.
+    std::fs::remove_file(&key).unwrap();
+    let mut call = Call {
+        mode: Mode::Plan,
+        input: json!({ "id": id }),
+        plan_id: None,
+    };
+    let planned = registry
+        .dispatch(&ctx.fresh(), "webhook.delete", call.clone())
+        .await
+        .unwrap();
+    let plan: Plan = serde_json::from_value(planned).unwrap();
+    call.mode = Mode::Apply;
+    call.plan_id = Some(plan.plan_id);
+    let confirmed = ctx.fresh().with_approval(&plan, &ctx.principal);
+    registry
+        .dispatch(&confirmed, "webhook.delete", call)
+        .await
+        .unwrap();
+    apply(&registry, &ctx, "webhook.create", create).await;
+    assert!(key.exists());
+}

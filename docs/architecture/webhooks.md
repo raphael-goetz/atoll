@@ -187,6 +187,21 @@ To change only the events of a destination, leave `url`, `format` and
 `environments` out of `webhook.update`; they stay as they are. An address that contains `…`, as
 copied from a read, is refused: give the full address or leave it out.
 
+If `webhook-urls.key` is missing or does not fit, no destination with a sealed
+address can deliver. Attempts fail with `signing_key` in the history, and
+`webhook.create` and `webhook.update` name the file in their error. Atoll does
+not make a new key while sealed addresses exist, because that would make them
+unreadable for good. There are two ways out:
+
+1. Put the original file back into the data directory, readable by the service
+   account only. Backups made with `backup.create` hold it, and
+   [`atoll restore`](../guide/upgrades.md#restore) writes it with everything
+   else; restore into a new directory and copy the file from there.
+2. Without the file, delete every destination with `webhook.delete`, in every
+   network, move a damaged key file away, and create the destinations again
+   with their full addresses. The first one creates a new key. Each gets a new
+   ID and signing secret, and its delivery history is gone.
+
 Two destinations on one host look the same in a list. Only the description
 tells them apart: name the receiver or the channel in it. Readers see the
 description, so keep credentials and personal data out of it.
