@@ -198,7 +198,7 @@ impl Limits {
 pub struct Menus {
     server: Weak<Server>,
     events: mpsc::UnboundedSender<MenuEvent>,
-    open: Arc<Mutex<HashMap<Uuid, Arc<Mutex<MenuHandler>>>>>,
+    open: Arc<OpenMenus>,
     revisions: Arc<AtomicU64>,
     limits: Arc<Limits>,
 }
@@ -209,7 +209,44 @@ impl std::fmt::Debug for Menus {
     }
 }
 
+/// The open menu of each viewer, removed when its window closes.
+#[derive(Default)]
+struct OpenMenus(Mutex<HashMap<Uuid, Arc<Mutex<MenuHandler>>>>);
+
+impl OpenMenus {
+    // Never lock a handler while holding this: a closing handler comes here.
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Arc<Mutex<MenuHandler>>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Forget a closed handler, but not the one that replaced it.
+    fn forget(&self, viewer: PlayerId, closed: *const ()) {
+        let mut open = self.lock();
+        if open
+            .get(&viewer.0)
+            .is_some_and(|handler| address(handler) == closed)
+        {
+            open.remove(&viewer.0);
+        }
+    }
+}
+
+fn address<T: ?Sized>(handler: &Arc<Mutex<T>>) -> *const () {
+    Arc::as_ptr(handler).cast()
+}
+
+/// Whether the engine still shows this handler to the player.
+fn is_current(player: &Player, handler: &Arc<Mutex<MenuHandler>>) -> bool {
+    let current = player
+        .current_screen_handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    address(&current) == address(handler)
+}
+
 struct MenuHandler {
+    this: Weak<Mutex<MenuHandler>>,
+    open: Weak<OpenMenus>,
     behaviour: ScreenHandlerBehaviour,
     inventory: Arc<SimpleInventory>,
     actions: BTreeMap<usize, u32>,
@@ -349,6 +386,9 @@ impl ScreenHandler for MenuHandler {
             .cursor_stack
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = ItemStack::EMPTY.clone();
+        if let Some(open) = self.open.upgrade() {
+            open.forget(self.viewer, self.this.as_ptr().cast());
+        }
         if !self.closed {
             self.closed = true;
             self.emit(MenuEventKind::Closed);
@@ -420,6 +460,8 @@ impl Menus {
         behaviour.container_slots = inventory.size();
         let revision = self.next_revision();
         let mut handler = MenuHandler {
+            this: Weak::new(),
+            open: Arc::downgrade(&self.open),
             behaviour,
             inventory: Arc::clone(&inventory),
             actions,
@@ -438,13 +480,18 @@ impl Menus {
         let own: Arc<dyn Inventory> = Arc::<PlayerInventory>::clone(&player.inventory);
         handler.add_player_slots(&own);
         handler.fill(stacks);
-        let handler = Arc::new(Mutex::new(handler));
-        self.open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(viewer.0, Arc::clone(&handler));
-        let shared: Arc<Mutex<dyn ScreenHandler>> = handler;
+        let handler = Arc::new_cyclic(|this| {
+            handler.this = Weak::clone(this);
+            Mutex::new(handler)
+        });
+        self.open.lock().insert(viewer.0, Arc::clone(&handler));
+        let shared: Arc<Mutex<dyn ScreenHandler>> = handler.clone();
         player.open_handled_screen_direct(shared, &title);
+        if self.player(viewer).is_err() {
+            // The viewer left meanwhile, so nothing closes this window.
+            self.open.forget(viewer, address(&handler));
+            return Err(MenuError::Offline);
+        }
         Ok(revision)
     }
 
@@ -456,19 +503,9 @@ impl Menus {
     pub fn update(&self, viewer: PlayerId, view: &MenuView) -> Result<u64, MenuError> {
         let (stacks, actions) = render(view)?;
         let player = self.player(viewer)?;
-        let handler = self
-            .open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&viewer.0)
-            .cloned()
-            .ok_or(MenuError::NotOpen)?;
-        let current = player
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if Arc::as_ptr(&current).cast::<()>() != Arc::as_ptr(&handler).cast::<()>() {
+        let handler = self.open.lock().get(&viewer.0).cloned();
+        let handler = handler.ok_or(MenuError::NotOpen)?;
+        if !is_current(&player, &handler) {
             return Err(MenuError::NotOpen);
         }
         let mut menu = handler.lock().unwrap_or_else(PoisonError::into_inner);
@@ -487,19 +524,20 @@ impl Menus {
         Ok(menu.revision)
     }
 
-    /// Close the open menu of this runtime, if any.
+    /// Close the open menu of this runtime, if any. Any other window the
+    /// viewer has open stays.
     pub fn close(&self, viewer: PlayerId) -> Result<(), MenuError> {
+        let handler = self.open.lock().remove(&viewer.0);
         let player = self.player(viewer)?;
-        if self
-            .open
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&viewer.0)
-            .is_some()
-        {
+        if handler.is_some_and(|handler| is_current(&player, &handler)) {
             player.close_handled_screen();
         }
         Ok(())
+    }
+
+    /// Number of viewers with an open menu.
+    pub fn viewer_count(&self) -> usize {
+        self.open.lock().len()
     }
 }
 

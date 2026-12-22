@@ -323,3 +323,109 @@ async fn one_clicking_player_does_not_hold_up_another() -> Result {
     engine.shutdown().await?;
     Ok(())
 }
+
+/// An engine in which this offline player is an operator.
+async fn operated(data_dir: PathBuf, name: &str) -> Result<RunningEngine> {
+    let digest = md5::compute(format!("OfflinePlayer:{name}")).0;
+    let id = uuid::Builder::from_md5_bytes(digest).into_uuid();
+    std::fs::create_dir_all(data_dir.join("data"))?;
+    std::fs::write(
+        data_dir.join("data/ops.json"),
+        json!([{"uuid": id, "name": name, "level": 4}]).to_string(),
+    )?;
+    let engine = engine(data_dir, 20).await?;
+    Ok(engine)
+}
+
+async fn command(bot: &mut Bot, text: &str, answer: &str) -> Result {
+    bot.command(text).await?;
+    bot.wait_for(
+        |e| matches!(e, BotEvent::SystemMessage(text) if text.contains(answer)),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_menu_leaves_a_chest_open() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = operated(dir.path().to_owned(), "Shopper").await?;
+    let (menus, mut events) = engine.install_menus();
+    let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Shopper")).await?;
+    let viewer = PlayerId(bot.uuid());
+    online(&engine, 1).await;
+    bot.wait_for(|e| matches!(e, BotEvent::ChunkBatchFinished), WAIT)
+        .await?;
+    command(&mut bot, "setblock ~2 ~ ~ chest", "Changed the block at").await?;
+
+    menus.open(viewer, &page("Shop", "Gold", 5))?;
+    let shop = opened(&mut bot, "Shop").await?;
+    assert_eq!(menus.viewer_count(), 1);
+    bot.close_window(shop.id).await?;
+    assert_eq!(event(&mut events).await?.kind, MenuEventKind::Closed);
+    assert_eq!(menus.viewer_count(), 0);
+
+    let [x, y, z] = bot.position().map(|v| v.floor() as i32);
+    bot.use_item_on([x + 2, y, z], 1).await?;
+    let opened = bot
+        .wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Open { .. })),
+            WAIT,
+        )
+        .await?;
+    let BotEvent::Window(WindowPacket::Open { window, .. }) = opened else {
+        unreachable!()
+    };
+    let chest = contents(&mut bot, window).await?;
+    menus.close(viewer)?;
+    // The server answers an outdated click only in the player's open window.
+    bot.click_window(chest.id, chest.state + 9, 0, 0, ClickMode::Pickup)
+        .await?;
+    assert_eq!(contents(&mut bot, chest.id).await?.slots.len(), 27 + 36);
+
+    bot.close_window(chest.id).await?;
+    bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_kept_for_viewers_who_closed_or_left() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = engine(dir.path().to_owned(), 100).await?;
+    let (menus, _events) = engine.install_menus();
+    let mut bots = Vec::new();
+    for i in 0..100 {
+        let name = format!("Visitor{i}");
+        bots.push(Bot::connect(engine.local_addr(), BotOptions::named(&name)).await?);
+    }
+    online(&engine, 100).await;
+    for bot in &bots {
+        menus.open(PlayerId(bot.uuid()), &page("Shop", "Gold", 5))?;
+    }
+    assert_eq!(menus.viewer_count(), 100);
+    // Half of them close the window first, the others leave with it open.
+    for (i, bot) in bots.iter_mut().enumerate() {
+        if i % 2 == 0 {
+            let shop = opened(bot, "Shop").await?;
+            bot.close_window(shop.id).await?;
+        }
+    }
+    let started = Instant::now();
+    while menus.viewer_count() != 50 && started.elapsed() < WAIT {
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(menus.viewer_count(), 50);
+    for bot in bots {
+        bot.disconnect().await?;
+    }
+    online(&engine, 0).await;
+    let started = Instant::now();
+    while menus.viewer_count() != 0 && started.elapsed() < WAIT {
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(menus.viewer_count(), 0);
+    engine.shutdown().await?;
+    Ok(())
+}
