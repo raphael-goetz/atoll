@@ -137,16 +137,18 @@ async fn built_in_roles_decide_who_may_use_and_configure_tern() {
     staff.push(("owner", sign_in("localowner", &password, Some(scope))));
     let private =
         json!({"provider": {"kind": "local", "endpoint": "http://127.0.0.1:9/v1", "model": "m"}});
-    let plan = |ctx: &Context| {
-        registry.dispatch(
-            &ctx.fresh(),
-            "assistant.configure",
-            Call {
-                input: private.clone(),
-                mode: Mode::Plan,
-                plan_id: None,
-            },
-        )
+    let plan = async |ctx: &Context| {
+        registry
+            .dispatch(
+                &ctx.fresh(),
+                "assistant.configure",
+                Call {
+                    input: private.clone(),
+                    mode: Mode::Plan,
+                    plan_id: None,
+                },
+            )
+            .await
     };
     for (role, ctx) in &staff {
         if matches!(*role, "admin" | "owner") {
