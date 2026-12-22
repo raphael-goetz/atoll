@@ -1,0 +1,420 @@
+//! Emitters on a virtual clock: membership, sharing, chance and work per tick.
+#![allow(clippy::unwrap_used)]
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use atoll_content::*;
+use atoll_types::PlayerId;
+use serde_json::{Value, json};
+
+const OVERWORLD: &str = "minecraft:overworld";
+/// One second and a half-second bell, as sound entries 1 and 2.
+const TRACK: usize = 1;
+const BELL: usize = 2;
+
+fn id(n: usize) -> ContentId {
+    format!("cnt_{n:026}").parse().unwrap()
+}
+
+fn player(n: u32) -> PlayerId {
+    format!("00000000-0000-4000-8000-{n:012}").parse().unwrap()
+}
+
+fn entry(n: usize, name: &str, kind: &str, data: Value) -> Value {
+    json!({"id":id(n),"key":format!("harbor:{name}"),"schema_version":1,
+        "definition":{"kind":kind,"data":data}})
+}
+
+fn file(path: &str, digit: &str) -> Value {
+    json!({"kind":"file","asset":{"path":path,"hash":digit.repeat(64)}})
+}
+
+fn content(emitters: Vec<Value>) -> ContentSet {
+    let mut entries = vec![
+        entry(
+            TRACK,
+            "track",
+            "sound",
+            json!({"variants":[{"source":file("harbor:sounds/track.ogg","a")}]}),
+        ),
+        entry(
+            BELL,
+            "bell",
+            "sound",
+            json!({"variants":[{"source":file("harbor:sounds/bell.ogg","b")}]}),
+        ),
+    ];
+    entries.extend(
+        emitters
+            .into_iter()
+            .enumerate()
+            .map(|(i, data)| entry(10 + i, &format!("emitter/{i}"), "sound_emitter", data)),
+    );
+    serde_json::from_value(json!({
+        "assets":{"harbor:sounds/track.ogg":"a".repeat(64),"harbor:sounds/bell.ogg":"b".repeat(64)},
+        "entries":entries
+    }))
+    .unwrap()
+}
+
+fn recordings() -> BTreeMap<AssetHash, Recording> {
+    [("a", 1000, 2), ("b", 500, 1)]
+        .into_iter()
+        .map(|(digit, duration_ms, channels)| {
+            let recording = Recording {
+                duration_ms,
+                channels,
+            };
+            (digit.repeat(64).parse().unwrap(), recording)
+        })
+        .collect()
+}
+
+fn director(emitters: Vec<Value>, seed: u64) -> SoundDirector {
+    let registry = SoundRegistry::compile(&content(emitters), &recordings()).unwrap();
+    SoundDirector::new(Arc::new(registry), seed)
+}
+
+fn region(sound: usize, channel: &str, from: f64, to: f64) -> Value {
+    json!({"sound":id(sound),"channel":channel,
+        "area":{"kind":"region","min":[from,0,0],"max":[to,100,16]}})
+}
+
+fn at(viewer: PlayerId, x: f64) -> SoundListener<'static> {
+    SoundListener {
+        viewer,
+        world: OVERWORLD,
+        position: [x, 10.0, 8.0],
+        biome: Some("plains"),
+    }
+}
+
+/// Packets as `+event` and `-event`, in order.
+fn names(commands: &[SoundCommand]) -> Vec<String> {
+    commands
+        .iter()
+        .map(|command| match command {
+            SoundCommand::Play { event, .. } => format!("+{event}"),
+            SoundCommand::Stop { event, .. } => format!("-{event}"),
+        })
+        .collect()
+}
+
+#[test]
+fn leaving_one_region_keeps_the_same_track_of_the_other() {
+    let mut director = director(
+        vec![
+            region(TRACK, "ambient", 0.0, 20.0),
+            region(TRACK, "ambient", 10.0, 30.0),
+        ],
+        1,
+    );
+    let (a, b) = (player(1), player(2));
+    // Tick 1: both enter, B into the overlap. Each hears the track once.
+    let out = director.advance(&[at(a, 5.0), at(b, 15.0)]);
+    assert_eq!(names(&out), ["+harbor:track", "+harbor:track"]);
+    assert_eq!((out[0].viewer(), out[1].viewer()), (a, b));
+    assert_eq!((director.active(a), director.active(b)), (1, 2));
+    // A walks into the overlap. The second region joins the running track.
+    assert!(director.advance(&[at(a, 15.0), at(b, 15.0)]).is_empty());
+    assert_eq!(director.active(a), 2);
+    // Both leave the first region. The second one still needs the track.
+    assert!(director.advance(&[at(a, 25.0), at(b, 25.0)]).is_empty());
+    // It repeats after 20 ticks for both, once each.
+    for tick in 4..=20 {
+        let out = director.advance(&[at(a, 25.0), at(b, 25.0)]);
+        assert!(out.is_empty(), "tick {tick}: {out:?}");
+    }
+    let out = director.advance(&[at(a, 25.0), at(b, 25.0)]);
+    assert_eq!(names(&out), ["+harbor:track", "+harbor:track"]);
+    // A leaves the last region. Only A gets the stop.
+    let out = director.advance(&[at(a, 40.0), at(b, 25.0)]);
+    assert_eq!(names(&out), ["-harbor:track"]);
+    assert_eq!(out[0].viewer(), a);
+    assert_eq!((director.active(a), director.active(b)), (0, 1));
+}
+
+#[test]
+fn the_same_sound_on_another_channel_stops_on_its_own() {
+    let mut director = director(
+        vec![
+            region(TRACK, "ambient", 0.0, 20.0),
+            region(TRACK, "weather", 0.0, 10.0),
+        ],
+        1,
+    );
+    let a = player(1);
+    assert_eq!(director.advance(&[at(a, 5.0)]).len(), 2);
+    let out = director.advance(&[at(a, 15.0)]);
+    assert_eq!(
+        out,
+        [SoundCommand::Stop {
+            viewer: a,
+            event: "harbor:track".parse().unwrap(),
+            channel: SoundChannel::Weather,
+        }]
+    );
+}
+
+#[test]
+fn an_instance_kept_alive_by_another_use_is_stopped_when_that_use_ends() {
+    let point = |x: f64, repeat: bool| {
+        json!({"sound":id(BELL),"repeat":repeat,
+            "area":{"kind":"point","position":[x,10,8],"radius":6}})
+    };
+    let mut director = director(vec![point(0.0, false), point(8.0, false)], 1);
+    let a = player(1);
+    // Two positions, two instances of ten ticks. The second starts at tick 6.
+    assert_eq!(names(&director.advance(&[at(a, 0.0)])), ["+harbor:bell"]);
+    for _ in 0..4 {
+        assert!(director.advance(&[at(a, 0.0)]).is_empty());
+    }
+    let out = director.advance(&[at(a, 4.0)]);
+    assert!(
+        matches!(&out[..], [SoundCommand::Play { origin: SoundOrigin::At([x, ..]), .. }] if *x == 8.0)
+    );
+    // The second one ends at tick 7 while the first is audible until tick 11.
+    assert!(director.advance(&[at(a, 0.0)]).is_empty());
+    for _ in 8..=10 {
+        assert!(director.advance(&[at(a, 0.0)]).is_empty());
+    }
+    // Then nothing needs the event, and the rest of the second one is cut.
+    assert_eq!(names(&director.advance(&[at(a, 0.0)])), ["-harbor:bell"]);
+}
+
+#[test]
+fn one_music_emitter_plays_and_requested_music_replaces_it() {
+    let mut low = region(TRACK, "music", 0.0, 20.0);
+    low["priority"] = json!(1);
+    let mut high = region(BELL, "music", 10.0, 20.0);
+    high["priority"] = json!(2);
+    let mut director = director(vec![low, high], 1);
+    let a = player(1);
+    assert_eq!(names(&director.advance(&[at(a, 5.0)])), ["+harbor:track"]);
+    assert_eq!(
+        names(&director.advance(&[at(a, 15.0)])),
+        ["+harbor:bell", "-harbor:track"]
+    );
+    assert_eq!(
+        names(&director.advance(&[at(a, 5.0)])),
+        ["+harbor:track", "-harbor:bell"]
+    );
+    let mut request = SoundRequest::new(id(BELL), SoundChannel::Music);
+    request.repeat = true;
+    let (playback, out) = director.play(&[a], &request).unwrap();
+    assert_eq!(names(&out), ["+harbor:bell"]);
+    assert_eq!(names(&director.advance(&[at(a, 5.0)])), ["-harbor:track"]);
+    assert_eq!(names(&director.stop(playback)), ["-harbor:bell"]);
+    assert_eq!(names(&director.advance(&[at(a, 5.0)])), ["+harbor:track"]);
+}
+
+#[test]
+fn a_private_playback_reaches_its_audience_only_and_stops_independently() {
+    let mut director = director(vec![region(BELL, "ambient", 0.0, 20.0)], 1);
+    let (a, b) = (player(1), player(2));
+    let here = [at(a, 5.0), at(b, 5.0)];
+    assert_eq!(director.advance(&here).len(), 2);
+    let mut request = SoundRequest::new(id(TRACK), SoundChannel::Voice);
+    request.repeat = true;
+    let (playback, out) = director.play(&[a, a], &request).unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].viewer(), a);
+    // The private loop and the region of ten ticks run side by side. B never
+    // hears the private sound.
+    let mut heard = Vec::new();
+    for _ in 0..20 {
+        heard.extend(director.advance(&here));
+    }
+    let private: Vec<_> = heard
+        .iter()
+        .filter(|c| names(std::slice::from_ref(*c)) == ["+harbor:track"])
+        .map(SoundCommand::viewer)
+        .collect();
+    assert_eq!(private, [a]);
+    assert_eq!(names(&heard).len(), 5);
+    let out = director.stop(playback);
+    assert_eq!(names(&out), ["-harbor:track"]);
+    assert_eq!(out[0].viewer(), a);
+    assert!(director.stop(playback).is_empty());
+
+    request.volume = 0.0;
+    assert_eq!(
+        director.play(&[a], &request).unwrap_err(),
+        SoundError::Request
+    );
+    let unknown = SoundRequest::new(id(99), SoundChannel::Ui);
+    assert_eq!(
+        director.play(&[a], &unknown).unwrap_err(),
+        SoundError::Unknown
+    );
+}
+
+#[test]
+fn chance_depends_on_the_seed_and_not_on_other_viewers() {
+    let mut drip = region(BELL, "ambient", 0.0, 20.0);
+    drip["chance"] = json!(0.5);
+    drip["interval_ticks"] = json!(10);
+    let run = |seed: u64, viewers: &[u32]| {
+        let mut director = director(vec![drip.clone()], seed);
+        let mut starts = Vec::new();
+        for tick in 1..=1000_u32 {
+            let listeners: Vec<_> = viewers.iter().map(|n| at(player(*n), 5.0)).collect();
+            for command in director.advance(&listeners) {
+                assert!(matches!(command, SoundCommand::Play { .. }));
+                if command.viewer() == player(1) {
+                    assert_eq!(tick % 10, 1);
+                    starts.push((tick, command));
+                }
+            }
+        }
+        starts
+    };
+    let alone = run(7, &[1]);
+    assert_eq!(alone, run(7, &[1]));
+    assert_eq!(alone, run(7, &[2, 1, 3]));
+    assert_ne!(alone, run(8, &[1]));
+    // 100 attempts at one half. The bound is six standard deviations.
+    assert!((20..=80).contains(&alone.len()), "{}", alone.len());
+}
+
+#[test]
+fn a_viewer_who_was_absent_starts_afresh_without_a_stop() {
+    let mut director = director(vec![region(TRACK, "ambient", 0.0, 20.0)], 1);
+    let a = player(1);
+    assert_eq!(director.advance(&[at(a, 5.0)]).len(), 1);
+    assert!(director.advance(&[]).is_empty());
+    assert_eq!(director.active(a), 0);
+    assert_eq!(names(&director.advance(&[at(a, 5.0)])), ["+harbor:track"]);
+}
+
+#[test]
+fn biomes_dimensions_and_everywhere_select_their_viewers() {
+    let mut nether = json!({"sound":id(TRACK),"area":{"kind":"everywhere"}});
+    nether["world"] = json!("minecraft:the_nether");
+    let mut director = director(
+        vec![
+            json!({"sound":id(BELL),"area":{"kind":"biome","biome":"minecraft:plains"}}),
+            nether,
+        ],
+        1,
+    );
+    let a = player(1);
+    assert_eq!(names(&director.advance(&[at(a, 5.0)])), ["+harbor:bell"]);
+    let desert = SoundListener {
+        biome: Some("minecraft:desert"),
+        ..at(a, 5.0)
+    };
+    assert_eq!(names(&director.advance(&[desert])), ["-harbor:bell"]);
+    let below = SoundListener {
+        world: "the_nether",
+        biome: None,
+        ..desert
+    };
+    assert_eq!(names(&director.advance(&[below])), ["+harbor:track"]);
+}
+
+#[test]
+fn work_per_tick_does_not_grow_with_distant_emitters() {
+    let run = |distant: u32| {
+        let mut emitters = vec![
+            region(TRACK, "ambient", 0.0, 64.0),
+            json!({"sound":id(BELL),"interval_ticks":15,
+                "area":{"kind":"point","position":[40,10,8],"radius":12}}),
+        ];
+        emitters.extend((0..distant).map(|n| {
+            json!({"sound":id(BELL),"area":{"kind":"point",
+                "position":[1000 + 40 * n, 10, 8],"radius":16}})
+        }));
+        let mut director = director(emitters, 3);
+        let mut packets = Vec::new();
+        for tick in 0..200_u32 {
+            packets.extend(director.advance(&[at(player(1), f64::from(tick % 80))]));
+        }
+        (director.work(), packets)
+    };
+    let (alone, packets) = run(0);
+    assert!(alone.candidates > 0 && alone.due > 0 && alone.stopped > 0);
+    // At most both nearby emitters are checked in one tick.
+    assert!(alone.candidates <= 2 * 200);
+    for distant in [100, 2000] {
+        let (work, same) = run(distant);
+        assert_eq!(work, alone, "{distant} distant emitters");
+        assert_eq!(same, packets);
+    }
+}
+
+#[test]
+fn lengths_follow_pitch_nested_events_and_reject_unmeasured_recordings() {
+    let mut set = content(vec![
+        json!({"sound":id(BELL),"pitch":0.5,"area":{"kind":"everywhere"}}),
+    ]);
+    set.entries.push(
+        serde_json::from_value(entry(
+            3,
+            "alarm",
+            "sound",
+            json!({"variants":[
+                {"source":{"kind":"event","sound":id(TRACK)},"pitch":2.0,"volume":3.0},
+                {"source":file("harbor:sounds/bell.ogg","b")}
+            ]}),
+        ))
+        .unwrap(),
+    );
+    let registry = SoundRegistry::compile(&set, &recordings()).unwrap();
+    let alarm = registry.sound(id(3)).unwrap();
+    assert_eq!(alarm.key.as_str(), "harbor:alarm");
+    assert_eq!((alarm.duration_ms, alarm.range), (500.0, 48.0));
+    assert!(alarm.stereo && !registry.sound(id(BELL)).unwrap().stereo);
+    assert_eq!((alarm.ticks(1.0), alarm.ticks(2.0)), (10, 5));
+    let emitter = registry.emitters().next().unwrap();
+    assert_eq!((emitter.duration, emitter.interval), (20, 20));
+    assert_eq!(
+        SoundRegistry::compile(&set, &BTreeMap::new()).unwrap_err(),
+        SoundError::Recording
+    );
+}
+
+#[test]
+fn emitters_are_checked_at_the_authored_field() {
+    let valid = region(TRACK, "ambient", 0.0, 20.0);
+    for (field, value, path) in [
+        ("chance", json!(0), "/chance"),
+        ("chance", json!(1.5), "/chance"),
+        ("volume", json!(0), "/volume"),
+        ("pitch", json!(3), "/pitch"),
+        ("interval_ticks", json!(9), "/interval_ticks"),
+        (
+            "area",
+            json!({"kind":"point","position":[0,0,0],"radius":0.5}),
+            "/area/radius",
+        ),
+        (
+            "area",
+            json!({"kind":"region","min":[0,0,0],"max":[16,0,16]}),
+            "/area/max/1",
+        ),
+        (
+            "area",
+            json!({"kind":"region","min":[0,0,0],"max":[2000,1,16]}),
+            "/area/max/0",
+        ),
+    ] {
+        let mut emitter = valid.clone();
+        emitter[field] = value;
+        let findings = content(vec![emitter]).validate();
+        assert_eq!(findings.len(), 1, "{field}: {findings:?}");
+        assert_eq!(
+            findings[0].path,
+            format!("/entries/2/definition/data{path}")
+        );
+        assert_eq!(findings[0].code, DiagnosticCode::InvalidRange);
+    }
+    let mut wrong = valid;
+    wrong["sound"] = json!(id(10));
+    let findings = content(vec![wrong]).validate();
+    assert!(
+        findings
+            .iter()
+            .any(|d| d.code == DiagnosticCode::WrongReferenceKind)
+    );
+}

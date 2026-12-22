@@ -1,0 +1,310 @@
+//! Sounds of one release with measured lengths, and emitters by chunk.
+
+use std::collections::{BTreeMap, HashMap};
+
+use atoll_types::ContentId;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{MIN_SOUND_INTERVAL, SoundArea, SoundEmitter};
+use crate::{AssetHash, ContentSet, Definition, Key, Severity, Sound, SoundSource};
+
+/// Attenuation distance the client uses when a variant names none.
+const DEFAULT_RANGE: f64 = 16.0;
+const TICK_MS: f64 = 50.0;
+
+/// Properties of one OGG recording, measured by the pack compiler.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Recording {
+    /// Length in milliseconds, rounded up.
+    pub duration_ms: u64,
+    /// Audio channels. The client places only mono recordings in the world.
+    pub channels: u8,
+}
+
+/// A sound cannot be resolved or played.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum SoundError {
+    /// The release content did not pass validation.
+    #[error("The sounds of this release failed validation")]
+    Definition,
+    /// A recording has no measured length.
+    #[error("A recording of this release was not measured. Build the pack again")]
+    Recording,
+    /// No active sound with this identity.
+    #[error("Unknown sound")]
+    Unknown,
+    /// Volume, pitch or position is out of range.
+    #[error("Use a volume up to 16, a pitch from 0.5 to 2 and a position in the world")]
+    Request,
+}
+
+/// One sound event of the release's pack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegisteredSound {
+    /// Permanent identity.
+    pub id: ContentId,
+    /// Event name in the pack.
+    pub key: Key,
+    /// Longest variant at its own pitch, in milliseconds.
+    pub duration_ms: f64,
+    /// Distance in blocks at which it fades out at volume one.
+    pub range: f64,
+    /// Whether any variant has more than one channel.
+    pub stereo: bool,
+}
+
+impl RegisteredSound {
+    /// Ticks until the longest variant ends at this pitch, at least one.
+    pub fn ticks(&self, pitch: f32) -> u32 {
+        // The client never plays below half speed.
+        let ticks = (self.duration_ms / f64::from(pitch.max(0.5)) / TICK_MS).ceil();
+        // The conversion saturates. Recordings are limited to minutes.
+        (ticks as u32).max(1)
+    }
+}
+
+/// An emitter with its resolved schedule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegisteredEmitter {
+    /// Permanent identity.
+    pub id: ContentId,
+    /// Editable name at this revision.
+    pub key: Key,
+    /// Authored settings.
+    pub emitter: SoundEmitter,
+    /// Event name of the sound.
+    pub event: Key,
+    /// Length of the sound at the emitter's pitch, in ticks.
+    pub duration: u32,
+    /// Ticks between two starts.
+    pub interval: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Index {
+    cells: HashMap<[i32; 2], Vec<usize>>,
+    biomes: HashMap<String, Vec<usize>>,
+    everywhere: Vec<usize>,
+}
+
+impl Index {
+    fn insert(&mut self, slot: usize, area: &SoundArea) {
+        let (min, max) = match area {
+            SoundArea::Point { position, radius } => {
+                let r = f64::from(*radius);
+                (position.map(|v| v - r), position.map(|v| v + r))
+            }
+            SoundArea::Region { min, max } => (*min, *max),
+            SoundArea::Biome { biome } => {
+                let name = short(biome.as_str()).to_owned();
+                self.biomes.entry(name).or_default().push(slot);
+                return;
+            }
+            SoundArea::Everywhere {} => {
+                self.everywhere.push(slot);
+                return;
+            }
+        };
+        for x in chunk(min[0])..=chunk(max[0]) {
+            for z in chunk(min[2])..=chunk(max[2]) {
+                self.cells.entry([x, z]).or_default().push(slot);
+            }
+        }
+    }
+
+    fn at(&self, cell: [i32; 2], biome: Option<&str>) -> impl Iterator<Item = usize> + '_ {
+        let near = self.cells.get(&cell).into_iter().flatten();
+        let biome = biome.and_then(|name| self.biomes.get(short(name)));
+        near.chain(biome.into_iter().flatten())
+            .chain(&self.everywhere)
+            .copied()
+    }
+}
+
+fn chunk(v: f64) -> i32 {
+    (v / 16.0).floor() as i32
+}
+
+// The engine names vanilla biomes and dimensions with or without a namespace.
+fn short(name: &str) -> &str {
+    name.strip_prefix("minecraft:").unwrap_or(name)
+}
+
+/// Immutable sounds and emitters of one release.
+#[derive(Clone, Debug, Default)]
+pub struct SoundRegistry {
+    sounds: BTreeMap<ContentId, RegisteredSound>,
+    emitters: Vec<RegisteredEmitter>,
+    any: Index,
+    worlds: HashMap<String, Index>,
+}
+
+impl SoundRegistry {
+    /// Resolve every sound and index every emitter. `recordings` holds the
+    /// measured properties of each OGG file by its digest.
+    pub fn compile(
+        content: &ContentSet,
+        recordings: &BTreeMap<AssetHash, Recording>,
+    ) -> Result<Self, SoundError> {
+        if content
+            .validate()
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+        {
+            return Err(SoundError::Definition);
+        }
+        let mut entries: Vec<_> = content.entries.iter().collect();
+        entries.sort_by_key(|entry| entry.id);
+        let authored: BTreeMap<_, _> = entries
+            .iter()
+            .filter_map(|entry| match &entry.definition {
+                Definition::Sound(sound) => Some((entry.id, (&entry.key, sound))),
+                _ => None,
+            })
+            .collect();
+        let mut sounds = BTreeMap::new();
+        // Nested events form a tree without cycles, which validation checked.
+        // An explicit stack keeps long chains off the native and WASM stacks.
+        for &root in authored.keys() {
+            let mut stack = vec![root];
+            while let Some(&id) = stack.last() {
+                if sounds.contains_key(&id) {
+                    stack.pop();
+                    continue;
+                }
+                let (key, sound) = authored.get(&id).ok_or(SoundError::Unknown)?;
+                let missing = nested(sound).find(|id| !sounds.contains_key(id));
+                if let Some(child) = missing {
+                    stack.push(child);
+                    continue;
+                }
+                let resolved = resolve(id, key, sound, &sounds, recordings)?;
+                sounds.insert(id, resolved);
+                stack.pop();
+            }
+        }
+
+        let mut registry = Self {
+            sounds,
+            ..Self::default()
+        };
+        for entry in entries {
+            let Definition::SoundEmitter(emitter) = &entry.definition else {
+                continue;
+            };
+            let sound = registry
+                .sounds
+                .get(&emitter.sound)
+                .ok_or(SoundError::Unknown)?;
+            let duration = sound.ticks(emitter.pitch);
+            let index = match &emitter.world {
+                Some(world) => registry
+                    .worlds
+                    .entry(short(world.as_str()).to_owned())
+                    .or_default(),
+                None => &mut registry.any,
+            };
+            index.insert(registry.emitters.len(), &emitter.area);
+            registry.emitters.push(RegisteredEmitter {
+                id: entry.id,
+                key: entry.key.clone(),
+                emitter: emitter.clone(),
+                event: sound.key.clone(),
+                duration,
+                interval: emitter
+                    .interval_ticks
+                    .unwrap_or(duration)
+                    .max(MIN_SOUND_INTERVAL),
+            });
+        }
+        Ok(registry)
+    }
+
+    /// Whether the release has neither sounds nor emitters.
+    pub fn is_empty(&self) -> bool {
+        self.sounds.is_empty()
+    }
+
+    /// Find a sound by its permanent identity.
+    pub fn sound(&self, id: ContentId) -> Option<&RegisteredSound> {
+        self.sounds.get(&id)
+    }
+
+    /// Sounds in permanent ID order.
+    pub fn sounds(&self) -> impl Iterator<Item = &RegisteredSound> {
+        self.sounds.values()
+    }
+
+    /// Emitters in permanent ID order.
+    pub fn emitters(&self) -> impl Iterator<Item = &RegisteredEmitter> {
+        self.emitters.iter()
+    }
+
+    /// Emitters whose chunks, biome or world include this position. Only
+    /// these need an exact check, however many the release has elsewhere.
+    pub fn candidates<'a>(
+        &'a self,
+        world: &str,
+        position: [f64; 3],
+        biome: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a RegisteredEmitter> {
+        let cell = [chunk(position[0]), chunk(position[2])];
+        let own = self.worlds.get(short(world));
+        self.any
+            .at(cell, biome)
+            .chain(own.into_iter().flat_map(move |index| index.at(cell, biome)))
+            .filter_map(|slot| self.emitters.get(slot))
+    }
+}
+
+fn nested(sound: &Sound) -> impl Iterator<Item = ContentId> + '_ {
+    sound.variants.iter().filter_map(|v| match &v.source {
+        SoundSource::Event { sound } => Some(*sound),
+        SoundSource::File { .. } => None,
+    })
+}
+
+fn resolve(
+    id: ContentId,
+    key: &Key,
+    sound: &Sound,
+    done: &BTreeMap<ContentId, RegisteredSound>,
+    recordings: &BTreeMap<AssetHash, Recording>,
+) -> Result<RegisteredSound, SoundError> {
+    let mut resolved = RegisteredSound {
+        id,
+        key: key.clone(),
+        duration_ms: 0.0,
+        range: 0.0,
+        stereo: false,
+    };
+    for variant in &sound.variants {
+        let (duration, range, stereo) = match &variant.source {
+            SoundSource::File {
+                asset,
+                attenuation_distance,
+                ..
+            } => {
+                let recording = recordings.get(&asset.hash).ok_or(SoundError::Recording)?;
+                (
+                    recording.duration_ms as f64,
+                    attenuation_distance.map_or(DEFAULT_RANGE, f64::from),
+                    recording.channels > 1,
+                )
+            }
+            SoundSource::Event { sound } => {
+                let inner = done.get(sound).ok_or(SoundError::Unknown)?;
+                (inner.duration_ms, inner.range, inner.stereo)
+            }
+        };
+        let pitch = f64::from(variant.pitch).clamp(0.5, 2.0);
+        resolved.duration_ms = resolved.duration_ms.max(duration / pitch);
+        resolved.range = resolved
+            .range
+            .max(range * f64::from(variant.volume).max(1.0));
+        resolved.stereo |= stereo;
+    }
+    Ok(resolved)
+}

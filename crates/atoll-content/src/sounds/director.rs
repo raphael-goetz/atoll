@@ -1,0 +1,559 @@
+//! What each viewer hears, advanced tick by tick.
+//!
+//! The client can stop a sound only by event name and channel, never one of
+//! several instances. The director therefore counts the uses of each pair per
+//! viewer. Ending one use sends a stop only when no other use of that pair is
+//! audible. Sounds that follow the viewer share one instance: a second region
+//! with the same music joins the running track instead of doubling it.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use atoll_types::{ContentId, PlayerId};
+
+use super::{
+    MIN_SOUND_INTERVAL, RegisteredEmitter, SoundArea, SoundChannel, SoundError, SoundRegistry,
+    valid_pitch, valid_position, valid_volume,
+};
+use crate::Key;
+
+/// One explicit playback, shared by its whole audience.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct PlaybackId(u64);
+
+/// Where a viewer hears a sound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SoundOrigin {
+    /// At a fixed position. The client fades it with distance.
+    At([f64; 3]),
+    /// At the viewer, wherever they go.
+    Follow,
+}
+
+/// A sound started by the server or a game instead of an emitter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundRequest {
+    /// Sound of the active release.
+    pub sound: ContentId,
+    /// Volume slider. Music started this way replaces the music of emitters.
+    pub channel: SoundChannel,
+    /// Fixed position or the viewer.
+    pub origin: SoundOrigin,
+    /// Volume multiplier up to 16.
+    pub volume: f32,
+    /// Pitch multiplier from 0.5 to 2.
+    pub pitch: f32,
+    /// Start again whenever it ends, until it is stopped.
+    pub repeat: bool,
+}
+
+impl SoundRequest {
+    /// Play once at the viewer at normal volume and pitch.
+    pub fn new(sound: ContentId, channel: SoundChannel) -> Self {
+        Self {
+            sound,
+            channel,
+            origin: SoundOrigin::Follow,
+            volume: 1.0,
+            pitch: 1.0,
+            repeat: false,
+        }
+    }
+}
+
+/// An online viewer who can hear the release's sounds, at one tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundListener<'a> {
+    /// Viewer.
+    pub viewer: PlayerId,
+    /// Dimension name, such as `minecraft:overworld`.
+    pub world: &'a str,
+    /// Position of the feet in blocks.
+    pub position: [f64; 3],
+    /// Biome at that position. Needed only for biome emitters.
+    pub biome: Option<&'a str>,
+}
+
+/// One packet for one viewer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SoundCommand {
+    /// Start an instance.
+    Play {
+        /// Only recipient.
+        viewer: PlayerId,
+        /// Event name in the pack.
+        event: Key,
+        /// Volume slider.
+        channel: SoundChannel,
+        /// Fixed position or the viewer.
+        origin: SoundOrigin,
+        /// Volume multiplier.
+        volume: f32,
+        /// Pitch multiplier.
+        pitch: f32,
+        /// Selects the variant on the client.
+        seed: i64,
+    },
+    /// Stop every instance of this event on this channel.
+    Stop {
+        /// Only recipient.
+        viewer: PlayerId,
+        /// Event name in the pack.
+        event: Key,
+        /// Volume slider it was played on.
+        channel: SoundChannel,
+    },
+}
+
+impl SoundCommand {
+    /// The only viewer who gets this packet.
+    pub fn viewer(&self) -> PlayerId {
+        match self {
+            Self::Play { viewer, .. } | Self::Stop { viewer, .. } => *viewer,
+        }
+    }
+}
+
+/// Work done since the start. Independent of emitters far from any viewer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SoundWork {
+    /// Viewers evaluated, summed over all ticks.
+    pub viewers: u64,
+    /// Emitters checked against a viewer's position.
+    pub candidates: u64,
+    /// Starts that were due, including those that chance or sharing skipped.
+    pub due: u64,
+    /// Instances started.
+    pub started: u64,
+    /// Stop commands issued.
+    pub stopped: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum Owner {
+    Emitter(ContentId),
+    Playback(PlaybackId),
+}
+
+#[derive(Clone, Debug)]
+struct Use {
+    event: Key,
+    channel: SoundChannel,
+    origin: SoundOrigin,
+    volume: f32,
+    pitch: f32,
+    chance: f32,
+    duration: u64,
+    /// Time between two starts, or none to start once.
+    interval: Option<u64>,
+    /// Tick of the next start.
+    next: Option<u64>,
+    /// First tick at which the last instance is silent.
+    until: u64,
+}
+
+impl Use {
+    fn emitter(source: &RegisteredEmitter, tick: u64) -> Self {
+        let emitter = &source.emitter;
+        Self {
+            event: source.event.clone(),
+            channel: emitter.channel,
+            origin: match emitter.area {
+                SoundArea::Point { position, .. } => SoundOrigin::At(position),
+                _ => SoundOrigin::Follow,
+            },
+            volume: emitter.volume,
+            pitch: emitter.pitch,
+            chance: emitter.chance,
+            duration: source.duration.into(),
+            interval: emitter.repeat.then(|| source.interval.into()),
+            next: Some(tick),
+            until: 0,
+        }
+    }
+
+    fn follows(&self) -> bool {
+        self.origin == SoundOrigin::Follow
+    }
+
+    fn is(&self, event: &Key, channel: SoundChannel) -> bool {
+        self.channel == channel && &self.event == event
+    }
+
+    fn start(&self, viewer: PlayerId, seed: i64) -> SoundCommand {
+        SoundCommand::Play {
+            viewer,
+            event: self.event.clone(),
+            channel: self.channel,
+            origin: self.origin,
+            volume: self.volume,
+            pitch: self.pitch,
+            seed,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Viewer {
+    uses: BTreeMap<Owner, Use>,
+    /// Instances whose use ended while another one kept the pair audible,
+    /// with the tick at which the last of them falls silent.
+    orphans: BTreeMap<(Key, SoundChannel), u64>,
+}
+
+impl Viewer {
+    fn audible(&self, event: &Key, channel: SoundChannel, tick: u64) -> bool {
+        self.uses
+            .values()
+            .any(|u| u.is(event, channel) && u.until > tick)
+    }
+
+    /// End one use and leave its instance to [`Self::reap`].
+    fn end(&mut self, owner: Owner, tick: u64) {
+        if let Some(ended) = self.uses.remove(&owner)
+            && ended.until > tick
+        {
+            let until = self
+                .orphans
+                .entry((ended.event, ended.channel))
+                .or_default();
+            *until = (*until).max(ended.until);
+        }
+    }
+
+    /// Stop ended instances once nothing else needs their event and channel.
+    fn reap(&mut self, viewer: PlayerId, tick: u64, out: &mut Vec<SoundCommand>) {
+        if self.orphans.is_empty() {
+            return;
+        }
+        let orphans = std::mem::take(&mut self.orphans);
+        for ((event, channel), until) in orphans {
+            if until <= tick {
+                continue;
+            }
+            if self.audible(&event, channel, tick) {
+                self.orphans.insert((event, channel), until);
+            } else {
+                out.push(SoundCommand::Stop {
+                    viewer,
+                    event,
+                    channel,
+                });
+            }
+        }
+    }
+}
+
+/// Music and ambience of every viewer on one server.
+///
+/// Call [`Self::advance`] once per tick with everyone who can hear the
+/// release. A viewer who is missing from a tick is forgotten without a packet
+/// and starts afresh when they return, for example after a respawn.
+#[derive(Debug)]
+pub struct SoundDirector {
+    registry: Arc<SoundRegistry>,
+    seed: u64,
+    tick: u64,
+    playbacks: u64,
+    viewers: BTreeMap<PlayerId, Viewer>,
+    work: SoundWork,
+}
+
+impl SoundDirector {
+    /// Start at tick zero. The seed decides chances and variants.
+    pub fn new(registry: Arc<SoundRegistry>, seed: u64) -> Self {
+        Self {
+            registry,
+            seed,
+            tick: 0,
+            playbacks: 0,
+            viewers: BTreeMap::new(),
+            work: SoundWork::default(),
+        }
+    }
+
+    /// The release's sounds.
+    pub fn registry(&self) -> &SoundRegistry {
+        &self.registry
+    }
+
+    /// Ticks advanced so far.
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// Counters since the start.
+    pub fn work(&self) -> SoundWork {
+        self.work
+    }
+
+    /// Emitters and explicit playbacks that are active for one viewer.
+    pub fn active(&self, viewer: PlayerId) -> usize {
+        self.viewers.get(&viewer).map_or(0, |v| v.uses.len())
+    }
+
+    /// Advance by one tick and return the packets to send, in order.
+    pub fn advance(&mut self, listeners: &[SoundListener<'_>]) -> Vec<SoundCommand> {
+        self.tick += 1;
+        let present: BTreeSet<_> = listeners.iter().map(|l| l.viewer).collect();
+        self.viewers.retain(|viewer, _| present.contains(viewer));
+        let mut out = Vec::new();
+        for listener in listeners {
+            self.evaluate(listener, &mut out);
+        }
+        self.count(&out);
+        out
+    }
+
+    fn evaluate(&mut self, listener: &SoundListener<'_>, out: &mut Vec<SoundCommand>) {
+        let tick = self.tick;
+        let viewer = listener.viewer;
+        let state = self.viewers.entry(viewer).or_default();
+        self.work.viewers += 1;
+
+        let mut wanted = BTreeMap::new();
+        let mut music: Option<&RegisteredEmitter> = None;
+        for source in self
+            .registry
+            .candidates(listener.world, listener.position, listener.biome)
+        {
+            self.work.candidates += 1;
+            if !source.emitter.area.contains(listener.position) {
+                continue;
+            }
+            if source.emitter.channel != SoundChannel::Music {
+                wanted.insert(source.id, source);
+            } else if music.is_none_or(|best| {
+                // The older entry wins a tie, whatever order the index has.
+                let (a, b) = (source.emitter.priority, best.emitter.priority);
+                a > b || (a == b && source.id < best.id)
+            }) {
+                music = Some(source);
+            }
+        }
+        let requested = state.uses.iter().any(|(owner, u)| {
+            matches!(owner, Owner::Playback(_)) && u.channel == SoundChannel::Music
+        });
+        if let Some(source) = music.filter(|_| !requested) {
+            wanted.insert(source.id, source);
+        }
+
+        let left: BTreeSet<_> = state
+            .uses
+            .keys()
+            .filter(|owner| matches!(owner, Owner::Emitter(id) if !wanted.contains_key(id)))
+            .copied()
+            .collect();
+        for (id, source) in wanted {
+            state
+                .uses
+                .entry(Owner::Emitter(id))
+                .or_insert_with(|| Use::emitter(source, tick));
+        }
+        // A track that continues in the next region is joined before the old
+        // region ends, so it plays on. A positioned sound with the same event
+        // starts after the stop, which would silence it too.
+        let clock = Clock {
+            seed: self.seed,
+            tick,
+            viewer,
+        };
+        self.work.due += clock.start(state, true, &left, out);
+        for owner in &left {
+            state.end(*owner, tick);
+        }
+        state.reap(viewer, tick, out);
+        self.work.due += clock.start(state, false, &left, out);
+        // An explicit playback without another start is over once silent.
+        state.uses.retain(|owner, u| {
+            matches!(owner, Owner::Emitter(_)) || u.next.is_some() || u.until > tick
+        });
+    }
+
+    fn count(&mut self, commands: &[SoundCommand]) {
+        for command in commands {
+            match command {
+                SoundCommand::Play { .. } => self.work.started += 1,
+                SoundCommand::Stop { .. } => self.work.stopped += 1,
+            }
+        }
+    }
+
+    /// Play a sound at once for exactly these viewers. Nobody else gets a
+    /// packet. Duplicate viewers count once.
+    pub fn play(
+        &mut self,
+        audience: &[PlayerId],
+        request: &SoundRequest,
+    ) -> Result<(PlaybackId, Vec<SoundCommand>), SoundError> {
+        let sound = self
+            .registry
+            .sound(request.sound)
+            .ok_or(SoundError::Unknown)?;
+        let placed = match &request.origin {
+            SoundOrigin::At(position) => valid_position(position),
+            SoundOrigin::Follow => true,
+        };
+        if !placed || !valid_volume(request.volume) || !valid_pitch(request.pitch) {
+            return Err(SoundError::Request);
+        }
+        self.playbacks += 1;
+        let id = PlaybackId(self.playbacks);
+        let duration = sound.ticks(request.pitch);
+        let interval = u64::from(duration.max(MIN_SOUND_INTERVAL));
+        let playing = Use {
+            event: sound.key.clone(),
+            channel: request.channel,
+            origin: request.origin,
+            volume: request.volume,
+            pitch: request.pitch,
+            chance: 1.0,
+            duration: duration.into(),
+            interval: request.repeat.then_some(interval),
+            next: request.repeat.then_some(self.tick + interval),
+            until: self.tick + u64::from(duration),
+        };
+        let mut out = Vec::new();
+        for viewer in audience.iter().copied().collect::<BTreeSet<_>>() {
+            let owner = Owner::Playback(id);
+            let clock = Clock {
+                seed: self.seed,
+                tick: self.tick,
+                viewer,
+            };
+            out.push(playing.start(viewer, clock.variant(owner)));
+            self.viewers
+                .entry(viewer)
+                .or_default()
+                .uses
+                .insert(owner, playing.clone());
+        }
+        self.count(&out);
+        Ok((id, out))
+    }
+
+    /// Stop one playback for its whole audience. Other uses of the same sound
+    /// keep playing. A finished or unknown playback needs no packet.
+    pub fn stop(&mut self, id: PlaybackId) -> Vec<SoundCommand> {
+        let viewers: Vec<_> = self.viewers.keys().copied().collect();
+        viewers
+            .into_iter()
+            .flat_map(|viewer| self.stop_for(id, viewer))
+            .collect()
+    }
+
+    /// Stop one playback for one member of its audience.
+    pub fn stop_for(&mut self, id: PlaybackId, viewer: PlayerId) -> Vec<SoundCommand> {
+        let mut out = Vec::new();
+        let tick = self.tick;
+        if let Some(state) = self.viewers.get_mut(&viewer) {
+            state.end(Owner::Playback(id), tick);
+            state.reap(viewer, tick, &mut out);
+        }
+        self.count(&out);
+        out
+    }
+
+    /// Drop a viewer whose client no longer plays anything.
+    pub fn forget(&mut self, viewer: PlayerId) {
+        self.viewers.remove(&viewer);
+    }
+}
+
+/// Random choices of one viewer at one tick. They depend on nothing else, so
+/// another viewer or emitter cannot shift them.
+struct Clock {
+    seed: u64,
+    tick: u64,
+    viewer: PlayerId,
+}
+
+impl Clock {
+    /// Start every due use of one kind and return how many were due.
+    fn start(
+        &self,
+        state: &mut Viewer,
+        follow: bool,
+        left: &BTreeSet<Owner>,
+        out: &mut Vec<SoundCommand>,
+    ) -> u64 {
+        let due: Vec<_> = state
+            .uses
+            .iter()
+            .filter(|(owner, u)| {
+                u.next.is_some_and(|next| next <= self.tick)
+                    && u.follows() == follow
+                    && !left.contains(*owner)
+            })
+            .map(|(owner, _)| *owner)
+            .collect();
+        for owner in &due {
+            // The running instance of a sound that follows the viewer.
+            let running = state.uses.get(owner).filter(|_| follow).and_then(|own| {
+                state
+                    .uses
+                    .iter()
+                    .filter(|(other, u)| {
+                        *other != owner
+                            && u.follows()
+                            && u.is(&own.event, own.channel)
+                            && u.until > self.tick
+                    })
+                    .map(|(_, u)| (u.until, u.next))
+                    .max()
+            });
+            let Some(own) = state.uses.get_mut(owner) else {
+                continue;
+            };
+            own.next = own.interval.map(|interval| self.tick + interval);
+            if self.unit(*owner) >= f64::from(own.chance) {
+                continue;
+            }
+            if let Some((until, next)) = running {
+                own.until = until;
+                // Start again together with the instance this use joined.
+                own.next = own.interval.map(|_| next.unwrap_or(until).max(until));
+            } else {
+                own.until = self.tick + own.duration;
+                out.push(own.start(self.viewer, self.variant(*owner)));
+            }
+        }
+        due.len() as u64
+    }
+
+    fn unit(&self, owner: Owner) -> f64 {
+        // The top 53 bits fill the mantissa of a number below one.
+        (self.draw(owner, 0) >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    fn variant(&self, owner: Owner) -> i64 {
+        self.draw(owner, 1).cast_signed()
+    }
+
+    fn draw(&self, owner: Owner, purpose: u64) -> u64 {
+        let source = match owner {
+            Owner::Emitter(id) => text(&id.to_string()),
+            Owner::Playback(PlaybackId(id)) => mix(id),
+        };
+        [text(&self.viewer.to_string()), source, self.tick, purpose]
+            .into_iter()
+            .fold(mix(self.seed), |state, value| mix(state ^ value))
+    }
+}
+
+// FNV-1a, stable across platforms and versions.
+fn text(value: &str) -> u64 {
+    value.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+// One step of SplitMix64.
+fn mix(state: u64) -> u64 {
+    let mut z = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}

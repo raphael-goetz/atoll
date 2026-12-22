@@ -1,0 +1,249 @@
+//! Placed sounds of a release and the schedule that plays them per viewer.
+//!
+//! A [`SoundEmitter`] places one [`Sound`](crate::Sound) at a point, in a
+//! region, in a biome or everywhere. [`SoundRegistry`] joins the emitters of a
+//! release with the measured recordings and indexes them by chunk.
+//! [`SoundDirector`] owns what each viewer hears. It has no clock of its own:
+//! the caller advances it tick by tick, and a seed decides every random choice.
+
+mod director;
+mod registry;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub use director::{
+    PlaybackId, SoundCommand, SoundDirector, SoundListener, SoundOrigin, SoundRequest, SoundWork,
+};
+pub use registry::{Recording, RegisteredEmitter, RegisteredSound, SoundError, SoundRegistry};
+
+use crate::{ContentId, Inspect, Key, Kind};
+
+/// Shortest time between two starts of one emitter, in ticks.
+pub const MIN_SOUND_INTERVAL: u32 = 10;
+/// Longest authored time between two starts of one emitter: one day in ticks.
+pub const MAX_SOUND_INTERVAL: u32 = 1_728_000;
+/// Largest radius of a point emitter in blocks.
+pub const MAX_SOUND_RADIUS: f32 = 256.0;
+/// Largest horizontal extent of a region in blocks. Use `everywhere` beyond it.
+pub const MAX_SOUND_REGION: f64 = 1024.0;
+
+const WORLD_LIMIT: f64 = 30_000_000.0;
+const MAX_VOLUME: f32 = 16.0;
+
+/// Volume slider of the client that a sound belongs to.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    Ord,
+    PartialOrd,
+    Hash,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundChannel {
+    /// Only the master volume applies.
+    Master,
+    /// Background music. A viewer hears one music emitter at a time.
+    Music,
+    /// Jukeboxes and note blocks.
+    Records,
+    /// Rain and thunder.
+    Weather,
+    /// Blocks.
+    Blocks,
+    /// Hostile creatures.
+    Hostile,
+    /// Friendly creatures.
+    Neutral,
+    /// Players.
+    Players,
+    /// Ambience.
+    #[default]
+    Ambient,
+    /// Voice and speech.
+    Voice,
+    /// Interface sounds.
+    Ui,
+}
+
+impl SoundChannel {
+    /// The name the client uses for this slider.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Master => "master",
+            Self::Music => "music",
+            Self::Records => "records",
+            Self::Weather => "weather",
+            Self::Blocks => "blocks",
+            Self::Hostile => "hostile",
+            Self::Neutral => "neutral",
+            Self::Players => "players",
+            Self::Ambient => "ambient",
+            Self::Voice => "voice",
+            Self::Ui => "ui",
+        }
+    }
+}
+
+/// Where an emitter is audible. Coordinates are absolute world blocks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SoundArea {
+    /// Plays at a position for viewers within the radius. The client fades it
+    /// with distance, for mono recordings only.
+    Point {
+        /// Source position.
+        position: [f64; 3],
+        /// Distance at which a viewer starts and stops hearing it.
+        #[schemars(range(min = 1, max = 256))]
+        radius: f32,
+    },
+    /// Follows every viewer inside the box.
+    Region {
+        /// Lower corner, inclusive.
+        min: [f64; 3],
+        /// Upper corner, exclusive.
+        max: [f64; 3],
+    },
+    /// Follows every viewer who stands in this biome.
+    Biome {
+        /// Biome key, such as `minecraft:plains`.
+        biome: Key,
+    },
+    /// Follows every viewer in the world.
+    Everywhere {},
+}
+
+impl SoundArea {
+    /// Whether a viewer at this position is inside. A biome is decided by the
+    /// index, from the biome the viewer stands in.
+    pub fn contains(&self, at: [f64; 3]) -> bool {
+        match self {
+            Self::Point { position, radius } => {
+                let distance: f64 = (0..3).map(|i| (at[i] - position[i]).powi(2)).sum();
+                distance <= f64::from(*radius).powi(2)
+            }
+            Self::Region { min, max } => (0..3).all(|i| min[i] <= at[i] && at[i] < max[i]),
+            Self::Biome { .. } | Self::Everywhere {} => true,
+        }
+    }
+}
+
+/// A placed sound with its own schedule per viewer. It starts when a viewer
+/// enters the area and stops when they leave.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SoundEmitter {
+    /// Sound to play.
+    pub sound: ContentId,
+    /// Volume slider. On `music` only the emitter with the highest priority
+    /// plays for a viewer.
+    #[serde(default)]
+    pub channel: SoundChannel,
+    /// Dimension such as `minecraft:overworld`, or every world when absent.
+    pub world: Option<Key>,
+    /// Where the sound is audible.
+    pub area: SoundArea,
+    /// Start again for as long as the viewer stays.
+    #[serde(default = "yes")]
+    pub repeat: bool,
+    /// Ticks between two starts. Defaults to the length of the recording.
+    #[schemars(range(min = 10, max = 1_728_000))]
+    pub interval_ticks: Option<u32>,
+    /// Probability of each start.
+    #[serde(default = "unity")]
+    #[schemars(extend("exclusiveMinimum" = 0, "maximum" = 1))]
+    pub chance: f32,
+    /// Volume multiplier. Above one it only extends the audible distance.
+    #[serde(default = "unity")]
+    #[schemars(extend("exclusiveMinimum" = 0, "maximum" = 16))]
+    pub volume: f32,
+    /// Pitch multiplier within the range of the client.
+    #[serde(default = "unity")]
+    #[schemars(extend("minimum" = 0.5, "maximum" = 2))]
+    pub pitch: f32,
+    /// Decides between music emitters that overlap. The highest one plays.
+    #[serde(default)]
+    pub priority: i32,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn unity() -> f32 {
+    1.0
+}
+
+pub(crate) fn valid_volume(volume: f32) -> bool {
+    volume > 0.0 && volume <= MAX_VOLUME
+}
+
+pub(crate) fn valid_pitch(pitch: f32) -> bool {
+    (0.5..=2.0).contains(&pitch)
+}
+
+pub(crate) fn valid_position(position: &[f64; 3]) -> bool {
+    position.iter().all(|v| v.abs() <= WORLD_LIMIT)
+}
+
+impl SoundEmitter {
+    pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        cx.reference("/sound", self.sound, Kind::Sound);
+        match &self.area {
+            SoundArea::Point { position, radius } => {
+                if !valid_position(position) {
+                    cx.invalid("/area/position", "Position falls outside the world");
+                }
+                if !(1.0..=MAX_SOUND_RADIUS).contains(radius) {
+                    cx.invalid("/area/radius", "Radius must be between 1 and 256 blocks");
+                }
+            }
+            SoundArea::Region { min, max } => {
+                for (path, corner) in [("/area/min", min), ("/area/max", max)] {
+                    if !valid_position(corner) {
+                        cx.invalid(path, "Corner falls outside the world");
+                    }
+                }
+                for axis in 0..3 {
+                    let extent = max[axis] - min[axis];
+                    let path = format!("/area/max/{axis}");
+                    if extent.is_nan() || extent <= 0.0 {
+                        cx.invalid(&path, "Region must have positive extent along this axis");
+                    } else if axis != 1 && extent > MAX_SOUND_REGION {
+                        cx.invalid(
+                            &path,
+                            "Region is wider than 1024 blocks. Split it or use everywhere",
+                        );
+                    }
+                }
+            }
+            SoundArea::Biome { .. } | SoundArea::Everywhere {} => {}
+        }
+        if self
+            .interval_ticks
+            .is_some_and(|ticks| !(MIN_SOUND_INTERVAL..=MAX_SOUND_INTERVAL).contains(&ticks))
+        {
+            cx.invalid(
+                "/interval_ticks",
+                "Interval must be between 10 and 1728000 ticks",
+            );
+        }
+        if !(self.chance > 0.0 && self.chance <= 1.0) {
+            cx.invalid("/chance", "Probability must be above 0 and at most 1");
+        }
+        if !valid_volume(self.volume) {
+            cx.invalid("/volume", "Volume must be above 0 and at most 16");
+        }
+        if !valid_pitch(self.pitch) {
+            cx.invalid("/pitch", "Pitch must be between 0.5 and 2");
+        }
+    }
+}
