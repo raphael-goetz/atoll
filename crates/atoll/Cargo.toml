@@ -47,6 +47,7 @@ url.workspace = true
 atoll-testkit.workspace = true
 rcgen = { workspace = true, features = ["pem", "ring"] }
 reqwest.workspace = true
+png.workspace = true
 sysinfo.workspace = true
 zip.workspace = true
 

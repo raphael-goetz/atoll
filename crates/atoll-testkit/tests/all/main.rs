@@ -5,6 +5,7 @@ mod arena;
 mod blocks;
 mod distros;
 mod embedded;
+mod items;
 mod proxy;
 mod reservations;
 mod storage;

@@ -231,3 +231,15 @@ async fn subscribe_after_a_snapshot_includes_intervening_commits() -> Result<()>
     assert_eq!(stream.recv().await?, None);
     Ok(())
 }
+
+#[test]
+fn the_control_store_accepts_runtime_artifacts() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    assert_eq!(
+        store.blobs().max_bytes(),
+        atoll_store::RUNTIME_ARTIFACT_MAX_BYTES
+    );
+    assert!(store.blobs().max_bytes() > atoll_store::DEFAULT_BLOB_MAX_BYTES);
+    Ok(())
+}

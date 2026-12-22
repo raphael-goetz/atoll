@@ -16,6 +16,7 @@ pub mod chat;
 pub mod edge;
 pub mod exchange;
 mod frame;
+pub mod items;
 mod join;
 pub mod limbo;
 pub mod migration;

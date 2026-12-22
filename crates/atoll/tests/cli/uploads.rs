@@ -19,6 +19,27 @@ async fn change(client: &Client, name: &str, input: Value) -> Value {
         .output
 }
 
+/// An incompressible texture of about 4 MiB, several CLI parts long.
+fn noise_png() -> Vec<u8> {
+    let (width, height) = (1024, 1024);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let pixels: Vec<u8> = (0..width * height * 4)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    bytes
+}
+
 fn world_zip() -> Vec<u8> {
     use zip::{ZipWriter, write::SimpleFileOptions};
     let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -73,6 +94,17 @@ async fn one_command_uploads_an_asset_and_one_imports_a_world() {
         .unwrap()
         .output;
     assert_eq!(listed["total"], 1);
+
+    // A file of several parts arrives whole, byte for byte.
+    let texture = noise_png();
+    assert!(texture.len() > 3 * 1024 * 1024, "{}", texture.len());
+    let noise = files.path().join("noise.png");
+    std::fs::write(&noise, &texture).unwrap();
+    let uploaded = run(&["upload", "--path", "cli:textures/noise.png"], &noise);
+    assert!(uploaded.status.success(), "{uploaded:?}");
+    let asset: Value = serde_json::from_slice(&uploaded.stdout).unwrap();
+    assert_eq!(asset["size"], texture.len());
+    assert_eq!(asset["hash"], blake3::hash(&texture).to_hex().as_str());
 
     // A wrong kind is refused with the reason and exits nonzero.
     let refused = run(&["upload", "--path", "cli:sounds/lantern.ogg"], &model);

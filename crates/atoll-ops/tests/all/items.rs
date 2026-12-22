@@ -15,7 +15,9 @@ use atoll_pack::{
     host::PackHost,
 };
 use atoll_store::{Storage, Store, WriteTx};
-use atoll_types::{AccountId, ApiError, ContentId, ErrorCode, NetworkId, ReleaseId};
+use atoll_types::{
+    AccountId, ApiError, ContentId, ErrorCode, GroupId, InstanceId, NetworkId, ReleaseId,
+};
 use serde_json::{Value, json};
 
 struct ReadOnly;
@@ -211,7 +213,14 @@ async fn item_access_requires_a_published_pin_matching_scope_and_grants() {
             .filter(|op| op.name.starts_with("item."))
             .map(|op| op.name)
             .collect::<Vec<_>>(),
-        ["item.get", "item.list", "item.lookup", "item.preview"]
+        [
+            "item.engine.get",
+            "item.engine.list",
+            "item.get",
+            "item.list",
+            "item.lookup",
+            "item.preview",
+        ]
     );
     let op = f.ops.descriptor("item.give").unwrap();
     assert_eq!(op.capability, "content.write");
@@ -241,6 +250,78 @@ async fn item_access_requires_a_published_pin_matching_scope_and_grants() {
             "id":f.id,"key":"demo:coin","material":"minecraft:paper","item_model":"demo:coin"
         }])
     );
+}
+
+#[tokio::test]
+async fn live_operations_reject_bad_targets_projected_views_and_untrusted_stack_fields() {
+    let f = Fixture::stage();
+    f.publish();
+    let engine = json!({
+        "network_id": f.network, "group_id": GroupId::generate(),
+        "instance_id": InstanceId::generate(), "generation": 1,
+    });
+    let mut inspect = engine.clone();
+    inspect["id"] = json!(f.id);
+    let mut delivery = inspect.clone();
+    delivery["count"] = json!(1);
+    delivery["player"] = json!(PLAYER);
+    let op = f.ops.descriptor("item.deliver").unwrap();
+    assert_eq!(op.capability, "content.write");
+    assert_eq!(op.risk, Risk::Write);
+    assert!(op.supports_plan);
+    assert!(!op.idempotent);
+    let limited = f
+        .ctx
+        .fresh()
+        .with_service(Grant::new("preview", ConsumerKind::Studio, "dev"));
+    let mut foreign = f.ctx.fresh();
+    foreign.principal.scope = format!("network:{}", NetworkId::generate());
+    for (name, input) in [
+        ("item.engine.list", &engine),
+        ("item.engine.get", &inspect),
+        ("item.deliver", &delivery),
+    ] {
+        for ctx in [&limited, &foreign] {
+            assert_eq!(
+                f.call(ctx, name, input.clone()).await.unwrap_err().code,
+                ErrorCode::Forbidden,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            f.call(&f.ctx, name, input.clone()).await.unwrap_err().code,
+            ErrorCode::NotFound,
+            "{name}"
+        );
+    }
+    let mut reader = f.ctx.fresh();
+    reader.principal = Principal::new("reader", ["content.read"]);
+    assert_eq!(
+        f.call(&reader, "item.deliver", delivery.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    for (field, value) in [
+        ("generation", json!(0)),
+        ("count", json!(0)),
+        ("count", json!(100)),
+        ("player", json!("00000000-0000-0000-0000-000000000000")),
+        ("patch", json!({"max_stack_size": 99})),
+        ("command", json!("custom")),
+    ] {
+        let mut input = delivery.clone();
+        input[field] = value;
+        assert_eq!(
+            f.call(&f.ctx, "item.deliver", input)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput,
+            "{field}"
+        );
+    }
 }
 
 #[tokio::test]

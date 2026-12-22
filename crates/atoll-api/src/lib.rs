@@ -98,8 +98,11 @@ pub struct Api {
 impl Api {
     /// Share the same embedded store for credentials, mutations and subscriptions.
     pub fn new(registry: impl Into<Arc<Registry>>, store: Store) -> Self {
+        let registry = registry.into();
+        // The route, the operations and the job loop's sweep share one policy.
+        let uploads = registry.uploads().clone();
         Self {
-            registry: registry.into(),
+            registry,
             auth: Authenticator::new(store.clone()),
             store,
             origin: None,
@@ -111,7 +114,7 @@ impl Api {
             limits: Limits::default(),
             quotas: access::Quotas::default(),
             tickets: events::Tickets::default(),
-            uploads: atoll_ops::uploads::Uploads::default(),
+            uploads,
         }
     }
 
@@ -147,9 +150,10 @@ impl Api {
         self
     }
 
-    /// Override upload size limits, quotas and expiry for this host.
-    pub fn with_upload_limits(mut self, limits: atoll_ops::uploads::UploadLimits) -> Self {
-        self.uploads = atoll_ops::uploads::Uploads::new(limits);
+    /// Override upload size limits, quotas and expiry for this host. The
+    /// registry's background sweep uses the same limits.
+    pub fn with_upload_limits(self, limits: atoll_ops::uploads::UploadLimits) -> Self {
+        self.uploads.configure(limits);
         self
     }
 

@@ -355,6 +355,7 @@ dependencies = [
  "clap",
  "console",
  "getrandom 0.4.4",
+ "png",
  "rcgen",
  "reqwest 0.13.5",
  "rustls",
@@ -425,6 +426,7 @@ name = "atoll-auth"
 version = "0.0.0"
 dependencies = [
  "argon2",
+ "atoll-ai",
  "atoll-kraken",
  "atoll-moderation",
  "atoll-ops",
@@ -860,6 +862,7 @@ dependencies = [
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
+ "pumpkin-inventory",
  "pumpkin-nbt",
  "pumpkin-protocol",
  "pumpkin-util",
@@ -1065,6 +1068,7 @@ dependencies = [
  "hkdf",
  "hmac 0.13.0",
  "pumpkin-data",
+ "pumpkin-nbt",
  "pumpkin-protocol",
  "pumpkin-util",
  "rand 0.10.5",

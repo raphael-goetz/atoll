@@ -23,6 +23,7 @@ const OGG: &[u8] = include_bytes!("../../../atoll-pack/tests/fixtures/short.ogg"
 
 struct Host {
     base: String,
+    registry: std::sync::Arc<atoll_ops::Registry>,
     token: String,
     store: Store,
     server: tokio::task::JoinHandle<()>,
@@ -44,7 +45,8 @@ async fn host(limits: UploadLimits) -> Host {
     let token = auth.login("owner", &password, "fixture").unwrap().token;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let api = Api::new(atoll_auth::registry().unwrap(), store.clone())
+    let registry = std::sync::Arc::new(atoll_auth::registry().unwrap());
+    let api = Api::new(registry.clone(), store.clone())
         .with_origin(base.clone())
         .with_limits(Limits {
             requests_per_minute: 5000,
@@ -59,6 +61,7 @@ async fn host(limits: UploadLimits) -> Host {
     let server = tokio::spawn(async move { axum::serve(listener, svc).await.unwrap() });
     Host {
         base,
+        registry,
         token,
         store,
         server,
@@ -588,6 +591,48 @@ async fn an_abandoned_upload_expires_and_its_bytes_are_collected() {
     let next: Value = staff.upload("asset", None, png(2, 2)).await.unwrap();
     assert_eq!(host.pending_objects(), 1);
     assert_ne!(next["digest"], receipt["digest"]);
+}
+
+#[tokio::test]
+async fn the_job_loop_sweep_uses_the_limits_the_host_configured() {
+    let host = host(UploadLimits {
+        ttl: Duration::from_millis(300),
+        grace: Duration::ZERO,
+        ..UploadLimits::default()
+    })
+    .await;
+    let (_, staff) = host.network("sweep").await;
+    let receipt: Value = staff.upload("asset", None, png(8, 8)).await.unwrap();
+    assert!(receipt["upload"].is_string());
+    assert_eq!(host.pending_objects(), 1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Nothing else touches the uploads: only the registered maintenance task
+    // runs, as the job loop would. With default limits (one hour, ten minutes
+    // grace) it would keep both the record and the bytes.
+    let registry = host.registry.clone();
+    let store = host.store.clone();
+    tokio::task::spawn_blocking(move || {
+        registry.run_maintenance(&store, atoll_types::Timestamp::now())
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(host.pending_objects(), 0);
+    let left = host
+        .store
+        .read(|tx| {
+            let mut n = 0;
+            tx.visit(
+                atoll_store::Table::<String, Value>::new("uploads.files", 1),
+                |_, _| {
+                    n += 1;
+                    Ok(())
+                },
+            )?;
+            Ok(n)
+        })
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[tokio::test]

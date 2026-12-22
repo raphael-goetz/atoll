@@ -9,7 +9,7 @@
 use std::{
     collections::{HashMap, HashSet},
     io::Read,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError, RwLock},
     time::Duration,
 };
 
@@ -220,7 +220,7 @@ struct Tracker {
 pub struct Uploads(Arc<Inner>);
 
 struct Inner {
-    limits: UploadLimits,
+    limits: RwLock<UploadLimits>,
     tracker: Mutex<Tracker>,
 }
 
@@ -353,14 +353,24 @@ impl Uploads {
     /// Use these budgets for every upload on this host.
     pub fn new(limits: UploadLimits) -> Self {
         Self(Arc::new(Inner {
-            limits,
+            limits: RwLock::new(limits),
             tracker: Mutex::default(),
         }))
     }
 
     /// Effective budgets.
-    pub fn limits(&self) -> &UploadLimits {
-        &self.0.limits
+    pub fn limits(&self) -> UploadLimits {
+        *self.0.limits.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Replace the budgets of this host. Uploads already admitted keep the
+    /// expiry they were given.
+    pub fn configure(&self, limits: UploadLimits) {
+        *self
+            .0
+            .limits
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = limits;
     }
 
     pub(crate) fn from_context(ctx: &Context) -> Self {
@@ -373,8 +383,8 @@ impl Uploads {
     fn enter(&self, session: &str) -> Result<Slot, ApiError> {
         let mut tracker = self.0.tracker.lock().map_err(|_| unavailable())?;
         let count = tracker.active.entry(session.to_owned()).or_default();
-        if *count >= self.0.limits.per_session {
-            return Err(busy(self.0.limits.per_session));
+        if *count >= self.limits().per_session {
+            return Err(busy(self.limits().per_session));
         }
         *count += 1;
         tracker.streams += 1;
@@ -395,7 +405,7 @@ impl Uploads {
         kind: UploadKind,
         wanted: Option<u64>,
     ) -> Result<u64, ApiError> {
-        let limits = &self.0.limits;
+        let limits = &self.limits();
         let limit = kind.limit(limits);
         if wanted.is_some_and(|w| w > limit) {
             return Err(too_large(limit));
@@ -459,7 +469,7 @@ impl Uploads {
         }
         if self.streams() == 0 {
             upload_blobs(store)?
-                .gc(&live, self.0.limits.grace)
+                .gc(&live, self.limits().grace)
                 .map_err(|_| unavailable())?;
         }
         Ok(removed)
@@ -482,7 +492,7 @@ impl Uploads {
         let session = session_key(principal);
         let mut slot = self.enter(&session)?;
         let scope = principal.scope.clone();
-        check_pending_count(store, &scope, self.limits())?;
+        check_pending_count(store, &scope, &self.limits())?;
         let grant = self.reserve(&mut slot, store, &scope, kind, None)?;
         let blobs = upload_blobs(store)?.with_max_bytes(grant);
         let mut body = Counting {
@@ -490,10 +500,10 @@ impl Uploads {
             count: 0,
         };
         let blob = blobs.put_reader(&mut body).map_err(|error| match error {
-            BlobError::TooLarge { .. } if grant < kind.limit(self.limits()) => {
-                quota_used(kind.quota(self.limits()))
+            BlobError::TooLarge { .. } if grant < kind.limit(&self.limits()) => {
+                quota_used(kind.quota(&self.limits()))
             }
-            BlobError::TooLarge { .. } => too_large(kind.limit(self.limits())),
+            BlobError::TooLarge { .. } => too_large(kind.limit(&self.limits())),
             BlobError::Io(_) => invalid("The upload stopped before the file was complete"),
             _ => unavailable(),
         })?;
@@ -922,7 +932,7 @@ impl Mutation for Begin {
         authorize_record(ctx, input.kind)?;
         check_name(&input.name)?;
         let uploads = Uploads::from_context(ctx);
-        let limits = uploads.limits();
+        let limits = &uploads.limits();
         let limit = input.kind.limit(limits);
         if input.size == 0 {
             return Err(invalid("The file is empty"));
@@ -1268,11 +1278,13 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(Finish)?;
     registry.register_mutation(Abort)?;
     registry.register_read(Get)?;
-    // The host's job loop removes expired uploads and their bytes.
+    // The host's job loop removes expired uploads and their bytes with the
+    // limits the host configured, and sees the same in-flight streams.
+    let uploads = registry.uploads.clone();
     registry
         .maintenance
-        .push(Box::new(|store: &Store, _: Timestamp| {
-            Uploads::default().sweep(store).map(|_| ())
+        .push(Box::new(move |store: &Store, _: Timestamp| {
+            uploads.sweep(store).map(|_| ())
         }));
     Ok(())
 }

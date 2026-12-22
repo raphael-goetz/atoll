@@ -2,7 +2,8 @@
 
 use std::{
     env,
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal, Read, Write},
+    time::Duration,
 };
 
 use atoll_client::Client;
@@ -148,8 +149,7 @@ impl Remote {
             .and_then(|v| v.as_str().map(str::to_owned))
             .ok_or_else(|| invalid("Unknown asset use"))?,
         };
-        let bytes = std::fs::read(file).map_err(|_| invalid("Cannot read the file"))?;
-        let receipt: Value = self.client.upload("asset", Some(name), bytes).await?;
+        let receipt = self.send_file("asset", file, Some(name)).await?;
         self.change(
             "asset.register",
             &serde_json::json!({"upload":receipt["upload"],"path":path,"used_as":used_as}),
@@ -164,9 +164,8 @@ impl Remote {
         name: &str,
         category: Option<&str>,
     ) -> Result<Value, ApiError> {
-        let bytes = std::fs::read(file).map_err(|_| invalid("Cannot read the ZIP file"))?;
         let file_name = file.file_name().and_then(|n| n.to_str());
-        let receipt: Value = self.client.upload("world", file_name, bytes).await?;
+        let receipt = self.send_file("world", file, file_name).await?;
         let job = self
             .change(
                 "map.import",
@@ -182,6 +181,100 @@ impl Remote {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         Ok(job)
+    }
+
+    /// Stream a file to the host in parts of at most [`PART_BYTES`], read
+    /// through one fixed buffer. Each part has its own timeout, so a slow link
+    /// only has to move one part at a time. A failure names the upload.
+    async fn send_file(
+        &self,
+        kind: &str,
+        file: &std::path::Path,
+        name: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let mut reader = std::fs::File::open(file).map_err(|_| invalid("Cannot read the file"))?;
+        let size = reader
+            .metadata()
+            .map_err(|_| invalid("Cannot read the file"))?
+            .len();
+        let begun = self
+            .change(
+                "upload.begin",
+                &serde_json::json!({"kind": kind, "size": size, "name": name}),
+            )
+            .await?;
+        let upload = begun["upload"]
+            .as_str()
+            .ok_or_else(|| ApiError::new(ErrorCode::Internal, "The host returned no upload"))?
+            .to_owned();
+        let progress = io::stderr().is_terminal();
+        let mut parts = Parts::new(&mut reader);
+        let mut offset = 0u64;
+        loop {
+            let part = match parts.next_part() {
+                Ok(Some(part)) => part.to_vec(),
+                Ok(None) => break,
+                Err(_) => {
+                    return Err(self
+                        .stopped(&upload, offset, size, "the file could not be read")
+                        .await);
+                }
+            };
+            let len = part.len() as u64;
+            let sent = tokio::time::timeout(
+                PART_TIMEOUT,
+                self.client.upload_part::<Value>(&upload, offset, part),
+            )
+            .await;
+            match sent {
+                Ok(Ok(_)) => offset += len,
+                Ok(Err(error)) => {
+                    return Err(self.stopped(&upload, offset, size, &error.message).await);
+                }
+                Err(_) => {
+                    return Err(self
+                        .stopped(
+                            &upload,
+                            offset,
+                            size,
+                            "one part took longer than two minutes",
+                        )
+                        .await);
+                }
+            }
+            if progress {
+                let percent = offset.saturating_mul(100) / size.max(1);
+                let mut err = io::stderr().lock();
+                let _ = write!(err, "\rUploading {offset} of {size} bytes ({percent}%)");
+                let _ = err.flush();
+            }
+        }
+        if progress {
+            let _ = writeln!(io::stderr().lock());
+        }
+        self.change("upload.finish", &serde_json::json!({"upload": upload}))
+            .await
+            .map_err(|mut error| {
+                error.message = format!("Upload {upload} could not finish: {}", error.message);
+                error
+            })
+    }
+
+    /// Abort a half-sent upload and describe where it stopped.
+    async fn stopped(&self, upload: &str, offset: u64, size: u64, reason: &str) -> ApiError {
+        let aborted = self
+            .change("upload.abort", &serde_json::json!({"upload": upload}))
+            .await
+            .is_ok();
+        let after = if aborted {
+            "It was aborted; run the command again."
+        } else {
+            "It expires on its own within an hour; run the command again."
+        };
+        ApiError::new(
+            ErrorCode::Unavailable,
+            format!("Upload {upload} stopped after {offset} of {size} bytes: {reason}. {after}"),
+        )
     }
 
     async fn send(&self, name: &str, request: &CallRequest) -> Result<Value, ApiError> {
@@ -207,4 +300,78 @@ fn confirm(name: &str, plan: &Plan) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+/// Bytes per part; the host accepts up to 4 MiB.
+const PART_BYTES: usize = 1024 * 1024;
+/// Longest one part may take, which tolerates links down to about 9 KiB/s.
+const PART_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Reads a file part by part through one fixed buffer, so memory stays at
+/// [`PART_BYTES`] whatever the file size.
+struct Parts<'a, R> {
+    reader: &'a mut R,
+    buffer: Box<[u8]>,
+}
+
+impl<'a, R: Read> Parts<'a, R> {
+    fn new(reader: &'a mut R) -> Self {
+        Self {
+            reader,
+            buffer: vec![0; PART_BYTES].into_boxed_slice(),
+        }
+    }
+
+    /// The next full part, a shorter last part, or `None` at the end.
+    fn next_part(&mut self) -> io::Result<Option<&[u8]>> {
+        let mut filled = 0;
+        while filled < PART_BYTES {
+            match self.reader.read(&mut self.buffer[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok((filled > 0).then(|| &self.buffer[..filled]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reader that fails the test if anyone asks it for more than one part.
+    struct Strict {
+        left: usize,
+        largest: usize,
+    }
+
+    impl Read for Strict {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            assert!(buf.len() <= PART_BYTES, "read into {} bytes", buf.len());
+            self.largest = self.largest.max(buf.len());
+            // Short reads, like a pipe or a slow disk.
+            let n = buf.len().min(self.left).min(300_000);
+            buf[..n].fill(7);
+            self.left -= n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn parts_read_through_one_fixed_buffer() {
+        let total = 3 * PART_BYTES + 12_345;
+        let mut reader = Strict {
+            left: total,
+            largest: 0,
+        };
+        let mut parts = Parts::new(&mut reader);
+        let mut lengths = Vec::new();
+        while let Some(part) = parts.next_part().unwrap() {
+            lengths.push(part.len());
+        }
+        assert_eq!(lengths, [PART_BYTES, PART_BYTES, PART_BYTES, 12_345]);
+        assert_eq!(reader.largest, PART_BYTES);
+    }
 }

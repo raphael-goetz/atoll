@@ -46,12 +46,20 @@ impl Content {
     }
 }
 
+/// The required entry determines which release owns its companion artifacts.
+#[derive(Clone)]
+pub(super) struct Active {
+    pub(super) view: View,
+    pub(super) entry: ContentId,
+    pub(super) release: ReleaseId,
+}
+
 pub(super) async fn load(
     config: Option<Content>,
     data_dir: &Path,
     capabilities: &BTreeSet<String>,
     required: Option<ReleaseId>,
-) -> Result<Option<(View, ReleaseId)>> {
+) -> Result<Option<Active>> {
     if config.is_none() && required.is_none() {
         return Ok(None);
     }
@@ -70,7 +78,11 @@ pub(super) async fn load(
         .release_for(entry)
         .context("missing required content entry")?;
     ensure!(active == required, "cached release differs from assignment");
-    Ok(Some((view, active)))
+    Ok(Some(Active {
+        view,
+        entry,
+        release: active,
+    }))
 }
 
 #[cfg(test)]
@@ -82,10 +94,50 @@ mod tests {
     use std::fs;
 
     use atoll_kraken::builtin::MESSAGE;
-    use atoll_store::Store;
+    use atoll_pack::compiler::{CompileOptions, Target, compile};
+    use atoll_store::{Storage, Store};
     use atoll_types::NetworkId;
 
     use super::*;
+    use crate::items;
+
+    #[tokio::test]
+    async fn private_items_must_match_the_verified_managed_release() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path().join("instance");
+        let publisher = Store::open(root.path().join("publisher"))?;
+        let pin = support::provision(publisher.clone(), NetworkId::generate(), &data, &[]).await?;
+        let content = Content {
+            consumer: "hub".into(),
+            environment: "dev".into(),
+            projection: pin.projection,
+            required_entry: pin.entry,
+            schema: MESSAGE.into(),
+        };
+        let active = load(Some(content), &data, &BTreeSet::new(), Some(pin.release)).await?;
+        let pack = compile(
+            &atoll_content::ContentSet::default(),
+            publisher.blobs(),
+            CompileOptions::new(Target::Java26_4_1),
+        )?;
+        let manifest = serde_json::to_vec(&pack.manifest)?;
+        let digest = BlobId::digest(&manifest);
+        fs::create_dir(data.join("items"))?;
+        fs::write(data.join("items/manifest.json"), manifest)?;
+        fs::write(data.join("items/registry.json"), pack.registry)?;
+        let settings =
+            |release| toml::from_str(&format!("release = '{release}'\nmanifest = '{digest}'"));
+        let prepare = |settings| {
+            items::load(
+                Some(settings),
+                &data,
+                items::Source::Managed(active.as_ref()),
+            )
+        };
+        assert!(prepare(settings(ReleaseId::generate())?).await.is_err());
+        assert!(prepare(settings(pin.release)?).await?.is_some());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn only_a_verified_matching_release_can_boot() -> Result<()> {
@@ -126,12 +178,12 @@ mod tests {
             .await
             .is_err()
         );
-        let (view, active) = restore(Some(config()), Some(release))
+        let active = restore(Some(config()), Some(release))
             .await?
             .context("no release")?;
-        assert_eq!(active, release);
+        assert_eq!(active.release, release);
         assert_eq!(
-            view.message(entry, "en", &Default::default())?.plain,
+            active.view.message(entry, "en", &Default::default())?.plain,
             "Welcome"
         );
         assert!(

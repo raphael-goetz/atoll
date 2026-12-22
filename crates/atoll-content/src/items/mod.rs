@@ -65,6 +65,12 @@ pub struct Item {
     pub tags: Vec<Key>,
     /// Readable presentation when the optional base pack is unavailable.
     pub fallback: Option<ItemFallback>,
+    /// Permission node, such as `port:item.token`, that a player needs to use,
+    /// hit with, consume or wear this item. The server enforces it and never
+    /// sends it to clients. Without a node every player may interact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 3, max = 128))]
+    pub permission: Option<String>,
 }
 
 /// One localized name and ordered lore, selected together.
@@ -357,9 +363,31 @@ impl Item {
                 );
             }
         }
+        if let Some(node) = &self.permission
+            && !valid_permission(node)
+        {
+            cx.invalid(
+                "/permission",
+                "Use a namespace:node permission of at most 128 lowercase characters",
+            );
+        }
         cx.asset("/model", &self.model);
         cx.at("/components", |cx| self.components.inspect(cx));
     }
+}
+
+// Pumpkin resolves wildcard parents per dot-separated segment after the colon.
+fn valid_permission(node: &str) -> bool {
+    let Some((namespace, path)) = node.split_once(':') else {
+        return false;
+    };
+    let segment = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
+    };
+    node.len() <= 128 && segment(namespace) && path.split('.').all(segment)
 }
 
 fn inspect_tooltip(cx: &mut Inspect<'_>, name: &RichText, lore: &[RichText]) {

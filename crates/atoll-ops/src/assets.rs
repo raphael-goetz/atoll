@@ -371,8 +371,11 @@ impl Mutation for Register {
                 format!("A network can hold at most {MAX_ASSETS} assets"),
             ));
         }
-        // Plans show findings before anything is stored: validate against the
-        // upload's own namespace, where the bytes already are.
+        // Plans show findings before anything is stored. Never validate under
+        // the write lock: an apply validated in `prepare`, before its write
+        // transaction, and reuses that result here. A plan or dry run reads a
+        // snapshot, which never blocks writers, and validates the bytes in the
+        // upload namespace where they already are.
         let (record, findings) = match ctx.service::<Validated>() {
             Ok(Validated(result)) => {
                 let (record, findings, _) = result.clone()?;

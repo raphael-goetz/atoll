@@ -336,10 +336,16 @@ impl DispenserBlock {
             *ctx.position,
             item.item.registry_key.to_string(),
         );
+        let mut reserved = false;
         if let Some(server) = ctx.world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
+            // Atoll P060: vanilla behaviors only know the carrier of a host stack.
+            reserved = server
+                .item_hook
+                .get()
+                .is_some_and(|hook| hook.reserved(item));
         }
-        if event.cancelled {
+        if event.cancelled || reserved {
             ctx.world
                 .sync_world_event(WorldEvent::SoundDispenserFail, *ctx.position, 0);
             return;

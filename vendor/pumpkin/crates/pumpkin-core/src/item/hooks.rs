@@ -1,0 +1,144 @@
+//! Host hook for item interactions (Atoll patch P036).
+//!
+//! An embedding host installs one [`ItemHook`] per server before it accepts
+//! connections. The engine consults it with the complete stack before vanilla
+//! handling of a use, an attack, a finished consumption and a newly worn
+//! armor piece. A refusal skips the vanilla effect.
+
+use std::sync::Arc;
+
+use pumpkin_data::data_component_impl::{EquipmentSlot, EquipmentType, EquippableImpl};
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::screen::WindowType;
+use pumpkin_inventory::{Inventory, screen_handler::ScreenHandler};
+use pumpkin_protocol::java::server::play::{SClickSlot, SlotActionType};
+use pumpkin_util::Hand;
+
+use crate::entity::player::Player;
+
+/// The interaction being attempted with a stack.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ItemAction {
+    /// Right click with the stack in this hand, before any vanilla use.
+    Use(Hand),
+    /// Right click on a reachable block, after mutable interaction handlers.
+    /// Returning false consumes the interaction and corrects client prediction.
+    UseOnBlock(Hand),
+    /// Melee attack with the main-hand stack against this entity ID.
+    Attack(i32),
+    /// The use duration of the stack in this hand elapsed.
+    Consume(Hand),
+    /// The stack appeared in this armor slot since the last equipment report.
+    Equip(EquipmentSlot),
+}
+
+/// Host policy for item interactions. Runs on network and tick tasks, so it
+/// must not block or wait for other tasks.
+pub trait ItemHook: Send + Sync {
+    /// Return `false` to refuse the interaction.
+    fn allow(&self, player: &Player, action: &ItemAction, stack: &ItemStack) -> bool;
+
+    /// Can an untrusted creative packet create or overwrite this stack?
+    /// Called under a screen lock. Only inspect the supplied stack.
+    fn allow_creative(&self, _stack: &ItemStack) -> bool {
+        true
+    }
+
+    /// Validate a server-owned stack before a move, drop or pickup.
+    fn allow_move(&self, _stack: &ItemStack) -> bool {
+        true
+    }
+
+    /// Is this stack owned by the host? Vanilla recipe auto-fill and
+    /// dispenser behaviors skip it, because they only know its carrier.
+    fn reserved(&self, _stack: &ItemStack) -> bool {
+        false
+    }
+}
+
+/// Validate actual inventory contents, never the client's predicted slot hashes.
+/// Run after all mutable event handlers while the screen is locked.
+pub(crate) fn allow_click(
+    hook: &dyn ItemHook,
+    player: &Player,
+    screen: &dyn ScreenHandler,
+    packet: &SClickSlot,
+) -> bool {
+    let b = screen.get_behaviour();
+    let index = packet.slot as usize;
+    let slot = b.slots.get(index);
+    let clicked = slot.map(|slot| slot.get_cloned_stack());
+    let cursor = b
+        .cursor_stack
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let swap = (packet.mode == SlotActionType::Swap
+        && ((0..9).contains(&packet.button) || packet.button == SClickSlot::BUTTON_OFFHAND_SWAP))
+        .then(|| player.inventory().get_stack(packet.button as usize));
+    if !hook.allow_move(&cursor)
+        || clicked.as_ref().is_some_and(|s| !hook.allow_move(s))
+        || swap.as_ref().is_some_and(|s| !hook.allow_move(s))
+    {
+        return false;
+    }
+    if packet.mode == SlotActionType::Clone {
+        return clicked.as_ref().is_none_or(|s| hook.allow_creative(s));
+    }
+    if packet.mode == SlotActionType::QuickCraft && (packet.button >> 2) & 3 == 2 {
+        return hook.allow_creative(&cursor);
+    }
+    // Vanilla recipes only know the carrier. Never consume a reserved
+    // ingredient or manufacture a host stack through their result slots.
+    let inputs = match screen.window_type() {
+        None => 4,
+        Some(WindowType::Crafting) => 9,
+        _ => 0,
+    };
+    if inputs > 0
+        && index == 0
+        && b.slots
+            .iter()
+            .take(inputs + 1)
+            .any(|slot| !hook.allow_creative(&slot.get_cloned_stack()))
+    {
+        return false;
+    }
+    if screen.window_type().is_some() {
+        return true;
+    }
+    // Quick-move and cursor placement announce armor immediately. Check
+    // the same destination before either path can write or apply effects.
+    let incoming = match packet.mode {
+        SlotActionType::QuickMove if index >= 9 => clicked.as_ref(),
+        SlotActionType::Pickup if (5..9).contains(&index) => Some(&cursor),
+        _ => None,
+    };
+    if let Some(stack) = incoming
+        && let Some(equip) = stack.get_data_component::<EquippableImpl>()
+        && equip.slot.slot_type() == EquipmentType::HumanoidArmor
+    {
+        let destination = (8 - equip.slot.get_entity_slot_id()) as usize;
+        if let Some(target) = b.slots.get(destination)
+            && target.can_insert(stack)
+            && (index == destination
+                || (packet.mode == SlotActionType::QuickMove && !target.has_stack()))
+        {
+            return hook.allow(player, &ItemAction::Equip(equip.slot.clone()), stack);
+        }
+    }
+    true
+}
+
+/// Ask the installed hook. Without a hook, or for an empty stack, allow.
+pub(crate) fn allow(player: &Player, action: &ItemAction, stack: &ItemStack) -> bool {
+    if stack.is_empty() {
+        return true;
+    }
+    let hook: Option<Arc<dyn ItemHook>> = player
+        .world()
+        .server
+        .upgrade()
+        .and_then(|server| server.item_hook.get().cloned());
+    hook.is_none_or(|hook| hook.allow(player, action, stack))
+}

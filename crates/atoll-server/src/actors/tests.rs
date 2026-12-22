@@ -68,7 +68,7 @@ async fn provision(swapped_model: bool) -> Result<(View, ReleaseId, ContentId, B
         "consumer":"hub", "environment":"dev", "projection":pin.projection,
         "required_entry":pin.entry, "schema":MESSAGE
     }))?;
-    let (view, active) = content::load(
+    let active = content::load(
         Some(settings),
         &data,
         &Default::default(),
@@ -76,8 +76,8 @@ async fn provision(swapped_model: bool) -> Result<(View, ReleaseId, ContentId, B
     )
     .await?
     .context("no verified release")?;
-    assert_eq!(active, hosted.release);
-    Ok((view, active, id, hosted.registry))
+    assert_eq!(active.release, hosted.release);
+    Ok((active.view, active.release, id, hosted.registry))
 }
 
 async fn deliver(commands: &mut Commands, actors: &Actors, command: Command) -> Result<()> {

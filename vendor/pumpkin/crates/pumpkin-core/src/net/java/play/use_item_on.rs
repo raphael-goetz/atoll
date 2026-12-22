@@ -100,6 +100,26 @@ impl JavaClient {
             return Ok(());
         }
 
+        let inventory = player.inventory();
+        let initial = inventory.get_stack_in_hand(hand);
+        let hand_slot = || {
+            if matches!(hand, Hand::Right) {
+                inventory.get_selected_slot() as usize
+            } else {
+                PlayerInventory::OFF_HAND_SLOT
+            }
+        };
+        if !crate::item::hooks::allow(
+            player,
+            &crate::item::hooks::ItemAction::UseOnBlock(hand),
+            &initial,
+        ) {
+            player.sync_block_state(&world, position);
+            player.sync_block_state(&world, position.offset(face.to_offset()));
+            player.sync_hand_slot(hand_slot(), initial);
+            return Ok(());
+        }
+
         // Keep PlayerInteractEvent for menus, signs and buttons, but skip all
         // vanilla actions (including waterlogging and block entity changes).
         if world.level.static_world.is_some() {
@@ -108,18 +128,29 @@ impl JavaClient {
             return Ok(());
         }
 
-        let inventory = player.inventory();
-        let mut item = inventory.get_stack_in_hand(hand);
         // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-        if !item.is_empty() {
-            player.increment_stat(StatisticCategory::Used, item.item.id as i32, 1);
+        if !initial.is_empty() {
+            player.increment_stat(StatisticCategory::Used, initial.item.id as i32, 1);
         }
         if !Arc::ptr_eq(&player.world(), &world) {
             return Ok(());
         }
         // statistic event may change the block and hand stack
         let block = world.get_block(&position);
-        item = inventory.get_stack_in_hand(hand);
+        let mut item = inventory.get_stack_in_hand(hand);
+        let slot_index = hand_slot();
+        if !initial.are_equal(&item)
+            && !crate::item::hooks::allow(
+                player,
+                &crate::item::hooks::ItemAction::UseOnBlock(hand),
+                &item,
+            )
+        {
+            player.sync_block_state(&world, position);
+            player.sync_block_state(&world, position.offset(face.to_offset()));
+            player.sync_hand_slot(slot_index, item);
+            return Ok(());
+        }
         let before = item.clone();
         let held_item_empty = inventory.held_item().is_empty();
         let off_hand_item_empty = inventory.off_hand_item().is_empty();
@@ -128,12 +159,6 @@ impl JavaClient {
             EquipmentSlot::MAIN_HAND
         } else {
             EquipmentSlot::OFF_HAND
-        };
-
-        let slot_index = if matches!(hand, Hand::Right) {
-            inventory.get_selected_slot() as usize
-        } else {
-            PlayerInventory::OFF_HAND_SLOT
         };
 
         let sneaking = player.get_entity().is_sneaking();
