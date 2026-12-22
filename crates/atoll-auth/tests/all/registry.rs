@@ -1515,7 +1515,7 @@ impl<const PRIVATE: bool> atoll_ops::Mutation for Restricted<PRIVATE> {
         input: &Value,
         tx: &impl atoll_store::ReadTransaction,
     ) -> Result<atoll_ops::Preview, ApiError> {
-        Deploy.preview(ctx, input, tx)
+        atoll_ops::Mutation::preview(&Deploy, ctx, input, tx)
     }
 
     fn apply(&self, _: &Context, _: Value, _: &mut atoll_store::WriteTx) -> Result<bool, ApiError> {
