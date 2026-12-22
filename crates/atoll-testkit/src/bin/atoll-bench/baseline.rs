@@ -1149,7 +1149,7 @@ mod tests {
     #[test]
     fn two_builds_are_never_combined() -> Result<()> {
         let mut records = runs();
-        records[1]["software"]["atoll"]["server"] = json!("ee11");
+        records[1]["software"]["atoll"]["binary"] = json!("ee11");
         assert!(summary(&records).is_err());
         assert!(Baseline::from_records(&records).is_err());
         // A check holds a new build against the old one, that is its purpose.

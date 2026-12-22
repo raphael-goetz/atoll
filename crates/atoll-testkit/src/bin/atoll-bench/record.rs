@@ -559,7 +559,7 @@ pub(crate) mod sample {
             run,
             machine: json!({"cpu": "Example", "threads": 8, "os": "linux", "arch": "x86_64"}),
             settings: json!({"warmup_s": 10}),
-            software: json!({"atoll": {"version": "0123456789ab", "server": "00ff"}}),
+            software: json!({"atoll": {"version": "0123456789ab", "binary": "00ff"}}),
             step: &step,
             processes,
             first: &first,

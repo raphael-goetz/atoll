@@ -459,16 +459,20 @@ fn java_flags(heap: &str) -> Vec<String> {
     flags
 }
 
-/// What an Atoll process is: the revision, and the digest of each binary.
+/// The Atoll programs of a scenario. The proxy is a program of its own, so that
+/// `atoll` looks the same in a direct and in a proxied record.
 fn atoll_software(args: &Args, proxy: bool) -> Result<Value> {
-    let mut software = json!({
-        "version": args.revision,
-        "server": prepared::digest(&args.bin_dir.join("atoll-server"))?,
-    });
+    let program = |binary: &str| -> Result<Value> {
+        Ok(json!({
+            "version": args.revision,
+            "binary": prepared::digest(&args.bin_dir.join(binary))?,
+        }))
+    };
+    let mut software = json!({ "atoll": program("atoll-server")? });
     if proxy {
-        software["proxy"] = json!(prepared::digest(&args.bin_dir.join("atoll-proxy"))?);
+        software["atoll-proxy"] = program("atoll-proxy")?;
     }
-    Ok(json!({ "atoll": software }))
+    Ok(software)
 }
 
 /// The version a Java server printed at its start, and the digest of its jar.
@@ -1180,6 +1184,39 @@ mod tests {
         let last = parse("--bots 20 --warmup 30 --suite distros")?;
         assert_eq!((last.bots.as_slice(), last.warmup), (&[20][..], 30));
         assert!(last.suite && last.steps);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_and_proxied_records_of_one_build_share_a_table() -> Result<()> {
+        let release = tempfile::tempdir()?;
+        std::fs::write(release.path().join("atoll-server"), "server")?;
+        std::fs::write(release.path().join("atoll-proxy"), "proxy")?;
+        let mut args = parse("--revision 0123456789ab")?;
+        args.bin_dir = release.path().to_owned();
+        let rounds = |args: &Args, scenario: &str, proxy: bool| -> Result<Vec<Value>> {
+            let software = atoll_software(args, proxy)?;
+            Ok((1..=3)
+                .map(|round| {
+                    let mut record = record::sample::record("a", round, 2.0, 30_000);
+                    record["scenario"] = json!(scenario);
+                    record["software"] = software.clone();
+                    record
+                })
+                .collect())
+        };
+        let mut records = rounds(&args, "lobby", false)?;
+        records.extend(rounds(&args, "atoll-proxy", true)?);
+        let text = baseline::summary(&records)?;
+        assert!(text.contains("- atoll: ") && text.contains("- atoll-proxy: "));
+        let committed = Baseline::from_records(&records)?;
+        let expected = [("lobby".to_owned(), 20), ("atoll-proxy".to_owned(), 20)];
+        let outcome = baseline::check(&committed, &records, &Class::ALL, &expected)?;
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        // Another proxy binary is another build.
+        std::fs::write(release.path().join("atoll-proxy"), "changed")?;
+        records.extend(rounds(&args, "atoll-proxy", true)?);
+        assert!(baseline::summary(&records).is_err());
         Ok(())
     }
 
