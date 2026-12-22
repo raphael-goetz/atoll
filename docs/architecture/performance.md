@@ -278,6 +278,14 @@ fetches the Mojang server jar and generates the world. Pass the JDK and the
 directory with `--java` and `--paper-dir`, and the RCON password in a file with
 `--rcon-password-file`.
 
+**The next comparison** runs `atoll` against `paper`, and `atoll-proxy` against
+`velocity`, on the machine described in
+[Benchmarks per distro](benchmarks.md#results), with Paper 26.4.1 build 80,
+Velocity 4.4.1 build 1 and Temurin 25.0.5.1+2 for Linux x86_64. Every round uses
+the same heaps: `-Xms2G -Xmx2G` for each Paper server (`--paper-heap 2G`) and
+`-Xms512M -Xmx512M` for Velocity. `--steps` adds the 100-bot step to the running
+servers, so Java code is warm for longer. Its results follow.
+
 The driver expects fixed ports above its `--port-base`: 21 for the direct Paper
 server, 23 and 25 for the servers `lobby` and `arena` under
 `--paper-proxied-dir`, each with RCON on the next port, and 27 for Velocity in

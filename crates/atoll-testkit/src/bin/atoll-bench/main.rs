@@ -50,6 +50,8 @@ Options (defaults in brackets):
                        atoll, atoll-proxy, paper, velocity [atoll,atoll-proxy]
   --bots LIST          bot counts, ascending. A suite adds bots to the running
                        processes, other runs start new ones per count [20,100]
+  --steps              add the bots of each count to the running processes, as a
+                       suite does. Saves starts and warms up a Java server longer
   --repeat N           rounds; each round runs every scenario once, interleaved [3]
   --rounds A-B         run only these rounds, to split a long run
   --run LABEL          names this full run in the results [1]
@@ -85,6 +87,7 @@ Options (defaults in brackets):
 #[derive(Clone, Debug)]
 struct Args {
     suite: bool,
+    steps: bool,
     rounds: Option<(usize, usize)>,
     run: Option<String>,
     idle: u64,
@@ -130,6 +133,7 @@ impl Args {
         let exe = std::env::current_exe()?;
         let mut args = Self {
             suite: false,
+            steps: false,
             rounds: None,
             run: None,
             idle: 0,
@@ -170,6 +174,10 @@ impl Args {
         while let Some(flag) = input.next() {
             if flag == "--profile" {
                 args.profile = true;
+                continue;
+            }
+            if flag == "--steps" {
+                args.steps = true;
                 continue;
             }
             if flag == "--help" || flag == "-h" {
@@ -248,6 +256,7 @@ impl Args {
     /// Settings of the committed baseline.
     fn distros(&mut self) {
         self.suite = true;
+        self.steps = true;
         self.scenarios = suite::DISTROS.map(String::from).to_vec();
         self.idle = 3;
         self.warmup = 8;
@@ -265,6 +274,7 @@ impl Args {
             .collect();
         json!({
             "suite_version": self.suite.then_some(suite::VERSION),
+            "steps": self.steps,
             "idle_s": self.idle,
             "warmup_s": self.warmup,
             "window_s": self.duration,
@@ -277,11 +287,11 @@ impl Args {
     }
 
     /// Bot counts of one session of a scenario: all of them on the same
-    /// processes in a suite, one per session otherwise.
+    /// processes with `--steps`, one per session otherwise.
     fn sessions(&self, scenario: &str) -> Vec<Vec<usize>> {
         let most = suite::profile(scenario).map_or(usize::MAX, |profile| profile.max_bots);
         let counts: Vec<usize> = self.bots.iter().copied().filter(|n| *n <= most).collect();
-        if self.suite && !counts.is_empty() {
+        if self.steps && !counts.is_empty() {
             vec![counts]
         } else {
             counts.into_iter().map(|count| vec![count]).collect()
@@ -1154,6 +1164,7 @@ mod tests {
     #[test]
     fn single_scenarios_start_new_processes_per_count() -> Result<()> {
         assert_eq!(parse("")?.sessions("atoll"), [vec![20], vec![100]]);
+        assert_eq!(parse("--steps")?.sessions("paper"), [vec![20, 100]]);
         for wrong in [
             "--suite nightly",
             "--bots 20 --suite distros",
