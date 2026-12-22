@@ -115,8 +115,9 @@ server does not become ready.
 - **Short control failure:** the instance stays in `preparing` and the node
   repeats the transfer until `startup_ms` has passed. Then the instance
   fails and restarts within the restart limit. Transfers run beside
-  the supervision loop, so a slow download delays neither heartbeats nor
-  other servers.
+  the supervision loop, so a slow download delays no heartbeats. One transfer
+  at a time fills the node's artifact cache, so replicas on one node share a
+  single download. Waiting for it does not use up the limit.
 - **Release cannot be fetched or verified:** the node reports the instance
   `failed` with a reason in its status: `content_unavailable`,
   `content_forbidden`, `content_rejected` or `content_staging_failed`. During a rollout the replacement never becomes

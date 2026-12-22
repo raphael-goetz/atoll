@@ -135,6 +135,8 @@ async fn acceptance() -> Result {
     let fail = Arc::new(AtomicBool::new(true));
     let hold = Arc::new(Hold::default());
     let held = hold.clone();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let asked = requests.clone();
     let router = Api::new(atoll_auth::registry()?, store.clone())
         .with_origin(origin.clone())
         .with_limits(Limits {
@@ -145,8 +147,12 @@ async fn acceptance() -> Result {
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
                 let (count, fail, held) = (count.clone(), fail.clone(), held.clone());
+                let asked = asked.clone();
                 async move {
                     let artifact = request.uri().path() == "/v1/operations/node.artifact";
+                    if artifact {
+                        asked.fetch_add(1, Ordering::Relaxed);
+                    }
                     if artifact && fail.swap(false, Ordering::Relaxed) {
                         return axum::response::IntoResponse::into_response(
                             axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -322,6 +328,9 @@ async fn acceptance() -> Result {
     fs::remove_file(unreachable.join("defer-bind"))?;
     let ready = host.until(&mut agent, both_ready).await?;
     assert_eq!(downloads.load(Ordering::Relaxed), 2);
+    // Two replicas need the runtime and the configuration. They share one
+    // download of each, although the first attempt failed and was repeated.
+    assert_eq!(requests.load(Ordering::Relaxed), 3);
     // The failed transfer was repeated without giving up a lifetime.
     for instance in &ready {
         assert_eq!(instance.assignment.generation, 1);

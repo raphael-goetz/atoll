@@ -23,7 +23,7 @@ subtle.workspace = true
 sysinfo = { workspace = true, features = ["disk"] }
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 toml = { workspace = true, features = ["display"] }
 tracing.workspace = true
 

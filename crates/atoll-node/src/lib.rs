@@ -22,6 +22,7 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -189,6 +190,8 @@ pub struct Agent {
     local_forwarding: Option<PathBuf>,
     /// Downloads of lifetimes that have not started yet.
     transfers: HashMap<(InstanceId, u64), transfer::Running>,
+    /// One transfer at a time fills the artifact cache.
+    filling: Arc<tokio::sync::Mutex<()>>,
     /// Answers to relayed reads, sent with the next exchange.
     responses: Vec<Response>,
     _lease: File,
@@ -271,6 +274,7 @@ impl Agent {
             orphans: HashMap::new(),
             local_forwarding,
             transfers: HashMap::new(),
+            filling: Arc::default(),
             responses: Vec::new(),
             client: base.clone().bearer(identity),
             enrollment: enrollment.map(|token| base.bearer(token)),
@@ -732,9 +736,10 @@ impl Agent {
         let mut wait = Duration::ZERO;
         if !self.transfers.contains_key(&key) {
             wait = Duration::from_millis(500);
-            let limit = Duration::from_millis(policy.startup_ms);
             let transfer = transfer::Transfer {
-                control: transfer::Control::new(self.client.clone(), limit),
+                client: self.client.clone(),
+                limit: Duration::from_millis(policy.startup_ms),
+                filling: self.filling.clone(),
                 network_id: self.config.network_id,
                 node_id: self.config.node_id,
                 cache: self.processes.cache(),
