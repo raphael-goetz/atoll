@@ -1,0 +1,133 @@
+//! Decode the packets that show another player's action to a viewer: damage,
+//! hurt tilt, worn equipment, entity state, status events and sounds. Test
+//! bots use this to prove that a refused action stays invisible.
+
+use pumpkin_data::packet::{PacketId, clientbound::play as id};
+use pumpkin_protocol::{java::client::play::CSetEquipment, ser::NetworkReadExt};
+
+use crate::{
+    WireError,
+    items::{SlotStack, describe},
+    read_varint,
+};
+
+/// One effect as a stock client receives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// The entity took damage.
+    Damage {
+        /// Entity ID within the viewer's world.
+        entity_id: i32,
+    },
+    /// The entity shows the hurt animation.
+    Hurt {
+        /// Entity ID within the viewer's world.
+        entity_id: i32,
+    },
+    /// The entity's visible equipment changed.
+    Equipment {
+        /// Entity ID within the viewer's world.
+        entity_id: i32,
+        /// Equipment slot (0 main hand, 1 off hand, 2 feet to 5 head) and its
+        /// new contents, `None` when emptied.
+        slots: Vec<(i8, Option<SlotStack>)>,
+    },
+    /// Tracked entity state changed, such as the "using an item" flag.
+    Data {
+        /// Entity ID within the viewer's world.
+        entity_id: i32,
+    },
+    /// A one-shot entity event, such as a breaking tool.
+    Status {
+        /// Entity ID within the viewer's world.
+        entity_id: i32,
+        /// Protocol event number.
+        status: i8,
+    },
+    /// Any positioned or entity-bound sound.
+    Sound,
+}
+
+/// Decode a clientbound play packet, including its ID, if it shows an effect.
+pub fn decode(packet: &[u8]) -> Result<Option<Effect>, WireError> {
+    let mut body = packet;
+    let packet_id = PacketId(read_varint(&mut body)?);
+    Ok(Some(match packet_id {
+        id::DAMAGE_EVENT => Effect::Damage {
+            entity_id: read_varint(&mut body)?,
+        },
+        id::HURT_ANIMATION => Effect::Hurt {
+            entity_id: read_varint(&mut body)?,
+        },
+        id::SET_EQUIPMENT => {
+            let equipment = crate::decode::<CSetEquipment>(packet)?;
+            Effect::Equipment {
+                entity_id: equipment.entity_id.0,
+                slots: equipment
+                    .equipment
+                    .into_iter()
+                    .map(|(slot, stack)| (slot, describe(&stack.to_stack())))
+                    .collect(),
+            }
+        }
+        id::SET_ENTITY_DATA => Effect::Data {
+            entity_id: read_varint(&mut body)?,
+        },
+        id::ENTITY_EVENT => Effect::Status {
+            entity_id: body.get_i32_be().map_err(WireError::codec)?,
+            status: body.get_i8().map_err(WireError::codec)?,
+        },
+        id::SOUND | id::SOUND_ENTITY => Effect::Sound,
+        _ => return Ok(None),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::{
+        codec::item_stack_seralizer::ItemStackSerializer,
+        java::client::play::{CDamageEvent, CEntityStatus, CHurtAnimation},
+    };
+
+    use super::*;
+
+    #[test]
+    fn effects_name_the_entity_and_its_equipment() -> Result<(), WireError> {
+        let damage = CDamageEvent::new(300.into(), 1.into(), None, None, None);
+        assert_eq!(
+            decode(&crate::encode(&damage)?)?,
+            Some(Effect::Damage { entity_id: 300 })
+        );
+        let hurt = CHurtAnimation::new(301.into(), 90.0);
+        assert_eq!(
+            decode(&crate::encode(&hurt)?)?,
+            Some(Effect::Hurt { entity_id: 301 })
+        );
+        let status = CEntityStatus::new(302, 47);
+        assert_eq!(
+            decode(&crate::encode(&status)?)?,
+            Some(Effect::Status {
+                entity_id: 302,
+                status: 47
+            })
+        );
+        let helmet = ItemStack::new(1, &Item::IRON_HELMET);
+        let worn = CSetEquipment::new(
+            303.into(),
+            vec![
+                (5, ItemStackSerializer::from(helmet.clone())),
+                (0, ItemStackSerializer::from(ItemStack::EMPTY.clone())),
+            ],
+        );
+        assert_eq!(
+            decode(&crate::encode(&worn)?)?,
+            Some(Effect::Equipment {
+                entity_id: 303,
+                slots: vec![(5, describe(&helmet)), (0, None)]
+            })
+        );
+        assert_eq!(decode(&[5, 1])?, None, "a block action receipt");
+        Ok(())
+    }
+}

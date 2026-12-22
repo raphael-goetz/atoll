@@ -6,6 +6,7 @@ mod blocks;
 mod distros;
 mod embedded;
 mod hud;
+mod item_behaviors;
 mod items;
 mod menus;
 mod proxy;
