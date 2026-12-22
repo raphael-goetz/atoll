@@ -358,6 +358,60 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::sample::window;
+    use super::*;
+
+    #[test]
+    fn a_jump_of_the_wall_clock_is_measured() {
+        let [first, mut last] = window(2.0, 30_000);
+        assert!(clock_step_ms(&first, &last).abs() < 1e-6);
+        last.wall += Duration::from_millis(2900);
+        assert!((clock_step_ms(&first, &last) - 2900.0).abs() < 1e-6);
+        // Back behind the start of the window.
+        last.wall = first.wall - Duration::from_secs(1);
+        assert!((clock_step_ms(&first, &last) + 16_000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_wrong_clock_rate_shows_only_against_the_raw_clock() {
+        // A kernel tick of 9167 instead of 10000 slows both ordinary clocks:
+        // 15 s on them took 16.363 s.
+        let [first, mut last] = window(2.0, 30_000);
+        assert_eq!(clock_rate_error(&first, &last), Some(0.0));
+        last.raw = Some(Duration::from_secs_f64(100.0 + 15.0 / 0.9167));
+        assert!(clock_step_ms(&first, &last).abs() < 1e-6);
+        let error = clock_rate_error(&first, &last).unwrap_or(f64::NAN);
+        assert!((error + 0.0833).abs() < 1e-6, "{error}");
+        last.raw = None;
+        assert_eq!(clock_rate_error(&first, &last), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_has_a_raw_clock() {
+        let first = raw_clock();
+        assert!(first.is_some() && raw_clock() >= first);
+    }
+
+    #[test]
+    fn counters_are_divided_by_the_time_between_their_files() {
+        let file = |at: f64, ticks: f64| {
+            BTreeMap::from([
+                ("atoll_stats_written_seconds".to_owned(), at),
+                ("ticks".to_owned(), ticks),
+            ])
+        };
+        let (first, last) = (file(99.6, 1000.0), file(114.1, 1290.0));
+        let span = stats_span(&first, &last).unwrap_or(f64::NAN);
+        assert!((delta(&first, &last, "ticks") / span - 20.0).abs() < 1e-6);
+        // The same file twice, or one without a time, says nothing.
+        assert_eq!(stats_span(&first, &first), None);
+        assert_eq!(stats_span(&BTreeMap::new(), &last), None);
+    }
+}
+
 /// Made-up windows that go through the same [`build`] as measured ones.
 #[cfg(test)]
 pub(crate) mod sample {
@@ -429,8 +483,62 @@ pub(crate) mod sample {
 
     /// The record of a good window.
     pub(crate) fn record(run: &str, round: usize, cpu: f64, packets: u64) -> Value {
-        let [first, last] = window(cpu, packets);
-        let mut quiet = window(cpu, packets);
+        let server = Process {
+            name: "server".into(),
+            ticks: Ticks::Counted,
+        };
+        observe(
+            run,
+            round,
+            window(cpu, packets),
+            window(cpu, packets),
+            vec![server],
+        )
+    }
+
+    /// The same with a proxy in front, whose counters all rose by 15,000.
+    pub(crate) fn proxied() -> Value {
+        let with_proxy = || {
+            let mut snapshots = window(2.0, 30_000);
+            for (snapshot, count) in snapshots.iter_mut().zip([0, 15_000]) {
+                let mut text = format!("atoll_stats_written_seconds {}\n", 1000 + count / 1000);
+                for name in [
+                    "atoll_proxy_client_packets_out_total",
+                    "atoll_proxy_backend_packets_out_total",
+                    "atoll_proxy_backend_bytes_in_total",
+                    "atoll_wire_frames_written_total",
+                    "atoll_wire_compressions_total",
+                    "atoll_wire_compress_in_bytes_total",
+                    "atoll_wire_decompressions_total",
+                    "atoll_wire_socket_writes_total",
+                ] {
+                    text.push_str(&format!("{name} {count}\n"));
+                }
+                snapshot.usage.push(snapshot.usage[0]);
+                snapshot.metrics.push(parse_prometheus(&text));
+            }
+            snapshots
+        };
+        let processes = vec![
+            Process {
+                name: "server".into(),
+                ticks: Ticks::Counted,
+            },
+            Process {
+                name: "proxy".into(),
+                ticks: Ticks::None,
+            },
+        ];
+        observe("a", 1, with_proxy(), with_proxy(), processes)
+    }
+
+    fn observe(
+        run: &str,
+        round: usize,
+        [first, last]: [Snapshot; 2],
+        mut quiet: [Snapshot; 2],
+        processes: Vec<Process>,
+    ) -> Value {
         for snapshot in &mut quiet {
             snapshot.usage[0].rss_kib = 80 * 1024;
             snapshot.usage[0].user = 0.0;
@@ -453,10 +561,7 @@ pub(crate) mod sample {
             settings: json!({"warmup_s": 10}),
             software: json!({"atoll": {"version": "0123456789ab", "server": "00ff"}}),
             step: &step,
-            processes: vec![Process {
-                name: "server".into(),
-                ticks: Ticks::Counted,
-            }],
+            processes,
             first: &first,
             last: &last,
             idle: Some(&idle),

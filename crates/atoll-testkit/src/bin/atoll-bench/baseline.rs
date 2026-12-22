@@ -1212,17 +1212,95 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../docs/architecture/benchmarks/distros-baseline.json");
         if !path.exists() {
+            // Unlike `eprintln`, this is shown for a passing test too.
+            std::io::Write::write_all(
+                &mut std::io::stderr(),
+                b"SKIPPED: there is no committed baseline yet, so nothing was checked\n",
+            )?;
             return Ok(());
         }
         let baseline = Baseline::parse(&std::fs::read_to_string(path)?)?;
+        assert_eq!(uncovered(&baseline), Vec::<String>::new());
+        Ok(())
+    }
+
+    /// Scenarios and classes of the suite that a baseline does not gate.
+    fn uncovered(baseline: &Baseline) -> Vec<String> {
+        let mut missing = Vec::new();
         for scenario in crate::suite::DISTROS {
             for class in Class::ALL {
+                let gated = baseline.metrics.iter().any(|m| {
+                    m.key.scenario == scenario && m.key.bots == 20 && m.class == class && m.gated
+                });
+                if !gated {
+                    missing.push(format!("{scenario} {class:?}"));
+                }
+            }
+        }
+        missing
+    }
+
+    #[test]
+    fn a_baseline_that_misses_a_scenario_is_noticed() -> Result<()> {
+        let suite = |scenarios: &[&str]| {
+            let records: Vec<Value> = scenarios
+                .iter()
+                .flat_map(|scenario| {
+                    runs().into_iter().map(move |mut record| {
+                        record["scenario"] = json!(scenario);
+                        record
+                    })
+                })
+                .collect();
+            Baseline::from_records(&records)
+        };
+        assert!(uncovered(&suite(&crate::suite::DISTROS)?).is_empty());
+        let short = suite(&crate::suite::DISTROS[1..])?;
+        assert_eq!(
+            uncovered(&short),
+            ["lobby Work", "lobby Memory", "lobby Timing"]
+        );
+        Ok(())
+    }
+
+    /// The record comes from the function that writes the real ones, so a field
+    /// that is renamed on one side only is missing here.
+    #[test]
+    fn every_metric_is_found_in_a_written_record() -> Result<()> {
+        let record = crate::record::sample::proxied();
+        assert_eq!(faults(&record), Vec::<String>::new());
+        let found: Vec<(String, f64)> = metrics(&record)?
+            .into_iter()
+            .map(|(key, _, value)| (format!("{} {}", key.process, key.metric), value))
+            .collect();
+        for name in [
+            "server idle_rss_mib",
+            "server rss_mib",
+            "server idle_cores",
+            "server cpu_ms_per_player_second",
+            "server tick_p50_ms",
+            "server tick_p95_ms",
+            "server tick_p99_ms",
+            "server missed_deadlines",
+            "proxy cpu_ms_per_player_second",
+            "proxy packets_encoded_per_ps",
+            "proxy compressions_per_ps",
+            "proxy bytes_compressed_per_ps",
+            "proxy decompressions_per_ps",
+            "proxy socket_writes_per_ps",
+            "proxy backend_bytes_in_per_ps",
+            "bots packets_per_ps",
+            "bots bytes_per_ps",
+            "bots inflated_packets_per_ps",
+            "bots inflated_bytes_per_ps",
+        ] {
+            let value = found.iter().find(|(key, _)| key == name);
+            assert!(value.is_some(), "{name} is not in the record");
+            // 15,000 events over 300 player-seconds.
+            if name.starts_with("proxy") && name.ends_with("_per_ps") {
                 assert!(
-                    baseline.metrics.iter().any(|m| m.key.scenario == scenario
-                        && m.key.bots == 20
-                        && m.class == class
-                        && m.gated),
-                    "{scenario} has no gated {class:?} metric"
+                    value.is_some_and(|(_, n)| (n - 50.0).abs() < 1e-9),
+                    "{value:?}"
                 );
             }
         }
