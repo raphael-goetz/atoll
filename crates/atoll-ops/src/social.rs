@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Context, Impact, Mutation, Operation, Preview, Principal, PrincipalKind, ReadOperation,
-    RegistrationError, Registry, Risk, WriteServices, encode,
+    RegistrationError, Registry, Risk, WriteServices, context::needs_network, encode,
 };
 
 /// Transactional identity checks implemented by the installation's player registry.
@@ -45,7 +45,7 @@ fn network(principal: &Principal) -> Result<NetworkId, ApiError> {
         .scope
         .strip_prefix("network:")
         .and_then(|id| id.parse().ok())
-        .ok_or_else(denied)
+        .ok_or_else(|| needs_network(denied(), principal))
 }
 
 fn player<D: Directory>(

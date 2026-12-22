@@ -47,7 +47,13 @@ impl Ticket {
         let allowed = tokio::task::spawn_blocking(move || principal.allows(capability))
             .await
             .map_err(|_| internal())?;
-        if allowed { Ok(()) } else { Err(denied()) }
+        if allowed {
+            Ok(())
+        } else {
+            Err(denied(
+                "The session, its role or its scope no longer allows this subscription. Sign in again or ask for the operation's capability.",
+            ))
+        }
     }
 
     async fn delivery(&self, api: &Api, event: Event) -> Result<Option<EventEnvelope>, ApiError> {
@@ -109,7 +115,7 @@ pub(super) async fn ticket(
         .filter(|op| {
             (op.supports_plan && op.name != "job.cancel") || op.name == JobEvent::SUBSCRIPTION
         })
-        .ok_or_else(|| Failure::new(trace, denied()))?;
+        .ok_or_else(|| Failure::new(trace, denied("Subscribe to an operation that changes state, or to job.get for the progress of jobs.")))?;
     let grant = Ticket {
         principal: ctx.principal,
         subscription,

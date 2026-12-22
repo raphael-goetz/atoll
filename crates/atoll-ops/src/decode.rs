@@ -1,0 +1,333 @@
+//! Decode operation input and explain a rejection in terms of the published
+//! schema. Submitted values and unrecognized keys are caller data: a message
+//! names a key only if it is a published property or a near miss of one.
+
+use atoll_types::{ApiError, ErrorCode};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use serde_path_to_error::{Path, Segment};
+
+/// Longest list of field names or values repeated in one message.
+const LISTED: usize = 16;
+
+pub(crate) fn decode<T: DeserializeOwned>(schema: &Value, input: &Value) -> Result<T, ApiError> {
+    // Serde accepts positional arrays for structs, even when the advertised
+    // schema is an object. Enforce the wire shape before deserializing.
+    if schema["type"] == "object" && !input.is_object() {
+        return Err(invalid(
+            String::new(),
+            "Send the operation input as a JSON object",
+        ));
+    }
+    serde_path_to_error::deserialize(input)
+        .map_err(|error| explain(schema, error.path(), &error.inner().to_string()))
+}
+
+fn invalid(path: String, message: impl Into<String>) -> ApiError {
+    let mut error = ApiError::new(ErrorCode::InvalidInput, message);
+    let path = if path.is_empty() { ".".into() } else { path };
+    error.details = json!({ "path": path });
+    error
+}
+
+fn explain(root: &Value, path: &Path, message: &str) -> ApiError {
+    let (at, schemas) = locate(root, path);
+    let place = if at.is_empty() {
+        "the input".to_owned()
+    } else {
+        format!("`{at}`")
+    };
+    if let Some(name) = quoted(message, "missing field `")
+        && fields(&schemas).contains(&name)
+    {
+        let path = join(&at, name);
+        return invalid(path.clone(), format!("Missing required field `{path}`"));
+    }
+    if let Some(name) = quoted(message, "unknown field `") {
+        let valid = fields(&schemas);
+        let mut error = match nearest(name, &valid) {
+            Some(near) => {
+                let path = join(&at, name);
+                let mut error = invalid(
+                    path.clone(),
+                    format!("Unknown field `{path}`. Did you mean `{near}`?"),
+                );
+                error.details["suggestion"] = json!(near);
+                error
+            }
+            None if valid.is_empty() => {
+                invalid(at, format!("Unknown field in {place}, which takes none"))
+            }
+            None => invalid(
+                at,
+                format!("Unknown field in {place}. Valid fields: {}", list(&valid)),
+            ),
+        };
+        error.details["expected"] = json!(valid);
+        return error;
+    }
+    if message.starts_with("unknown variant `")
+        && let Some((_, expected)) = message.rsplit_once(", expected ")
+    {
+        // Everything after the last separator is the type's own vocabulary.
+        let valid: Vec<_> = expected.split('`').skip(1).step_by(2).collect();
+        if !valid.is_empty() {
+            let mut error = invalid(at, format!("Use one of these in {place}: {}", list(&valid)));
+            error.details["expected"] = json!(valid);
+            return error;
+        }
+    }
+    if message.starts_with("invalid type: ") {
+        let types = types(&schemas);
+        if !types.is_empty() {
+            return invalid(
+                at,
+                format!("Wrong type in {place}. Expected {}", types.join(" or ")),
+            );
+        }
+    }
+    let message = if at.is_empty() {
+        "Check input against the operation schema".to_owned()
+    } else {
+        format!("Invalid value in {place}. Check it against the operation schema")
+    };
+    invalid(at, message)
+}
+
+fn list(names: &[&str]) -> String {
+    let mut text = names[..names.len().min(LISTED)].join(", ");
+    if names.len() > LISTED {
+        text.push_str(", …");
+    }
+    text
+}
+
+fn join(at: &str, name: &str) -> String {
+    if at.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{at}.{name}")
+    }
+}
+
+fn quoted<'a>(message: &'a str, prefix: &str) -> Option<&'a str> {
+    message.strip_prefix(prefix)?.split('`').next()
+}
+
+/// Follow a path as far as the schema publishes it, and return the published
+/// part with every schema that may describe the value there. Free-form map
+/// keys end the walk.
+fn locate<'a>(root: &'a Value, path: &Path) -> (String, Vec<&'a Value>) {
+    let mut at = String::new();
+    let mut here = expand(root, [root]);
+    for segment in path {
+        let (next, label) = match segment {
+            Segment::Map { key } | Segment::Enum { variant: key } => (
+                here.iter()
+                    .filter_map(|schema| schema["properties"].get(key))
+                    .collect::<Vec<_>>(),
+                join(&at, key),
+            ),
+            Segment::Seq { index } => (
+                here.iter()
+                    .filter_map(|schema| {
+                        schema["prefixItems"]
+                            .get(*index)
+                            .or_else(|| schema.get("items"))
+                    })
+                    .collect(),
+                format!("{at}[{index}]"),
+            ),
+            Segment::Unknown => break,
+        };
+        if next.is_empty() {
+            break;
+        }
+        at = label;
+        here = expand(root, next);
+    }
+    (at, here)
+}
+
+/// Resolve references, and list the alternatives of nullable and union types.
+fn expand<'a>(root: &'a Value, schemas: impl IntoIterator<Item = &'a Value>) -> Vec<&'a Value> {
+    let mut open: Vec<_> = schemas.into_iter().collect();
+    let mut found: Vec<&Value> = Vec::new();
+    while let Some(schema) = open.pop() {
+        if found.iter().any(|known| std::ptr::eq(*known, schema)) {
+            continue;
+        }
+        found.push(schema);
+        if let Some(target) = schema["$ref"]
+            .as_str()
+            .and_then(|reference| root.pointer(reference.strip_prefix('#')?))
+        {
+            open.push(target);
+        }
+        for key in ["anyOf", "oneOf", "allOf"] {
+            open.extend(schema[key].as_array().into_iter().flatten());
+        }
+    }
+    found
+}
+
+fn fields<'a>(schemas: &[&'a Value]) -> Vec<&'a str> {
+    let mut names: Vec<_> = schemas
+        .iter()
+        .filter_map(|schema| schema["properties"].as_object())
+        .flat_map(|properties| properties.keys().map(String::as_str))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+fn types<'a>(schemas: &[&'a Value]) -> Vec<&'a str> {
+    let mut names: Vec<_> = schemas
+        .iter()
+        .flat_map(|schema| match &schema["type"] {
+            Value::Array(types) => types.iter().filter_map(Value::as_str).collect(),
+            other => other.as_str().into_iter().collect::<Vec<_>>(),
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// The published name a caller most likely meant: a typo of at most two
+/// edits, or a leading or trailing part such as `network` for `network_id`.
+fn nearest<'a>(given: &str, valid: &[&'a str]) -> Option<&'a str> {
+    if given.len() > 64 {
+        return None;
+    }
+    let part = |name: &str| {
+        given.len() >= 2
+            && (name
+                .strip_prefix(given)
+                .is_some_and(|rest| rest.starts_with('_'))
+                || name
+                    .strip_suffix(given)
+                    .is_some_and(|rest| rest.ends_with('_')))
+    };
+    valid
+        .iter()
+        .filter_map(|name| {
+            let edits = edits(given, name);
+            let close = edits <= 2 && edits * 3 <= name.len();
+            (close || part(name)).then_some((!close, edits, *name))
+        })
+        .min()
+        .map(|(_, _, name)| name)
+}
+
+fn edits(a: &str, b: &str) -> usize {
+    let b: Vec<_> = b.chars().collect();
+    let mut row: Vec<_> = (0..=b.len()).collect();
+    for (i, left) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, right) in b.iter().enumerate() {
+            let change = diagonal + usize::from(left != *right);
+            diagonal = row[j + 1];
+            row[j + 1] = change.min(diagonal + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Ports {
+        first: u16,
+        last: u16,
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    enum Mode {
+        Ask,
+        Plan,
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Node {
+        node_id: String,
+        ports: Option<Vec<Ports>>,
+        mode: Option<Mode>,
+        labels: Option<std::collections::BTreeMap<String, u32>>,
+    }
+
+    fn reject(input: Value) -> ApiError {
+        let schema = schemars::schema_for!(Node).into();
+        decode::<Node>(&schema, &input).unwrap_err()
+    }
+
+    #[test]
+    fn rejections_name_the_field_and_the_nearest_valid_name() {
+        for (input, path, text) in [
+            (json!({}), "node_id", "Missing required field `node_id`"),
+            (
+                json!({"node_id":"a","ports":[{"first":1}]}),
+                "ports[0].last",
+                "Missing required field `ports[0].last`",
+            ),
+            (
+                json!({"node":"a"}),
+                "node",
+                "Unknown field `node`. Did you mean `node_id`?",
+            ),
+            (
+                json!({"node_id":"a","prots":[]}),
+                "prots",
+                "Unknown field `prots`. Did you mean `ports`?",
+            ),
+            (
+                json!({"node_id":"a","ports":[{"start":1,"end":2}]}),
+                "ports[0]",
+                "Unknown field in `ports[0]`. Valid fields: first, last",
+            ),
+            (
+                json!({"node_id":"a","mode":"secret, expected `x`"}),
+                "mode",
+                "Use one of these in `mode`: ask, plan",
+            ),
+            (
+                json!({"node_id":7}),
+                "node_id",
+                "Wrong type in `node_id`. Expected string",
+            ),
+            (json!([]), ".", "Send the operation input as a JSON object"),
+        ] {
+            let error = reject(input.clone());
+            assert_eq!(error.details["path"], path, "{input}: {error}");
+            assert_eq!(error.message, text, "{input}");
+        }
+    }
+
+    #[test]
+    fn submitted_values_and_foreign_keys_stay_out_of_the_error() {
+        for input in [
+            json!({"node_id":{"marker":1}}),
+            json!({"node_id":"a","marker":true}),
+            json!({"node_id":"a","mode":"marker"}),
+            json!({"node_id":"a","labels":{"marker":"marker"}}),
+            json!({"node_id":"a","ports":[{"first":"marker","last":1}]}),
+        ] {
+            let error = reject(input.clone());
+            assert!(!json!(error).to_string().contains("marker"), "{error:?}");
+        }
+        let labels = reject(json!({"node_id":"a","labels":{"marker":"x"}}));
+        assert_eq!(labels.details["path"], "labels");
+    }
+}

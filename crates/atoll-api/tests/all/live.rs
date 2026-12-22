@@ -944,3 +944,39 @@ async fn rate_and_live_concurrency_are_per_subject() {
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(response.headers()["cache-control"], "no-store");
 }
+
+#[tokio::test]
+async fn an_ended_session_is_unauthorized_before_its_browser_proof_is_checked() {
+    let host = Host::new(Limits::default()).await;
+    let post = async || {
+        let response = host
+            .http
+            .post(format!("{}/v1/operations/{}", host.url, Increment::NAME))
+            .header("cookie", host.cookie())
+            .header("origin", &host.url)
+            .json(&json!({"mode":"plan","input":{"amount":1}}))
+            .send()
+            .await
+            .unwrap();
+        (
+            response.status(),
+            response.json::<ApiError>().await.unwrap(),
+        )
+    };
+    let (status, error) = post().await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let guidance = error.details["guidance"].as_str().unwrap();
+    assert!(
+        guidance.to_lowercase().contains("x-atoll-csrf"),
+        "{guidance}"
+    );
+
+    let plan = host.owner.plan("auth.logout", &json!({})).await.unwrap();
+    host.owner
+        .apply::<Value>("auth.logout", &json!({}), plan.plan_id, None)
+        .await
+        .unwrap();
+    let (status, error) = post().await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(error.code, ErrorCode::Unauthorized);
+}

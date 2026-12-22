@@ -450,28 +450,98 @@ fn decode_call(schema: &Value, mut args: JsonObject) -> Result<(Call, Option<Str
             ));
         }
     };
-    if inline_input(schema) {
-        let mut envelope = JsonObject::new();
-        for key in ["mode", "plan_id"] {
-            if let Some(value) = args.remove(key) {
-                envelope.insert(key.into(), value);
-            }
-        }
-        envelope.insert("input".into(), Value::Object(args));
-        args = envelope;
-    } else if !args.contains_key("input") {
-        return Err(ApiError::new(
+    let inline = inline_input(schema);
+    let misplaced = if inline {
+        args.contains_key("input") && schema["properties"].get("input").is_none()
+    } else {
+        !args.contains_key("input")
+            || args
+                .keys()
+                .any(|key| !["input", "mode", "plan_id"].contains(&key.as_str()))
+    };
+    if misplaced {
+        let expected = expected_shape(schema, inline);
+        let place = if inline {
+            "Pass the operation's fields next to mode, not inside input"
+        } else {
+            "Pass the operation's fields inside input, and only mode, plan_id, approval_token and cursor next to it"
+        };
+        let mut error = ApiError::new(
             ErrorCode::InvalidInput,
-            "Supply the input argument",
-        ));
+            format!("{place}. Expected arguments: {expected}"),
+        );
+        error.details = json!({"path": "input", "expected": expected});
+        return Err(error);
     }
-    let call = serde_json::from_value(Value::Object(args)).map_err(|_| {
-        ApiError::new(
-            ErrorCode::InvalidInput,
-            "Check the tool arguments against the advertised schema",
-        )
-    })?;
-    Ok((call, token))
+    let control = |name: &str, message: &str| {
+        let mut error = ApiError::new(ErrorCode::InvalidInput, message);
+        error.details = json!({"path": name});
+        error
+    };
+    let mode = match args.remove("mode") {
+        None => Mode::default(),
+        Some(value) => serde_json::from_value(value)
+            .map_err(|_| control("mode", "mode must be dry_run, plan or apply"))?,
+    };
+    let plan_id = match args.remove("plan_id") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(serde_json::from_value(value).map_err(|_| {
+            control(
+                "plan_id",
+                "plan_id must be the ID that mode=plan returned, such as plan_01J...",
+            )
+        })?),
+    };
+    let input = if inline {
+        Value::Object(args)
+    } else {
+        args.remove("input").unwrap_or_default()
+    };
+    Ok((
+        Call {
+            input,
+            mode,
+            plan_id,
+        },
+        token,
+    ))
+}
+
+/// Example arguments in the one accepted shape: every required field, or the
+/// first few optional ones, with its type in place of a value.
+fn expected_shape(schema: &Value, inline: bool) -> Value {
+    let required: Vec<_> = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let properties = schema["properties"].as_object();
+    let fields: JsonObject = properties
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| required.is_empty() || required.contains(&name.as_str()))
+        .take(8)
+        .map(|(name, field)| {
+            let field = field["$ref"]
+                .as_str()
+                .and_then(|reference| schema.pointer(reference.strip_prefix('#')?))
+                .unwrap_or(field);
+            let kind = match &field["type"] {
+                Value::String(kind) => kind.as_str(),
+                Value::Array(kinds) => kinds.first().and_then(Value::as_str).unwrap_or("value"),
+                _ => "value",
+            };
+            (name.clone(), json!(format!("<{kind}>")))
+        })
+        .collect();
+    if inline {
+        let mut shape = fields;
+        shape.insert("mode".into(), json!("plan"));
+        Value::Object(shape)
+    } else {
+        json!({"mode": "plan", "input": fields})
+    }
 }
 
 /// Transport failures. Handshake messages can contain client data and are
@@ -540,6 +610,44 @@ mod tests {
         assert_eq!(call.input, json!({"items": [1, 2]}));
         assert_eq!(call.plan_id, Some(id));
         assert_eq!(call.mode, Mode::Apply);
+    }
+
+    #[test]
+    fn a_misplaced_input_is_answered_with_the_expected_shape() {
+        let schema = json!({
+            "type": "object", "required": ["group_id", "replicas"],
+            "properties": {
+                "group_id": {"$ref": "#/$defs/Id"}, "replicas": {"type": "integer"},
+                "note": {"type": ["string", "null"]}
+            },
+            "$defs": {"Id": {"type": "string"}}
+        });
+        let args = |value: Value| value.as_object().cloned().unwrap();
+        let reject = |schema: &Value, value| decode_call(schema, args(value)).unwrap_err();
+        let nested = json!({"mode": "plan", "input": {"group_id": "marker", "replicas": 2}});
+        let error = reject(&schema, nested);
+        assert_eq!(
+            error.details["expected"],
+            json!({"mode": "plan", "group_id": "<string>", "replicas": "<integer>"})
+        );
+        assert!(error.message.contains("not inside input"), "{error}");
+        assert!(error.message.contains("\"replicas\":\"<integer>\""));
+        assert!(!json!(error).to_string().contains("marker"));
+
+        // Fields that collide with a control are the only wrapped ones.
+        let wrapped = json!({"type": "object", "required": ["mode"],
+            "properties": {"mode": {"type": "string"}}});
+        for flat in [json!({"mode": "ask"}), json!({"input": {}, "text": "x"})] {
+            let error = reject(&wrapped, flat);
+            assert_eq!(
+                error.details["expected"],
+                json!({"mode": "plan", "input": {"mode": "<string>"}})
+            );
+        }
+        let error = reject(&schema, json!({"mode": "preview"}));
+        assert_eq!(error.details["path"], "mode");
+        let error = reject(&schema, json!({"plan_id": "x"}));
+        assert_eq!(error.details["path"], "plan_id");
     }
 
     #[test]

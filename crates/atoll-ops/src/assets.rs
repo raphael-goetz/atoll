@@ -538,7 +538,8 @@ impl Mutation for Register {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,
                 "Select a network before registering assets",
-            ));
+            )
+            .with_guidance(crate::context::NETWORK_ADVICE));
         }
         let upload = uploads::observe(tx, &ctx.principal, input.upload)?;
         let current = existing(tx, scope, &input.path)?;

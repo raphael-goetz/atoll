@@ -127,7 +127,11 @@ impl ReadOperation for Artifact {
 
 pub(crate) fn boundary(ctx: &Context) -> Result<Boundary, ApiError> {
     let principal = &ctx.principal;
-    let denied = || ApiError::new(ErrorCode::Forbidden, "Unsupported control-plane scope");
+    let denied = || {
+        ApiError::new(ErrorCode::Forbidden, "Unsupported control-plane scope").with_guidance(
+            "Select a network or a group, or no scope for the whole installation. Namespaces do not hold servers.",
+        )
+    };
     let scope = principal.scope.as_str();
     if principal.kind() == PrincipalKind::Node {
         let id = scope.strip_prefix("network:").ok_or_else(denied)?;

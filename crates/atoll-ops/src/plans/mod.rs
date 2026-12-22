@@ -6,7 +6,7 @@ mod batch;
 use std::sync::Arc;
 
 use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp, TokenId};
+use atoll_types::{ApiError, ErrorCode, OperationId, Scope, Timestamp, TokenId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -31,6 +31,13 @@ pub trait ReviewerAuthority: Send + Sync + 'static {
         scope: &str,
         capability: &str,
     ) -> Result<(), ApiError>;
+
+    /// Whether this caller's own credential would hold every one of these
+    /// grants with the exact `scope` selected. Used to point at a plan that
+    /// waits in another scope; it never grants anything.
+    fn reaches(&self, _principal: &Principal, _scope: &str, _capabilities: &[&str]) -> bool {
+        false
+    }
 }
 
 const REVIEWS: Table<PlanId, Review> = Table::new("ops.reviews", 1);
@@ -81,9 +88,13 @@ struct Consent {
 }
 
 fn owner(principal: &Principal) -> Result<String, ApiError> {
+    owner_in(principal, &principal.scope)
+}
+
+fn owner_in(principal: &Principal, scope: &str) -> Result<String, ApiError> {
     digest((
         &principal.id,
-        &principal.scope,
+        scope,
         principal.kind(),
         principal.credential(),
         principal.generation(),
@@ -91,8 +102,100 @@ fn owner(principal: &Principal) -> Result<String, ApiError> {
     ))
 }
 
-fn denied() -> ApiError {
-    ApiError::new(ErrorCode::Forbidden, "Staff approval required")
+fn denied(next_step: &str) -> ApiError {
+    ApiError::new(ErrorCode::Forbidden, "Staff approval required").with_guidance(next_step)
+}
+
+const REVIEW_AGAIN: &str = "Create a new plan, review it and confirm that one.";
+const STAFF_ONLY: &str = "Only a staff session can confirm a plan. Ask a staff member to review it in the same scope and confirm it with plan.approve.";
+
+/// The refusal of a protected change that nobody has confirmed. The next step
+/// depends on who asks: staff confirm their own plan, everyone else needs one.
+fn unconfirmed(ctx: &Context, plan_id: PlanId) -> ApiError {
+    let mut error = denied(if ctx.principal.kind() == PrincipalKind::Staff {
+        "Review the plan, then confirm it. REST: repeat the apply with the header X-Atoll-Confirm-Plan set to the plan's digest. CLI: use --review, or --apply <plan_id> --approve-plan <digest>. Studio: open the operation, plan it and confirm the plan there."
+    } else {
+        "This credential cannot confirm a plan. Ask a staff member to review it and confirm it with plan.approve (CLI: atoll ops call plan.approve --review) in the same scope. Then apply the same plan again."
+    });
+    error.details["plan_id"] = json!(plan_id);
+    error
+}
+
+/// The canonical scope key of a principal as the value callers select.
+fn selectable(key: &str) -> Option<Scope> {
+    match key.split_once(':')? {
+        ("network", id) => id.parse().ok().map(Scope::Network),
+        ("group", id) => id.parse().ok().map(Scope::Group),
+        ("namespace", name) => Some(Scope::Namespace(name.into())),
+        _ => None,
+    }
+}
+
+/// Tell a caller who may read this plan that it waits in another scope.
+/// Everyone else learns nothing about it.
+fn elsewhere(ctx: &Context, review: &Review) -> Option<ApiError> {
+    let principal = &ctx.principal;
+    let scope = review.view.scope.as_str();
+    if scope == principal.scope || review.view.plan.expires_at <= Timestamp::now() {
+        return None;
+    }
+    let authority = ctx.service::<Arc<dyn ReviewerAuthority>>().ok()?;
+    let allows = |grant: &str| authority.reaches(principal, scope, &[grant]);
+    if !allows(Get::CAPABILITY)
+        || !review.readable(&allows)
+        || !(review.owner == owner_in(principal, scope).ok()?
+            || review.confirmable(principal, &allows))
+    {
+        return None;
+    }
+    let (select, header) = match selectable(scope) {
+        Some(target) => {
+            let value = serde_json::to_string(&target).ok()?;
+            let name = match target {
+                Scope::Network(id) => format!("the network {id}"),
+                Scope::Group(id) => format!("the group {id}"),
+                Scope::Namespace(name) => format!("the namespace {name}"),
+            };
+            (
+                format!("Select {name}"),
+                format!(
+                    "Repeat the request with the header X-Atoll-Scope: {value} (CLI: --scope '{value}')."
+                ),
+            )
+        }
+        None => (
+            "It covers the whole installation; select no scope".into(),
+            "Repeat the request without X-Atoll-Scope (CLI: without --scope).".into(),
+        ),
+    };
+    let mut error = ApiError::new(
+        ErrorCode::NotFound,
+        format!("This plan belongs to another scope. {select}"),
+    )
+    .with_guidance(header);
+    error.details["scope"] = json!(selectable(scope));
+    Some(error)
+}
+
+impl Review {
+    fn readable(&self, allows: &impl Fn(&str) -> bool) -> bool {
+        allows(&self.capability) && self.related_grants.iter().all(|grant| allows(grant))
+    }
+
+    /// Whether this staff member may confirm the proposal. Exclusions for
+    /// involvement in an earlier decision are reported separately.
+    fn confirmable(&self, principal: &Principal, allows: &impl Fn(&str) -> bool) -> bool {
+        let approvals = &self.view.plan.impact.approvals;
+        principal.kind() == PrincipalKind::Staff
+            && allows(Approve::CAPABILITY)
+            && !approvals.is_empty()
+            && approvals.iter().all(|rule| match rule.as_str() {
+                "Human confirmation" => true,
+                "ops.production" => allows(rule),
+                _ => false,
+            })
+            && (!self.private || self.subject == principal.id)
+    }
 }
 
 fn missing() -> ApiError {
@@ -101,6 +204,7 @@ fn missing() -> ApiError {
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(Get)?;
+    registry.register_read(List)?;
     registry.register_mutation(Approve)?;
     batch::register(registry)
 }
@@ -299,33 +403,15 @@ fn load(
 ) -> Result<Review, ApiError> {
     let mut review = state.get(REVIEWS, &id)?.ok_or_else(missing)?.value;
     let principal = &ctx.principal;
-    let view = &mut review.view;
-    if view.scope != principal.scope
-        || view.plan.expires_at <= Timestamp::now()
-        || !principal.allows(&review.capability)
-        || !review
-            .related_grants
-            .iter()
-            .all(|grant| principal.allows(grant))
-    {
+    if review.view.scope != principal.scope {
+        return Err(elsewhere(ctx, &review).unwrap_or_else(missing));
+    }
+    let allows = |grant: &str| principal.allows(grant);
+    if review.view.plan.expires_at <= Timestamp::now() || !review.readable(&allows) {
         return Err(missing());
     }
     if review.owner != owner(principal)?
-        && !(reviewer_allowed
-            && principal.kind() == PrincipalKind::Staff
-            && principal.allows(Approve::CAPABILITY)
-            && !view.plan.impact.approvals.is_empty()
-            && view
-                .plan
-                .impact
-                .approvals
-                .iter()
-                .all(|rule| match rule.as_str() {
-                    "Human confirmation" => true,
-                    "ops.production" => principal.allows(rule),
-                    _ => false,
-                })
-            && (!review.private || review.subject == principal.id))
+        && !(reviewer_allowed && review.confirmable(principal, &allows))
     {
         return Err(missing());
     }
@@ -392,6 +478,119 @@ impl ReadOperation for Get {
     }
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Waiting {}
+
+/// A protected plan that waits for a confirmation. Read the exact effects and
+/// the digest with `plan.get` in the plan's scope before confirming it.
+#[derive(Serialize, JsonSchema)]
+struct Entry {
+    plan_id: PlanId,
+    /// Operation the plan would run.
+    operation: String,
+    /// Scope to select for reading, confirming and applying the plan. Null
+    /// for the whole installation.
+    scope: Option<Scope>,
+    risk: Risk,
+    /// Opaque account that asked for the change.
+    requested_by: String,
+    /// Kind of credential that created the plan.
+    requester: PrincipalKind,
+    expires_at: Timestamp,
+    /// Confirmations the plan still needs.
+    approvals: Vec<String>,
+    /// References of the affected resources.
+    resources: Vec<String>,
+    affected_players: Option<u64>,
+}
+
+struct List;
+
+impl Operation for List {
+    type Input = Waiting;
+    type Output = Vec<Entry>;
+    const NAME: &'static str = "plan.list";
+    const SUMMARY: &'static str = "List protected plans that wait for a confirmation";
+    const DESCRIPTION: &'static str = "Staff see the plans they may confirm, newest first; without a selected scope, those of every scope their role reaches. Other credentials see their own waiting plans. Read one with plan.get, then confirm it with plan.approve.";
+    const CAPABILITY: &'static str = Get::CAPABILITY;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for List {
+    async fn execute(&self, ctx: &Context, _: Waiting) -> Result<Vec<Entry>, ApiError> {
+        let ctx = ctx.clone();
+        tokio::task::spawn_blocking(move || waiting(&ctx))
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Review worker stopped"))?
+    }
+}
+
+fn waiting(ctx: &Context) -> Result<Vec<Entry>, ApiError> {
+    let principal = &ctx.principal;
+    let now = Timestamp::now();
+    let global = selectable(&principal.scope).is_none();
+    // Plans expire within minutes, so the index only holds recent proposals.
+    let mut found = ctx.service::<WriteServices>()?.store.read(|tx| {
+        let mut found = Vec::new();
+        tx.visit(REVIEWS, |id, row| {
+            let review: Review = row.value;
+            if review.view.plan.expires_at > now
+                && !review.view.plan.impact.approvals.is_empty()
+                && (global || review.view.scope == principal.scope)
+            {
+                found.push((id, review));
+            }
+            Ok(())
+        })?;
+        let mut open = Vec::with_capacity(found.len());
+        for (id, review) in found {
+            if tx.get(CONSENTS, &id)?.is_none() {
+                open.push((id, review));
+            }
+        }
+        Ok(open)
+    })?;
+    let authority = ctx.service::<Arc<dyn ReviewerAuthority>>().ok();
+    let mut kept = Vec::new();
+    for (id, review) in found.drain(..) {
+        let scope = review.view.scope.as_str();
+        let allows = |grant: &str| {
+            if scope == principal.scope {
+                principal.allows(grant)
+            } else {
+                authority.is_some_and(|a| a.reaches(principal, scope, &[grant]))
+            }
+        };
+        let mine = if principal.kind() == PrincipalKind::Staff {
+            review.confirmable(principal, &allows)
+                && !review.excluded_reviewers.contains(&principal.id)
+        } else {
+            review.owner == owner_in(principal, scope)?
+        };
+        if mine && allows(Get::CAPABILITY) && review.readable(&allows) {
+            kept.push((id, review));
+        }
+    }
+    kept.sort_by_key(|(id, _)| std::cmp::Reverse(id.into_ulid()));
+    Ok(kept
+        .into_iter()
+        .map(|(plan_id, review)| Entry {
+            plan_id,
+            operation: review.view.operation,
+            scope: selectable(&review.view.scope),
+            risk: review.view.risk,
+            requested_by: review.subject,
+            requester: review.view.requester,
+            expires_at: review.view.plan.expires_at,
+            approvals: review.view.plan.impact.approvals,
+            resources: review.view.plan.impact.resources,
+            affected_players: review.view.plan.impact.affected_players,
+        })
+        .collect())
+}
+
 fn record(
     tx: &mut WriteTx,
     reviewer: &Principal,
@@ -400,13 +599,17 @@ fn record(
     expires_at: Timestamp,
     separate_review: bool,
 ) -> Result<(), ApiError> {
-    if reviewer.kind() != PrincipalKind::Staff || expires_at <= Timestamp::now() {
-        return Err(denied());
+    let staff_only = || denied(STAFF_ONLY);
+    if reviewer.kind() != PrincipalKind::Staff {
+        return Err(staff_only());
+    }
+    if expires_at <= Timestamp::now() {
+        return Err(denied(REVIEW_AGAIN));
     }
     let consent = Consent {
         reviewer: reviewer.id.clone(),
-        credential: reviewer.credential().ok_or_else(denied)?,
-        generation: reviewer.generation().ok_or_else(denied)?,
+        credential: reviewer.credential().ok_or_else(staff_only)?,
+        generation: reviewer.generation().ok_or_else(staff_only)?,
         scope: reviewer.scope.clone(),
         digest: digest.into(),
         expires_at,
@@ -422,7 +625,7 @@ pub(super) fn record_direct(
     digest: &str,
     expires_at: Timestamp,
 ) -> Result<(), ApiError> {
-    let approval = ctx.approval.as_ref().ok_or_else(denied)?;
+    let approval = ctx.approval.as_ref().ok_or_else(|| denied(REVIEW_AGAIN))?;
     // Only durable work needs a proof after this transaction. Custom hosts
     // without rotation labels still support synchronous, in-person approval.
     if approval.reviewer.generation().is_some() && tx.get(REVIEWS, &approval.plan_id)?.is_some() {
@@ -449,12 +652,17 @@ pub(crate) fn verify_consent(
     if impact.approvals.is_empty() {
         return Ok(None);
     }
-    let proof = tx.get(CONSENTS, &plan_id)?.ok_or_else(denied)?.value;
+    let proof = tx
+        .get(CONSENTS, &plan_id)?
+        .ok_or_else(|| unconfirmed(ctx, plan_id))?
+        .value;
     if proof.scope != ctx.principal.scope
         || proof.digest != digest
         || proof.expires_at <= Timestamp::now()
     {
-        return Err(denied());
+        return Err(denied(
+            "The recorded confirmation is expired or belongs to other effects. Create a new plan, review it and confirm that one.",
+        ));
     }
     let authority = ctx.service::<Arc<dyn ReviewerAuthority>>()?;
     let check = |grant: &str| {
@@ -480,7 +688,7 @@ pub(crate) fn verify_consent(
         match requirement.as_str() {
             "ops.production" => check("ops.production")?,
             "Human confirmation" => (),
-            _ => return Err(denied()),
+            _ => return Err(denied(REVIEW_AGAIN)),
         }
     }
     Ok(Some(proof.reviewer))
@@ -517,18 +725,24 @@ impl Mutation for Approve {
         state: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         if ctx.principal.kind() != PrincipalKind::Staff {
-            return Err(denied());
+            return Err(denied(STAFF_ONLY));
         }
         let review = load(ctx, state, input.plan_id, true)?;
         if review.excluded_reviewers.contains(&ctx.principal.id) {
-            return Err(denied());
+            return Err(denied(
+                "You took part in the original decision. Another staff member with the same grants must confirm this plan.",
+            ));
         }
         let view = review.view;
-        if view.plan.digest != input.digest
-            || view.plan.impact.approvals.is_empty()
-            || view.operation == Self::NAME
-        {
-            return Err(denied());
+        if view.plan.digest != input.digest {
+            return Err(denied(
+                "This is not the digest of the plan. Read it with plan.get, review its effects and confirm the digest shown there.",
+            ));
+        }
+        if view.plan.impact.approvals.is_empty() || view.operation == Self::NAME {
+            return Err(denied(
+                "This plan needs no confirmation. The requester can apply it.",
+            ));
         }
         let mut impact = view.plan.impact.clone();
         impact.changes = json!({"confirm":view});
@@ -549,9 +763,14 @@ impl Mutation for Approve {
         for grant in &review.related_grants {
             ctx.principal.authorize(grant, Some(tx))?;
         }
-        let approval = ctx.approval.as_ref().ok_or_else(denied)?;
+        let approval = ctx
+            .approval
+            .as_ref()
+            .ok_or_else(|| unconfirmed(ctx, input.plan_id))?;
         if approval.reviewer.credential() != ctx.principal.credential() {
-            return Err(denied());
+            return Err(denied(
+                "Confirm the plan with the same staff session that reviewed it.",
+            ));
         }
         record(
             tx,
