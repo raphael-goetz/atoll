@@ -3,7 +3,8 @@
 //! 1. The player asks for a code from a linked session (`discord.link.request`).
 //!    The code is shown once, lives ten minutes and replaces any earlier code
 //!    of that player.
-//! 2. The network's Discord integration, holding the `discord.link` grant,
+//! 2. The network's Discord integration, with an API token that holds the
+//!    `discord.link` grant (never a signed-in session),
 //!    submits the code together with the player it was given to and the
 //!    Discord account that typed it (`discord.link.confirm`).
 //!
@@ -21,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, Risk, cases,
+    Context, Impact, Mutation, Operation, Preview, PrincipalKind, RegistrationError, Registry,
+    Risk, cases,
 };
 
 /// Grant of the Discord integration that confirms codes.
@@ -297,6 +299,18 @@ pub struct ConfirmInput {
     pub discord_user: String,
 }
 
+/// Only an API token speaks for the integration. A signed-in person, the owner
+/// included, could otherwise bind any Discord account with a code they learned.
+fn integration(ctx: &Context) -> Result<NetworkId, ApiError> {
+    if ctx.principal.kind() != PrincipalKind::Api {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Only an API token can confirm a Discord link, not a signed-in session. Issue one for the network's Discord integration with token.create and confirm with it",
+        ));
+    }
+    Ok(cases::staff(ctx)?.0)
+}
+
 struct Confirm;
 
 impl Operation for Confirm {
@@ -304,7 +318,7 @@ impl Operation for Confirm {
     type Output = Link;
     const NAME: &'static str = "discord.link.confirm";
     const SUMMARY: &'static str = "Confirm a Discord link code for a player";
-    const DESCRIPTION: &'static str = "For the network's Discord integration. Links the Discord account to the player only if the code was issued to that player, is unused and has not expired. Every refusal returns the same message.";
+    const DESCRIPTION: &'static str = "For the network's Discord integration, with its API token; signed-in sessions are refused. Links the Discord account to the player only if the code was issued to that player, is unused and has not expired. Every refused code returns the same message.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = LINK;
     const IDEMPOTENT: bool = false;
@@ -328,7 +342,7 @@ impl Mutation for Confirm {
         input: &ConfirmInput,
         _: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        cases::staff(ctx)?;
+        integration(ctx)?;
         Ok(Preview {
             observed: json!(input.player),
             impact: Impact {
@@ -345,7 +359,7 @@ impl Mutation for Confirm {
         input: ConfirmInput,
         tx: &mut WriteTx,
     ) -> Result<Link, ApiError> {
-        let (network, _) = cases::staff(ctx)?;
+        let network = integration(ctx)?;
         redeem(
             tx,
             network,

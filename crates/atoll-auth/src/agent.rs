@@ -27,10 +27,8 @@ pub(super) fn delegable(grant: &str) -> bool {
         || grant.starts_with("audit.")
         || grant.starts_with("privacy.")
         || grant.starts_with("players.")
-        || matches!(
-            grant,
-            "ops.production" | "plans.approve" | "webhooks.private"
-        ))
+        || roles::private_target(grant)
+        || matches!(grant, "ops.production" | "plans.approve"))
 }
 
 fn rule(tx: &impl ReadTransaction, scope: Option<&Scope>) -> Result<(u64, AgentRules), ApiError> {

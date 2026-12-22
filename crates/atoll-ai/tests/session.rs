@@ -279,3 +279,45 @@ async fn a_missing_usage_report_keeps_the_reservation_charged() {
     assert!(ledger.uncertain_micros > 0);
     assert_eq!(ledger.uncertain_micros, ledger.cost_used_micros);
 }
+
+#[tokio::test]
+async fn a_pinned_client_tries_every_checked_address_without_a_lookup() {
+    let fake = FakeProvider::start([Reply::Answer(r#"{"ok":true}"#.into())])
+        .await
+        .unwrap();
+    let address: std::net::SocketAddr = fake
+        .endpoint()
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // The fake listens on IPv4 only, so the first address refuses, as with a
+    // `localhost` that gives `::1` first.
+    let refusing = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, address.port()));
+    // The name does not exist, so only the pinned addresses can answer.
+    let endpoint = fake
+        .endpoint()
+        .replace("127.0.0.1", "models.atoll-test.internal");
+    let client = OpenAiCompatible::pinned(
+        ProviderSettings {
+            kind: ProviderKind::Local,
+            endpoint,
+            model: "fake-local".into(),
+        },
+        None,
+        Duration::from_secs(5),
+        &[refusing, address],
+    )
+    .unwrap();
+    let request = atoll_ai::ChatRequest {
+        messages: vec![],
+        max_tokens: 8,
+        json: true,
+    };
+    let answer = atoll_ai::Provider::complete(&client, &request)
+        .await
+        .unwrap();
+    assert_eq!(answer.content, r#"{"ok":true}"#);
+}

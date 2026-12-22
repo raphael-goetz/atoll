@@ -14,6 +14,10 @@ const LEVEL_CHUNK_WITH_LIGHT: i32 = atoll_wire::blocks::LEVEL_CHUNK_WITH_LIGHT;
 const BLOCK_UPDATE: i32 = atoll_wire::blocks::BLOCK_UPDATE;
 const SECTION_BLOCKS_UPDATE: i32 = atoll_wire::blocks::SECTION_BLOCKS_UPDATE;
 const SOUND: i32 = 120;
+const GAME_EVENT: i32 = 40;
+const SET_CAMERA: i32 = 96;
+// Game event 3 announces a new game mode; its value is the mode number.
+const CHANGE_GAME_MODE: u8 = 3;
 const PLAYER_ACTION: u8 = 41;
 const USE_ITEM_ON: u8 = 66;
 
@@ -43,6 +47,13 @@ pub(super) fn observe(bytes: &[u8], chunks: bool) -> Result<Option<BotEvent>, Wi
             states: atoll_wire::blocks::decode_section_update(body)?,
         }),
         SOUND if chunks => Some(sound(body)?),
+        GAME_EVENT => {
+            let mut event = [0; 5];
+            body.read_exact(&mut event)?;
+            let value = f32::from_be_bytes([event[1], event[2], event[3], event[4]]);
+            (event[0] == CHANGE_GAME_MODE).then_some(BotEvent::GameMode(value as u8))
+        }
+        SET_CAMERA => Some(BotEvent::Camera(read_varint(&mut body)?)),
         _ => return super::items::observe(bytes),
     })
 }

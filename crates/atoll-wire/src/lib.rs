@@ -26,6 +26,7 @@ pub mod migration;
 pub mod pack_gate;
 pub mod packs;
 mod play;
+pub mod player;
 pub mod serverbound;
 pub mod stats;
 mod status;

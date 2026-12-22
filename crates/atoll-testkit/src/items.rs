@@ -74,6 +74,18 @@ impl Bot {
             .await
     }
 
+    /// Use the item in the main hand (0) or off hand (1) with this view.
+    pub async fn use_item_facing(
+        &self,
+        hand: i32,
+        sequence: i32,
+        yaw: f32,
+        pitch: f32,
+    ) -> Result<(), BotError> {
+        self.send(items::use_item(hand, sequence, yaw, pitch)?, Change::None)
+            .await
+    }
+
     /// Select hotbar slot 0 to 8 as the main hand.
     pub async fn select_hotbar(&self, slot: i16) -> Result<(), BotError> {
         self.send(items::select_hotbar(slot)?, Change::None).await

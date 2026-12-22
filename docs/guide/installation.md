@@ -130,6 +130,30 @@ settings. Notes on behavior:
 - Create the proxy's forwarding key once with
   `sudo -u atoll sh -c 'cd /var/lib/atoll/proxy && atoll-proxy --config /etc/atoll/proxy.toml --generate-secret'`.
 
+### Allow a backup repository
+
+[Backups](upgrades.md#back-up) need a folder outside the data directory, and
+the units refuse writes there. Create the folder for the `atoll` account:
+
+```sh
+install -d -m 0700 -o atoll -g atoll /srv/atoll-backups
+systemctl edit atoll.service
+```
+
+In the editor, add these lines:
+
+```ini
+[Service]
+ReadWritePaths=/srv/atoll-backups
+```
+
+Restart the unit with `systemctl restart atoll.service`, then configure the
+backup. With the split units, change `atoll-control.service` instead. The
+folder cannot be under `/home`, `/root` or `/tmp`, which the units hide from
+Atoll.
+
+### Uninstall
+
 To uninstall, disable the units, then remove `/usr/local/bin/atoll`,
 `/usr/local/bin/atoll-proxy` and `/etc/systemd/system/atoll*.service`. The
 data in `/var/lib/atoll` and the configuration in `/etc/atoll` stay until you

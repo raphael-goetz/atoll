@@ -151,6 +151,7 @@ pub(super) async fn connect(
     play.observe_chunks = options.observe_chunks;
     play.pack_responses = options.pack_responses.into_iter();
     play.lenient = options.lenient;
+    play.auto_respawn = options.auto_respawn;
     let first_batch = play.first_batch.subscribe();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
 
@@ -186,6 +187,7 @@ pub(super) enum Change {
         to: [f64; 3],
     },
     Look(f32, f32),
+    Respawn,
     Step {
         from: [f64; 3],
         to: [f64; 3],
@@ -210,6 +212,7 @@ struct Play {
     observe_chunks: bool,
     pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
     lenient: bool,
+    auto_respawn: bool,
     first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
     observe_effects: bool,
@@ -231,6 +234,7 @@ impl Play {
             observe_chunks: false,
             pack_responses: Default::default(),
             lenient: false,
+            auto_respawn: true,
             first_batch: watch::Sender::new(None),
             players: HashMap::new(),
             observe_effects: false,
@@ -382,6 +386,8 @@ impl Play {
             Change::Move { to, .. } => {
                 self.location.send_replace(to);
             }
+            // The respawn teleport sends a fresh "loaded".
+            Change::Respawn => self.loaded = false,
             Change::Look(yaw, pitch) => (self.yaw, self.pitch) = (yaw, pitch),
             Change::Step { to, yaw, pitch, .. } => {
                 self.location.send_replace(to);
@@ -407,6 +413,11 @@ impl Play {
         }
         match atoll_wire::hud::decode(bytes) {
             Ok(Some(hud)) => self.emit(BotEvent::Hud(hud)),
+            Err(error) if !self.lenient => return Err(error),
+            _ => {}
+        }
+        match atoll_wire::player::decode(bytes) {
+            Ok(Some(player)) => self.emit(BotEvent::Player(player)),
             Err(error) if !self.lenient => return Err(error),
             _ => {}
         }
@@ -486,7 +497,7 @@ impl Play {
             PlayPacket::BossbarRemoved(id) => self.emit(BotEvent::BossbarRemoved(id)),
             PlayPacket::SystemMessage(text) => self.emit(BotEvent::SystemMessage(text)),
             PlayPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
-            PlayPacket::Health(health) if health <= 0.0 => {
+            PlayPacket::Health(health) if health <= 0.0 && self.auto_respawn => {
                 // Respawn at once. The respawn teleport sends a fresh "loaded".
                 self.writer.write(serverbound::respawn()?).await?;
                 self.loaded = false;

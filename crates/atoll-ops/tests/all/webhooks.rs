@@ -277,9 +277,10 @@ async fn lifecycle_is_scope_bound_and_delete_requires_confirmation() {
         .inspect(&owner, "webhook.get", target.clone())
         .await
         .unwrap();
-    for field in ["url", "description", "events", "environments"] {
+    for field in ["description", "events", "environments"] {
         assert_eq!(view[field], update[field]);
     }
+    assert_eq!(view["url"], "https://receiver.invalid/…");
     assert_eq!(view["owner"], owner.principal.id);
     assert_eq!(view["state"], "active");
     let list = host

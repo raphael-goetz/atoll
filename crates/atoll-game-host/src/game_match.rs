@@ -203,6 +203,13 @@ impl GameMatch {
         self.round
     }
 
+    /// Count rounds on from `round`, for a game that replaces another one in
+    /// the same match. Records are named by match and round, so a second round
+    /// one would be taken for a repetition of the first.
+    pub fn continue_from(&mut self, round: u32) {
+        self.round = self.round.max(round);
+    }
+
     /// Whether a round is in progress.
     pub fn round_active(&self) -> bool {
         self.store.data().data.round_active
@@ -235,6 +242,14 @@ impl GameMatch {
     /// Current scores by objective and player.
     pub fn scores(&self) -> &BTreeMap<(String, Uuid), i32> {
         &self.data().scores
+    }
+
+    /// Record where a player of the match is. Guests read it through the
+    /// `positions` capability. Unknown players are ignored.
+    pub fn set_position(&mut self, player: Uuid, position: [f64; 3]) {
+        if let Some(handle) = self.data().handle(player) {
+            self.data_mut().positions.insert(handle, position);
+        }
     }
 
     /// The kit a player of the match has equipped.
@@ -350,6 +365,7 @@ impl GameMatch {
         data.roster.clear();
         data.timers.clear();
         data.loadouts.clear();
+        data.positions.clear();
         data.round_active = false;
         data.finish = None;
         self.status = MatchStatus::Ended(reason);
@@ -399,6 +415,7 @@ impl GameMatch {
         let data = self.data_mut();
         data.roster.remove(&handle);
         data.loadouts.remove(&uuid);
+        data.positions.remove(&handle);
         self.deliver("player-left", |game, store| {
             game.atoll_game_callbacks().call_player_left(store, handle)
         });

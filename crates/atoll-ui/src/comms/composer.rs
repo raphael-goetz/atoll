@@ -144,7 +144,7 @@ pub fn Composer(
                     }
                 }
                 Button {
-                    label: "Send", variant: ButtonVariant::Primary, icon: Glyph::ArrowRight,
+                    id: "{id}-send", label: "Send", variant: ButtonVariant::Primary, icon: Glyph::ArrowRight,
                     disabled: !pending && !can_send, pending: pending.then(|| "Sending".to_owned()),
                     described_by: "{id}-hint", on_press: send,
                 }

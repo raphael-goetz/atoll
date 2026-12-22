@@ -403,6 +403,11 @@ impl SwitchHandle {
         self.request(player, replica, Check::Transfer).await
     }
 
+    /// Move a staff character for an observation the control plane approved.
+    pub(crate) async fn observe(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
+        self.request(player, replica, Check::StaffTransfer).await
+    }
+
     /// Direct join from the player's current server or the waiting room.
     pub async fn quick_join(&self, player: Uuid, replica: &str) -> Result<(), SwitchError> {
         self.request(player, replica, Check::QuickJoin).await

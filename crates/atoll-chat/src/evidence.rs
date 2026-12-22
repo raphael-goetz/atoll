@@ -58,6 +58,30 @@ pub struct Occupancy {
     pub bytes: usize,
 }
 
+/// One approved public message for the staff chat stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamItem {
+    /// Buffer sequence. Resume after it.
+    pub cursor: u64,
+    /// Redacted delivery record.
+    pub record: DeliveryRecord,
+    /// Distinct approved display texts, in delivery order. Never held text.
+    pub texts: Vec<String>,
+}
+
+/// One page of [History::public_since].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StreamPage {
+    /// Matching messages in capture order.
+    pub items: Vec<StreamItem>,
+    /// Cursor to resume from. Covers scanned entries the filter skipped.
+    pub next: u64,
+    /// Entries after the requested cursor have expired or been evicted, or the
+    /// history started over since. `next` is below the cursor only in the
+    /// second case; the page then starts at the oldest entry.
+    pub gap: bool,
+}
+
 // In-flight reports pin immutable encoded bytes while the buffer rotates.
 #[derive(Clone)]
 struct Entry {
@@ -85,6 +109,8 @@ impl Entry {
 struct Buffer {
     limit: Window,
     // Sequence order also breaks ties when messages share a timestamp.
+    // Sequences only grow until the host restarts, which starts over at one.
+    next: u64,
     entries: BTreeMap<u64, Entry>,
     authors: BTreeMap<PlayerRef, LinkedList<u64>>,
     bytes: usize,
@@ -94,6 +120,7 @@ impl Buffer {
     fn new(limit: Window) -> Self {
         Self {
             limit,
+            next: 1,
             entries: BTreeMap::new(),
             authors: BTreeMap::new(),
             bytes: 0,
@@ -128,11 +155,15 @@ impl Buffer {
     fn push(&mut self, evidence: &Evidence) -> Result<(), ApiError> {
         let record = &evidence.dispatch.record;
         self.expire(record.at);
-        let sequence = match self.entries.last_key_value() {
-            Some((_, entry)) if entry.at > record.at => return Err(unavailable()),
-            Some((last, _)) => last.checked_add(1).ok_or_else(unavailable)?,
-            None => 0,
-        };
+        if self
+            .entries
+            .last_key_value()
+            .is_some_and(|(_, entry)| entry.at > record.at)
+        {
+            return Err(unavailable());
+        }
+        let sequence = self.next;
+        self.next = sequence.checked_add(1).ok_or_else(unavailable)?;
         let entry = Entry {
             id: record.id,
             sender: record.sender,
@@ -208,7 +239,9 @@ impl History {
         let mut buffers = self.lock(self.network)?;
         // A disabled, resized or recreated capture must never inherit older data.
         if buffers.public.limit != config.public_window || missed {
+            let next = buffers.public.next;
             buffers.public = Buffer::new(config.public_window);
+            buffers.public.next = next;
         }
         let mut next = private_buffers(config);
         if !missed {
@@ -249,6 +282,84 @@ impl History {
             entries: buffers.public.entries.len(),
             bytes: buffers.public.bytes,
         })
+    }
+
+    /// Network whose buffers this handle holds.
+    pub fn network(&self) -> NetworkId {
+        self.network
+    }
+
+    /// Highest sequence assigned in the public buffer, zero before the first
+    /// message. A live reader compares it with its cursor to learn of news.
+    pub fn latest(&self, network: NetworkId) -> Result<u64, ApiError> {
+        Ok(self.lock(network)?.public.next - 1)
+    }
+
+    /// Approved public messages after `after` in capture order, at most
+    /// `limit`. Rejected and held attempts are skipped; held text is never
+    /// returned. `gap` reports that entries after the cursor have expired or
+    /// been evicted. A cursor above the newest sequence is from before a host
+    /// restart: it is a gap too, and the page starts at the oldest entry. The
+    /// caller applies access checks and audit.
+    pub fn public_since(
+        &self,
+        network: NetworkId,
+        after: u64,
+        limit: usize,
+        mut keep: impl FnMut(&DeliveryRecord) -> bool,
+        now: Timestamp,
+    ) -> Result<StreamPage, ApiError> {
+        // Copy the shared bytes under the lock, decode after releasing it.
+        let (after, entries, gap) = {
+            let mut buffers = self.lock(network)?;
+            buffers.public.expire(now);
+            let latest = buffers.public.next - 1;
+            let restarted = after > latest;
+            let after = if restarted { 0 } else { after };
+            let gap = restarted
+                || match buffers.public.entries.keys().next() {
+                    Some(first) => *first > after.saturating_add(1),
+                    None => latest > after,
+                };
+            let entries: Vec<(u64, Entry)> = buffers
+                .public
+                .entries
+                .range(after.saturating_add(1)..)
+                .filter(|(_, entry)| entry.at <= now)
+                .map(|(seq, entry)| (*seq, entry.clone()))
+                .collect();
+            (after, entries, gap)
+        };
+        let mut page = StreamPage {
+            items: Vec::new(),
+            next: after,
+            gap,
+        };
+        for (cursor, entry) in entries {
+            if page.items.len() >= limit {
+                break;
+            }
+            // Every scanned entry advances the cursor, matching or not, so a
+            // filtered reader never rescans the same window.
+            page.next = cursor;
+            let evidence = entry.decode()?;
+            let dispatch = evidence.dispatch;
+            if dispatch.displayed.is_empty() || !keep(&dispatch.record) {
+                continue;
+            }
+            let mut texts: Vec<String> = Vec::new();
+            for shown in dispatch.displayed {
+                if !texts.contains(&shown.display.text) {
+                    texts.push(shown.display.text);
+                }
+            }
+            page.items.push(StreamItem {
+                cursor,
+                record: dispatch.record,
+                texts,
+            });
+        }
+        Ok(page)
     }
 
     /// Newest public records, with no captured text or private channel metadata.

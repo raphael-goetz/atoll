@@ -193,28 +193,30 @@ fn encode_inner(
     if depth > 16 {
         return Err(ItemError::Unsupported("minecraft:use_remainder"));
     }
-    let mut patch = vec![
-        identity(stack.custom_data, false)?,
-        component(
+    let mut patch = vec![identity(stack.custom_data, false)?];
+    // Without a custom model the base material's own look applies.
+    if let Some(model) = &stack.item_model {
+        patch.push(component(
             DataComponent::ItemModel,
             ItemModelImpl {
-                id: stack.item_model.to_string().into(),
+                id: model.to_string().into(),
             }
             .to_dyn(),
-        ),
-        component(
-            DataComponent::CustomName,
-            CustomNameImpl {
-                name: text(&stack.display_name)?,
-            }
-            .to_dyn(),
-        ),
-    ];
+        ));
+    }
+    patch.extend([component(
+        DataComponent::CustomName,
+        CustomNameImpl {
+            name: text(&stack.display_name)?,
+        }
+        .to_dyn(),
+    )]);
     if !stack.lore.is_empty() {
         let lines = stack.lore.iter().map(text).collect::<Result<_, _>>()?;
         patch.push(component(DataComponent::Lore, LoreImpl { lines }.to_dyn()));
     }
-    components(&stack.patch, &stack.item_model, &mut patch)?;
+    let own = own_group(stack.item_model.as_ref(), stack.custom_data.id);
+    components(&stack.patch, &own, &mut patch)?;
     extra::components(registry, locale, &stack.patch, depth, &mut patch)?;
     Ok(ItemStack::new_with_component(
         stack.count,
@@ -225,7 +227,7 @@ fn encode_inner(
 
 fn components(
     patch: &ItemComponents,
-    model: &Key,
+    own_group: &str,
     out: &mut Vec<ComponentEntry>,
 ) -> Result<(), ItemError> {
     use DataComponent as C;
@@ -337,7 +339,7 @@ fn components(
     if let Some(cooldown) = &patch.use_cooldown {
         let mut compound = NbtCompound::new();
         compound.put_float("seconds", cooldown.seconds);
-        compound.put_string("cooldown_group", cooldown_group(patch, model));
+        compound.put_string("cooldown_group", cooldown_group(patch, own_group));
         out.push(decoded(
             C::UseCooldown,
             "minecraft:use_cooldown",
@@ -347,15 +349,23 @@ fn components(
     Ok(())
 }
 
-/// The explicit group, or the item's own selector so that items sharing a
+/// The explicit group, or the item's own group so that items sharing a
 /// material never share a cooldown.
-fn cooldown_group(patch: &ItemComponents, model: &Key) -> String {
+fn cooldown_group(patch: &ItemComponents, own_group: &str) -> String {
     patch
         .use_cooldown
         .as_ref()
         .and_then(|cooldown| cooldown.group.as_ref())
-        .unwrap_or(model)
-        .to_string()
+        .map_or_else(|| own_group.to_owned(), Key::to_string)
+}
+
+/// An item's own cooldown group: its model selector, or for an item without
+/// a model a group named after its permanent ID, never its base material.
+fn own_group(model: Option<&Key>, id: ContentId) -> String {
+    model.map_or_else(
+        || format!("atoll:item/{id}").to_ascii_lowercase(),
+        Key::to_string,
+    )
 }
 
 /// A canonical stack with the server-recorded wear of `damage`. Wear and the
@@ -544,7 +554,11 @@ impl Installed {
         for item in registry.iter().filter(|item| wanted(item.id)) {
             let stack = registry.stack(item.id, 1, &locale)?;
             templates.insert(item.id, encode_inner(&registry, &locale, &stack, 0)?);
-            selectors.insert(item.item_model.to_string());
+            // Items without a model reserve nothing: their stacks carry no
+            // item_model, and vanilla stacks of the material stay usable.
+            if let Some(model) = &item.item_model {
+                selectors.insert(model.to_string());
+            }
         }
         Ok(Self {
             release,
@@ -562,8 +576,17 @@ impl Installed {
         Ok(template.copy_with_count(count))
     }
 
-    fn visible(&self, server: &Server, player: Uuid) -> bool {
-        server.pack_channel.get().is_none()
+    /// Does showing this item depend on the resource pack? One without a
+    /// model has the look of its material on every client.
+    fn needs_pack(&self, id: ContentId) -> bool {
+        self.registry
+            .get(id)
+            .is_none_or(|item| item.item_model.is_some())
+    }
+
+    fn visible(&self, id: ContentId, server: &Server, player: Uuid) -> bool {
+        !self.needs_pack(id)
+            || server.pack_channel.get().is_none()
             || self.release.is_some_and(|release| {
                 crate::packs::current(server, PlayerId(player))
                     .is_some_and(|gate| gate.base_usable(release))
@@ -758,11 +781,9 @@ impl ItemRuntime {
         let (Some(active), Some(server)) = (active, player.world().server.upgrade()) else {
             return Err(event);
         };
-        let Some(item) = active
-            .registry
-            .get(identity.id)
-            .filter(|_| !inert && active.matches(identity, stack) && active.visible(&server, uuid))
-        else {
+        let Some(item) = active.registry.get(identity.id).filter(|_| {
+            !inert && active.matches(identity, stack) && active.visible(identity.id, &server, uuid)
+        }) else {
             return Err(event);
         };
         event.key = Some(item.key.clone());
@@ -783,7 +804,8 @@ impl ItemRuntime {
                 // Cut off a started tick, as the engine does when it starts the
                 // cooldown itself.
                 let ticks = (cooldown.seconds * 20.0) as i32;
-                (cooldown_group(&item.patch, &item.item_model), ticks)
+                let own = own_group(item.item_model.as_ref(), item.id);
+                (cooldown_group(&item.patch, &own), ticks)
             });
         if let Some((group, _)) = &cooldown
             && !again
@@ -1051,7 +1073,7 @@ impl RunningEngine {
                 let online = server
                     .get_player_by_uuid(player)
                     .ok_or(ItemError::Offline)?;
-                if !active.visible(&server, player) {
+                if !active.visible(id, &server, player) {
                     return Err(ItemError::PackUnavailable);
                 }
                 let inventory = online.inventory();
@@ -1128,5 +1150,53 @@ impl RunningEngine {
                 ))
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod pack_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{Distro, Engine, EngineConfig, EngineError};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_item_without_a_model_is_usable_without_the_pack() -> Result<(), EngineError> {
+        let (plain, modeled) = (ContentId::generate(), ContentId::generate());
+        let set: atoll_content::ContentSet = serde_json::from_value(json!({
+            "assets": {"demo:coin.json": "a".repeat(64)},
+            "entries": [
+                {"id": plain, "key": "demo:blade", "schema_version": 1,
+                    "definition": {"kind": "item", "data": {
+                        "display_name": [{"text": "Blade"}], "material": "minecraft:iron_sword"}}},
+                {"id": modeled, "key": "demo:coin", "schema_version": 1,
+                    "definition": {"kind": "item", "data": {
+                        "display_name": [{"text": "Coin"}], "material": "minecraft:paper",
+                        "model": {"path": "demo:coin.json", "hash": "a".repeat(64)}}}},
+            ]
+        }))
+        .unwrap();
+        let selectors = BTreeMap::from([(modeled, "demo:coin".parse().unwrap())]);
+        let registry = Arc::new(ItemRegistry::compile(&set, &selectors).unwrap());
+        let active = Installed::prepare(Some(ReleaseId::generate()), registry, "en").unwrap();
+        let data = tempfile::tempdir()?;
+        let engine = Engine::start(EngineConfig {
+            port: 0,
+            online_mode: false,
+            data_dir: data.path().to_owned(),
+            ..Distro::Lobby.settings()
+        })
+        .await?;
+        let player = Uuid::from_u128(1);
+        // A direct server has no pack gate.
+        assert!(active.visible(modeled, &engine.server, player));
+        // Behind the proxy this player has no usable pack.
+        crate::packs::install(&engine.server)?;
+        assert!(!active.visible(modeled, &engine.server, player));
+        assert!(active.visible(plain, &engine.server, player));
+        // An unknown ID is never usable by accident.
+        assert!(!active.visible(ContentId::generate(), &engine.server, player));
+        engine.shutdown().await
     }
 }

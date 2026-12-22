@@ -75,6 +75,9 @@ pub struct BotOptions {
     /// Treat play packets that fail to decode as unobserved instead of
     /// closing the connection. Load runs against other servers use this.
     pub lenient: bool,
+    /// Respawn as soon as the bot dies. Without it a dead bot stays on the
+    /// death screen until [`Bot::respawn`].
+    pub auto_respawn: bool,
 }
 
 impl Default for BotOptions {
@@ -87,6 +90,7 @@ impl Default for BotOptions {
             observe_chunks: false,
             pack_responses: Vec::new(),
             lenient: false,
+            auto_respawn: true,
         }
     }
 }
@@ -253,8 +257,18 @@ pub enum BotEvent {
     },
     /// The server released these entity IDs.
     EntitiesRemoved(Vec<i32>),
+    /// The server changed this client's game mode (0 survival, 1 creative,
+    /// 2 adventure, 3 spectator).
+    GameMode(u8),
+    /// The server attached the camera to this entity ID. The bot's own ID
+    /// means its own view.
+    Camera(i32),
     /// An action bar, title, boss bar or sidebar packet as a stock client gets it.
     Hud(atoll_wire::hud::HudPacket),
+    /// The bot entered a world, its health changed, or the server opened the
+    /// death screen or showed text above its hotbar. That text follows as a
+    /// system message too. Health of zero or less means the bot died.
+    Player(atoll_wire::player::PlayerPacket),
     /// An inventory window opened, changed or closed.
     Window(atoll_wire::menus::WindowPacket),
     /// The server disconnected the bot or the transport failed.
@@ -486,6 +500,17 @@ impl Bot {
     pub async fn attack(&self, entity_id: i32) -> Result<(), BotError> {
         self.send(serverbound::swing()?, Change::None).await?;
         self.send(serverbound::attack(entity_id)?, Change::None)
+            .await
+    }
+
+    /// Leave the death screen, see [`BotOptions::auto_respawn`].
+    pub async fn respawn(&self) -> Result<(), BotError> {
+        self.send(serverbound::respawn()?, Change::Respawn).await
+    }
+
+    /// Close an open window, as the client does on Escape.
+    pub async fn close_window(&self, window: i32) -> Result<(), BotError> {
+        self.send(atoll_wire::menus::close(window)?, Change::None)
             .await
     }
 
