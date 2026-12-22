@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     cases::{self, CASES, Case, EventKind, Priority, Status},
-    decisions::{self, Change, Confirmation},
+    decisions::{self, Actor, Change, Confirmation, Managers},
     feed,
 };
 
@@ -533,6 +533,18 @@ pub fn inspect(
     input: &Decide,
     now: Timestamp,
 ) -> Result<Review, ApiError> {
+    inspect_by(tx, network, Actor::staff(requester), input, now)
+}
+
+/// [inspect] for an actor whose live directory management grant is known.
+pub fn inspect_by(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    actor: Actor,
+    input: &Decide,
+    now: Timestamp,
+) -> Result<Review, ApiError> {
+    let requester = actor.account;
     let appeal = get(tx, network, input.id)?;
     if appeal.verdict.is_some() {
         return Err(ApiError::new(ErrorCode::Conflict, "The appeal was decided"));
@@ -554,7 +566,7 @@ pub fn inspect(
     }
     let subject_revision = feed::revision(tx, network, appeal.subject)?;
     let change = amendment(&appeal, input, subject_revision);
-    let assessment = decisions::inspect(tx, network, requester, change.change(), now)?;
+    let assessment = decisions::inspect_by(tx, network, actor, change.change(), now)?;
     Ok(Review {
         permanent: assessment.permanent && input.outcome != Outcome::Uphold,
         appeal,
@@ -583,7 +595,23 @@ pub fn decide(
     input: &Decide,
     now: Timestamp,
 ) -> Result<Decided, ApiError> {
-    let review = inspect(tx, network, confirmation.requester, input, now)?;
+    decide_by(tx, network, confirmation, Managers::default(), input, now)
+}
+
+/// [decide] with known directory management grants of both parties.
+pub fn decide_by(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    confirmation: Confirmation,
+    managers: Managers,
+    input: &Decide,
+    now: Timestamp,
+) -> Result<Decided, ApiError> {
+    let requester = Actor {
+        account: confirmation.requester,
+        manages: managers.requester,
+    };
+    let review = inspect_by(tx, network, requester, input, now)?;
     let mut appeal = review.appeal;
     if appeal.excluded.contains(&confirmation.reviewer) {
         return Err(not_independent());
@@ -591,7 +619,11 @@ pub fn decide(
     let change = amendment(&appeal, input, review.subject_revision);
     let (amendment, revision) = if input.outcome == Outcome::Uphold {
         // The reviewer needs the same authority over the sanction.
-        decisions::inspect(tx, network, confirmation.reviewer, change.change(), now)?;
+        let reviewer = Actor {
+            account: confirmation.reviewer,
+            manages: managers.reviewer,
+        };
+        decisions::inspect_by(tx, network, reviewer, change.change(), now)?;
         (None, None)
     } else {
         let parties = Confirmation {
@@ -599,7 +631,7 @@ pub fn decide(
             reviewer: confirmation.reviewer,
             permanent: confirmation.permanent,
         };
-        let receipt = decisions::commit(tx, network, parties, change.change(), now)?;
+        let receipt = decisions::commit_by(tx, network, parties, managers, change.change(), now)?;
         let revision = receipt.revision;
         (Some((change, receipt)), Some(revision))
     };

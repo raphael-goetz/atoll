@@ -8,6 +8,7 @@
 - [Quickstart](guide/quickstart.md)
 - [Upload assets and worlds](guide/assets.md)
 - [Upgrades and backups](guide/upgrades.md)
+- [Moderation team](guide/moderation.md)
 - [Troubleshooting](guide/troubleshooting.md)
 
 # Project

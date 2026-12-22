@@ -167,11 +167,20 @@ pub fn export(tx: &impl ReadTransaction, who: Subject) -> Result<Vec<Value>, Api
 }
 
 fn erase_evidence(case: &mut Case, at: Timestamp) -> Result<bool, ApiError> {
-    if case.evidence.is_empty() {
+    if !case.has_evidence() {
         return Ok(false);
     }
-    let count = u32::try_from(case.evidence.len()).unwrap_or(u32::MAX);
+    let mut removed = case.evidence.len();
     case.evidence.clear();
+    for event in &mut case.timeline {
+        if let EventKind::EvidenceReferenced { reference } = &mut event.kind
+            && !reference.is_empty()
+        {
+            reference.clear();
+            removed += 1;
+        }
+    }
+    let count = u32::try_from(removed).unwrap_or(u32::MAX);
     push(case, at, EventKind::EvidenceErased { count })?;
     Ok(true)
 }
@@ -287,9 +296,7 @@ fn due(
         Protection::Pending => Due::Case,
         // The case record never goes before its evidence period ends.
         Protection::Ordinary if resolved <= case_cutoff.min(evidence_cutoff) => Due::Case,
-        Protection::Ordinary if resolved <= evidence_cutoff && !case.evidence.is_empty() => {
-            Due::Evidence
-        }
+        Protection::Ordinary if resolved <= evidence_cutoff && case.has_evidence() => Due::Evidence,
         Protection::Ordinary => Due::Keep,
     }
 }

@@ -409,13 +409,57 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     host.store
         .write(|tx| Ok(configure(tx, network, &policy, 0)?))
         .unwrap();
-    let case = CaseId::generate();
-    let unrelated = PlayerRef::generate();
+    // sanction.issue needs a known player and a case about them.
+    let unrelated: PlayerRef = {
+        let login = host
+            .auth
+            .player_login(
+                Subject {
+                    network,
+                    player: "00000000-0000-4000-8000-000000000003".parse().unwrap(),
+                },
+                Profile {
+                    name: "Unrelated".into(),
+                    skin: None,
+                },
+                Destination {
+                    proxy: InstanceId::generate(),
+                    backend: InstanceId::generate(),
+                    world: "lobby".into(),
+                },
+            )
+            .unwrap();
+        host.auth
+            .player_context(&login)
+            .unwrap()
+            .principal
+            .id
+            .parse()
+            .unwrap()
+    };
+    let open = |subject: PlayerRef| -> CaseId {
+        host.store
+            .write(|tx| {
+                Ok(atoll_moderation::cases::open(
+                    tx,
+                    network,
+                    f.owner.account_id,
+                    subject,
+                    "Staff report".into(),
+                    &[],
+                    Timestamp::now(),
+                )?)
+            })
+            .unwrap()
+            .case_id
+    };
+    let case = open(f.reference);
+    let unrelated_case = open(unrelated);
     let start = Timestamp::now();
     let end = start.checked_add(Duration::from_secs(600)).unwrap();
     for (subject, kind, case_id, expires_at) in [
         (f.reference, "ban", case, Some(end)),
-        (unrelated, "warn", CaseId::generate(), None),
+        (unrelated, "warn", unrelated_case, None),
     ] {
         host.change(
             &staff,
