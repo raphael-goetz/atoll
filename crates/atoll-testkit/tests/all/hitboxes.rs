@@ -18,7 +18,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use super::actors::{Result, WAIT, removed, rig, settle, wave};
+use super::actors::{Result, WAIT, removed, rig, wave};
 
 const NODE: &str = "test:actor.hit";
 // Creative reach is five blocks, and the server adds one.
@@ -66,6 +66,22 @@ async fn trace(
     for index in 0..boxes {
         assert_eq!(next(events).await?, event(HitboxId { actor, index }));
     }
+    Ok(())
+}
+
+/// Wait until the server has the player at this position.
+async fn arrive(server: &RunningEngine, name: &str, [x, y, z]: [f64; 3]) -> Result {
+    timeout(WAIT, async {
+        while !server.online_players().iter().any(|p| {
+            p.name == name
+                && (p.x - x).abs() < 0.01
+                && (p.y - y).abs() < 0.01
+                && (p.z - z).abs() < 0.01
+        }) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
     Ok(())
 }
 
@@ -117,10 +133,13 @@ async fn scenario(server: &RunningEngine) -> Result {
     server.run_console_command("gamemode creative @a").await?;
     let start = near.position();
     let me = PlayerId(near.uuid());
-    far.move_to(start[0] + 10., start[1], start[2]).await?;
-    settle(server, "Far", start[0] + 10.).await?;
+    // Behind the boxes and facing them: too far from the actor to be shown it,
+    // but within creative reach of its box.
+    let behind = [start[0], start[1], start[2] + 9.];
+    far.move_to(behind[0], behind[1], behind[2]).await?;
+    arrive(server, "Far", behind).await?;
     near.look(0., 0.).await?;
-    far.look(0., 0.).await?;
+    far.look(180., 0.).await?;
 
     let actors = server.actors();
     let (_subscription, mut events) = subscribe(&actors);
@@ -179,7 +198,8 @@ async fn scenario(server: &RunningEngine) -> Result {
     near.attack(boxes[0]).await?;
     refusals(server, 1).await?;
     near.look(0., 0.).await?;
-    // A viewer the actor was never shown to.
+    // A viewer the actor was never shown to. Its view meets the box after five
+    // of six allowed blocks, so only the pairing check refuses it.
     far.attack(boxes[0]).await?;
     refusals(server, 2).await?;
 
@@ -243,7 +263,8 @@ async fn scenario(server: &RunningEngine) -> Result {
     // A private actor next to both. Only its owner sees or hits it. Its box
     // moves with the arm.
     far.move_to(start[0], start[1], start[2]).await?;
-    settle(server, "Far", start[0]).await?;
+    arrive(server, "Far", start).await?;
+    far.look(0., 0.).await?;
     let mut private = spec(vec![
         ahead(2.),
         HitboxShape {

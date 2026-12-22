@@ -122,7 +122,7 @@ pub(super) async fn removed(bot: &mut Bot, ids: &[i32]) -> Result {
     Ok(())
 }
 
-pub(super) async fn settle(server: &RunningEngine, name: &str, x: f64) -> Result {
+async fn settle(server: &RunningEngine, name: &str, x: f64) -> Result {
     timeout(WAIT, async {
         while !server
             .online_players()
