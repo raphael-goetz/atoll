@@ -505,6 +505,10 @@ pub struct CreateGroup {
     pub placement: Option<crate::PlacementPolicy>,
     /// Optional assertion, required to equal the template's limits.
     pub capacity: Option<Capacity>,
+    /// Kraken environment to follow from the start, like
+    /// `group.content.set`. Not for templates with writable worlds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<String>,
 }
 
 impl Change for CreateGroup {
@@ -524,7 +528,7 @@ impl Change for CreateGroup {
             child_id(self.network_id.into_ulid().into(), "group", &self.name).into(),
         );
         let manifest = s.desired.manifest(self.template_id, self.revision)?;
-        let group = Group {
+        let mut group = Group {
             id,
             name: self.name.clone(),
             environment: self.environment.clone(),
@@ -543,6 +547,10 @@ impl Change for CreateGroup {
             rollout: None,
             manual: None,
         };
+        if let Some(follow) = &self.follow {
+            let policy = crate::ContentPolicy::new(store, &s.desired, &group, follow, false)?;
+            group.content = Some(policy);
+        }
         if s.desired.groups.insert(id, group).is_some() {
             return Err(conflict("Group already exists"));
         }
