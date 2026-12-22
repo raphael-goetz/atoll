@@ -362,7 +362,23 @@ async fn retention_keeps_the_releases_that_server_groups_use() {
     )
     .unwrap();
     packs.stage(&scope, old, &pack).unwrap();
-    packs.publish(&scope, old, target).unwrap();
+    // Publishing touches players once a group already uses the release.
+    let mut publisher = Principal::new("publisher", ["content.read", "content.publish"])
+        .authenticated(PrincipalKind::Staff, TokenId::generate(), TestAuthority);
+    publisher.scope.clone_from(&scope);
+    let publisher = host.client(publisher);
+    let selection = json!({"release": old});
+    let plan = publisher.plan("pack.publish", &selection).await;
+    let warnings = &plan.impact.warnings;
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("already use this release: hub"))
+    );
+    publisher
+        .apply("pack.publish", selection, &plan)
+        .await
+        .unwrap();
     let unused = next_release(&host.store, f.network);
     let (cms, author, next) = submit(&host.store, f.network, "menu");
     cms.publish(next.draft, next.digest, author).unwrap();
