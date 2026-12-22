@@ -182,13 +182,15 @@ server process. Control stores every record once under its key
 (`control.game_results`), so a resubmission after a lost response or a crash
 stores nothing new. It refuses a key that names another instance than the
 reporting one, a generation that has not started, and a build that no
-revision of the instance's template pins. `game.results.list` (`network.read`) returns them
-newest first with group, instance and generation, filtered by group or game.
-`game.results.best` (`network.read`) reads each player's best round total of
-one statistic of a game over every stored round, lowest first by default or
-highest with `order = highest`; the parkour example records its run times
-this way (`best_ticks`). Because the records live in control, a best time
-survives restarts of the arena that played it.
+revision of the instance's template pins.
+
+`game.results.list` returns the records newest first with group, instance and
+generation, filtered by group or game. `game.results.best` reads each player's
+best round total of one statistic of a game over every stored round, lowest
+first by default or highest with `order = highest`; the parkour example
+records its run times this way (`best_ticks`). Both need `players.read`,
+because they return player IDs with places and statistics. Because the records
+live in control, a best time survives restarts of the arena that played it.
 
 The lobby parkour runs as a game on an arena match, not on the lobby: the
 game host and its driver start only on arena servers, which own matches,

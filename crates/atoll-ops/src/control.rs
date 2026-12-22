@@ -290,8 +290,8 @@ contracts! {
         domain::queues::GetQueueSettings => "queue.settings.get", "network.read", Read, "Read admission priority rules, grace periods and waiting room settings";
         domain::InspectReservations => "reservation.inspect", "network.read", Read, "Inspect network seat counts, reservation states and admission availability";
         domain::GetReservationLimits => "reservation.limits.get", "network.read", Read, "Read global seat limits, expiry windows and their revision";
-        domain::ListGameResults => "game.results.list", "network.read", Read, "List durable game round results, winners, placements and statistic changes, newest first";
-        domain::ListGameBests => "game.results.best", "network.read", Read, "Each player's best round total of one game statistic, such as a fastest run time, from durable round results";
+        domain::ListGameResults => "game.results.list", "players.read", Read, "List durable game round results, winners, placements and statistic changes, newest first";
+        domain::ListGameBests => "game.results.best", "players.read", Read, "Each player's best round total of one game statistic, such as a fastest run time, from durable round results";
         domain::Poll => NODE_ASSIGNMENTS, NODE_ASSIGNMENTS, Read, "Poll the enrolled node's current assignments";
     }
     Write, register_mutation, Change, idempotent = true {

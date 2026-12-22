@@ -60,7 +60,7 @@ impl Fixture {
 }
 
 fn analyst(host: &Host) -> Client<'_> {
-    host.client(Principal::new("analyst", ["network.read", "players.read"]))
+    host.client(Principal::new("analyst", ["players.read"]))
 }
 
 fn invalid(result: Result<Value, ApiError>) {
@@ -169,4 +169,18 @@ async fn a_template_without_a_game_has_no_results() {
     let record = sealed(assignment, game, 1);
     invalid(f.submit(&host, assignment, vec![record]).await);
     assert!(f.stored(&host).await.is_empty());
+}
+
+#[tokio::test]
+async fn reading_results_takes_the_grant_for_player_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::arena(&host, None).await;
+    let list = json!({"network_id":f.network});
+    let best = json!({"network_id":f.network, "game":"ring", "stat":"best_ticks"});
+    // The operator of this fixture reads networks but no players.
+    for (name, input) in [("game.results.list", list), ("game.results.best", best)] {
+        host.operator().denied(name, input.clone()).await;
+        assert_eq!(analyst(&host).read(name, input).await, json!([]));
+    }
 }
