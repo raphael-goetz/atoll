@@ -158,30 +158,8 @@ fn human_output(out: &mut impl Write, matches: &ArgMatches, value: &Value) -> io
     } else {
         writeln!(out, "{result:#}")?;
     }
-    // A plan is only useful with the command that applies it.
-    if let (Some(id), Some(digest)) = (result["plan_id"].as_str(), result["digest"].as_str())
-        && result["impact"].is_object()
-        // plan.get shows the plan of another command.
-        && result["operation"].is_null()
-    {
-        let protected = result["impact"]["approvals"]
-            .as_array()
-            .is_some_and(|needed| !needed.is_empty());
-        if protected && remote::uses_token(matches) {
-            return writeln!(
-                out,
-                "Review the plan. An API token cannot confirm it. Ask a staff member to confirm it with atoll ops call plan.approve --review, with this plan_id and digest as input. Then repeat the command with --apply {id} in place of --plan"
-            );
-        }
-        let approve = if protected {
-            format!(" --approve-plan {digest}")
-        } else {
-            String::new()
-        };
-        writeln!(
-            out,
-            "Review the plan. To apply it, repeat the command with --apply {id}{approve} in place of --plan"
-        )?;
+    if let Some(hint) = remote::next_step(result, remote::uses_token(matches)) {
+        writeln!(out, "{hint}")?;
     }
     if let Some(next) = value["next_cursor"].as_str() {
         writeln!(out, "Continue with --cursor {next}")?;

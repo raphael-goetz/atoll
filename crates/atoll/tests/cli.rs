@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 
 use atoll_ops::SystemInfoOutput;
 use atoll_types::{AccountId, ApiError, ErrorCode, OperationId};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn run(args: &[&str]) -> Output {
     command().arg("--json").args(args).output().unwrap()
@@ -296,7 +296,6 @@ async fn credentials(data: &std::path::Path) -> (AccountId, String, String) {
 async fn issue(data: &std::path::Path, kind: &str, scope: Value) -> (AccountId, String, String) {
     use atoll_ops::{Call, Mode, Plan, PrincipalKind};
     use atoll_types::Timestamp;
-    use serde_json::json;
     use std::time::Duration;
 
     let auth = atoll_auth::Authenticator::new(atoll_store::Store::open(data).unwrap());
@@ -343,8 +342,6 @@ async fn issue(data: &std::path::Path, kind: &str, scope: Value) -> (AccountId, 
 
 #[tokio::test]
 async fn studio_and_scoped_mcp_share_a_listener_without_sharing_response_policy() {
-    use serde_json::json;
-
     let data = tempfile::tempdir().unwrap();
     let studio = tempfile::tempdir().unwrap();
     let (dir, marker) = if cfg!(feature = "embed-studio") {
@@ -396,7 +393,6 @@ async fn studio_and_scoped_mcp_share_a_listener_without_sharing_response_policy(
 
 #[tokio::test]
 async fn serve_and_remote_ops_share_the_authenticated_catalog() {
-    use serde_json::json;
     let data = tempfile::tempdir().unwrap();
     let (owner, session, token) = credentials(data.path()).await;
     let (server, base) = start_server(data.path(), false);
@@ -518,7 +514,6 @@ async fn serve_and_remote_ops_share_the_authenticated_catalog() {
 }
 
 fn stdio_session(path: &std::path::Path, token: &str) {
-    use serde_json::json;
     use std::{
         io::{BufRead, BufReader},
         sync::mpsc,
@@ -777,15 +772,18 @@ fn a_sign_in_serves_later_commands_until_logout() {
 
     // Neither command names the server, so both use the sign-in.
     let remote = printed(&run("", &["ops", "list"]));
-    assert!(
-        remote
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|op| op["name"] == "plan.list")
-    );
+    let remote = remote.as_array().unwrap();
+    assert!(remote.iter().any(|op| op["name"] == "plan.list"));
     let info = printed(&run("", &["system", "info"]));
-    assert!(info["operation_count"].as_u64().unwrap() > 0);
+    // This machine alone would count fewer operations.
+    assert_eq!(info["operation_count"], json!(remote.len()));
+    let local = printed(
+        &command()
+            .args(["--json", "system", "info"])
+            .output()
+            .unwrap(),
+    );
+    assert_ne!(local["operation_count"], info["operation_count"]);
 
     // The variable wins over the saved session.
     let overridden = command()
@@ -847,7 +845,12 @@ fn a_script_confirms_the_plan_it_has_read() {
         "",
         &[&call[..], &["--apply", id, "--approve-plan", &other]].concat(),
     );
-    assert!(!wrong.status.success());
+    let error = refused(&wrong, 3);
+    assert_eq!(error.message, "Staff approval required");
+    let guidance = error.details["guidance"].as_str().unwrap();
+    assert!(guidance.contains("digest"), "{guidance}");
+    let roles = || printed(&run("", &["ops", "call", "role.list"])).to_string();
+    assert!(!roles().contains("script-reader"));
     let short = run(
         "",
         &[&call[..], &["--apply", id, "--approve-plan", "abc"]].concat(),
@@ -860,8 +863,32 @@ fn a_script_confirms_the_plan_it_has_read() {
         plan["plan_id"].as_str().unwrap(),
         plan["digest"].as_str().unwrap(),
     );
-    assert_ne!(new, "");
-    assert_eq!(digest.len(), 64);
+    assert_ne!(new, digest);
+    // The digest confirms exactly the input that was planned.
+    let changed = [
+        "ops",
+        "call",
+        "role.create",
+        "--input",
+        r#"{"name":"script-reader","capabilities":["system.read","plans.read"]}"#,
+        "--apply",
+        id,
+        "--approve-plan",
+        new,
+    ];
+    refused(&run("", &changed), 5);
+    // An API token cannot confirm, not even with the right digest.
+    let apply = [&call[..], &["--apply", id, "--approve-plan", new]].concat();
+    let token = command()
+        .env("ATOLL_SERVER", &base)
+        .env("ATOLL_TOKEN", "not-a-token")
+        .arg("--json")
+        .args(&apply)
+        .output()
+        .unwrap();
+    let error = refused(&token, 3);
+    assert!(error.message.contains("staff session"), "{error}");
+    assert!(!roles().contains("script-reader"));
     printed(&run(
         "",
         &[&call[..], &["--apply", id, "--approve-plan", new]].concat(),

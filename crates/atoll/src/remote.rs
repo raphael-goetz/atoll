@@ -98,6 +98,32 @@ pub(super) fn uses_token(args: &ArgMatches) -> bool {
     option(args, "token").is_some() || env::var("ATOLL_TOKEN").is_ok_and(|token| !token.is_empty())
 }
 
+/// How to apply a plan that a command printed. A plan is only useful with
+/// that command. None for any other output, plan.get included.
+pub(super) fn next_step(result: &Value, token: bool) -> Option<String> {
+    let id = result["plan_id"].as_str()?;
+    let digest = result["digest"].as_str()?;
+    if !result["impact"].is_object() || !result["operation"].is_null() {
+        return None;
+    }
+    let protected = result["impact"]["approvals"]
+        .as_array()
+        .is_some_and(|needed| !needed.is_empty());
+    Some(if protected && token {
+        format!(
+            "Review the plan. An API token cannot confirm it. Ask a staff member to confirm it with atoll ops call plan.approve --review, with this plan_id and digest as input. Then repeat the command with --apply {id} in place of --plan"
+        )
+    } else if protected {
+        format!(
+            "Review the plan. To apply it, repeat the command with --apply {id} --approve-plan {digest} in place of --plan"
+        )
+    } else {
+        format!(
+            "Review the plan. To apply it, repeat the command with --apply {id} in place of --plan"
+        )
+    })
+}
+
 /// Name the host in the error of a command that a person may expect to be
 /// answered by this machine.
 fn at_host(server: &str, mut error: ApiError) -> ApiError {
@@ -581,5 +607,37 @@ mod tests {
         }
         assert_eq!(lengths, [PART_BYTES, PART_BYTES, PART_BYTES, 12_345]);
         assert_eq!(reader.largest, PART_BYTES);
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_next_step_fits_the_credential() {
+        let plan = |approvals: &[&str]| json!({"plan_id":"plan_1", "digest":"abc", "impact":{"approvals":approvals}});
+        let staff = next_step(&plan(&["Human confirmation"]), false).unwrap();
+        assert!(staff.contains("--apply plan_1 --approve-plan abc"));
+        let token = next_step(&plan(&["Human confirmation"]), true).unwrap();
+        assert!(token.contains("plan.approve") && token.contains("--apply plan_1"));
+        assert!(!token.contains("--approve-plan"));
+        for token in [false, true] {
+            let open = next_step(&plan(&[]), token).unwrap();
+            assert!(!open.contains("approve"), "{open}");
+        }
+        let mut read = plan(&[]);
+        read["operation"] = json!("role.create");
+        assert!(next_step(&read, false).is_none());
+        assert!(next_step(&json!([1]), false).is_none());
+    }
+
+    #[test]
+    fn a_credential_without_a_server_is_told_how_to_go_on() {
+        let error = unnamed_server("ATOLL_TOKEN");
+        assert!(error.message.contains("--server"));
+        assert!(error.message.contains("drop ATOLL_TOKEN"));
     }
 }

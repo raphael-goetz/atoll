@@ -971,6 +971,31 @@ async fn an_ended_session_is_unauthorized_before_its_browser_proof_is_checked() 
         "{guidance}"
     );
 
+    // A disabled account loses its open sessions in the same way.
+    let password = OperationId::generate().to_string();
+    let account = json!({"handle":"operator","display_name":"Operator","password":password});
+    let account = host.approved("account.create", account).await;
+    let session = host.auth.login("operator", &password, "fixture").unwrap();
+    let operator = Client::new(&host.url).unwrap().cookie(&session.token);
+    operator.discover_page(None).await.unwrap();
+    host.approved("account.disable", json!({"account_id":account}))
+        .await;
+    let error = operator
+        .plan(Increment::NAME, &json!({"amount":1}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unauthorized);
+    let response = host
+        .http
+        .post(format!("{}/v1/operations/{}", host.url, Increment::NAME))
+        .header("cookie", format!("atoll_session={}", session.token))
+        .header("origin", &host.url)
+        .json(&json!({"mode":"plan","input":{"amount":1}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
     let plan = host.owner.plan("auth.logout", &json!({})).await.unwrap();
     host.owner
         .apply::<Value>("auth.logout", &json!({}), plan.plan_id, None)

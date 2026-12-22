@@ -601,6 +601,8 @@ fn waiting(ctx: &Context) -> Result<Listing, ApiError> {
             // Everything the row itself decides comes first.
             if review.view.plan.expires_at <= now
                 || review.view.plan.impact.approvals.is_empty()
+                // A reviewer confirms their own approval in the same step.
+                || review.view.operation == Approve::NAME
                 || !(global || scope == principal.scope)
                 || (staff && review.excluded_reviewers.contains(&principal.id))
                 || (!staff && review.subject != principal.id)
