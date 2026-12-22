@@ -3509,6 +3509,86 @@
         "title": "Status",
         "type": "object"
       },
+      "assistant.test.Input": {
+        "additionalProperties": false,
+        "description": "Input of `assistant.test`.",
+        "title": "TestInput",
+        "type": "object"
+      },
+      "assistant.test.Output": {
+        "$defs": {
+          "TestOutcome": {
+            "description": "What the provider answered to a connection test.",
+            "oneOf": [
+              {
+                "const": "ok",
+                "description": "The provider answered a chat completion.",
+                "type": "string"
+              },
+              {
+                "const": "unreachable",
+                "description": "Nothing answered at the base address.",
+                "type": "string"
+              },
+              {
+                "const": "wrong_key",
+                "description": "The provider refused the key.",
+                "type": "string"
+              },
+              {
+                "const": "model_unknown",
+                "description": "The provider does not know the model, or the address has the wrong path.",
+                "type": "string"
+              },
+              {
+                "const": "rejected",
+                "description": "The provider answered with another error status.",
+                "type": "string"
+              },
+              {
+                "const": "unreadable",
+                "description": "Something answered, but not as an OpenAI-compatible endpoint.",
+                "type": "string"
+              },
+              {
+                "const": "timeout",
+                "description": "No answer arrived in time.",
+                "type": "string"
+              },
+              {
+                "const": "limit",
+                "description": "A budget or limit of this network stopped the request.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Result of `assistant.test`, in plain words. Never includes the key or\nthe provider's response body.",
+        "properties": {
+          "message": {
+            "description": "What happened and what to check, for a person.",
+            "type": "string"
+          },
+          "model": {
+            "description": "Model the provider reported, after a successful answer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/assistant.test.Output/$defs/TestOutcome",
+            "description": "Machine-readable outcome."
+          }
+        },
+        "required": [
+          "outcome",
+          "message",
+          "model"
+        ],
+        "title": "TestResult",
+        "type": "object"
+      },
       "assistant.turn.Input": {
         "$defs": {
           "AssistantMode": {
@@ -7629,6 +7709,21 @@
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
                 "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
+                "type": "string"
               }
             ]
           },
@@ -7910,6 +8005,21 @@
               {
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
                 "type": "string"
               }
             ]
@@ -8337,6 +8447,21 @@
               {
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
                 "type": "string"
               }
             ]
@@ -25320,8 +25445,15 @@
                 "description": "Base item from the vanilla registry."
               },
               "model": {
-                "$ref": "#/components/schemas/item.engine.get.Output/$defs/AssetRef",
-                "description": "Static Java model or rigid Blockbench project for the pack compiler."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/AssetRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Static Java model or rigid Blockbench project for the pack compiler.\nWithout one the item looks like its base material on every client and\ntakes no part in the pack's model overrides; it keeps its identity,\nname, lore and behaviors."
               },
               "permission": {
                 "description": "Permission node, such as `port:item.token`, that a player needs to use,\nhit with, consume or wear this item. The server enforces it and never\nsends it to clients. Without a node every player may interact.",
@@ -25356,7 +25488,6 @@
               "lore",
               "translations",
               "material",
-              "model",
               "components",
               "tags",
               "fallback"
@@ -25812,8 +25943,15 @@
             "description": "Authored definition, including all translations and server-side tags."
           },
           "item_model": {
-            "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
-            "description": "Retained, target-specific item definition selector."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Retained, target-specific item definition selector. Absent for an\nitem without a model, which uses the look of its base material."
           },
           "key": {
             "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
@@ -25902,7 +26040,15 @@
                 "$ref": "#/components/schemas/item.engine.list.Output/$defs/ContentId"
               },
               "item_model": {
-                "$ref": "#/components/schemas/item.engine.list.Output/$defs/Key"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.list.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent for an item that uses the look of its base material."
               },
               "key": {
                 "$ref": "#/components/schemas/item.engine.list.Output/$defs/Key"
@@ -26298,8 +26444,15 @@
                 "description": "Base item from the vanilla registry."
               },
               "model": {
-                "$ref": "#/components/schemas/item.get.Output/$defs/AssetRef",
-                "description": "Static Java model or rigid Blockbench project for the pack compiler."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/AssetRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Static Java model or rigid Blockbench project for the pack compiler.\nWithout one the item looks like its base material on every client and\ntakes no part in the pack's model overrides; it keeps its identity,\nname, lore and behaviors."
               },
               "permission": {
                 "description": "Permission node, such as `port:item.token`, that a player needs to use,\nhit with, consume or wear this item. The server enforces it and never\nsends it to clients. Without a node every player may interact.",
@@ -26334,7 +26487,6 @@
               "lore",
               "translations",
               "material",
-              "model",
               "components",
               "tags",
               "fallback"
@@ -26790,8 +26942,15 @@
             "description": "Authored definition, including all translations and server-side tags."
           },
           "item_model": {
-            "$ref": "#/components/schemas/item.get.Output/$defs/Key",
-            "description": "Retained, target-specific item definition selector."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/item.get.Output/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Retained, target-specific item definition selector. Absent for an\nitem without a model, which uses the look of its base material."
           },
           "key": {
             "$ref": "#/components/schemas/item.get.Output/$defs/Key",
@@ -27402,8 +27561,15 @@
                 "description": "Localized, styled `minecraft:custom_name`."
               },
               "item_model": {
-                "$ref": "#/components/schemas/item.give.Output/$defs/Key",
-                "description": "Value of `minecraft:item_model`."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Value of `minecraft:item_model`. Absent for an item without a\ncustom model, which then renders as its base material."
               },
               "lore": {
                 "description": "Localized `minecraft:lore`.",
@@ -27425,7 +27591,6 @@
               "custom_data",
               "material",
               "count",
-              "item_model",
               "patch",
               "display_name",
               "lore"
@@ -27635,7 +27800,15 @@
                 "$ref": "#/components/schemas/item.list.Output/$defs/ContentId"
               },
               "item_model": {
-                "$ref": "#/components/schemas/item.list.Output/$defs/Key"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.list.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent for an item that uses the look of its base material."
               },
               "key": {
                 "$ref": "#/components/schemas/item.list.Output/$defs/Key"
@@ -28175,8 +28348,15 @@
                 "description": "Localized, styled `minecraft:custom_name`."
               },
               "item_model": {
-                "$ref": "#/components/schemas/item.lookup.Input/$defs/Key",
-                "description": "Value of `minecraft:item_model`."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Value of `minecraft:item_model`. Absent for an item without a\ncustom model, which then renders as its base material."
               },
               "lore": {
                 "description": "Localized `minecraft:lore`.",
@@ -28198,7 +28378,6 @@
               "custom_data",
               "material",
               "count",
-              "item_model",
               "patch",
               "display_name",
               "lore"
@@ -28707,8 +28886,15 @@
                 "description": "Base item from the vanilla registry."
               },
               "model": {
-                "$ref": "#/components/schemas/item.lookup.Output/$defs/AssetRef",
-                "description": "Static Java model or rigid Blockbench project for the pack compiler."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/AssetRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Static Java model or rigid Blockbench project for the pack compiler.\nWithout one the item looks like its base material on every client and\ntakes no part in the pack's model overrides; it keeps its identity,\nname, lore and behaviors."
               },
               "permission": {
                 "description": "Permission node, such as `port:item.token`, that a player needs to use,\nhit with, consume or wear this item. The server enforces it and never\nsends it to clients. Without a node every player may interact.",
@@ -28743,7 +28929,6 @@
               "lore",
               "translations",
               "material",
-              "model",
               "components",
               "tags",
               "fallback"
@@ -29199,8 +29384,15 @@
             "description": "Authored definition, including all translations and server-side tags."
           },
           "item_model": {
-            "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
-            "description": "Retained, target-specific item definition selector."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Retained, target-specific item definition selector. Absent for an\nitem without a model, which uses the look of its base material."
           },
           "key": {
             "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
@@ -29372,8 +29564,15 @@
             "description": "Rendered name."
           },
           "item_model": {
-            "$ref": "#/components/schemas/item.preview.Output/$defs/Key",
-            "description": "Allocated item definition selector."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/item.preview.Output/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allocated item definition selector, absent without a model."
           },
           "lore": {
             "description": "Rendered lore in display order.",
@@ -29383,8 +29582,15 @@
             "type": "array"
           },
           "model": {
-            "$ref": "#/components/schemas/item.preview.Output/$defs/AssetRef",
-            "description": "Frozen Java or Blockbench asset."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/item.preview.Output/$defs/AssetRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Frozen Java or Blockbench asset, absent for an item that uses the\nlook of its base material."
           }
         },
         "required": [
@@ -49464,6 +49670,21 @@
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
                 "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
+                "type": "string"
               }
             ]
           },
@@ -50414,6 +50635,21 @@
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
                 "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
+                "type": "string"
               }
             ]
           },
@@ -51277,6 +51513,21 @@
               {
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
                 "type": "string"
               }
             ]
@@ -52196,6 +52447,21 @@
               {
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
                 "type": "string"
               }
             ]
@@ -53207,6 +53473,21 @@
               {
                 "const": "delivered",
                 "description": "At least one representation was successfully dispatched.",
+                "type": "string"
+              },
+              {
+                "const": "relayed",
+                "description": "Approved and handed to the cross-proxy relay. Says nothing about\ndelivery on other proxies, which keep their own records.",
+                "type": "string"
+              },
+              {
+                "const": "relay_unavailable",
+                "description": "The relay could not take the message for at least one other proxy.",
+                "type": "string"
+              },
+              {
+                "const": "received",
+                "description": "Arrived from another proxy after the sender's proxy approved it.\nRestrictions, filters and rate limits ran there, not here.",
                 "type": "string"
               }
             ]
@@ -73764,6 +74045,89 @@
         "x-version": 1
       }
     },
+    "/v1/operations/assistant.test": {
+      "post": {
+        "description": "Checks the saved provider settings and key with one small chat completion and explains the answer in plain words: working, wrong address, wrong key, unknown model or no answer in time. Spends a few tokens of the network's budget. Never returns the key or the provider's response body.",
+        "operationId": "assistant.test",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/assistant.test.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/assistant.test.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Send one short request to the configured assistant provider",
+        "x-capability": "assistant.manage",
+        "x-idempotent": false,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/assistant.turn": {
       "post": {
         "description": "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.",
@@ -78994,6 +79358,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {

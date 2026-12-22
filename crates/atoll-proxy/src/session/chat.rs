@@ -74,7 +74,7 @@ impl Play<'_> {
                     Some(Parsed::Usage(text)) => Some(text.into()),
                     Some(Parsed::Say(route, text)) => seat.say(gate, route, text).await,
                     Some(Parsed::Direct(name, text)) => {
-                        seat.say(gate, seat.direct(name), text).await
+                        seat.say(gate, seat.direct(gate, name).await, text).await
                     }
                     // The authority supplies the actual party.
                     Some(Parsed::Party(text)) => {
