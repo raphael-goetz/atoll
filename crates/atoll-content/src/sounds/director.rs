@@ -68,7 +68,7 @@ impl SoundRequest {
 pub struct SoundListener<'a> {
     /// Viewer.
     pub viewer: PlayerId,
-    /// Map or group that the viewer's world belongs to. Without one the
+    /// Map or server template that the viewer's world belongs to. Without one the
     /// viewer hears no emitter.
     pub place: Option<&'a SoundPlacement>,
     /// Dimension name, such as `minecraft:overworld`.

@@ -18,8 +18,8 @@ use crate::arena::offline_uuid;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const WAIT: Duration = Duration::from_secs(20);
-/// Group of the server in every scenario.
-const GROUP: &str = "grp_00000000000000000000000001";
+/// Template of the server, unless a scenario starts several.
+pub(crate) const TEMPLATE: &str = "tpl_00000000000000000000000001";
 /// Ten ticks, twenty ticks and one tick long.
 const BELL: usize = 1;
 pub(crate) const TRACK: usize = 2;
@@ -32,7 +32,7 @@ pub(crate) fn id(n: usize) -> ContentId {
 }
 
 fn install(server: &RunningEngine, emitters: Vec<Value>) -> Result<Sounds> {
-    install_for(server, emitters, None)
+    install_for(server, emitters, None, TEMPLATE)
 }
 
 /// With a release, only viewers whose proxy reports its pack hear anything.
@@ -40,6 +40,7 @@ pub(crate) fn install_for(
     server: &RunningEngine,
     emitters: Vec<Value>,
     release: Option<ReleaseId>,
+    template: &str,
 ) -> Result<Sounds> {
     let mut assets = BTreeMap::new();
     let mut recordings = BTreeMap::new();
@@ -68,7 +69,7 @@ pub(crate) fn install_for(
     }
     for (i, mut data) in emitters.into_iter().enumerate() {
         if data.get("place").is_none() {
-            data["place"] = json!({"kind":"group","group":GROUP});
+            data["place"] = json!({"kind":"template","template":TEMPLATE});
         }
         entries.push(
             json!({"id":id(10 + i),"key":format!("harbor:emitter/{i}"),"schema_version":1,
@@ -80,7 +81,7 @@ pub(crate) fn install_for(
         registry: Arc::new(SoundRegistry::compile(&content, &recordings)?),
         release,
         direct_pack: release.is_none(),
-        group: Some(GROUP.parse()?),
+        template: Some(template.parse()?),
         seed: 7,
         clock: SoundClock::Manual,
     })?)
@@ -283,7 +284,7 @@ async fn overlapping_regions_share_a_track_per_viewer_on_a_manual_clock() -> Res
 /// Two matches of different maps and the server's own world share a dimension
 /// name and coordinates. Each place plays its own sound only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn matches_play_the_sounds_of_their_map_and_the_group_world_its_own() -> Result {
+async fn matches_play_the_sounds_of_their_map_and_the_own_world_its_own() -> Result {
     let dir = tempfile::tempdir()?;
     let mut config = Distro::Arena.settings();
     config.data_dir = dir.path().to_owned();
@@ -293,10 +294,18 @@ async fn matches_play_the_sounds_of_their_map_and_the_group_world_its_own() -> R
     config.view_distance = 2;
     config.simulation_distance = 2;
     let server = Engine::start(config).await?;
-    for (name, map) in [("Harbor", "harbor"), ("Quarry", "quarry")] {
+    // Two revisions of one published map, and two maps known by name only.
+    let published = "map_01J00000000000000000000000";
+    for (name, map, map_id) in [
+        ("Harbor", "harbor", None),
+        ("Quarry", "quarry", None),
+        ("First", "revision-1", Some(published)),
+        ("Second", "revision-2", Some(published)),
+    ] {
         let id = server
             .create_match(MatchTemplate {
                 map: map.into(),
+                map_id: map_id.map(Into::into),
                 revision: 1,
                 snapshot: None,
             })
@@ -306,26 +315,64 @@ async fn matches_play_the_sounds_of_their_map_and_the_group_world_its_own() -> R
     }
     let mut harbor = join(&server, "Harbor").await?;
     let mut quarry = join(&server, "Quarry").await?;
+    let mut first = join(&server, "First").await?;
+    let mut second = join(&server, "Second").await?;
     let mut waiting = join(&server, "Waiting").await?;
     let everywhere = |sound: usize, place: Value| json!({"sound":id(sound),"place":place,"area":{"kind":"everywhere"}});
     let sounds = install(
         &server,
         vec![
             everywhere(TRACK, json!({"kind":"map","map":"harbor"})),
-            everywhere(BELL, json!({"kind":"group","group":GROUP})),
+            everywhere(BELL, json!({"kind":"template","template":TEMPLATE})),
+            everywhere(TRACK, json!({"kind":"map","map":published})),
         ],
     )?;
     sounds.advance(1)?;
-    let own = SoundPlace::Entity(harbor.entity_id());
-    plays(&mut harbor, "harbor:track", "ambient", own).await?;
+    for bot in [&mut harbor, &mut first, &mut second] {
+        let own = SoundPlace::Entity(bot.entity_id());
+        plays(bot, "harbor:track", "ambient", own).await?;
+    }
     let own = SoundPlace::Entity(waiting.entity_id());
     plays(&mut waiting, "harbor:bell", "ambient", own).await?;
-    for bot in [&mut harbor, &mut quarry, &mut waiting] {
+    for bot in [
+        &mut harbor,
+        &mut quarry,
+        &mut first,
+        &mut second,
+        &mut waiting,
+    ] {
         silent(&sounds, bot).await?;
     }
-    for bot in [harbor, quarry, waiting] {
+    for bot in [harbor, quarry, first, second, waiting] {
         bot.disconnect().await?;
     }
     server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_release_plays_in_every_group_of_its_template() -> Result {
+    let other = "tpl_00000000000000000000000002";
+    // One server each: staging and production run the same template.
+    for (name, template, hears) in [
+        ("Staging", TEMPLATE, true),
+        ("Production", TEMPLATE, true),
+        ("Survival", other, false),
+    ] {
+        run_scenario(async |server| -> Result {
+            let mut bot = join(server, name).await?;
+            let emitter = json!({"sound":id(TRACK),"area":{"kind":"everywhere"}});
+            let sounds = install_for(server, vec![emitter], None, template)?;
+            sounds.advance(1)?;
+            if hears {
+                let own = SoundPlace::Entity(bot.entity_id());
+                plays(&mut bot, "harbor:track", "ambient", own).await?;
+            }
+            silent(&sounds, &mut bot).await?;
+            bot.disconnect().await?;
+            Ok(())
+        })
+        .await?;
+    }
     Ok(())
 }

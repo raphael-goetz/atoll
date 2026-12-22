@@ -322,6 +322,10 @@ pub struct Work {
     /// Most recent operation on this generation. The runtime acknowledges its sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena_command: Option<crate::ArenaCommand>,
+    /// Permanent identity of the map whose revision the manifest pins. Absent
+    /// without a published map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_id: Option<atoll_world::MapId>,
     /// Exact inputs to verify before launch.
     pub manifest: Manifest,
     /// Deployment boundary for local storage isolation.
@@ -367,6 +371,7 @@ impl Query for Poll {
                         phase: a.phase(&s.observed),
                         observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,
                         assignment: a.clone(),
+                        map_id: crate::maps::assigned_map(tx, a)?,
                         manifest: crate::maps::assigned_manifest(tx, &s.desired, a)?,
                         environment: s.desired.group(a.group_id)?.environment.clone(),
                     });

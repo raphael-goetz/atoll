@@ -199,7 +199,8 @@ impl Processes {
         self.prune(key)?;
         let launch = Launch {
             instance: a.id,
-            group: Some(a.group_id),
+            template: Some(a.template_id),
+            map: work.map_id,
             generation: a.generation,
             port: a.port,
             requirements: Some((&work.manifest).into()),
@@ -214,8 +215,12 @@ impl Processes {
         let record = directory.join("launch.json");
         if !record.try_exists()? {
             publish(&record, &launch)?;
-        } else if fs::read(record)? != serde_json::to_vec(&launch).map_err(|_| Error::Assignment)? {
-            return Err(Error::Assignment);
+        } else {
+            let recorded: Launch =
+                serde_json::from_reader(File::open(record)?).map_err(|_| Error::Assignment)?;
+            if !recorded.repeats(&launch) {
+                return Err(Error::Assignment);
+            }
         }
         self.active.insert(key);
         self.ensure_monitor(key)?;

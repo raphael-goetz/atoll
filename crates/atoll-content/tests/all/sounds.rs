@@ -361,20 +361,22 @@ fn biomes_dimensions_and_everywhere_select_their_viewers() {
 }
 
 #[test]
-fn a_placed_sound_plays_in_its_own_map_or_group_only() {
-    let group = |n: u32| SoundPlacement::Group {
-        group: format!("grp_{n:026}").parse().unwrap(),
+fn a_placed_sound_plays_in_its_own_map_or_template_only() {
+    let template = |n: u32| SoundPlacement::Template {
+        template: format!("tpl_{n:026}").parse().unwrap(),
     };
     let everywhere = |sound: usize, place: &SoundPlacement| json!({"sound":id(sound),"place":place,"area":{"kind":"everywhere"}});
     let (harbor, quarry) = (map("harbor"), map("quarry"));
-    let (lobby, survival) = (group(1), group(2));
+    let (lobby, survival) = (template(1), template(2));
     let release = vec![everywhere(TRACK, &harbor), everywhere(BELL, &lobby)];
     let mut director = director(release, 1);
-    // The same dimension and coordinates in two matches of different maps, a
-    // lobby, a survival server and a server that does not know its group.
+    // The same dimension and coordinates in two matches of different maps, two
+    // lobbies of one template, a survival server and a server that does not know
+    // its template.
     let places = [
         Some(&harbor),
         Some(&quarry),
+        Some(&lobby),
         Some(&lobby),
         Some(&survival),
         None,
@@ -387,21 +389,42 @@ fn a_placed_sound_plays_in_its_own_map_or_group_only() {
         })
         .collect();
     let out = director.advance(&listeners);
-    assert_eq!(names(&out), ["+harbor:track", "+harbor:bell"]);
-    assert_eq!((out[0].viewer(), out[1].viewer()), (player(1), player(3)));
+    assert_eq!(
+        names(&out),
+        ["+harbor:track", "+harbor:bell", "+harbor:bell"]
+    );
+    let viewers: Vec<_> = out.iter().map(SoundCommand::viewer).collect();
+    assert_eq!(viewers, [player(1), player(3), player(4)]);
 }
 
 #[test]
 fn a_placed_sound_names_exactly_one_place() {
     let mut emitter = region(TRACK, "ambient", 0.0, 20.0);
     emitter["place"] = json!({"kind":"map","map":"Not a map"});
-    let findings = content(vec![emitter.clone()]).validate();
-    assert_eq!(findings.len(), 1, "{findings:?}");
-    assert_eq!(findings[0].path, "/entries/2/definition/data/place/map");
+    for wrong in [
+        "Not a map",
+        "",
+        "map_81J00000000000000000000000",
+        "map_01J0000000000000000000000U",
+        "map_01J000",
+    ] {
+        emitter["place"]["map"] = json!(wrong);
+        let findings = content(vec![emitter.clone()]).validate();
+        assert_eq!(findings.len(), 1, "{wrong}: {findings:?}");
+        assert_eq!(findings[0].path, "/entries/2/definition/data/place/map");
+    }
+    for right in ["harbor", "map_01J0000000000000000000000Z"] {
+        emitter["place"]["map"] = json!(right);
+        assert!(content(vec![emitter.clone()]).validate().is_empty());
+    }
+    let template = "tpl_00000000000000000000000001";
+    emitter["place"] = json!({"kind":"template","template":template});
+    assert!(content(vec![emitter.clone()]).validate().is_empty());
     for place in [
         json!(null),
         json!({"kind":"network"}),
-        json!({"kind":"map","map":"harbor","group":"grp_00000000000000000000000001"}),
+        json!({"kind":"group","group":"grp_00000000000000000000000001"}),
+        json!({"kind":"map","map":"harbor","template":template}),
     ] {
         emitter["place"] = place;
         assert!(serde_json::from_value::<SoundEmitter>(emitter.clone()).is_err());

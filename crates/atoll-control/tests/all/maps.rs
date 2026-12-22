@@ -398,6 +398,7 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
             .unwrap()
     };
     let first_work = poll().pop().unwrap();
+    assert_eq!(first_work.map_id, Some(s.map));
     let instance_id = first_work.assignment.id;
     let generation = first_work.assignment.generation;
     assert!(
@@ -540,6 +541,8 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
         .find(|w| w.assignment.id != instance_id && w.assignment.group_id == group_id)
         .unwrap();
     assert_eq!(second_work.manifest.map, Some(second));
+    // Another revision of the same map.
+    assert_eq!(second_work.map_id, Some(s.map));
     assert_eq!(
         work.iter()
             .find(|w| w.assignment.group_id == fixed_group)

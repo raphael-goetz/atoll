@@ -5,7 +5,7 @@ use atoll_wire::sounds::SoundPacket;
 use serde_json::json;
 
 use super::*;
-use crate::sounds::{TRACK, id, install_for};
+use crate::sounds::{TEMPLATE, TRACK, id, install_for};
 
 fn listener(name: &str, pack_responses: Vec<Vec<Status>>) -> BotOptions {
     BotOptions {
@@ -43,6 +43,7 @@ async fn only_a_viewer_with_the_release_applied_gets_its_sounds() -> Result {
             server,
             vec![json!({"sound":id(TRACK),"area":{"kind":"everywhere"}})],
             Some(release),
+            TEMPLATE,
         )?;
 
         // One edge per case: no packs at all, another release, this release.

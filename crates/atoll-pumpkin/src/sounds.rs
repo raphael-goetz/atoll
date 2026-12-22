@@ -19,7 +19,7 @@ use atoll_content::{
     PlaybackId, SoundCommand, SoundDirector, SoundError, SoundListener, SoundOrigin,
     SoundPlacement, SoundRegistry, SoundRequest, SoundWork,
 };
-use atoll_types::{GroupId, PlayerId, ReleaseId};
+use atoll_types::{PlayerId, ReleaseId, TemplateId};
 use pumpkin_core::{
     entity::player::Player,
     plugin::{
@@ -64,9 +64,9 @@ pub struct SoundContent {
     /// Treat connections without a proxy pack report as having the pack.
     /// Use only where every client is known to load the same release.
     pub direct_pack: bool,
-    /// Server group of this instance. Without it only the emitters of match
+    /// Server template of this instance. Without it only the emitters of match
     /// maps play.
-    pub group: Option<GroupId>,
+    pub template: Option<TemplateId>,
     /// Decides chances and variants.
     pub seed: u64,
     /// Time source.
@@ -495,7 +495,9 @@ impl RunningEngine {
             arena: self.arena.as_ref().map(Arc::downgrade),
             release: content.release,
             direct_pack: content.direct_pack,
-            own: content.group.map(|group| SoundPlacement::Group { group }),
+            own: content
+                .template
+                .map(|template| SoundPlacement::Template { template }),
             registry: Arc::clone(&content.registry),
             state: Mutex::new(State {
                 director: SoundDirector::new(content.registry, content.seed),

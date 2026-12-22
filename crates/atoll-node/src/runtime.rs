@@ -19,9 +19,10 @@ use atoll_control::{
     ARENA_CAPABILITY, ArenaCommand, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
 use atoll_types::{
-    GroupId, InstanceId,
+    InstanceId, TemplateId,
     instances::{MAX_COMMAND, console_command},
 };
+use atoll_world::MapId;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -89,12 +90,22 @@ fn refused() -> io::Error {
     )
 }
 
+// A node from before a variable does not set it.
+fn optional<T: std::str::FromStr>(name: &str) -> io::Result<Option<T>> {
+    match env::var(name) {
+        Ok(value) => value.parse().map(Some).map_err(|_| refused()),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err(refused()),
+    }
+}
+
 /// Process-local channel to the owning node monitor. A registration is consumed
 /// once, before world loading. Subsequent reports use the same ordered stream.
 pub struct RuntimeLink {
     stream: Option<tokio::net::TcpStream>,
     assignment: (InstanceId, u64),
-    group: Option<GroupId>,
+    template: Option<TemplateId>,
+    map: Option<MapId>,
     requirements: RuntimeRequirements,
     draining: bool,
     console: VecDeque<String>,
@@ -123,12 +134,8 @@ impl RuntimeLink {
             port,
             key: bootstrap.key,
         };
-        // A node from before this variable does not name the group.
-        let group = match env::var("ATOLL_GROUP_ID") {
-            Ok(group) => Some(group.parse().map_err(|_| refused())?),
-            Err(env::VarError::NotPresent) => None,
-            Err(_) => return Err(refused()),
-        };
+        let template = optional("ATOLL_TEMPLATE_ID")?;
+        let map = optional("ATOLL_MAP_ID")?;
         let stream = timeout(
             TIMEOUT,
             tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, bootstrap.endpoint)),
@@ -137,7 +144,8 @@ impl RuntimeLink {
         let mut link = Self {
             stream: Some(stream),
             assignment: (registration.instance, registration.generation),
-            group,
+            template,
+            map,
             requirements: bootstrap.requirements,
             draining: false,
             console: VecDeque::new(),
@@ -152,9 +160,15 @@ impl RuntimeLink {
         self.assignment
     }
 
-    /// Server group of this replica, unless the node is too old to name it.
-    pub fn group(&self) -> Option<GroupId> {
-        self.group
+    /// Server template of this replica, unless the node is too old to name it.
+    pub fn template(&self) -> Option<TemplateId> {
+        self.template
+    }
+
+    /// Permanent identity of the assigned map. Absent without a published map
+    /// and when the node is too old to name it.
+    pub fn map(&self) -> Option<MapId> {
+        self.map
     }
 
     /// The immutable requirements of this exact generation.

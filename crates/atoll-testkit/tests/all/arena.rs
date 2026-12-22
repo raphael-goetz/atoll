@@ -102,6 +102,7 @@ fn arena(data_dir: PathBuf) -> EngineConfig {
 fn template(snapshot: &Path) -> MatchTemplate {
     MatchTemplate {
         map: "duel".into(),
+        map_id: None,
         revision: 3,
         snapshot: Some(snapshot.to_owned()),
     }
@@ -350,6 +351,7 @@ async fn changes_outside_the_pinned_area_survive_unloading() -> Result {
     let id = server
         .create_match(MatchTemplate {
             map: "far".into(),
+            map_id: None,
             revision: 1,
             snapshot: None,
         })
@@ -402,6 +404,7 @@ async fn slots_bound_matches_and_unplaced_players_wait_apart() -> Result {
     let server = Engine::start(arena(root.path().join("arena"))).await?;
     let empty = MatchTemplate {
         map: "void".into(),
+        map_id: None,
         revision: 1,
         snapshot: None,
     };

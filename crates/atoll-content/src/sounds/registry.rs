@@ -38,7 +38,7 @@ pub enum SoundError {
     /// Too many placed sounds reach one chunk.
     #[error("{count} placed sounds reach {chunk} of {place}. The limit is {limit}")]
     Crowded {
-        /// Map or group.
+        /// Map or server template.
         place: SoundPlacement,
         /// The chunk by its chunk coordinates, or every chunk.
         chunk: String,

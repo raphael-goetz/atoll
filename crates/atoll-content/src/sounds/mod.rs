@@ -1,16 +1,16 @@
 //! Placed sounds of a release and the schedule that plays them per viewer.
 //!
-//! A [`SoundEmitter`] belongs to one map or one server group. There it places
-//! one [`Sound`](crate::Sound) at a point, in a region, in a biome or
-//! everywhere. [`SoundRegistry`] joins the emitters of a
-//! release with the measured recordings and indexes them by chunk.
+//! A [`SoundEmitter`] belongs to one map or one server template. There it
+//! places one [`Sound`](crate::Sound) at a point, in a region, in a biome or
+//! everywhere. [`SoundRegistry`] joins the emitters of a release with the
+//! measured recordings and indexes them by chunk.
 //! [`SoundDirector`] owns what each viewer hears. It has no clock of its own:
 //! the caller advances it tick by tick, and a seed decides every random choice.
 
 mod director;
 mod registry;
 
-use atoll_types::GroupId;
+use atoll_types::TemplateId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -111,15 +111,18 @@ impl SoundChannel {
 pub enum SoundPlacement {
     /// Match worlds created from this map, on any server.
     Map {
-        /// Map name of the match template. A managed arena uses the BLAKE3
-        /// revision of its assigned map.
-        #[schemars(extend("pattern" = "^[a-z0-9._-]{1,64}$"))]
+        /// Permanent map ID, which all revisions of a published map share. A
+        /// match created from a map without an ID is known by its map name.
+        #[schemars(extend(
+            "pattern" = "^(map_[0-7][0-9A-HJKMNP-TV-Z]{25}|[a-z0-9._-]{1,64})$"
+        ))]
         map: String,
     },
-    /// The own worlds of every server in this group, but not its matches.
-    Group {
-        /// Server group.
-        group: GroupId,
+    /// The own worlds of every server that runs this template, in any group
+    /// and environment, but not the matches on it.
+    Template {
+        /// Server template.
+        template: TemplateId,
     },
 }
 
@@ -127,24 +130,36 @@ impl std::fmt::Display for SoundPlacement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Map { map } => write!(f, "map {map}"),
-            Self::Group { group } => write!(f, "group {group}"),
+            Self::Template { template } => write!(f, "template {template}"),
         }
     }
 }
 
 impl SoundPlacement {
-    /// The rule that match templates apply to their map name.
+    /// A map ID, or the rule that match templates apply to their map name.
     fn valid(&self) -> bool {
         match self {
             Self::Map { map } => {
-                (1..=64).contains(&map.len())
-                    && map.bytes().all(|c| {
-                        c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c)
-                    })
+                map_id(map)
+                    || (1..=64).contains(&map.len())
+                        && map.bytes().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c)
+                        })
             }
-            Self::Group { .. } => true,
+            Self::Template { .. } => true,
         }
     }
+}
+
+// Maps get their IDs from atoll-world, which browser code cannot depend on.
+fn map_id(text: &str) -> bool {
+    text.strip_prefix("map_").is_some_and(|ulid| {
+        ulid.len() == 26
+            && ulid.starts_with(|c| matches!(c, '0'..='7'))
+            && ulid
+                .bytes()
+                .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c))
+    })
 }
 
 /// Where an emitter is audible. Coordinates are absolute world blocks.
@@ -202,7 +217,7 @@ pub struct SoundEmitter {
     /// plays for a viewer.
     #[serde(default)]
     pub channel: SoundChannel,
-    /// Map or server group that the coordinates belong to.
+    /// Map or server template that the coordinates belong to.
     pub place: SoundPlacement,
     /// Dimension such as `minecraft:overworld`, or every dimension of the
     /// place when absent.
@@ -258,7 +273,7 @@ impl SoundEmitter {
         if !self.place.valid() {
             cx.invalid(
                 "/place/map",
-                "Map names use 1 to 64 lowercase letters, digits, '.', '_' or '-'",
+                "Use a map ID or a map name of 1 to 64 lowercase letters, digits, '.', '_' or '-'",
             );
         }
         match &self.area {

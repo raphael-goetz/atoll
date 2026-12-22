@@ -21,7 +21,7 @@ This emitter plays waves along a pier and starts again when the recording ends:
 ```json
 {
   "sound": "cnt_00000000000000000000000001",
-  "place": {"kind": "group", "group": "grp_00000000000000000000000001"},
+  "place": {"kind": "template", "template": "tpl_00000000000000000000000001"},
   "world": "minecraft:overworld",
   "channel": "ambient",
   "area": {"kind": "region", "min": [0, 60, 0], "max": [48, 90, 16]}
@@ -49,18 +49,20 @@ Coordinates mean nothing without a world, so every emitter names exactly one
 place:
 
 - `map` covers the match worlds created from that map, on any server. The value
-  is the map name of the match template. A managed arena uses the BLAKE3
-  revision of its assigned map, so a new map revision needs its emitters placed
-  again. An arena without a map uses `empty`.
-- `group` covers the servers' own worlds in that group. Matches on those servers
-  do not belong to it.
+  is the permanent map ID (`map_…`), so sounds stay in place when the map gets a
+  new revision. A match created by hand from a map name uses that name. An arena
+  without a map uses `empty`. An arena template that pins a raw map digest has no
+  map ID. Its sounds use the digest and must be placed again for a new one.
+- `template` covers the own worlds of every server that runs that template, in
+  every group. Matches on those servers do not belong to it. The template is the
+  same in staging and production, so promoted sounds play in both.
 
 `world` limits an emitter to one dimension of its place. Without it, every
 dimension counts. `everywhere` means everywhere in the place, never the whole
 network.
 
-The node tells a managed server its group. A server that does not know its group
-logs a warning and plays no group emitters.
+The node tells a managed server its template and map ID. A server that does not
+know its template logs a warning and plays no emitters placed on a template.
 
 ## Limits
 

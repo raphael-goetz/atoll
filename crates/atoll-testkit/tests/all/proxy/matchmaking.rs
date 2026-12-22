@@ -295,6 +295,7 @@ async fn listener_timer_runs_a_managed_match_through_an_authenticated_world_hand
         let slot = server
             .create_match(MatchTemplate {
                 map: "empty".into(),
+                map_id: None,
                 revision,
                 snapshot: None,
             })

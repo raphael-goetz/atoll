@@ -50,6 +50,7 @@ async fn a_bot_in_an_arena_match_sees_its_guest_and_survives_a_spinning_sibling(
         .activate(manifest("spinner").with_setting("mode", "spin"), &bytes)?;
     let template = MatchTemplate {
         map: "duel".into(),
+        map_id: None,
         revision: 1,
         snapshot: None,
     };

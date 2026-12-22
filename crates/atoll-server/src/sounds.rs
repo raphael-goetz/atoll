@@ -10,7 +10,7 @@ use atoll_kraken::client::View;
 use atoll_ops::actors::REGISTRY_ARTIFACT;
 use atoll_pack::compiler::release_sound_registry;
 use atoll_pumpkin::{RunningEngine, SoundClock, SoundContent, Sounds};
-use atoll_types::{GroupId, ReleaseId};
+use atoll_types::{ReleaseId, TemplateId};
 
 /// Load sounds from the release's private registry artifact and start its
 /// emitters. Viewers hear them only once the proxy reports the same release
@@ -18,9 +18,9 @@ use atoll_types::{GroupId, ReleaseId};
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
-    group: Option<GroupId>,
+    template: Option<TemplateId>,
 ) -> Result<Option<Sounds>> {
-    let Some(content) = load(active, group)? else {
+    let Some(content) = load(active, template)? else {
         return Ok(None);
     };
     engine
@@ -31,7 +31,7 @@ pub(crate) fn install(
 
 fn load(
     active: Option<&(View, ReleaseId)>,
-    group: Option<GroupId>,
+    template: Option<TemplateId>,
 ) -> Result<Option<SoundContent>> {
     let Some((view, release)) = active else {
         return Ok(None);
@@ -51,14 +51,14 @@ fn load(
     if registry.is_empty() {
         return Ok(None);
     }
-    if group.is_none() {
-        tracing::warn!("Server group unknown. Sounds placed in a server group do not play");
+    if template.is_none() {
+        tracing::warn!("Server template unknown. Sounds placed on a server template do not play");
     }
     Ok(Some(SoundContent {
         registry: Arc::new(registry),
         release: Some(*release),
         direct_pack: false,
-        group,
+        template,
         seed: RandomState::new().hash_one(release),
         clock: SoundClock::Server,
     }))
@@ -93,7 +93,7 @@ mod tests {
         let blobs = store.blobs();
         let recording = blobs.put(OGG)?;
         let (sound, emitter) = (ContentId::generate(), ContentId::generate());
-        let group = GroupId::generate();
+        let template = TemplateId::generate();
         let set = serde_json::from_value(json!({
             "assets":{"demo:waves.ogg":recording},
             "entries":[
@@ -101,7 +101,7 @@ mod tests {
                     "variants":[{"source":{"kind":"file",
                         "asset":{"path":"demo:waves.ogg","hash":recording}}}]}}},
                 {"id":emitter,"schema_version":1,"key":"demo:shore","definition":{"kind":"sound_emitter","data":{
-                    "sound":sound, "place":{"kind":"group","group":group},
+                    "sound":sound, "place":{"kind":"template","template":template},
                     "channel":"ambient", "area":{"kind":"everywhere"}}}}
             ]
         }))?;
@@ -133,8 +133,8 @@ mod tests {
             ..Default::default()
         })
         .await?;
-        assert!(install(&engine, None, Some(group))?.is_none());
-        let mut content = load(Some(&pinned), Some(group))?.context("no sounds")?;
+        assert!(install(&engine, None, Some(template))?.is_none());
+        let mut content = load(Some(&pinned), Some(template))?.context("no sounds")?;
         assert_eq!(content.release, Some(pin.release));
         assert!(!content.direct_pack);
         // This bot joins without the proxy that would report its pack. The

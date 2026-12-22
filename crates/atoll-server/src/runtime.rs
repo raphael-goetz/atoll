@@ -193,6 +193,7 @@ async fn serve(
         ),
     )
     .await?;
+    let map_id = link.map();
     let map = if let Some(revision) = revision {
         ensure!(
             server.arena.is_some() && !writable,
@@ -200,7 +201,7 @@ async fn serve(
         );
         Some(
             preparing(link, report, async move {
-                tokio::task::spawn_blocking(move || ArenaMap::restore(revision))
+                tokio::task::spawn_blocking(move || ArenaMap::restore(revision, map_id))
                     .await?
                     .context("restoring assigned arena")
             })
@@ -260,7 +261,7 @@ async fn serve(
     actors.hud = crate::hud::install(&engine, pinned.as_ref())?;
     actors.menu = crate::menus::install(&engine, pinned.as_ref())?;
     // Placed sounds play while this handle lives, which includes the drain.
-    let sounds = crate::sounds::install(&engine, pinned.as_ref(), link.group())?;
+    let sounds = crate::sounds::install(&engine, pinned.as_ref(), link.template())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
@@ -432,6 +433,9 @@ fn match_template(map: Option<&ArenaMap>, revision: u64) -> MatchTemplate {
             || "empty".to_owned(),
             |snapshot| snapshot.revision.to_string(),
         ),
+        map_id: map
+            .and_then(|snapshot| snapshot.id)
+            .map(|id| id.to_string()),
         revision,
         snapshot: map.map(ArenaMap::snapshot),
     }
@@ -556,6 +560,7 @@ mod tests {
         let created = engine
             .create_match(atoll_pumpkin::MatchTemplate {
                 map: "duel".into(),
+                map_id: None,
                 revision: 2,
                 snapshot: None,
             })
