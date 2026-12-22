@@ -21,6 +21,7 @@ use atoll_control::{HealthSample, Instance, Phase};
 use atoll_node::{Agent, Error};
 use atoll_store::{BlobId, Storage, Store};
 use atoll_types::{ErrorCode, NetworkId, OperationId, Scope, Timestamp};
+use atoll_world::MapId;
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
@@ -118,6 +119,45 @@ impl Host {
 
 fn status(dir: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(dir.join("status.json"))?)?)
+}
+
+/// Repeat the launch of a running lobby with a map ID, which only arenas get
+/// from the controller. The fixture server compares its environment with the
+/// record before it registers.
+async fn launch_with_a_map(running: &Path) -> Result {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("1");
+    fs::create_dir(&dir)?;
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()?
+        .port();
+    let mut launch: Value = serde_json::from_slice(&fs::read(running.join("launch.json"))?)?;
+    assert!(launch["template"].is_string() && launch.get("map").is_none());
+    launch["map"] = json!(MapId::generate());
+    launch["port"] = json!(port);
+    fs::write(dir.join("launch.json"), serde_json::to_vec(&launch)?)?;
+    let mut config: toml::Table = toml::from_str(&fs::read_to_string(running.join("atoll.toml"))?)?;
+    config["server"]["port"] = i64::from(port).into();
+    fs::write(dir.join("atoll.toml"), toml::to_string(&config)?)?;
+    let attempt = dir.clone();
+    let monitor = tokio::task::spawn_blocking(move || atoll_node::supervise(&attempt));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let state = loop {
+        if let Ok(state) = status(&dir)
+            && (state["ready"] == true || state["exit"].is_string())
+        {
+            break state;
+        }
+        if Instant::now() > deadline {
+            return Err("launch with a map never became ready".into());
+        }
+        sleep(Duration::from_millis(35)).await;
+    };
+    assert_eq!(state["ready"], true, "{state}");
+    fs::File::create_new(dir.join("stop"))?;
+    monitor.await??;
+    assert_eq!(status(&dir)?["exit"], "graceful_stop");
+    Ok(())
 }
 
 async fn acceptance() -> Result {
@@ -322,6 +362,7 @@ async fn acceptance() -> Result {
         assert!(ports.contains(&instance.assignment.port));
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, instance.assignment.port)).is_err());
     }
+    launch_with_a_map(&dir).await?;
     let foreign = json!({"network_id":network, "node_id":node["id"], "instance_id":a.assignment.id,
         "generation":a.assignment.generation, "digest":BlobId::digest(b"unassigned")});
     assert!(

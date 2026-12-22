@@ -598,6 +598,60 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_match_carries_the_id_and_revision_of_the_assigned_map() -> Result<()> {
+        use atoll_store::{Storage, Store};
+        use atoll_world::{Generator, MapId, MapStore, Position, Spawn};
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path().join("store"))?;
+        let maps = MapStore::new(store.clone());
+        let mut manifest = maps.manifest(maps.stage_new(Generator::Void)?.id())?;
+        let mut metadata = maps.metadata(maps.stage_new(Generator::Void)?.id())?;
+        metadata.spawns.insert(
+            "start".into(),
+            Spawn {
+                position: Position {
+                    dimension: "minecraft:overworld".into(),
+                    xyz: [3.5, 64.0, 3.5],
+                },
+                yaw: 0.0,
+                pitch: 0.0,
+                purpose: "player".into(),
+                team: None,
+            },
+        );
+        let metadata = serde_json::to_vec(&metadata)?;
+        // Restoring copies this file without reading it.
+        let level = b"level".to_vec();
+        manifest.metadata = store.blobs().put(&metadata)?;
+        manifest
+            .files
+            .insert("level.dat".into(), store.blobs().put(&level)?);
+        let manifest = serde_json::to_vec(&manifest)?;
+        let revision = store.blobs().put(&manifest)?;
+        // The format that the node stages beside the launch record.
+        let objects = [manifest, metadata, level].map(|bytes| STANDARD.encode(bytes));
+        std::fs::write(
+            root.path().join("arena-map.json"),
+            serde_json::to_vec(&objects)?,
+        )?;
+
+        let id = MapId::generate();
+        for id in [Some(id), None] {
+            let map = ArenaMap::load(root.path(), revision, id)?;
+            let template = match_template(Some(&map), 3);
+            assert_eq!(template.map_id, id.map(|id| id.to_string()));
+            assert_eq!(template.map, revision.to_string());
+            assert_eq!(template.revision, 3);
+            assert_eq!(template.snapshot, Some(map.snapshot()));
+        }
+        let empty = match_template(None, 3);
+        assert_eq!((empty.map.as_str(), empty.map_id), ("empty", None));
+        Ok(())
+    }
+
     fn rendered_static(distro: Distro) -> EngineConfig {
         // See crates/atoll-node/src/artifacts.rs, render().
         let mut config = distro.settings();

@@ -915,6 +915,7 @@ dependencies = [
  "atoll-wire",
  "atoll-world",
  "axum",
+ "base64 0.22.1",
  "clap",
  "md5",
  "png",

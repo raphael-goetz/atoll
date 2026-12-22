@@ -393,3 +393,90 @@ pub(super) fn orphans(root: &Path) -> io::Result<Vec<Orphan>> {
     }
     Ok(found)
 }
+
+#[cfg(test)]
+mod tests {
+    use atoll_store::BlobId;
+    use atoll_types::{GroupId, NetworkId, NodeId, TemplateId, Timestamp};
+    use atoll_world::MapId;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn work() -> Outcome<Work> {
+        let resources = json!({"cpu_millis": 250, "memory_mib": 128});
+        Ok(serde_json::from_value(json!({
+            "id": InstanceId::generate(), "group_id": GroupId::generate(),
+            "node_id": NodeId::generate(), "generation": 1, "port": 25565,
+            "intent": "run", "template_id": TemplateId::generate(), "revision": 1,
+            "map_id": MapId::generate(),
+            "manifest": {
+                "runtime_digest": BlobId::digest(b"runtime"),
+                "configuration": BlobId::digest(b"configuration"),
+                "map": BlobId::digest(b"map"), "protocol": 779, "distro": "arena",
+                "capacity": {"players": 10},
+                "resources": {"steady": resources, "startup": resources}
+            },
+            "environment": "dev", "phase": "assigned", "observed_at": Timestamp::now()
+        }))?)
+    }
+
+    // The monitor command starts this test binary, whose test harness refuses
+    // the unknown option and exits.
+    fn settle(processes: &mut Processes) -> io::Result<()> {
+        for child in processes.helpers.values_mut() {
+            child.wait()?;
+        }
+        processes.reap()
+    }
+
+    #[test]
+    fn a_node_upgrade_repeats_the_launch_it_already_recorded() -> Outcome {
+        let root = tempfile::tempdir()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+        }
+        let config = Config {
+            network_id: NetworkId::generate(),
+            node_id: NodeId::generate(),
+            environment: "dev".into(),
+            labels: Vec::new(),
+            network_mbps: None,
+            cgroup_root: None,
+            supervision: crate::Policy::default(),
+        };
+        let (mut processes, _lease) = Processes::open(root.path(), "control", &config)?;
+        let work = work()?;
+        let directory = processes.directory(&work);
+        fs::create_dir_all(&directory)?;
+        let executable = std::env::current_exe()?;
+        processes.start(&work, executable.clone(), &config)?;
+        settle(&mut processes)?;
+
+        // The node before the upgrade wrote the same record without the IDs.
+        let path = directory.join("launch.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let fields = record.as_object_mut().ok_or("no launch record")?;
+        assert_eq!(fields.remove("map"), Some(json!(work.map_id)));
+        assert_eq!(
+            fields.remove("template"),
+            Some(json!(work.assignment.template_id))
+        );
+        fs::write(&path, serde_json::to_vec(&record)?)?;
+        processes.start(&work, executable.clone(), &config)?;
+        settle(&mut processes)?;
+
+        let mut moved = work.clone();
+        moved.assignment.port += 1;
+        assert!(matches!(
+            processes.start(&moved, executable, &config),
+            Err(Error::Assignment)
+        ));
+        assert!(processes.reaped());
+        Ok(())
+    }
+}

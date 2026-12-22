@@ -51,7 +51,8 @@ impl ArenaMap {
         Self::load(Path::new("."), revision, id)
     }
 
-    fn load(root: &Path, revision: BlobId, id: Option<MapId>) -> io::Result<Self> {
+    /// Restore the handoff that the node left in the directory `root`.
+    pub fn load(root: &Path, revision: BlobId, id: Option<MapId>) -> io::Result<Self> {
         let invalid = || {
             io::Error::new(
                 io::ErrorKind::InvalidData,
