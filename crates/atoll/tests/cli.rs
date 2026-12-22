@@ -1069,3 +1069,29 @@ fn a_second_sign_in_ends_the_session_it_replaces() {
     refused(&list(&first), 3);
     printed(&list(&second));
 }
+
+#[test]
+fn a_command_that_looks_local_names_the_host_it_could_not_reach() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (server, base) = start_server(data.path(), false);
+    signed_in(home.path(), &base, &password);
+    let commands = [
+        &["ops", "list"][..],
+        &["ops", "describe", "system.info"],
+        &["system", "info"],
+    ];
+    drop(server);
+    for args in commands {
+        let error = refused(&person(home.path(), "", args), 6);
+        assert!(error.message.contains(&base), "{error}");
+        let guidance = error.details["guidance"].as_str().unwrap();
+        assert!(guidance.contains("--server"), "{guidance}");
+    }
+    std::fs::write(home.path().join(".atoll/sessions.json"), "{").unwrap();
+    for args in commands {
+        let error = refused(&person(home.path(), "", args), 7);
+        assert!(error.message.contains("sessions.json"), "{error}");
+    }
+}

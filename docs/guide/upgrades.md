@@ -155,3 +155,20 @@ irreversibly needs the checkpoint recorded before the upgrade to go back.
 
 To roll back, stop Atoll, restore the generation taken in step 2 into a new
 directory and start the previous executable with that directory.
+
+### Changes for scripts
+
+These versions add `atoll auth login`, which keeps a session for later
+commands. Scripts on a machine or account where somebody signed in see this:
+
+| Command | Before | Now |
+| --- | --- | --- |
+| `atoll system info`, `atoll ops list`, `atoll ops describe` after a sign-in | Answered from this machine with exit code 0 | Ask the host of the sign-in. Exit code 3 if the session has ended, 6 if the host does not answer. The message names the host. |
+| The same commands if `~/.atoll/sessions.json` is damaged or other users can read it | Did not read a file | Exit code 7 until you sign in again or remove the file |
+| `atoll system info` with `ATOLL_SERVER` set | Answered from this machine | Asks that server |
+| `atoll ops call plan.list` | Did not exist | Returns an object with `plans` and `more` |
+| A plan without `--json` | Printed the plan | Prints one more line on standard output with the next step. `--json` output is unchanged. |
+
+A script that must not depend on a sign-in sets `HOME` to its own directory or
+names `--server` and its own `ATOLL_TOKEN`. `atoll auth logout` restores the
+local answers.
