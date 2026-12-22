@@ -184,8 +184,21 @@ An erasure request for a player or staff account:
   cannot be edited without breaking their digest,
 - erases snapshots of resolved cases in which they were a recipient,
 - removes their report quotas,
+- removes their messages from the [chat history](chat.md) that evidence is
+  taken from, and their reference from the recipients of other messages,
 - defers open and claimed cases with an `active_case` exception reviewed
   every 30 days.
+
+So an erasure removes at once what no open case needs: closed cases, their
+snapshots and the chat history. What a case preserved stays until the case is
+resolved, even if the player asked for erasure, because the decision and a
+possible appeal rest on it. Once the case is resolved and staff release its
+`active_case` exception, the next sweep deletes it.
+
+A message ID may stay in an audit row after the case evidence is erased. It
+names no person by itself and does not lead to anything the erased player
+wrote in the chat history. Another case that preserved the same message still
+shows it for as long as that case keeps its evidence.
 
 An export lists only the player's own role, dates, case status and own
 reasons, never other reporters, recipients, evidence or staff notes.

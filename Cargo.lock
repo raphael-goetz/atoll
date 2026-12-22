@@ -428,6 +428,7 @@ version = "0.0.0"
 dependencies = [
  "argon2",
  "atoll-ai",
+ "atoll-chat",
  "atoll-kraken",
  "atoll-moderation",
  "atoll-ops",

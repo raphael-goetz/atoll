@@ -168,6 +168,7 @@ impl Proxy {
             .pipeline
             .revision();
         let next = edge.chat_config(revision, wait).await;
+        let erased = edge.chat_erasures().await;
         let hub = hub.clone();
         tokio::task::spawn_blocking(move || {
             let mut state = hub.state.lock().map_err(|_| ProxyError::Cache)?;
@@ -175,6 +176,11 @@ impl Proxy {
             hub.history
                 .expire(Timestamp::now())
                 .map_err(|_| ProxyError::Cache)?;
+            let erased = erased?;
+            hub.history
+                .forget(hub.network, &erased)
+                .map_err(|_| ProxyError::Cache)?;
+            state.records.retain(|r| !erased.contains(&r.sender));
             if let Some(config) = next? {
                 state
                     .pipeline

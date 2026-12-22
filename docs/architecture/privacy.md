@@ -146,6 +146,15 @@ period and the rest of the case the `audit` period, both counted from
 resolution. Open cases are deferred with an `active_case` exception. See
 [case retention](cases.md#retention-and-erasure).
 
+## Chat history
+
+The `chat` source ([owner](../../crates/atoll-chat/src/privacy.rs)) covers the
+evidence buffers, which exist only in the memory of each listener. It has no
+section in an export: messages are kept for the capture window only, at most
+24 hours. An erasure commits the opaque player reference to `chat.erasures`,
+and the buffers drop that player, see
+[chat evidence](chat.md). The row goes after 25 hours.
+
 ## Appeals
 
 The `appeals` source owns appeal records and their per-sanction index.

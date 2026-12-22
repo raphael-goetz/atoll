@@ -160,6 +160,9 @@ impl Mutation for FileReport {
         let (network, reporter) = player(ctx)?;
         let statement = CaseId::generate();
         let now = Timestamp::now();
+        if let Ok(history) = ctx.service::<History>() {
+            history.forget(network, &atoll_chat::privacy::erased(tx, network)?)?;
+        }
         let evidence = match ctx.service::<History>() {
             Ok(history) if input.messages.is_empty() => {
                 history.freeze_recent_public(network, reporter, input.subject, statement, now)?
