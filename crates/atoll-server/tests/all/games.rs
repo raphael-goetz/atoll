@@ -6,6 +6,7 @@ use atoll_game_host::{Capability, EndReason, GameManifest, HostPolicy, MatchStat
 use atoll_pumpkin::{Distro, Engine, EngineConfig, MatchTemplate};
 use atoll_server::games::MatchGames;
 use atoll_testkit::{Bot, BotEvent, BotOptions};
+use atoll_types::InstanceId;
 use uuid::Uuid;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -127,7 +128,8 @@ async fn capture_equips_real_inventories_and_enforces_the_capture_cooldown() -> 
     let server = Engine::start(arena(&root.path().join("arena"))).await?;
     let games = MatchGames::new(HostPolicy::default())?;
     let results = root.path().join("results");
-    games.results().set_dir(results.clone());
+    let instance = InstanceId::generate();
+    games.results().set_dir(results.clone(), (instance, 3));
     games.host().activate(capture_manifest(), &bytes)?;
     let id = server
         .create_match(MatchTemplate {
@@ -223,6 +225,7 @@ async fn capture_equips_real_inventories_and_enforces_the_capture_cooldown() -> 
     let record: atoll_control::GameRecord = serde_json::from_slice(&fs::read(files[0].path())?)?;
     assert_eq!(record.winner.as_deref(), Some("red"));
     assert_eq!(record.round, 1);
+    assert!(record.key.starts_with(&format!("{instance}/3/capture/")));
 
     driver.abort();
     games.detach(id);

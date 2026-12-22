@@ -110,8 +110,8 @@ outcome, the committed result (none on abort) and the round's statistic
 changes. It goes to the `ProgressSink` set with `GameHost::with_progress`. A
 record the sink refuses stays in the match outbox in order, at most 64, until
 `GameMatch::retry_settlement` or the next round end succeeds; without a sink
-records wait there for `take_unsettled`. `RoundRecord::key` is the
-idempotency key for storage. The guest never reaches storage itself.
+records wait there for `take_unsettled`. `RoundRecord::key` names the round
+within one process; a sink that shares storage adds the process to it. The guest never reaches storage itself.
 
 The guest side lives in the SDK's standard library (`crates/atoll-game-sdk`):
 the `Game` trait and `export_game!`, teams, kits, objectives, cooldowns and
@@ -170,9 +170,12 @@ The arena driver gives the game host a `ResultFiles` sink: each sealed
 `RoundRecord` becomes one JSON file in the instance's `data/results`, written
 to a temporary file, synced and renamed. The node agent submits up to 32 of
 them per instance and tick with `node.results` (reporting grant) and deletes
-each file once control answered. Control stores every record once under its
-key (`control.game_results`), so a resubmission after a lost response or a
-crash stores nothing new. `game.results.list` (`network.read`) returns them
+each file once control answered. The arena seals its instance ID and
+generation into the record key, because match numbers start again in every
+server process. Control stores every record once under its key
+(`control.game_results`), so a resubmission after a lost response or a crash
+stores nothing new. It refuses a key that names another instance than the
+reporting one or a generation that has not started. `game.results.list` (`network.read`) returns them
 newest first with group, instance and generation, filtered by group or game.
 `game.results.best` (`network.read`) reads each player's best round total of
 one statistic of a game over every stored round, lowest first by default or

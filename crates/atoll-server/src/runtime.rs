@@ -220,7 +220,7 @@ async fn serve(
     let staged = server.data_dir.join("games");
     let games = if server.arena.is_some() && staged.is_dir() {
         let games = MatchGames::new(HostPolicy::default()).context("starting the game host")?;
-        let activated = games.load_dir(&staged)?;
+        let activated = games.load_dir(&staged, link.assignment())?;
         info!(activated, "game builds loaded");
         (activated > 0).then_some(games)
     } else {

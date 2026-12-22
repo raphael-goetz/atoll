@@ -60,7 +60,8 @@ pub struct GameStat {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GameRecord {
-    /// Idempotency key: game, build digest, match and round.
+    /// Idempotency key: arena instance, generation, game, build digest,
+    /// match and round, joined by `/`.
     pub key: String,
     /// Arena match number on the generation that played it.
     pub match_id: u32,
@@ -85,6 +86,40 @@ pub struct GameRecord {
 }
 
 impl GameRecord {
+    /// The key of a round. Match numbers start again in every server process,
+    /// so the instance and its generation are part of it; without them a
+    /// second replica or a restarted arena would repeat earlier keys. The
+    /// arena seals the key: a file left over from an earlier generation keeps
+    /// it across submissions. No result was stored under another form of key,
+    /// so nothing needs a migration.
+    pub fn key_of(
+        instance: InstanceId,
+        generation: u64,
+        game: &str,
+        digest: &str,
+        match_id: u32,
+        round: u32,
+    ) -> String {
+        format!("{instance}/{generation}/{game}/{digest}/{match_id}/{round}")
+    }
+
+    /// Instance and generation that sealed the record, if the key names them
+    /// and agrees with the record's other fields.
+    fn origin(&self) -> Option<(InstanceId, u64)> {
+        let mut parts = self.key.split('/');
+        let instance = parts.next()?.parse().ok()?;
+        let generation = parts.next()?.parse().ok()?;
+        let expected = Self::key_of(
+            instance,
+            generation,
+            &self.game,
+            &self.digest,
+            self.match_id,
+            self.round,
+        );
+        (expected == self.key).then_some((instance, generation))
+    }
+
     fn check(&self) -> Result<(), &'static str> {
         let text = |value: &str, max: usize| {
             !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
@@ -143,7 +178,8 @@ pub struct ReportResults {
     pub node_id: NodeId,
     /// Arena replica assigned to this node.
     pub instance_id: InstanceId,
-    /// Generation that played the rounds, at most the current one.
+    /// The node's current generation of the instance. Each record's key names
+    /// the generation that played it, which may be an earlier one.
     pub generation: u64,
     /// Up to 32 records.
     pub records: Vec<GameRecord>,
@@ -214,6 +250,24 @@ impl Change for ReportResults {
             record
                 .check()
                 .map_err(|message| invalid("records", message))?;
+            let Some((instance, generation)) = record.origin() else {
+                return Err(invalid(
+                    "records",
+                    "Report the key the arena sealed: instance, generation, game, digest, match and round",
+                ));
+            };
+            if instance != self.instance_id {
+                return Err(invalid(
+                    "records",
+                    "Report only results of the reporting instance",
+                ));
+            }
+            if generation == 0 || generation > assignment.generation {
+                return Err(invalid(
+                    "records",
+                    "Report results of a known generation of the instance",
+                ));
+            }
             if !keys.insert(record.key.as_str()) {
                 return Err(invalid("records", "Report each key once"));
             }
@@ -227,7 +281,7 @@ impl Change for ReportResults {
             rows.push(StoredResult {
                 group_id: assignment.group_id,
                 instance_id: self.instance_id,
-                generation: self.generation,
+                generation,
                 recorded_at: now,
                 record: record.clone(),
             });

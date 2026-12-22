@@ -78,7 +78,9 @@ pub struct RoundRecord {
 }
 
 impl RoundRecord {
-    /// Idempotency key for storage: retries of the same record use the same key.
+    /// The round's name within this process: retries of the same record use
+    /// the same key. Match numbers start again in every process, so storage
+    /// shared by several processes must add which one played the round.
     pub fn key(&self) -> String {
         format!(
             "{}/{}/{}/{}",

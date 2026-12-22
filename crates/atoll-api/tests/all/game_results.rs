@@ -27,10 +27,12 @@ async fn apply(client: &Client, name: &str, input: &Value) -> Result<Value, atol
 
 const PLAYER: &str = "5f1c8a4e-2b3d-4c6e-8f9a-0b1c2d3e4f5a";
 
-fn record(key: &str, ticks: i64) -> Value {
+/// Round `round` of match 1 as the arena of `assignment` seals it.
+fn record(assignment: &Value, digest: &str, round: u32, ticks: i64) -> Value {
     json!({
-        "key": key, "match_id": 1, "game": "parkour", "version": "1",
-        "digest": "ab".repeat(32), "round": 1, "outcome": "finished",
+        "key": key(assignment, digest, round),
+        "match_id": 1, "game": "parkour", "version": "1",
+        "digest": digest, "round": round, "outcome": "finished",
         "winner": null, "summary": "course run",
         "placements": [{"player": PLAYER, "rank": 1, "score": 0}],
         "stats": [
@@ -38,6 +40,14 @@ fn record(key: &str, ticks: i64) -> Value {
             {"player": PLAYER, "stat": "falls", "delta": 2},
         ],
     })
+}
+
+fn key(assignment: &Value, digest: &str, round: u32) -> String {
+    format!(
+        "{}/{}/parkour/{digest}/1/{round}",
+        assignment["id"].as_str().unwrap(),
+        assignment["generation"]
+    )
 }
 
 struct Node {
@@ -120,6 +130,7 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
     .unwrap();
     let first = node(&owner, &origin, network, "first").await;
     let runtime = store.blobs().put(b"runtime").unwrap();
+    let game = store.blobs().put(b"game").unwrap().to_string();
     let config = store
         .blobs()
         .put(b"[server]\ndistro = \"arena\"\n")
@@ -137,7 +148,7 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
         &json!({
             "network_id":network, "template_id":template["id"],
             "manifest":{"runtime_digest":runtime, "configuration":config, "protocol":779,
-                "distro":"arena", "capacity":{"players":8,"matches":1},
+                "distro":"arena", "game":game, "capacity":{"players":8,"matches":1},
                 "resources":{"steady":budget, "startup":budget}}
         }),
     )
@@ -166,6 +177,7 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
     let assignment = &instances[0];
     assert_eq!(assignment["node_id"], first.id);
     let second = node(&owner, &origin, network, "second").await;
+    let record = |round, ticks| record(assignment, &game, round, ticks);
 
     let submit = |node: &Node, records: Vec<Value>| {
         let input = json!({
@@ -181,15 +193,12 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
                 .map(|receipt| receipt.output)
         }
     };
-    let receipt = submit(&first, vec![record("parkour/1", 90)]).await.unwrap();
+    let receipt = submit(&first, vec![record(1, 90)]).await.unwrap();
     assert_eq!(receipt, json!({"stored":1, "duplicates":0}));
     // A retry after a lost response stores nothing new and keeps the first copy.
-    let receipt = submit(
-        &first,
-        vec![record("parkour/1", 10), record("parkour/2", 70)],
-    )
-    .await
-    .unwrap();
+    let receipt = submit(&first, vec![record(1, 10), record(2, 70)])
+        .await
+        .unwrap();
     assert_eq!(receipt, json!({"stored":1, "duplicates":1}));
     let listed: Vec<Value> = owner
         .read(
@@ -202,19 +211,17 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
     assert_eq!(listed.len(), 2);
     let kept = listed
         .iter()
-        .find(|row| row["record"]["key"] == "parkour/1")
+        .find(|row| row["record"]["key"] == key(assignment, &game, 1))
         .unwrap();
     assert_eq!(kept["record"]["stats"][0]["delta"], 90);
 
     // The second node does not own the instance: refused, nothing stored.
-    let refused = submit(&second, vec![record("parkour/3", 5)])
-        .await
-        .unwrap_err();
+    let refused = submit(&second, vec![record(3, 5)]).await.unwrap_err();
     assert_eq!(refused.code, ErrorCode::Forbidden, "{refused:?}");
     // Nor may it claim to be the owner.
     let input = json!({
         "network_id":network, "node_id":first.id, "instance_id":assignment["id"],
-        "generation":assignment["generation"], "records":[record("parkour/4", 5)]
+        "generation":assignment["generation"], "records":[record(4, 5)]
     });
     assert!(second.client.plan("node.results", &input).await.is_err());
     let listed: Vec<Value> = owner
@@ -239,7 +246,7 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
     assert_eq!(best.len(), 1, "{best:?}");
     assert_eq!(best[0]["player"], PLAYER);
     assert_eq!(best[0]["value"], 70);
-    assert_eq!(best[0]["key"], "parkour/2");
+    assert_eq!(best[0]["key"], key(assignment, &game, 2));
     let most: Vec<Value> = owner
         .read(
             "game.results.best",

@@ -15,7 +15,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
-    io::Write,
+    io::{Error, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
@@ -28,6 +28,7 @@ use atoll_game_host::{
     RoundOutcome, RoundRecord,
 };
 use atoll_pumpkin::{CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine};
+use atoll_types::InstanceId;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -40,20 +41,41 @@ static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
 /// Durable outbox of sealed rounds: one file per record key.
 #[derive(Default)]
 pub struct ResultFiles {
-    dir: Mutex<Option<PathBuf>>,
+    target: Mutex<Option<Target>>,
+}
+
+/// Where records go and which process seals them.
+#[derive(Clone)]
+struct Target {
+    dir: PathBuf,
+    instance: InstanceId,
+    generation: u64,
 }
 
 impl ResultFiles {
-    /// Write records into `dir` from now on.
-    pub fn set_dir(&self, dir: PathBuf) {
-        *self.dir.lock().unwrap_or_else(PoisonError::into_inner) = Some(dir);
+    /// Write records into `dir` from now on, sealed as rounds of this
+    /// instance and generation.
+    pub fn set_dir(&self, dir: PathBuf, (instance, generation): (InstanceId, u64)) {
+        *self.target.lock().unwrap_or_else(PoisonError::into_inner) = Some(Target {
+            dir,
+            instance,
+            generation,
+        });
     }
 
-    /// Convert a sealed round to the control plane's record.
-    pub fn record(round: &RoundRecord) -> GameRecord {
+    /// Convert a round sealed by a generation of an instance to the control
+    /// plane's record.
+    pub fn record(round: &RoundRecord, (instance, generation): (InstanceId, u64)) -> GameRecord {
         let result = round.result.as_ref();
         GameRecord {
-            key: round.key(),
+            key: GameRecord::key_of(
+                instance,
+                generation,
+                &round.game,
+                &round.digest,
+                round.match_id,
+                round.round,
+            ),
             match_id: round.match_id,
             game: round.game.clone(),
             version: round.version.clone(),
@@ -94,22 +116,37 @@ impl ResultFiles {
 
 impl ProgressSink for ResultFiles {
     fn commit(&self, round: &RoundRecord) -> Result<(), String> {
-        let dir = self
-            .dir
+        let Target {
+            dir,
+            instance,
+            generation,
+        } = self
+            .target
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .ok_or("no results directory")?;
         let write = || -> std::io::Result<()> {
             fs::create_dir_all(&dir)?;
-            let name = blake3::hash(round.key().as_bytes()).to_hex();
+            let record = Self::record(round, (instance, generation));
+            let bytes = serde_json::to_vec(&record)?;
+            let name = blake3::hash(record.key.as_bytes()).to_hex();
             let target = dir.join(format!("{name}.json"));
             if target.is_file() {
-                return Ok(());
+                // The same record again is stored already. Anything else would
+                // lose this round if it were answered with success.
+                return if fs::read(&target)? == bytes {
+                    Ok(())
+                } else {
+                    Err(Error::other(format!(
+                        "another record is stored under {}",
+                        record.key
+                    )))
+                };
             }
             let partial = dir.join(format!("{name}.partial"));
             let mut file = fs::File::create(&partial)?;
-            file.write_all(&serde_json::to_vec(&Self::record(round))?)?;
+            file.write_all(&bytes)?;
             file.sync_all()?;
             fs::rename(&partial, &target)?;
             fs::File::open(&dir)?.sync_all()
@@ -198,12 +235,13 @@ impl MatchGames {
     }
 
     /// Activate every `<name>.wasm` in `dir` with its `<name>.json` manifest
-    /// and write sealed rounds to `results/` beside `dir`. Returns the number
-    /// of activated builds. A staged build that fails validation fails the
-    /// load, so a generation never opens without the game it was assigned.
-    pub fn load_dir(&self, dir: &Path) -> anyhow::Result<usize> {
+    /// and write rounds sealed by this `assignment` (instance and generation)
+    /// to `results/` beside `dir`. Returns the number of activated builds. A
+    /// staged build that fails validation fails the load, so a generation
+    /// never opens without the game it was assigned.
+    pub fn load_dir(&self, dir: &Path, assignment: (InstanceId, u64)) -> anyhow::Result<usize> {
         if let Some(parent) = dir.parent() {
-            self.results.set_dir(parent.join(RESULTS_DIR));
+            self.results.set_dir(parent.join(RESULTS_DIR), assignment);
         }
         let mut activated = 0;
         let mut entries: Vec<_> = fs::read_dir(dir)
@@ -427,4 +465,65 @@ pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Resul
         other => bail!("unknown game command {other}"),
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round(winner: &str) -> RoundRecord {
+        RoundRecord {
+            match_id: 1,
+            game: "ring".into(),
+            version: "1".into(),
+            digest: "ab".repeat(32),
+            round: 1,
+            outcome: RoundOutcome::Finished,
+            result: Some(atoll_game_host::RoundResult {
+                winner: Some(winner.into()),
+                placements: Vec::new(),
+                summary: String::new(),
+            }),
+            stats: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn every_generation_and_replica_writes_its_own_file() {
+        let root = tempfile::tempdir().unwrap();
+        let files = ResultFiles::default();
+        let (first, second) = (InstanceId::generate(), InstanceId::generate());
+        for origin in [(first, 1), (first, 2), (second, 1)] {
+            files.set_dir(root.path().to_owned(), origin);
+            files.commit(&round("red")).unwrap();
+            // The host offers a record again after an error.
+            files.commit(&round("red")).unwrap();
+        }
+        let mut keys: Vec<_> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| {
+                let bytes = fs::read(entry.unwrap().path()).unwrap();
+                serde_json::from_slice::<GameRecord>(&bytes).unwrap().key
+            })
+            .collect();
+        keys.sort();
+        let mut expected: Vec<_> = [(first, 1), (first, 2), (second, 1)]
+            .iter()
+            .map(|(instance, generation)| {
+                format!("{instance}/{generation}/ring/{}/1/1", "ab".repeat(32))
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(keys, expected);
+    }
+
+    #[test]
+    fn a_different_record_under_a_stored_key_is_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let files = ResultFiles::default();
+        files.set_dir(root.path().to_owned(), (InstanceId::generate(), 1));
+        files.commit(&round("red")).unwrap();
+        let error = files.commit(&round("blue")).unwrap_err();
+        assert!(error.contains("another record"), "{error}");
+    }
 }
