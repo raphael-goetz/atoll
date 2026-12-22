@@ -595,13 +595,18 @@ async fn a_session_with_every_grant_sees_every_eligible_operation() {
         .filter(|op| registry.mcp_allowed(op.name))
         .count();
     assert_eq!(tools.len(), eligible);
-    // Only changes with secret inputs or one-time secret results and the
-    // approval control stay out. Every read is a tool.
+    // Only changes with secret inputs or one-time secret results, the
+    // approval control and the Studio assistant's own turns stay out.
+    // Every other read is a tool.
     let excluded: Vec<_> = registry
         .all_descriptors()
         .filter(|op| !registry.mcp_allowed(op.name))
         .collect();
-    assert!(excluded.iter().all(|op| op.supports_plan));
+    assert!(
+        excluded
+            .iter()
+            .all(|op| op.supports_plan || op.name.starts_with("assistant."))
+    );
     for name in ["plan.approve", "token.create", "auth.login"] {
         assert!(excluded.iter().any(|op| op.name == name), "{name}");
     }

@@ -2,7 +2,7 @@
 
 Choose a network. On a fresh installation use **Kraken CMS → Explorer →
 Install pack schemas** as a staff reviewer. This installs the item, block,
-font and HUD definitions together. It leaves presentation schemas alone.
+font, HUD and mob definitions together. It leaves presentation schemas alone.
 Open **Kraken CMS → Packs**. Pick a saved draft or a
 retained deployment in the current environment. Java 26.4.1 is the playable
 target. Java 1.21.4 is a compiler compatibility profile. Selecting a target

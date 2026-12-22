@@ -145,6 +145,10 @@ impl Api {
     }
 
     fn operation_context(&self, mut ctx: Context) -> Context {
+        // Tern dispatches its plans through this registry as the caller.
+        ctx = ctx.with_service(atoll_ops::assistant::AssistantHost::new(
+            self.registry.clone(),
+        ));
         if let Some(history) = &self.chat_history {
             ctx = ctx.with_service(history.clone());
         }
@@ -342,6 +346,15 @@ async fn invoke(
             .ok_or_else(|| invalid("Confirmation requires a plan"))?;
         let reviewer = ctx.principal.clone();
         ctx = ctx.with_confirmation(plan, digest, &reviewer);
+    }
+    // The single-use token returned with a plan issued on an agent surface,
+    // such as Tern in Studio. The registry checks it against the stored plan,
+    // its input and this caller at commit.
+    if let Some(token) = access::header(headers, "x-atoll-approval-token")? {
+        if request.mode != Mode::Apply || request.plan_id.is_none() {
+            return Err(invalid("Approval tokens require apply with a plan"));
+        }
+        ctx = ctx.with_approval_token(token);
     }
     let op = api
         .registry

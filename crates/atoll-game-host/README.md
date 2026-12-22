@@ -18,11 +18,15 @@ for effect in game.take_effects() {
 }
 ```
 
-- Capabilities: `messages`, `teleport`, `blocks`, `timers`, `scores`. A build
+- Capabilities: `messages`, `teleport`, `blocks`, `timers`, `scores`, `kits`,
+  `stats`, `results`. A build
   that requests or imports one the policy does not permit is rejected. A call
   to one the manifest did not request answers `denied` and is recorded.
 - Budgets: fuel per callback, memory and table limits, host calls, effects,
   text and timers. An overrun or trap ends only that match with an `EndReason`.
+- Progress: loadouts, statistics and results are validated match state. Each
+  round end seals one `RoundRecord` for the `ProgressSink` given to
+  `GameHost::with_progress`; refused records wait in the match outbox.
 - Hot reload: `activate` a new build. New matches use it at once; running
   matches switch at their next round end only if the new manifest allows
   `between-rounds`.
@@ -34,4 +38,4 @@ for effect in game.take_effects() {
 wasm32-wasip2`) into `game-guests` under Cargo's target temporary directory.
 That is a separate target directory, so the nested build never waits on the
 outer build's lock. Other crates use the same builder through the `testing`
-feature. Compiled components are never checked in.
+feature. `tests/stdlib.rs` plays the SDK's `skirmish` example. Compiled components are never checked in.

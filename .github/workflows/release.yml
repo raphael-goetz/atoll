@@ -196,7 +196,10 @@ jobs:
             if [ "$status" -ne 0 ] || grep -q 'atoll' <<<"$report"; then
               failed=1
             fi
-            systemd-analyze security --no-pager "/etc/systemd/system/$unit.service" | tail -n 1
+            # The exposure score is information, never a gate. Older systemd
+            # (249) takes unit names here, not file paths, and behaviour
+            # differs between versions, so nothing on this line may fail the job.
+            timeout 60 sudo systemd-analyze security --no-pager "$unit.service" 2>&1 | tail -n 1 || true
           done
           if [ "$failed" -ne 0 ]; then
             echo "systemd-analyze verify reported problems with the units" >&2

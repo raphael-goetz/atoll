@@ -18,6 +18,8 @@ pub struct Fixtures {
     pub first: PathBuf,
     /// Replacement build with a different version marker.
     pub next: PathBuf,
+    /// The SDK's standard-library example game (`examples/skirmish.rs`).
+    pub skirmish: PathBuf,
 }
 
 static BUILT: Mutex<Option<Fixtures>> = Mutex::new(None);
@@ -53,6 +55,7 @@ pub fn fixtures(target_tmpdir: &Path) -> Result<Fixtures, String> {
     let fixtures = Fixtures {
         first: examples.join("test_game.wasm"),
         next: examples.join("test_game_next.wasm"),
+        skirmish: examples.join("skirmish.wasm"),
     };
     *built = Some(fixtures.clone());
     Ok(fixtures)

@@ -44,6 +44,7 @@ pub struct Client {
     auth: Auth,
     scope: Option<Scope>,
     confirmation: Option<String>,
+    approval_token: Option<String>,
 }
 
 impl Client {
@@ -75,6 +76,7 @@ impl Client {
             auth: Auth::default(),
             scope: None,
             confirmation: None,
+            approval_token: None,
         })
     }
 
@@ -102,6 +104,14 @@ impl Client {
     /// an interactive staff member has approved the displayed plan.
     pub fn confirm(mut self, digest: &str) -> Self {
         self.confirmation = Some(digest.into());
+        self
+    }
+
+    /// Present the single-use `approval_token` returned with a plan issued
+    /// on an agent surface, such as the Studio assistant, on apply. The
+    /// header is marked sensitive and never sent with other modes.
+    pub fn approval_token(mut self, token: &str) -> Self {
+        self.approval_token = Some(token.into());
         self
     }
 
@@ -157,6 +167,14 @@ impl Client {
             && let Some(digest) = &self.confirmation
         {
             request = request.header("x-atoll-confirm-plan", digest);
+        }
+        if call.mode == Mode::Apply
+            && let Some(token) = &self.approval_token
+        {
+            let mut value = HeaderValue::from_str(token)
+                .map_err(|_| invalid("Use the approval token exactly as returned"))?;
+            value.set_sensitive(true);
+            request = request.header("x-atoll-approval-token", value);
         }
         let mut call = Cow::Borrowed(call);
         if call.mode == Mode::Apply
