@@ -214,7 +214,9 @@ credential management, player records, audit and approval grants.
 
    `atoll ops call plan.list` shows the plans you may confirm, newest first,
    with the operation, the scope and who asked. Without `--scope` it covers
-   every scope your role reaches. The first input contains `plan_id`. The second contains that same
+   every scope your role reaches. It lists at most 100 plans and sets `more`
+   if older ones wait too. A plan whose reviewer signed out waits again, marked
+   `stale`. The first input contains `plan_id`. The second contains that same
    `plan_id` and the exact `digest` from the trusted plan. The CLI shows
    the original effects before asking for confirmation. Approval never
    executes the proposal. Changing a target or losing reviewer authority

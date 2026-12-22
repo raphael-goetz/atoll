@@ -199,7 +199,9 @@ entire plan to a staff reviewer before sending its exact digest in
 `X-Atoll-Confirm-Plan`. The authenticated staff session supplies the
 reviewer's identity. An apply without this header answers 403 `Staff approval
 required` and names the next step for the credential in `details.guidance`.
-`plan.list` returns the plans a staff member may confirm; `plan.get` for a plan
+`plan.list` returns the newest 100 plans a staff member may confirm in `plans`,
+with `more` set if older ones wait too. `approval` is `stale` for a plan whose
+confirmation is no longer valid; it needs a new one. `plan.get` for a plan
 of another reachable scope names the scope to select. API and agent credentials cannot approve a plan.
 For delegated proposals, use a separate staff session to review and confirm
 the original digest. See [MCP profiles and plan review](../architecture/ai.md).

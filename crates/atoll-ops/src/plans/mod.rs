@@ -3,7 +3,10 @@
 
 mod batch;
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, OperationId, Scope, Timestamp, TokenId};
@@ -32,11 +35,11 @@ pub trait ReviewerAuthority: Send + Sync + 'static {
         capability: &str,
     ) -> Result<(), ApiError>;
 
-    /// Whether this caller's own credential would hold every one of these
-    /// grants with the exact `scope` selected. Used to point at a plan that
-    /// waits in another scope; it never grants anything.
-    fn reaches(&self, _principal: &Principal, _scope: &str, _capabilities: &[&str]) -> bool {
-        false
+    /// The grants this caller's own credential would hold with the exact
+    /// `scope` selected. Used to find plans that wait in another scope; it
+    /// never grants anything.
+    fn reaches(&self, _principal: &Principal, _scope: &str) -> BTreeSet<String> {
+        BTreeSet::new()
     }
 }
 
@@ -154,7 +157,8 @@ fn elsewhere(ctx: &Context, review: &Review) -> Option<ApiError> {
         return None;
     }
     let authority = ctx.service::<Arc<dyn ReviewerAuthority>>().ok()?;
-    let allows = |grant: &str| authority.reaches(principal, scope, &[grant]);
+    let grants = authority.reaches(principal, scope);
+    let allows = |grant: &str| grants.contains(grant);
     if !allows(Get::CAPABILITY)
         || !review.readable(&allows)
         || !(review.owner == owner_in(principal, scope).ok()?
@@ -492,9 +496,21 @@ impl ReadOperation for Get {
     }
 }
 
+/// Longest answer of `plan.list`.
+const LISTED: usize = 100;
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Waiting {}
+
+/// The newest plans that wait for a confirmation.
+#[derive(Serialize, JsonSchema)]
+struct Listing {
+    plans: Vec<Entry>,
+    /// Older plans wait too. Confirm or wait for some of these, or select
+    /// one scope, to see them.
+    more: bool,
+}
 
 /// A protected plan that waits for a confirmation. Read the exact effects and
 /// the digest with `plan.get` in the plan's scope before confirming it.
@@ -511,6 +527,8 @@ struct Entry {
     requested_by: String,
     /// Kind of credential that created the plan.
     requester: PrincipalKind,
+    /// `pending`, or `stale` if an earlier confirmation is no longer valid.
+    approval: Decision,
     expires_at: Timestamp,
     /// Confirmations the plan still needs.
     approvals: Vec<String>,
@@ -523,17 +541,17 @@ struct List;
 
 impl Operation for List {
     type Input = Waiting;
-    type Output = Vec<Entry>;
+    type Output = Listing;
     const NAME: &'static str = "plan.list";
     const SUMMARY: &'static str = "List protected plans that wait for a confirmation";
-    const DESCRIPTION: &'static str = "Staff see the plans they may confirm, newest first; without a selected scope, those of every scope their role reaches. Other credentials see their own waiting plans. Read one with plan.get, then confirm it with plan.approve.";
+    const DESCRIPTION: &'static str = "Staff see the plans they may confirm, newest first and at most 100; without a selected scope, those of every scope their role reaches. Other credentials see their own waiting plans. A plan whose confirmation is no longer valid waits again. Read one with plan.get, then confirm it with plan.approve.";
     const CAPABILITY: &'static str = Get::CAPABILITY;
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
 }
 
 impl ReadOperation for List {
-    async fn execute(&self, ctx: &Context, _: Waiting) -> Result<Vec<Entry>, ApiError> {
+    async fn execute(&self, ctx: &Context, _: Waiting) -> Result<Listing, ApiError> {
         let ctx = ctx.clone();
         tokio::task::spawn_blocking(move || waiting(&ctx))
             .await
@@ -541,68 +559,135 @@ impl ReadOperation for List {
     }
 }
 
-fn waiting(ctx: &Context) -> Result<Vec<Entry>, ApiError> {
+/// The newest entries by plan ID, which starts with the creation time. Holds
+/// a bounded number, however many are offered.
+struct Newest<T> {
+    entries: BTreeMap<PlanId, T>,
+    more: bool,
+}
+
+impl<T> Newest<T> {
+    fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            more: false,
+        }
+    }
+
+    fn push(&mut self, id: PlanId, entry: T) {
+        self.entries.insert(id, entry);
+        if self.entries.len() > LISTED {
+            self.entries.pop_first();
+            self.more = true;
+        }
+    }
+}
+
+fn waiting(ctx: &Context) -> Result<Listing, ApiError> {
     let principal = &ctx.principal;
     let now = Timestamp::now();
     let global = selectable(&principal.scope).is_none();
-    // Plans expire within minutes, so the index only holds recent proposals.
-    let mut found = ctx.service::<WriteServices>()?.store.read(|tx| {
-        let mut found = Vec::new();
+    let staff = principal.kind() == PrincipalKind::Staff;
+    let authority = ctx.service::<Arc<dyn ReviewerAuthority>>().ok();
+    let store = &ctx.service::<WriteServices>()?.store;
+    // Resolve the caller's grants once per scope, not once per plan.
+    let mut grants: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut open = Newest::new();
+    let mut confirmed = Newest::new();
+    store.read(|tx| {
         tx.visit(REVIEWS, |id, row| {
             let review: Review = row.value;
-            if review.view.plan.expires_at > now
-                && !review.view.plan.impact.approvals.is_empty()
-                && (global || review.view.scope == principal.scope)
+            let scope = review.view.scope.as_str();
+            // Everything the row itself decides comes first.
+            if review.view.plan.expires_at <= now
+                || review.view.plan.impact.approvals.is_empty()
+                || !(global || scope == principal.scope)
+                || (staff && review.excluded_reviewers.contains(&principal.id))
+                || (!staff && review.subject != principal.id)
+                || (!staff && review.owner != owner_in(principal, scope)?)
             {
-                found.push((id, review));
+                return Ok(());
+            }
+            let held = if scope == principal.scope {
+                None
+            } else {
+                let reached = grants.entry(scope.to_owned()).or_insert_with(|| {
+                    authority
+                        .map(|authority| authority.reaches(principal, scope))
+                        .unwrap_or_default()
+                });
+                Some(&*reached)
+            };
+            let allows = |grant: &str| match held {
+                Some(held) => held.contains(grant),
+                None => principal.allows(grant),
+            };
+            if !allows(Get::CAPABILITY)
+                || !review.readable(&allows)
+                || (staff && !review.confirmable(principal, &allows))
+            {
+                return Ok(());
+            }
+            let recorded = tx.get(CONSENTS, &id)?.is_some();
+            // Keep the listed fields only. The effects can be large.
+            let impact = review.view.plan.impact;
+            let entry = Entry {
+                plan_id: id,
+                operation: review.view.operation,
+                scope: selectable(&review.view.scope),
+                risk: review.view.risk,
+                requested_by: review.subject,
+                requester: review.view.requester,
+                approval: Decision::Pending,
+                expires_at: review.view.plan.expires_at,
+                approvals: impact.approvals,
+                resources: impact.resources,
+                affected_players: impact.affected_players,
+            };
+            if recorded {
+                confirmed.push(id, (entry, review.capability, review.related_grants));
+            } else {
+                open.push(id, entry);
             }
             Ok(())
-        })?;
-        let mut open = Vec::with_capacity(found.len());
-        for (id, review) in found {
-            if tx.get(CONSENTS, &id)?.is_none() {
-                open.push((id, review));
-            }
-        }
-        Ok(open)
-    })?;
-    let authority = ctx.service::<Arc<dyn ReviewerAuthority>>().ok();
-    let mut kept = Vec::new();
-    for (id, review) in found.drain(..) {
-        let scope = review.view.scope.as_str();
-        let allows = |grant: &str| {
-            if scope == principal.scope {
-                principal.allows(grant)
-            } else {
-                authority.is_some_and(|a| a.reaches(principal, scope, &[grant]))
-            }
-        };
-        let mine = if principal.kind() == PrincipalKind::Staff {
-            review.confirmable(principal, &allows)
-                && !review.excluded_reviewers.contains(&principal.id)
-        } else {
-            review.owner == owner_in(principal, scope)?
-        };
-        if mine && allows(Get::CAPABILITY) && review.readable(&allows) {
-            kept.push((id, review));
-        }
-    }
-    kept.sort_by_key(|(id, _)| std::cmp::Reverse(id.into_ulid()));
-    Ok(kept
-        .into_iter()
-        .map(|(plan_id, review)| Entry {
-            plan_id,
-            operation: review.view.operation,
-            scope: selectable(&review.view.scope),
-            risk: review.view.risk,
-            requested_by: review.subject,
-            requester: review.view.requester,
-            expires_at: review.view.plan.expires_at,
-            approvals: review.view.plan.impact.approvals,
-            resources: review.view.plan.impact.resources,
-            affected_players: review.view.plan.impact.affected_players,
         })
-        .collect())
+    })?;
+    if let Some(authority) = authority
+        && !confirmed.entries.is_empty()
+    {
+        // The same check as before an apply, which needs the writer.
+        let stale = store.write(|tx| {
+            let mut stale = Vec::new();
+            for (id, (entry, capability, related)) in confirmed.entries {
+                let Some(proof) = tx.get(CONSENTS, &id)? else {
+                    continue;
+                };
+                match standing(
+                    authority,
+                    tx,
+                    id,
+                    &proof.value,
+                    &capability,
+                    &related,
+                    &entry.approvals,
+                ) {
+                    Ok(()) => {}
+                    Err(error) if error.code == ErrorCode::Forbidden => stale.push(entry),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(stale)
+        })?;
+        for mut entry in stale {
+            entry.approval = Decision::Stale;
+            open.push(entry.plan_id, entry);
+        }
+        open.more |= confirmed.more;
+    }
+    Ok(Listing {
+        plans: open.entries.into_values().rev().collect(),
+        more: open.more,
+    })
 }
 
 fn record(
@@ -679,6 +764,33 @@ pub(crate) fn verify_consent(
         ));
     }
     let authority = ctx.service::<Arc<dyn ReviewerAuthority>>()?;
+    let related = tx
+        .get(REVIEWS, &plan_id)?
+        .map(|review| review.value.related_grants)
+        .unwrap_or_default();
+    standing(
+        authority,
+        tx,
+        plan_id,
+        &proof,
+        capability,
+        &related,
+        &impact.approvals,
+    )?;
+    Ok(Some(proof.reviewer))
+}
+
+/// Check that a recorded confirmation still counts: its reviewer is signed in
+/// and holds every grant the plan needs.
+fn standing(
+    authority: &Arc<dyn ReviewerAuthority>,
+    tx: &WriteTx,
+    plan_id: PlanId,
+    proof: &Consent,
+    capability: &str,
+    related: &[String],
+    approvals: &[String],
+) -> Result<(), ApiError> {
     let check = |grant: &str| {
         authority
             .verify(
@@ -695,22 +807,20 @@ pub(crate) fn verify_consent(
             })
     };
     check(capability)?;
-    if let Some(review) = tx.get(REVIEWS, &plan_id)? {
-        for grant in &review.value.related_grants {
-            check(grant)?;
-        }
+    for grant in related {
+        check(grant)?;
     }
     if proof.separate_review {
         check(Approve::CAPABILITY)?;
     }
-    for requirement in &impact.approvals {
+    for requirement in approvals {
         match requirement.as_str() {
             "ops.production" => check("ops.production")?,
             "Human confirmation" => (),
             _ => return Err(denied(REVIEW_AGAIN)),
         }
     }
-    Ok(Some(proof.reviewer))
+    Ok(())
 }
 
 struct Approve;

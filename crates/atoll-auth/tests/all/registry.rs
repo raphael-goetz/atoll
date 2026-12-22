@@ -3,7 +3,7 @@
 
 use atoll_auth::{Authenticator, registry};
 use atoll_ops::{
-    Call, Context, Mode, Plan, PrincipalKind, Registry,
+    Call, Context, Mode, Plan, PlanId, PrincipalKind, Registry,
     audit::{AuditRow, Outcome},
     auth::{Account, AccountState, Role, Scope},
 };
@@ -1358,7 +1358,9 @@ async fn waiting_plans_are_found_and_name_their_scope() {
             ..Call::default()
         };
         let plans = f.registry.dispatch(&ctx.fresh(), "plan.list", call).await;
-        plans.unwrap().as_array().unwrap().clone()
+        let plans = plans.unwrap();
+        assert_eq!(plans["more"], false);
+        plans["plans"].as_array().unwrap().clone()
     };
     let first = json!({"generation":1});
     let second = json!({"generation":2});
@@ -1375,6 +1377,7 @@ async fn waiting_plans_are_found_and_name_their_scope() {
         assert_eq!(ids, [json!(newer.plan_id), json!(older.plan_id)]);
         assert_eq!(plans[0]["operation"], "network.deploy");
         assert_eq!(plans[0]["requester"], "agent");
+        assert_eq!(plans[0]["approval"], "pending");
         assert_eq!(plans[0]["scope"], json!(scope));
         assert_eq!(plans[0]["requested_by"], agent.principal.id);
         // The digest comes only with the full plan.
@@ -1430,6 +1433,14 @@ async fn waiting_plans_are_found_and_name_their_scope() {
             .all(|plan| plan["plan_id"] != json!(older.plan_id))
     );
 
+    // Once its reviewer is signed out, it waits again.
+    f.change(&operator, "auth.logout", json!({})).await.unwrap();
+    let again = list(&agent).await;
+    let entry = |id: PlanId| again.iter().find(|plan| plan["plan_id"] == json!(id));
+    assert_eq!(entry(older.plan_id).unwrap()["approval"], "stale");
+    assert_eq!(entry(newer.plan_id).unwrap()["approval"], "pending");
+    let operator = staff(&f.auth, "operator", &password, Some(scope.clone()));
+
     // An installation-wide read refused in a network says to leave it.
     let error = f
         .registry
@@ -1443,4 +1454,21 @@ async fn waiting_plans_are_found_and_name_their_scope() {
     assert_eq!(error.code, ErrorCode::Forbidden);
     let guidance = error.details["guidance"].as_str().unwrap();
     assert!(guidance.contains("whole installation"), "{guidance}");
+}
+
+#[tokio::test]
+async fn the_list_of_waiting_plans_is_bounded_and_says_so() {
+    let mut f = Fixture::new();
+    f.registry.register_mutation(Deploy).unwrap();
+    let mut newest = None;
+    for generation in 0..101 {
+        let input = json!({"generation":generation});
+        let plan = f.plan(&f.owner, "network.deploy", &input).await.unwrap();
+        newest = newest.max(Some(plan.plan_id));
+    }
+    let listing = f.read("plan.list", json!({})).await;
+    let plans = listing["plans"].as_array().unwrap();
+    assert_eq!(plans.len(), 100);
+    assert_eq!(listing["more"], true);
+    assert_eq!(plans[0]["plan_id"], json!(newest.unwrap()));
 }
