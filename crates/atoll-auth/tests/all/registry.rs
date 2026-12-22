@@ -590,6 +590,16 @@ async fn delegated_grants_are_bounded_by_current_issuer_policy() {
             matches!(f.plan(&f.owner, "token.create", &input).await, Err(e) if e.code == ErrorCode::Forbidden)
         );
     }
+    // The owner holds the content audit in this network and cannot hand it on.
+    for kind in ["agent", "api"] {
+        input["kind"] = json!(kind);
+        input["capabilities"] = json!(["cms.audit"]);
+        assert!(
+            matches!(f.plan(&f.owner, "token.create", &input).await, Err(e) if e.code == ErrorCode::Forbidden),
+            "{kind}"
+        );
+    }
+    input["kind"] = json!("agent");
     input["capabilities"] = json!(["network.read"]);
     input["expires_at"] = json!(atoll_types::Timestamp::now());
     assert!(

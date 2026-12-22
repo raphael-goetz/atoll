@@ -316,3 +316,32 @@ async fn differing_built_in_types_are_named_and_the_others_installed() -> TestRe
     assert_eq!(sync.differing, ["atoll.motd"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn relaxed_and_live_review_rules_need_a_production_confirmation() -> TestResult {
+    let f = Fixture::new()?;
+    let staff = f.context(PrincipalKind::Staff);
+    let configure = "kraken.environment.configure";
+    let set = async |environment: &str, approvals: u16| -> TestResult<Plan> {
+        let version = f.cms.environment(environment)?.settings_version;
+        let input = json!({"environment":environment, "expected_version":version,
+            "required_approvals":approvals, "exclude_author":false});
+        let (plan, call) = f.plan(&staff, configure, input).await?;
+        if plan.impact.approvals.is_empty() {
+            f.registry.dispatch(&staff.fresh(), configure, call).await?;
+        } else {
+            // Without the confirmation nothing changes.
+            let refused = f.registry.dispatch(&staff.fresh(), configure, call).await;
+            assert!(refused.is_err());
+            assert_eq!(f.cms.environment(environment)?.settings_version, version);
+        }
+        Ok(plan)
+    };
+    let stricter = set("dev", 2).await?;
+    assert!(stricter.impact.approvals.is_empty());
+    let relaxed = set("dev", 1).await?;
+    assert_eq!(relaxed.impact.approvals, ["ops.production"]);
+    let live = set("production", 3).await?;
+    assert_eq!(live.impact.approvals, ["ops.production"]);
+    Ok(())
+}
