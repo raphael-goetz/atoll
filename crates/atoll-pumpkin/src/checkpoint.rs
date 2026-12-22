@@ -90,7 +90,7 @@ pub(crate) struct Draft {
     files: BTreeMap<PathBuf, Stamp>,
     /// Before settling, the newest snapshot when the draft was started. Then
     /// the number of this snapshot.
-    number: u64,
+    pub(crate) number: u64,
     /// Bytes copied by the current pass.
     copied: u64,
 }
@@ -340,6 +340,12 @@ impl Writer {
         Ok(checkpoints)
     }
 
+    /// Whether a newer snapshot than this one was started. A final checkpoint
+    /// waits for nothing older, so work on that ends early.
+    pub(crate) fn is_superseded(&self, number: u64) -> bool {
+        self.latest.load(SeqCst) != number
+    }
+
     fn number(&self) -> u64 {
         self.latest.fetch_add(1, SeqCst) + 1
     }
@@ -359,7 +365,7 @@ impl Writer {
     /// Copy again what changed since the last pass, while the world is live.
     pub(crate) fn refresh(&self, draft: &mut Draft) -> Result<(), EngineError> {
         let started = draft.number;
-        let stop = || self.latest.load(SeqCst) != started;
+        let stop = || self.is_superseded(started);
         Ok(draft.sync(&self.root, Path::new(""), Some(&stop))?)
     }
 
@@ -383,8 +389,9 @@ impl Writer {
     /// The world may keep changing meanwhile.
     pub(crate) fn seal(&self, draft: Draft) -> Result<SaveOutcome, EngineError> {
         let number = draft.number;
-        sync_tree(draft.staging.path(), &|| self.latest.load(SeqCst) != number)?;
-        let content = digest(draft.staging.path())?;
+        let stop = || self.is_superseded(number);
+        sync_tree(draft.staging.path(), &stop)?;
+        let content = digest_unless(draft.staging.path(), &stop)?;
         self.commit(draft.staging, content, number)
     }
 
@@ -536,8 +543,13 @@ fn sync_directory(path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn digest(root: &Path) -> io::Result<blake3::Hash> {
+    digest_unless(root, &|| false)
+}
+
+/// [`digest`] that ends with an error between two files once `stop` is true.
+pub(crate) fn digest_unless(root: &Path, stop: &dyn Fn() -> bool) -> io::Result<blake3::Hash> {
     let mut hash = blake3::Hasher::new();
-    walk(root, Path::new(""), None, false, &mut hash)?;
+    walk(root, Path::new(""), None, false, &mut hash, stop)?;
     Ok(hash.finalize())
 }
 
@@ -548,6 +560,7 @@ pub(crate) fn copy_tree(root: &Path, to: &Path, metadata_only: bool) -> io::Resu
         Some(to),
         metadata_only,
         &mut blake3::Hasher::new(),
+        &|| false,
     )
 }
 
@@ -559,10 +572,14 @@ fn walk(
     to: Option<&Path>,
     metadata_only: bool,
     hash: &mut blake3::Hasher,
+    stop: &dyn Fn() -> bool,
 ) -> io::Result<()> {
     let mut entries = fs::read_dir(root.join(relative))?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_unstable_by_key(fs::DirEntry::file_name);
     for entry in entries {
+        if stop() {
+            return Err(superseded());
+        }
         let name = entry.file_name();
         if relative.as_os_str().is_empty() && name == ".atoll" {
             continue;
@@ -590,7 +607,7 @@ fn walk(
             {
                 continue;
             }
-            walk(root, &child, to, metadata_only, hash)?;
+            walk(root, &child, to, metadata_only, hash, stop)?;
         } else if kind.is_file() {
             let mut input = File::open(entry.path())?;
             if let Some(path) = dest {
@@ -797,6 +814,8 @@ mod tests {
         let current = fs::read(root.join(".atoll/CURRENT"))?;
         assert!(writer.seal(slow).is_err());
         assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
+        // Its hash ends early, so a shutdown does not wait for a large world.
+        assert!(digest_unless(root, &|| true).is_err());
         // Neither attempt leaves a staging copy behind.
         assert_eq!(fs::read_dir(root.join(".atoll/checkpoints"))?.count(), 1);
         Ok(())

@@ -19,7 +19,7 @@ use tempfile::TempDir;
 
 use crate::{
     EngineError,
-    checkpoint::{Draft, SETTLE_LIMIT, Writer, copy_tree, digest},
+    checkpoint::{Draft, SETTLE_LIMIT, Writer, copy_tree, digest, digest_unless},
     instance, setup_error,
 };
 
@@ -108,9 +108,9 @@ pub(crate) struct Storage {
 }
 
 /// An overlay is only valid together with the exact base it was made from.
-fn check_base(root: &Path, base: &Path) -> Result<(), EngineError> {
+fn check_base(root: &Path, base: &Path, stop: &dyn Fn() -> bool) -> Result<(), EngineError> {
     let binding = fs::read_to_string(root.join(".atoll-base"))?;
-    if digest(base)?.to_hex().as_str() != binding {
+    if digest_unless(base, stop)?.to_hex().as_str() != binding {
         return Err(EngineError::Checkpoint("immutable base changed".into()));
     }
     Ok(())
@@ -139,7 +139,8 @@ impl Background {
 
     pub(crate) fn seal(&self, draft: Draft) -> Result<crate::SaveOutcome, EngineError> {
         if let Some(base) = &self.base {
-            check_base(&self.root, base)?;
+            let number = draft.number;
+            check_base(&self.root, base, &|| self.writer.is_superseded(number))?;
         }
         self.writer.seal(draft)
     }
@@ -159,7 +160,7 @@ impl Storage {
             return Ok(crate::SaveOutcome::Discarded);
         };
         if let Some(base) = self.policy.base() {
-            check_base(&self.root, base)?;
+            check_base(&self.root, base, &|| false)?;
         }
         writer.publish()
     }
