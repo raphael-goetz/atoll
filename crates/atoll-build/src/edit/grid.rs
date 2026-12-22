@@ -128,6 +128,10 @@ impl Grid {
         self.displays.insert(display.id, display);
     }
 
+    pub(crate) fn all_cells(&self) -> impl Iterator<Item = &Cell> {
+        self.cells.values()
+    }
+
     pub(crate) fn all_displays(&self) -> Vec<&Display> {
         self.displays.values().collect()
     }

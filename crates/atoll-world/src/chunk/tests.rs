@@ -374,3 +374,124 @@ fn sponge_contents_are_read_as_values() -> std::result::Result<(), Box<dyn std::
     );
     Ok(())
 }
+
+#[test]
+fn a_spawner_keeps_only_the_types_of_its_mobs()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use schematic::Schematic;
+    /// A command cart on a rail far away, as the data of an entity.
+    fn cart(buf: &mut Vec<u8>) {
+        tag(buf, 10, "entity");
+        tag(buf, 8, "Command");
+        string(buf, "op somebody");
+        tag(buf, 9, "Pos");
+        buf.extend([6, 0, 0, 0, 3]);
+        buf.extend([5.5_f64, 60.0, 5.5].into_iter().flat_map(f64::to_be_bytes));
+        tag(buf, 8, "id");
+        string(buf, "minecraft:command_block_minecart");
+        buf.push(0);
+    }
+    fn potentials(buf: &mut Vec<u8>, name: &str) {
+        tag(buf, 9, name);
+        buf.extend([10, 0, 0, 0, 2]);
+        for weight in [1, 7] {
+            tag(buf, 10, "data");
+            cart(buf);
+            buf.push(0);
+            int(buf, "weight", weight);
+            buf.push(0);
+        }
+    }
+    fn read(
+        id: &str,
+        fields: &[u8],
+    ) -> std::result::Result<contents::BlockEntity, Box<dyn std::error::Error>> {
+        let mut doc = vec![10, 0, 0];
+        tag(&mut doc, 10, "Schematic");
+        int(&mut doc, "Version", 3);
+        int(&mut doc, "DataVersion", 5141);
+        for name in ["Width", "Height", "Length"] {
+            tag(&mut doc, 2, name);
+            doc.extend([0, 1]);
+        }
+        tag(&mut doc, 10, "Blocks");
+        tag(&mut doc, 10, "Palette");
+        int(&mut doc, "minecraft:spawner", 0);
+        doc.push(0);
+        tag(&mut doc, 7, "Data");
+        doc.extend([0, 0, 0, 1, 0]);
+        tag(&mut doc, 9, "BlockEntities");
+        doc.extend([10, 0, 0, 0, 1]);
+        tag(&mut doc, 8, "Id");
+        string(&mut doc, id);
+        tag(&mut doc, 11, "Pos");
+        doc.extend([0, 0, 0, 3]);
+        doc.extend([0; 12]);
+        tag(&mut doc, 10, "Data");
+        doc.extend(fields);
+        doc.extend([0; 5]); // Data, entry, Blocks, Schematic, root
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gzip, &doc)?;
+        let mut contents = Schematic::import(&gzip.finish()?, |_| true)?.contents()?;
+        Ok(contents.block_entities.pop().ok_or(ChunkError::Absent)?)
+    }
+    fn only_type(spawn: &nbt::Compound<'_>) -> Result<()> {
+        let entity = spawn.child("entity")?.ok_or(ChunkError::Absent)?;
+        assert_eq!(entity.fields.len(), 1);
+        assert_eq!(entity.text("id")?, Some("minecraft:command_block_minecart"));
+        Ok(())
+    }
+    fn only_types(list: &[nbt::Tag<'_>]) -> Result<()> {
+        assert_eq!(list.len(), 2);
+        for (entry, weight) in list.iter().zip([1, 7]) {
+            let entry = entry.compound("entry")?;
+            assert_eq!(entry.int("weight")?, Some(weight));
+            only_type(entry.child("data")?.ok_or(ChunkError::Absent)?)?;
+        }
+        Ok(())
+    }
+
+    let mut fields = Vec::new();
+    tag(&mut fields, 2, "Delay");
+    fields.extend([0, 20]);
+    tag(&mut fields, 10, "SpawnData");
+    cart(&mut fields);
+    fields.push(0);
+    potentials(&mut fields, "SpawnPotentials");
+    let spawner = read("minecraft:mob_spawner", &fields)?;
+    assert!(spawner.reduced);
+    let data = nbt::document(&spawner.nbt, false)?;
+    assert!(data.get("Delay").is_some());
+    only_type(data.child("SpawnData")?.ok_or(ChunkError::Absent)?)?;
+    only_types(data.list("SpawnPotentials", 10)?)?;
+
+    let mut fields = Vec::new();
+    for name in ["normal_config", "ominous_config"] {
+        tag(&mut fields, 10, name);
+        int(&mut fields, "spawn_range", 3);
+        potentials(&mut fields, "spawn_potentials");
+        fields.push(0);
+    }
+    tag(&mut fields, 10, "spawn_data");
+    cart(&mut fields);
+    fields.push(0);
+    let trial = read("minecraft:trial_spawner", &fields)?;
+    assert!(trial.reduced);
+    let data = nbt::document(&trial.nbt, false)?;
+    for name in ["normal_config", "ominous_config"] {
+        let config = data.child(name)?.ok_or(ChunkError::Absent)?;
+        assert_eq!(config.int("spawn_range")?, Some(3));
+        only_types(config.list("spawn_potentials", 10)?)?;
+    }
+    only_type(data.child("spawn_data")?.ok_or(ChunkError::Absent)?)?;
+
+    // A spawner that names nothing but a type loses nothing.
+    let mut fields = Vec::new();
+    tag(&mut fields, 10, "SpawnData");
+    tag(&mut fields, 10, "entity");
+    tag(&mut fields, 8, "id");
+    string(&mut fields, "minecraft:zombie");
+    fields.extend([0; 2]);
+    assert!(!read("minecraft:mob_spawner", &fields)?.reduced);
+    Ok(())
+}

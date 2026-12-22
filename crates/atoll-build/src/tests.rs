@@ -686,19 +686,103 @@ async fn displays_far_from_any_player_are_cut_undone_and_rolled_back() -> Result
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn a_cancelled_step_stops_before_it_loads_chunks() -> Result {
+async fn a_cancelled_step_stops_before_and_between_chunks() -> Result {
     let fixture = Fixture::new()?;
     let map = fixture.create("Sky", Generator::Void)?;
     let host = fixture.host(map, Physics::default());
     let visit = host.visit(writer(), id("Creator")).await?;
     let edit = visit.begin_edit()?;
-    let area = Selection::new([0, 60, 0], [500, 60, 500]);
+    // 32 by 32 chunks, far from the spawn.
+    let area = Selection::new([3200, 60, 3200], [3711, 60, 3711]);
+    let fill = plan(&edit, area, fill("minecraft:stone")).await?;
+    let loaded = |pos| edit.engine.edit_block(pos).is_some();
+
     let progress = Arc::new(Progress::default());
     progress.cancel();
-    let fill = plan(&edit, area, fill("minecraft:stone")).await?;
-    let prepared = edit.prepare(fill, progress.clone()).await;
+    let prepared = edit.prepare(fill.clone(), progress.clone()).await;
     assert!(matches!(prepared, Err(Error::Cancelled)));
     let copied = edit.copy(area, Mask::Any, area.min(), progress).await;
     assert!(matches!(copied, Err(Error::Cancelled)));
+    assert!(!loaded(area.min()));
+
+    // Cancelled after the first chunk, it does not go on to the last.
+    let progress = Arc::new(Progress::default());
+    let (prepared, first) = tokio::join!(
+        edit.prepare(fill, progress.clone()),
+        timeout(WAIT, async {
+            while !loaded(area.min()) {
+                sleep(Duration::from_millis(1)).await;
+            }
+            progress.cancel();
+        }),
+    );
+    first?;
+    assert!(matches!(prepared, Err(Error::Cancelled)));
+    assert!(!loaded(area.max()));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_failed_recovery_is_made_up_for_before_the_next_edit() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Sky", Generator::Void)?;
+    let host = fixture.host(map, Physics::default());
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let edit = visit.begin_edit()?;
+    let area = Selection::new([0, 60, 0], [3, 60, 0]);
+    let _held = visit.engine.hold_build_chunk(area.min()).await?;
+    let blocks = || -> Vec<_> { area.positions().map(|pos| visit.block(pos).ok()).collect() };
+
+    // Four blocks stay from an edit whose rollback failed, and somebody
+    // builds over one of them.
+    let failed = plan(&edit, area, fill("minecraft:stone")).await?;
+    let failed = edit.prepare(failed, Arc::default()).await?;
+    edit.bulk
+        .leave_unfinished(edit.engine.clone(), failed)
+        .await?;
+    assert_eq!(blocks(), [Some(STONE); 4]);
+    let taken = area.max();
+    let wool = state_from_name("minecraft:white_wool").ok_or("no wool")?;
+    edit.set_block(taken, wool).await?;
+
+    // The next step takes the others back before it looks at the world. A
+    // preview has no outcome, so the edit after it names the place.
+    let one = Selection::new(area.min(), area.min());
+    let next = plan(&edit, one, fill("minecraft:dirt")).await?;
+    let next = edit.prepare(next, Arc::default()).await?;
+    assert_eq!(blocks(), [Some(0), Some(0), Some(0), Some(wool)]);
+    let next = edit.apply(next, Arc::default()).await?;
+    assert_eq!(next.repaired, [Conflict::Block(taken)]);
+    assert!(next.conflicts.is_empty());
+    let next = next.number.ok_or("no number")?;
+    let back = edit.undo(next, Arc::default()).await?;
+    assert!(back.repaired.is_empty(), "named once");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_unfinished_edit_is_taken_back_before_the_last_save() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Sky", Generator::Void)?;
+    let host = fixture.host(map, Physics::default());
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let edit = visit.begin_edit()?;
+    let area = Selection::new([0, 60, 0], [3, 60, 0]);
+    let failed = plan(&edit, area, fill("minecraft:stone")).await?;
+    let failed = edit.prepare(failed, Arc::default()).await?;
+    edit.bulk
+        .leave_unfinished(edit.engine.clone(), failed)
+        .await?;
+    drop((edit, visit));
+    let now = Instant::now();
+    assert!(host.evict_idle(now).await?.is_none());
+    assert!(host.evict_idle(now + GRACE).await?.is_some());
+
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let _held = visit.engine.hold_build_chunk(area.min()).await?;
+    for pos in area.positions() {
+        assert_eq!(visit.block(pos)?, 0);
+    }
+    assert!(visit.begin_edit()?.history().await?.is_empty());
     Ok(())
 }

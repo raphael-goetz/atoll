@@ -73,9 +73,9 @@ pub struct EditRow {
     pub at: Timestamp,
     /// Writer generation of the world.
     pub generation: u64,
-    /// Branch head the world was opened from.
-    pub head: BlobId,
-    /// The last undo or redo, if there was one.
+    /// Whether that world became a revision of the branch.
+    pub published: bool,
+    /// The first undo or redo since the last published revision.
     pub switched: Option<EditSwitch>,
     /// New edit, undo or redo.
     pub kind: EditKind,
@@ -98,9 +98,7 @@ pub struct EditRow {
 pub struct EditSwitch {
     /// Writer generation of the world it happened in.
     pub generation: u64,
-    /// Branch head that world was opened from.
-    pub head: BlobId,
-    /// State of the edit in that head.
+    /// State of the edit when that world was opened.
     pub before: EditState,
 }
 
@@ -220,10 +218,12 @@ pub fn commit(
             let generation = row.generation;
             update(tx, branch, of, |row| {
                 // Several switches in one world count as one.
-                if row.switched.is_none_or(|last| last.head != head) {
+                if row
+                    .switched
+                    .is_none_or(|last| last.generation != generation)
+                {
                     row.switched = Some(EditSwitch {
                         generation,
-                        head,
                         before: row.state,
                     });
                 }
@@ -290,15 +290,33 @@ pub fn prune(
     Ok(dropped)
 }
 
-/// Forget what an older writer generation finished on this head. The branch
-/// opens from its head again, so that world was never published: its edits
-/// are gone, and the undos and redos of older edits did not happen. What was
-/// published belongs to an older head and stays. Returns the number of
-/// changed entries.
+/// Note that the world of a writer generation became a revision of the
+/// branch: what was finished in it is there to stay.
+pub fn publish(tx: &mut impl WriteTransaction, branch: &EditBranch, generation: u64) -> Result<()> {
+    for (number, row) in list(tx, branch)? {
+        let made = row.generation == generation && finished(&row);
+        let switched = row
+            .switched
+            .is_some_and(|last| last.generation == generation);
+        if made || switched {
+            update(tx, branch, number, |row| {
+                row.published |= made;
+                if switched {
+                    row.switched = None;
+                }
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Forget what older writer generations finished in worlds that never became a
+/// revision: their edits are gone, and their undos and redos of older edits
+/// did not happen. The branch head says nothing about that, because other
+/// changes of a map move it too. Returns the number of changed entries.
 pub fn drop_lost(
     tx: &mut impl WriteTransaction,
     branch: &EditBranch,
-    head: BlobId,
     generation: u64,
 ) -> Result<usize> {
     let mut changed = 0;
@@ -306,10 +324,9 @@ pub fn drop_lost(
         if !finished(&row) {
             continue;
         }
-        if row.head == head && row.generation < generation {
+        if row.generation < generation && !row.published {
             discard(tx, branch, number)?;
         } else if let Some(last) = row.switched
-            && last.head == head
             && last.generation < generation
         {
             update(tx, branch, number, |row| {
@@ -406,7 +423,7 @@ mod tests {
                 .checked_sub(Duration::from_secs(age))
                 .expect("a recent time"),
             generation: 1,
-            head: BlobId::digest(b"head"),
+            published: false,
             switched: None,
             kind: EditKind::Edit,
             state: EditState::Started,
@@ -492,15 +509,16 @@ mod tests {
             live,
             HashSet::from([BlobId::digest(&900_u64.to_le_bytes())])
         );
-        // An older generation's edits on this head are gone with its world. The
-        // running one is not finished.
+        // Edits of an older generation are gone with its world, unless that was
+        // published. The running one is not finished.
+        let lost = |generation| store.write(|tx| drop_lost(tx, &main, generation));
+        let kept = add(&main, row("one", 2, 1))?;
+        store.write(|tx| publish(tx, &main, 1))?;
         let last = add(&main, row("one", 1, 1))?;
-        let lost = |head, generation| store.write(|tx| drop_lost(tx, &main, head, generation));
-        assert_eq!(lost(head, 1)?, 0, "the same writer");
-        assert_eq!(lost(BlobId::digest(b"next"), 2)?, 0, "published");
-        assert_eq!(numbers(&store, &main)?, [running, last]);
-        assert_eq!(lost(head, 2)?, 1);
-        assert_eq!(numbers(&store, &main)?, [running]);
+        assert_eq!(lost(1)?, 0, "the same writer");
+        assert_eq!(numbers(&store, &main)?, [running, kept, last]);
+        assert_eq!(lost(2)?, 1);
+        assert_eq!(numbers(&store, &main)?, [running, kept]);
         Ok(())
     }
 

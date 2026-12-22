@@ -102,6 +102,10 @@ pub struct Outcome {
     /// What it left alone, because somebody changed it in the meantime or
     /// because it cannot be written.
     pub conflicts: Vec<Conflict>,
+    /// What earlier repairs left alone, not this edit. Since the last outcome
+    /// in this world, an unfinished edit was taken back, and these places had
+    /// changed meanwhile.
+    pub repaired: Vec<Conflict>,
     /// What a pasted clipboard lacked of its source.
     pub omitted: Omitted,
     /// Chunks with changes, for preview generation.
@@ -245,6 +249,7 @@ fn run(
             revision: journal.revision()?,
             changed: 0,
             conflicts: Vec::new(),
+            repaired: Vec::new(),
             chunks: Vec::new(),
             omitted: Omitted::default(),
         });
@@ -269,7 +274,15 @@ fn run(
         // before the failure, and it counts as done.
         if !matches!(journal.unfinished(), Ok(None)) {
             // On failure the folder is still there for the next attempt.
-            let recovered = recover(journal, target).map_err(|_| Error::Recovery)?;
+            let recovered = recover(journal, target).map_err(|rollback| {
+                tracing::error!(
+                    edit = entry.number(),
+                    cause = %error,
+                    %rollback,
+                    "an edit stopped and could not be taken back"
+                );
+                Error::Recovery
+            })?;
             return Err(match recovered {
                 Some(Recovered { conflicts, .. }) if !conflicts.is_empty() => Error::RolledBack {
                     cause: Box::new(error),
@@ -286,6 +299,7 @@ fn run(
         revision,
         changed: total.saturating_sub(skipped.len() as u64),
         conflicts: skipped,
+        repaired: Vec::new(),
         chunks: touched,
         omitted: Omitted::default(),
     })

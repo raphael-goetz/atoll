@@ -73,7 +73,10 @@ otherwise the world is as it was before.
 
 If the rollback fails too, the folder stays and the error is `Recovery`. The
 next bulk step and the last save before the world closes try the rollback
-again first. While it fails they fail too, and the world stays open.
+again first. While it fails they fail too, and the world stays open. The log
+names both errors, the one that stopped the edit and the one of the rollback.
+What such a later repair leaves alone is logged, at most 100 places, and named
+as `repaired` in the outcome of the next edit, undo or redo in that world.
 
 A world that still has the folder is not published to the map catalog. The
 catalog ignores files it does not know, so the folder would be lost and a part
@@ -100,12 +103,13 @@ are refused as stale.
 open.** Every session starts from the branch head in a new directory, and no
 host opens the old one again. See [Known limits](#known-limits).
 
-The history follows the world. A row records the branch head and the writer
-generation of its session, and an undo or redo records them too. When a
-project opens, unfinished rows of older generations are removed. So are
-finished edits that an older generation made on the present head, because they
-were never published. Its undos and redos of older edits are reset. Published
-edits belong to an older head and stay.
+The history follows the world. A row records the writer generation of its
+session, and an undo or redo records it too. After the last save became a
+revision of the branch, the host marks what that generation did as published.
+When a project opens, unfinished rows of older generations are removed. So are
+finished edits without the mark, and undos and redos without it are reset. The
+branch head plays no part, because a change of the map's metadata moves it
+too.
 
 ## Checkpoints and backups during an edit
 
@@ -129,7 +133,8 @@ This works with the checkpoints of a running world because:
 A checkpoint must not skip the folder. The copy is consistent during an edit,
 but taking it can fail, see [Known limits](#known-limits). A copy of live files
 that does not end inside a tick has no such boundary. It is consistent only
-while no edit runs, as it is only reliable without other writes. A backup should copy a published checkpoint.
+while no edit runs, as it is only reliable without other writes. A backup
+should copy a published checkpoint.
 
 A world and a store restored from different times can disagree. The world
 decides. Undo compares every block, so a row for an edit that the world does
@@ -153,10 +158,11 @@ These exist against a simulated world in `crates/atoll-build/src/apply/tests.rs`
   somebody else changed.
 - A failed rollback that is repeated in the same session.
 - A session that is lost after edits, an undo or half an undo, followed by a
-  new world from the same head.
+  new world from the same head or from one that moved meanwhile.
 
 `crates/atoll-build/src/tests.rs` cuts, undoes and takes back displays in a
-running engine without a player.
+running engine without a player. It also repairs an unfinished edit before the
+next step and before the last save.
 
 These are still to be written, against a running engine:
 
@@ -200,12 +206,28 @@ paste keeps the blocks and leaves out:
 
 - the right to run commands (`allow_op_features`) on signs;
 - the data of command, structure, jigsaw and test instance blocks;
-- the data of all block entities, if the file's data version is not the
-  server's, because the engine would misread it;
+- everything but the `id` in the entity data of a `spawner` and a
+  `trial_spawner`: what it spawns next, what it may spawn, and both
+  configurations of a trial spawner. That data could be a minecart with a
+  command and a place on a powered rail;
+- all displays and the data of all block entities, if the file's data version
+  is not the server's, because the engine would misread them;
+- displays with a block or a text that the engine cannot read;
 - entities that are no displays, and passengers of displays.
 
 The clipboard, the preview and the result name what is missing, with the
-version for the third point. They do not mention the first.
+version where that is the reason. They do not mention the first.
+
+The game writes the block of a display as a name with properties and its text
+as a component. Both are translated to what the engine reads, a number and
+JSON. A plain string is the text itself, unless it is a JSON string, list or
+object: the engine and older versions of the game write those.
+
+A falling block with the data of a command block is no second way in. A
+schematic brings no falling blocks, and one from a spawner has only its `id`
+left. The engine also never lets a command block land: it accepts one only from
+a player in creative mode, so the falling block drops as an item. A command
+block could otherwise start by itself, if its place has redstone power.
 
 ## Known limits
 
@@ -215,9 +237,9 @@ version for the third point. They do not mention the first.
   the process lives, and stops a half edit from being published. After a killed
   process the unsaved session is lost as before, because no host reopens its
   directory.
-- An undo in a lost session is recognized by the branch head. If something else
-  moved the head meanwhile, for example a change of the map's metadata, the
-  rows of the lost session look published. Undo still compares every block.
+- The mark for a published session is written right after the revision, not
+  with it. If the process dies in between, the next session takes the edits for
+  lost: they leave the history although the world has them.
 - The physics policy `Neighbors` is not available yet. Its updates would change
   blocks of the same edit after they were recorded.
 - Custom blocks notify their neighbors all the same.

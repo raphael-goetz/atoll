@@ -606,7 +606,12 @@ fn history_is_bounded_and_its_blobs_can_be_collected() -> TestResult {
 /// A published edit, undone in a session that never published anything.
 #[test]
 fn an_undo_lost_with_its_world_did_not_happen() -> TestResult {
-    for finished in [true, false] {
+    // The head may have moved meanwhile, for example with the map's metadata.
+    let heads = [&b"published"[..], b"metadata"];
+    for (finished, head) in [true, false]
+        .into_iter()
+        .flat_map(|f| heads.map(|h| (f, h)))
+    {
         let fixture = Fixture::new()?;
         let open =
             |head: &[u8], generation| fixture.journal_of(head, generation, EditHistory::default());
@@ -618,6 +623,7 @@ fn an_undo_lost_with_its_world_did_not_happen() -> TestResult {
         let number = apply(&first, &mut world, "one", edit, &quiet)?
             .number
             .ok_or("no number")?;
+        first.published()?;
         let published = world.grid.clone();
 
         let second = open(b"published", 2);
@@ -641,7 +647,7 @@ fn an_undo_lost_with_its_world_did_not_happen() -> TestResult {
         }
 
         // The branch opens from its head again: there the edit is present.
-        let third = open(b"published", 3);
+        let third = open(head, 3);
         let mut world = World::new(published);
         assert_eq!(recover(&third, &mut world)?, None);
         let history = third.history()?;
@@ -656,6 +662,14 @@ fn an_undo_lost_with_its_world_did_not_happen() -> TestResult {
 
 #[test]
 fn edits_lost_with_their_world_leave_the_history() -> TestResult {
+    for head in [&b"published"[..], b"metadata"] {
+        edits_are_lost(head)?;
+    }
+    Ok(())
+}
+
+/// Lose a session and open the branch from this head.
+fn edits_are_lost(head: &[u8]) -> TestResult {
     let fixture = Fixture::new()?;
     let open =
         |head: &[u8], generation| fixture.journal_of(head, generation, EditHistory::default());
@@ -667,7 +681,9 @@ fn edits_lost_with_their_world_leave_the_history() -> TestResult {
         Ok(outcome.number.ok_or("no number")?)
     };
     let mut world = World::new(Grid::default());
-    let kept = fill(&open(b"empty", 1), &mut world, 0)?;
+    let first = open(b"empty", 1);
+    let kept = fill(&first, &mut world, 0)?;
+    first.published()?;
     let published = world.grid.clone();
     let second = open(b"published", 2);
     for x in 1..5 {
@@ -675,7 +691,7 @@ fn edits_lost_with_their_world_leave_the_history() -> TestResult {
     }
     assert_eq!(second.history()?.len(), 5);
 
-    let third = open(b"published", 3);
+    let third = open(head, 3);
     let mut world = World::new(published);
     recover(&third, &mut world)?;
     let numbers = |journal: &Journal| -> TestResult<Vec<u64>> {
@@ -714,7 +730,7 @@ fn a_rollback_names_what_it_left_alone() -> TestResult {
 }
 
 #[test]
-fn a_failed_recovery_is_made_up_for_before_the_next_edit() -> TestResult {
+fn a_failed_recovery_can_be_repeated() -> TestResult {
     let fixture = Fixture::new()?;
     let journal = fixture.journal();
     let mut world = World::new(scene());
@@ -786,5 +802,29 @@ fn an_edit_the_history_missed_still_makes_older_plans_stale() -> TestResult {
     assert_eq!(journal.revision()?.counter, 1);
     let result = apply(&journal, &mut world, "two", older, &Progress::default());
     assert!(matches!(result, Err(Error::Edit(EditError::Stale))));
+    Ok(())
+}
+
+/// The world cannot be marked: its directory is gone.
+#[test]
+fn an_edit_that_cannot_begin_leaves_no_trace() -> TestResult {
+    let fixture = Fixture::new()?;
+    let journal = fixture.journal();
+    let mut world = World::new(Grid::default());
+    let one = Selection::new([0, 60, 0], [0, 60, 0]);
+    let edit = prepare(&journal, &world, one, stone())?;
+    std::fs::remove_dir(fixture.world())?;
+    let result = apply(
+        &journal,
+        &mut world,
+        "one",
+        edit.clone(),
+        &Progress::default(),
+    );
+    assert!(matches!(result, Err(Error::Io(_))));
+    assert!(journal.history()?.is_empty());
+    assert_eq!(world.grid, Grid::default());
+    std::fs::create_dir(fixture.world())?;
+    apply(&journal, &mut world, "one", edit, &Progress::default())?;
     Ok(())
 }

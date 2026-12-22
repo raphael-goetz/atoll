@@ -1,12 +1,17 @@
 //! Bulk edits of a live build world: connects the pure edit core and the
 //! journal to the engine. A world runs one of these at a time.
 
-use std::{collections::HashMap, io, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use atoll_pumpkin::{
     BlockWrite, BuildChunk, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions,
-    EditSkipped, EditWriteError, RunningEngine, block_of_state, canonical_entity, same_block,
-    state_from_name, turn_state,
+    EditSkipped, EditWriteError, RunningEngine, block_of_state, canonical_entity, import_display,
+    same_block, state_from_name, turn_state,
 };
 use atoll_store::edits::EditRow;
 use atoll_world::{DATA_VERSION, chunk::schematic::Schematic};
@@ -31,7 +36,12 @@ pub(crate) struct Bulk {
     journal: Journal,
     limits: Limits,
     running: Arc<AsyncMutex<()>>,
+    /// What repairs left alone, until an outcome tells somebody.
+    repaired: Mutex<Vec<Conflict>>,
 }
+
+/// Places a log line names before it only counts them.
+const LOGGED: usize = 100;
 
 impl Bulk {
     pub(crate) fn new(journal: Journal, limits: Limits) -> Self {
@@ -39,7 +49,13 @@ impl Bulk {
             journal,
             limits,
             running: Arc::default(),
+            repaired: Mutex::default(),
         }
+    }
+
+    /// See [`Journal::published`].
+    pub(crate) fn published(&self) -> Result<()> {
+        self.journal.published()
     }
 
     /// Bring index and world in line when a world is opened. Blocks: call it
@@ -60,9 +76,14 @@ impl Bulk {
                     tracing::warn!(
                         edit = edit.number,
                         restored = edit.restored,
-                        conflicts = edit.conflicts.len(),
+                        places = ?&edit.conflicts[..edit.conflicts.len().min(LOGGED)],
+                        more = edit.conflicts.len().saturating_sub(LOGGED),
                         "took back an edit after its own rollback had failed"
                     );
+                    self.repaired
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .extend(edit.conflicts);
                 }
                 Ok(())
             }
@@ -340,6 +361,22 @@ impl Edit {
         .await?
     }
 
+    /// Run a step that writes. Its outcome also names what repairs left alone
+    /// since the last one.
+    async fn writing(
+        &self,
+        progress: Arc<Progress>,
+        step: impl FnOnce(&Bulk, &mut Live, &Access) -> Result<Outcome> + Send + 'static,
+    ) -> Result<Outcome> {
+        self.exclusive(progress, move |bulk, live, access| {
+            let mut outcome = step(bulk, live, access)?;
+            let mut repaired = bulk.repaired.lock().unwrap_or_else(PoisonError::into_inner);
+            outcome.repaired = std::mem::take(&mut *repaired);
+            Ok(outcome)
+        })
+        .await
+    }
+
     /// The state of the world that a new [`Plan`] starts from.
     pub async fn revision(&self) -> Result<Revision> {
         self.access.edit()?;
@@ -370,7 +407,7 @@ impl Edit {
     /// Write a prepared edit and enter it into the builder's history. Follow
     /// or cancel it through `progress`; pass a new one for every edit.
     pub async fn apply(&self, prepared: Prepared, progress: Arc<Progress>) -> Result<Outcome> {
-        self.exclusive(progress.clone(), move |bulk, live, access| {
+        self.writing(progress.clone(), move |bulk, live, access| {
             live.hold(&prepared.preview().chunks, Authority::Builder)?;
             apply::apply(
                 &bulk.journal,
@@ -385,7 +422,7 @@ impl Edit {
 
     /// Undo one of the builder's own edits, by its number in the history.
     pub async fn undo(&self, number: u64, progress: Arc<Progress>) -> Result<Outcome> {
-        self.exclusive(progress.clone(), move |bulk, live, access| {
+        self.writing(progress.clone(), move |bulk, live, access| {
             apply::undo(&bulk.journal, live, &access.principal.id, number, &progress)
         })
         .await
@@ -393,7 +430,7 @@ impl Edit {
 
     /// Repeat one of the builder's own edits that was undone.
     pub async fn redo(&self, number: u64, progress: Arc<Progress>) -> Result<Outcome> {
-        self.exclusive(progress.clone(), move |bulk, live, access| {
+        self.writing(progress.clone(), move |bulk, live, access| {
             apply::redo(&bulk.journal, live, &access.principal.id, number, &progress)
         })
         .await
@@ -454,6 +491,7 @@ impl Edit {
                 &schematic,
                 DATA_VERSION,
                 &state_from_name,
+                &import_display,
             )?)
         })
         .await?

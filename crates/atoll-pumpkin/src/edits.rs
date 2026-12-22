@@ -26,7 +26,10 @@ use pumpkin_data::{
 use pumpkin_nbt::{
     Nbt, NbtCompound, deserializer::NbtReadHelperJava, serializer::NbtWriteHelperJava, tag::NbtTag,
 };
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::{
+    math::{position::BlockPos, vector3::Vector3},
+    text::TextComponent,
+};
 use pumpkin_world::chunk_system::ChunkPos;
 use uuid::Uuid;
 
@@ -497,6 +500,75 @@ fn display_of(entity: &dyn EntityBase) -> Option<EditDisplay> {
         stacked: base.has_passengers() || base.has_vehicle(),
         nbt: encode(&nbt)?,
     })
+}
+
+/// Bring a display's data from the form the game writes into the one Pumpkin
+/// reads: `block_state` as a number instead of a name with properties, and
+/// `text` as JSON instead of a component. Returns `None` if one of them has no
+/// certain meaning.
+pub fn import_display(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut nbt = decode(bytes)?;
+    if let Some(tag) = nbt.child_tags.get("block_state") {
+        let state = named_state(tag)?;
+        nbt.put_int("block_state", i32::from(state));
+    }
+    if let Some(tag) = nbt.child_tags.get("text") {
+        let text = json_text(tag)?;
+        nbt.put_string("text", text);
+    }
+    encode(&nbt)
+}
+
+fn named_state(tag: &NbtTag) -> Option<u16> {
+    let state = match tag {
+        NbtTag::Compound(state) => state,
+        // Pumpkin's own form.
+        NbtTag::Int(state) => {
+            return Some(BlockStateId::new(u16::try_from(*state).ok()?)?.as_u16());
+        }
+        _ => return None,
+    };
+    let name = state.get_string("Name")?;
+    let properties = match state.child_tags.get("Properties") {
+        None => return state_from_name(name),
+        Some(NbtTag::Compound(properties)) => properties,
+        Some(_) => return None,
+    };
+    let properties = properties
+        .child_tags
+        .iter()
+        .map(|(key, value)| match value {
+            NbtTag::String(value) => Some(format!("{key}={value}")),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    state_from_name(&format!("{name}[{}]", properties.join(",")))
+}
+
+fn json_text(tag: &NbtTag) -> Option<String> {
+    let text = match tag {
+        NbtTag::String(text) => {
+            use serde_json::Value;
+            // Pumpkin and older versions of the game write JSON into the
+            // string. In present versions a plain string is the text itself.
+            match serde_json::from_str(text) {
+                Ok(Value::String(_) | Value::Array(_) | Value::Object(_)) => text.to_string(),
+                _ => serde_json::to_string(&**text).ok()?,
+            }
+        }
+        NbtTag::Compound(_) | NbtTag::List(_) => {
+            let component = TextComponent::from_nbt(tag);
+            // Also the answer to anything it cannot read.
+            if component == TextComponent::empty() {
+                return None;
+            }
+            serde_json::to_string(&component).ok()?
+        }
+        _ => return None,
+    };
+    // As the text display will read it.
+    serde_json::from_str::<TextComponent>(&text).ok()?;
+    Some(text)
 }
 
 fn untransformed(nbt: &NbtCompound) -> bool {

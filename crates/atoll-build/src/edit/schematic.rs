@@ -8,6 +8,10 @@ use super::{Cell, Clipboard, Display, EditError, Omitted};
 /// Look up a complete block-state string in the block registry.
 pub type Resolve<'a> = dyn Fn(&str) -> Option<u16> + 'a;
 
+/// Bring the data of a display into the form the engine reads. `None` if a part
+/// of it has no certain meaning.
+pub type Translate<'a> = dyn Fn(&[u8]) -> Option<Vec<u8>> + 'a;
+
 /// Blocks whose data acts with the powers of an operator once redstone reaches
 /// them.
 const OPERATOR_BLOCKS: [&str; 6] = [
@@ -29,6 +33,7 @@ pub fn clipboard_from_schematic(
     schematic: &Schematic,
     data_version: i32,
     resolve: &Resolve<'_>,
+    translate: &Translate<'_>,
 ) -> Result<Clipboard, EditError> {
     let contents = schematic
         .contents()
@@ -76,30 +81,35 @@ pub fn clipboard_from_schematic(
         } else if operator.get(*index as usize) == Some(&true) {
             omitted.operator_blocks += 1;
         } else {
+            omitted.spawners += u64::from(entity.reduced);
             *cell = Cell::with_entity(cell.state, entity.nbt);
         }
     }
-    let displays = contents
-        .displays
-        .into_iter()
-        .enumerate()
-        .map(|(index, display)| {
-            if !(0..3).all(|i| (0.0..f64::from(size[i])).contains(&display.position[i])) {
-                return Err(EditError::Schematic("a display lies outside".into()));
-            }
-            Ok(Display {
-                // Only tells the displays of one paste apart: every paste
-                // derives new UUIDs from it.
-                id: Uuid::from_u128(index as u128),
-                position: display.position,
-                yaw: display.rotation[0].rem_euclid(360.0),
-                pitch: display.rotation[1],
-                data: Arc::from(display.nbt),
-                mirrors: !display.transformed,
-                stacked: false,
-            })
-        })
-        .collect::<Result<_, _>>()?;
+    let mut displays = Vec::new();
+    for (index, display) in contents.displays.into_iter().enumerate() {
+        if !(0..3).all(|i| (0.0..f64::from(size[i])).contains(&display.position[i])) {
+            return Err(EditError::Schematic("a display lies outside".into()));
+        }
+        let data = match omitted.data_version {
+            None => translate(&display.nbt),
+            Some(_) => None,
+        };
+        let Some(data) = data else {
+            omitted.displays += 1;
+            continue;
+        };
+        displays.push(Display {
+            // Only tells the displays of one paste apart: every paste
+            // derives new UUIDs from it.
+            id: Uuid::from_u128(index as u128),
+            position: display.position,
+            yaw: display.rotation[0].rem_euclid(360.0),
+            pitch: display.rotation[1],
+            data: Arc::from(data),
+            mirrors: !display.transformed,
+            stacked: false,
+        });
+    }
     let clipboard = Clipboard::new(size, schematic.offset(), cells, displays)?;
     Ok(clipboard.with_omitted(omitted))
 }

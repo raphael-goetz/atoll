@@ -15,14 +15,21 @@ pub struct Omitted {
     /// Identifiers of a schematic's entities that are no displays, among them
     /// the passengers of its displays.
     pub entities: Vec<String>,
-    /// Data version of a schematic that is not the server's. The data of its
-    /// block entities is dropped, because the engine would misread it.
+    /// Data version of a schematic that is not the server's. Its displays and
+    /// the data of its block entities are dropped, because the engine would
+    /// misread them.
     pub data_version: Option<i32>,
     /// Blocks of such a schematic that lost their data.
     pub block_entities: u64,
     /// Command, structure and jigsaw blocks that lost their data, because it
     /// acts with an operator's powers.
     pub operator_blocks: u64,
+    /// Spawners that kept the types of their mobs but lost their data, because
+    /// it can hold a command.
+    pub spawners: u64,
+    /// Displays of a schematic that were left out: of another data version, or
+    /// with a block or a text that the engine cannot read.
+    pub displays: u64,
 }
 
 /// Copied blocks and displays, kept apart from any world.

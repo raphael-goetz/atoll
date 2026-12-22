@@ -30,7 +30,7 @@ pub use operation::Operation;
 pub use pattern::Pattern;
 pub use plan::{Bounds, Limits, PhysicsPolicy, Plan, Prepared, Preview, Revision};
 pub use record::{Batch, MAX_BATCH_BYTES, MAX_BATCH_CHANGES, batches};
-pub use schematic::{Resolve, clipboard_from_schematic};
+pub use schematic::{Resolve, Translate, clipboard_from_schematic};
 pub use selection::Selection;
 pub use transform::Transform;
 

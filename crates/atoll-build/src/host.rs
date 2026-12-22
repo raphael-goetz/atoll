@@ -329,6 +329,11 @@ impl Loaded {
                 &world,
                 digest.parse().map_err(|_| Error::Recovery)?,
             )?;
+            // The revision exists. If this fails, only the undo history of the
+            // session is lost: the next one takes it for unpublished.
+            if let Err(error) = self.bulk.published() {
+                tracing::error!(%error, "the edits of a published session left the history");
+            }
             maps.close_workspace(&self.workspace)?;
             fs::remove_dir_all(self.root)?;
             Ok(revision)

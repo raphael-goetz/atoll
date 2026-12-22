@@ -545,3 +545,62 @@ async fn the_last_save_waits_for_a_place_in_a_full_queue() -> Result {
     engine.shutdown().await?;
     Ok(())
 }
+
+#[test]
+fn a_display_of_the_game_is_translated_or_refused() {
+    let compound = |fields: Vec<(&str, NbtTag)>| {
+        let mut nbt = NbtCompound::new();
+        for (name, tag) in fields {
+            nbt.put(name, tag);
+        }
+        nbt
+    };
+    let text = |value: &str| NbtTag::String(value.into());
+    let import = |fields| {
+        let bytes = encode(&compound(fields)).expect("encodable data");
+        import_display(&bytes).and_then(|bytes| decode(&bytes))
+    };
+    let stairs = |facing: &str| {
+        let properties = [
+            ("facing", facing),
+            ("half", "bottom"),
+            ("shape", "straight"),
+            ("waterlogged", "false"),
+        ];
+        let properties = properties.map(|(key, value)| (key, text(value)));
+        NbtTag::Compound(compound(vec![
+            ("Name", text("minecraft:oak_stairs")),
+            ("Properties", NbtTag::Compound(compound(properties.into()))),
+        ]))
+    };
+    let expected =
+        state("minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]");
+    let read = import(vec![("block_state", stairs("east"))]).expect("a known block");
+    assert_eq!(read.get_int("block_state"), Some(i32::from(expected)));
+    // Its own form stays.
+    let own = NbtTag::Int(i32::from(expected));
+    let read = import(vec![("block_state", own)]).expect("a known state");
+    assert_eq!(read.get_int("block_state"), Some(i32::from(expected)));
+    let unknown = NbtTag::Compound(compound(vec![("Name", text("other:block"))]));
+    for refused in [stairs("up"), unknown, text("stone"), NbtTag::Int(-1)] {
+        assert!(import(vec![("block_state", refused)]).is_none());
+    }
+
+    let shown = |tag| {
+        let read = import(vec![("text", tag)])?;
+        serde_json::from_str::<TextComponent>(read.get_string("text")?).ok()
+    };
+    let hello = TextComponent::text("hello");
+    let component = NbtTag::Compound(compound(vec![("text", text("hello"))]));
+    // A component, the plain string of present versions, and JSON.
+    for tag in [component, text("hello"), text(r#"{"text":"hello"}"#)] {
+        assert_eq!(shown(tag).as_ref(), Some(&hello));
+    }
+    let bold = compound(vec![("text", text("hello")), ("bold", NbtTag::Byte(1))]);
+    let bold = shown(NbtTag::Compound(bold)).expect("a component");
+    assert_eq!(bold.0.style.bold, Some(true));
+    assert_eq!(shown(text("42")), Some(TextComponent::text("42")));
+    for refused in [NbtTag::Int(1), NbtTag::Compound(NbtCompound::new())] {
+        assert!(shown(refused).is_none());
+    }
+}

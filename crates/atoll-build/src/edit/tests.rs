@@ -833,8 +833,24 @@ fn schematic(entity: &str) -> Result<Vec<u8>> {
     schematic_with(entity, "minecraft:chest", 5141)
 }
 
+/// A display's data that the engine reads as it is.
+fn same(data: &[u8]) -> Option<Vec<u8>> {
+    Some(data.to_vec())
+}
+
 /// The same with another block entity in place of the chest.
 fn schematic_with(entity: &str, block: &str, data_version: i32) -> Result<Vec<u8>> {
+    schematic_of(entity, block, block, &[], data_version)
+}
+
+/// The same with the ID of the block entity and more of its fields.
+fn schematic_of(
+    entity: &str,
+    block: &str,
+    id: &str,
+    fields: &[u8],
+    data_version: i32,
+) -> Result<Vec<u8>> {
     use std::io::Write;
     fn tag(out: &mut Vec<u8>, id: u8, name: &str) {
         out.push(id);
@@ -869,13 +885,14 @@ fn schematic_with(entity: &str, block: &str, data_version: i32) -> Result<Vec<u8
     tag(&mut doc, 9, "BlockEntities");
     doc.extend([10, 0, 0, 0, 1]);
     tag(&mut doc, 8, "Id");
-    text(&mut doc, block);
+    text(&mut doc, id);
     tag(&mut doc, 11, "Pos");
     doc.extend([3_i32, 1, 0, 0].into_iter().flat_map(i32::to_be_bytes));
     tag(&mut doc, 10, "Data");
     int(&mut doc, "loot", 64);
     tag(&mut doc, 1, "allow_op_features");
     doc.push(1);
+    doc.extend(fields);
     doc.extend([0; 3]); // Data, entry, Blocks
     tag(&mut doc, 9, "Entities");
     doc.extend([10, 0, 0, 0, 1]);
@@ -904,7 +921,7 @@ fn a_schematic_pastes_turns_and_undoes_like_any_clipboard() -> Result {
     };
     let known = |name: &str| resolve(name).is_some();
     let file = Schematic::import(&schematic("minecraft:item_display")?, known)?;
-    let clipboard = clipboard_from_schematic(&file, 5141, &resolve)?;
+    let clipboard = clipboard_from_schematic(&file, 5141, &resolve, &same)?;
     assert_eq!(*clipboard.omitted(), Omitted::default());
     assert_eq!(clipboard.offset(), [-2, 0, 1]);
     let clipboard = Arc::new(clipboard);
@@ -943,11 +960,11 @@ fn a_schematic_pastes_turns_and_undoes_like_any_clipboard() -> Result {
     assert_eq!(grid, before);
 
     let file = Schematic::import(&schematic("minecraft:cow")?, known)?;
-    let clipboard = clipboard_from_schematic(&file, 5141, &resolve)?;
+    let clipboard = clipboard_from_schematic(&file, 5141, &resolve, &same)?;
     assert_eq!(clipboard.omitted().entities, ["minecraft:cow"]);
     assert!(clipboard.displays().is_empty());
     assert_eq!(
-        clipboard_from_schematic(&file, 5141, &|_| None).err(),
+        clipboard_from_schematic(&file, 5141, &|_| None, &same).err(),
         Some(EditError::UnknownName(
             "minecraft:chest[facing=north]".into()
         ))
@@ -965,17 +982,19 @@ fn a_foreign_or_powerful_block_entity_is_left_out_and_reported() -> Result {
     let read = |block: &str, version| -> Result<Clipboard> {
         let bytes = schematic_with("minecraft:item_display", block, version)?;
         let file = Schematic::import(&bytes, |_| true)?;
-        Ok(clipboard_from_schematic(&file, 5141, &resolve)?)
+        Ok(clipboard_from_schematic(&file, 5141, &resolve, &same)?)
     };
     // The block comes along, only its data does not.
     let empty = Cell::plain(CHEST);
     let old = read("minecraft:chest", 3465)?;
     assert_eq!(old.get([1, 0, 0]), Some(&empty));
+    assert!(old.displays().is_empty());
     assert_eq!(
         *old.omitted(),
         Omitted {
             data_version: Some(3465),
             block_entities: 1,
+            displays: 1,
             ..Omitted::default()
         }
     );
@@ -985,6 +1004,7 @@ fn a_foreign_or_powerful_block_entity_is_left_out_and_reported() -> Result {
         "minecraft:repeating_command_block",
         "minecraft:structure_block",
         "minecraft:jigsaw",
+        "minecraft:test_instance_block",
     ] {
         let powerful = read(block, 5141)?;
         assert_eq!(powerful.get([1, 0, 0]), Some(&empty), "{block}");
@@ -1058,5 +1078,76 @@ fn a_block_entity_that_ticks_is_no_conflict() -> Result {
     grid.set([0, 60, 0], chest(b"less|3"));
     let changes = again.changes.blocks[0].clone();
     assert!(!grid.write(changes.pos, &changes.old, &changes.new));
+    Ok(())
+}
+
+#[test]
+fn a_spawner_pastes_without_the_command_of_its_mob() -> Result {
+    use atoll_world::chunk::schematic::Schematic;
+    // SpawnData: { entity: { Command, Pos, id } }
+    let mut fields = Vec::new();
+    let mut name = |kind: u8, name: &str, value: &[u8]| {
+        fields.push(kind);
+        fields.extend((name.len() as u16).to_be_bytes());
+        fields.extend(name.as_bytes());
+        fields.extend(value);
+    };
+    let string = |value: &str| {
+        let length = (value.len() as u16).to_be_bytes();
+        [&length[..], value.as_bytes()].concat()
+    };
+    name(10, "SpawnData", &[]);
+    name(10, "entity", &[]);
+    name(8, "Command", &string("op somebody"));
+    let rail: Vec<u8> = [5.5_f64, 60.0, 5.5]
+        .into_iter()
+        .flat_map(f64::to_be_bytes)
+        .collect();
+    name(9, "Pos", &[&[6, 0, 0, 0, 3][..], &rail[..]].concat());
+    name(8, "id", &string("minecraft:command_block_minecart"));
+    fields.extend([0; 2]);
+
+    for (block, id) in [
+        ("minecraft:spawner", "minecraft:mob_spawner"),
+        ("minecraft:trial_spawner", "minecraft:trial_spawner"),
+    ] {
+        let bytes = schematic_of("minecraft:item_display", block, id, &fields, 5141)?;
+        let file = Schematic::import(&bytes, |_| true)?;
+        let clipboard = clipboard_from_schematic(&file, 5141, &|_| Some(CHEST), &same)?;
+        let paste = paste(&Arc::new(clipboard), [0, 60, 0], Transform::IDENTITY);
+        let mut grid = Grid::default();
+        let prepared = prepare(&grid, &plan(scene_box(), paste))?;
+        assert_eq!(prepared.preview().omitted.spawners, 1, "{block}");
+        grid.apply(prepared.changes());
+        let data = grid
+            .all_cells()
+            .find_map(|cell| cell.extra.as_ref()?.entity.clone())
+            .ok_or("no spawner")?;
+        let has = |text: &str| {
+            data.windows(text.len())
+                .any(|bytes| bytes == text.as_bytes())
+        };
+        assert!(has("minecraft:command_block_minecart"), "{block}");
+        for gone in ["Command", "op somebody", "Pos"] {
+            assert!(!has(gone), "{block}: {gone}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_display_the_engine_cannot_read_is_left_out_and_counted() -> Result {
+    use atoll_world::chunk::schematic::Schematic;
+    let file = Schematic::import(&schematic("minecraft:block_display")?, |_| true)?;
+    let read = |translate: &Translate<'_>| {
+        clipboard_from_schematic(&file, 5141, &|_| Some(CHEST), translate)
+    };
+    let clipboard = read(&|_| None)?;
+    assert!(clipboard.displays().is_empty());
+    assert_eq!(clipboard.omitted().displays, 1);
+    // What the translation returns is what the clipboard holds.
+    let clipboard = read(&|_| Some(b"translated".to_vec()))?;
+    assert_eq!(&*clipboard.displays()[0].data, b"translated");
+    assert_eq!(*clipboard.omitted(), Omitted::default());
     Ok(())
 }

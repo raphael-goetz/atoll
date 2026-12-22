@@ -160,7 +160,7 @@ impl Journal {
             actor: intent.actor.to_owned(),
             at: Timestamp::now(),
             generation: self.generation,
-            head: self.head,
+            published: false,
             switched: None,
             kind: intent.kind,
             state: EditState::Started,
@@ -370,8 +370,8 @@ impl Journal {
     /// being rolled back, is not in the world.
     ///
     /// Every session starts from the branch head in a new directory. What an
-    /// older generation left unfinished, or finished on the present head and
-    /// never published, was lost with its directory.
+    /// older generation left unfinished, or finished without a call of
+    /// [`Self::published`], was lost with its directory.
     pub fn settle(&self) -> Result<()> {
         self.store.write(|tx| {
             for (number, row) in edits::list(tx, &self.branch)? {
@@ -388,11 +388,19 @@ impl Journal {
                     EditState::Done | EditState::Undone => {}
                 }
             }
-            edits::drop_lost(tx, &self.branch, self.head, self.generation)?;
+            edits::drop_lost(tx, &self.branch, self.generation)?;
             Ok(())
         })?;
         self.sweep();
         Ok(())
+    }
+
+    /// Note that this world became a revision of the branch. Without it the
+    /// next session takes this one for lost.
+    pub fn published(&self) -> Result<()> {
+        Ok(self
+            .store
+            .write(|tx| edits::publish(tx, &self.branch, self.generation))?)
     }
 
     /// History of the branch, oldest first.
