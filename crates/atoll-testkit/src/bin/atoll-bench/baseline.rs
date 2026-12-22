@@ -454,6 +454,25 @@ fn shared<'a>(records: &'a [Value], field: &str) -> Result<&'a Value> {
     Ok(first)
 }
 
+/// The one machine all records come from.
+pub(crate) fn machine(records: &[Value]) -> Result<&Value> {
+    shared(records, "machine")
+}
+
+/// `name value` for each field of an object.
+fn fields(about: &Value) -> String {
+    let fields: Vec<String> = about
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(field, value)| {
+            let value = value.as_str().map_or(value.to_string(), String::from);
+            format!("{field} {value}")
+        })
+        .collect();
+    fields.join(", ")
+}
+
 /// Every program in the records, by name. Two builds of one program must not end
 /// up in one median. Not every scenario runs every program.
 fn software(records: &[Value]) -> Result<BTreeMap<&str, &Value>> {
@@ -524,7 +543,8 @@ impl Baseline {
         Ok(baseline)
     }
 
-    /// Classes a run on `machine` can be held to: timing on equal hardware only.
+    /// Classes a run measured on `machine` can be held to: timing on equal
+    /// hardware only.
     pub(crate) fn classes(&self, machine: &Value) -> Vec<Class> {
         let same = ["cpu", "threads", "os", "arch"]
             .iter()
@@ -561,6 +581,7 @@ pub(crate) fn check(
     let mut outcome = Check::default();
     if !records.is_empty() {
         software(records)?;
+        machine(records)?;
         let settings = shared(records, "settings")?;
         ensure!(
             *settings == baseline.settings,
@@ -807,17 +828,11 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
         }
         text.push('\n');
     }
+    if !all.is_empty() {
+        let _ = writeln!(text, "- Machine: {}", fields(machine(all)?));
+    }
     for (name, about) in measured {
-        let fields: Vec<String> = about
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(field, value)| {
-                let value = value.as_str().map_or(value.to_string(), String::from);
-                format!("{field} {value}")
-            })
-            .collect();
-        let _ = writeln!(text, "- {name}: {}", fields.join(", "));
+        let _ = writeln!(text, "- {name}: {}", fields(about));
     }
     if records
         .iter()
@@ -829,7 +844,13 @@ pub(crate) fn summary(all: &[Value]) -> Result<String> {
         );
     }
     if !records.is_empty() {
-        shared(records, "settings")?;
+        let settings = shared(records, "settings")?;
+        if let Some(distance) = settings["view_distance"].as_u64() {
+            let _ = writeln!(
+                text,
+                "\nView and simulation distance {distance} in atoll, atoll-proxy, paper and velocity. The distros use their own."
+            );
+        }
         text.push('\n');
     }
     text.push_str("Median (min–max) over the rounds in the table.\n\n");
@@ -1210,6 +1231,19 @@ mod tests {
         assert_eq!(baseline.classes(&baseline.machine), Class::ALL);
         let other = json!({"cpu": "Other", "threads": 4, "os": "linux", "arch": "x86_64"});
         assert_eq!(baseline.classes(&other), [Class::Work, Class::Memory]);
+        // The records say where they were measured, not the reader.
+        let mut elsewhere = runs();
+        for record in &mut elsewhere {
+            record["machine"] = other.clone();
+        }
+        let classes = baseline.classes(machine(&elsewhere)?);
+        assert_eq!(classes, [Class::Work, Class::Memory]);
+        assert!(summary(&elsewhere)?.contains("- Machine: arch x86_64, cpu Other"));
+        // Two machines never share a table, a check or a baseline.
+        elsewhere[0]["machine"] = baseline.machine.clone();
+        assert!(machine(&elsewhere).is_err() && summary(&elsewhere).is_err());
+        assert!(check(&baseline, &elsewhere, &classes, &expected()).is_err());
+        assert!(Baseline::from_records(&elsewhere).is_err());
         Ok(())
     }
 

@@ -84,7 +84,8 @@ read-only, the way they serve a real map. The flight check is unchanged.
 - **What was measured.** Every record names the Atoll commit with a digest of
   the binaries and, in a comparison, the versions and digests of Paper and
   Velocity, the Java runtime and the heaps. Records that differ in one of them
-  are never combined in a table or baseline. A check compares a new Atoll build
+  are never combined in a table or baseline, and neither are records of two
+  machines. The machine stands above the tables. A check compares a new Atoll build
   with the baseline's.
 - **Fresh worlds.** Every session starts in an empty directory. Atoll generates
   and saves its terrain. A Paper or Velocity session starts from a new copy of the
@@ -177,8 +178,8 @@ intended.
   the work counters and memory at 20 bots. It does not gate timing, because other
   tenants share that machine. It starts by hand only, until a baseline is
   committed. Then it can run every night.
-- **Timing** is checked only on hardware equal to the baseline's, which the
-  command detects. Run it there with nothing else running, best before a release
+- **Timing** is checked only if the records come from hardware equal to the
+  baseline's. They name it, so it does not matter where they are read. Run it there with nothing else running, best before a release
   and after changes to the tick, the network path or the proxy. `--gate timing`
   forces it elsewhere, which is only useful against a baseline from that machine.
 - **On another machine** record your own baseline before the change and check

@@ -1124,10 +1124,11 @@ async fn run() -> Result<()> {
         write(path, &format!("{text}\n"))?;
     }
     if let Some(committed) = &committed {
+        let machine = baseline::machine(&records)?;
         let classes = args
             .gate
             .clone()
-            .unwrap_or_else(|| committed.classes(&procs::machine()));
+            .unwrap_or_else(|| committed.classes(machine));
         if !classes.contains(&Class::Timing) {
             println!("Timing is not checked: it needs the baseline's hardware, idle otherwise.");
         }
