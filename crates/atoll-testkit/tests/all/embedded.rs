@@ -463,6 +463,134 @@ async fn standalone_chat_filters_and_limits_public_messages() -> Result {
     Ok(())
 }
 
+// `/me`, `/say`, `/teammsg` and a programmatic send in a player's name pass
+// the same pipeline as public chat: one filter, one quota, one history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_chat_commands_and_programmatic_sends_share_the_pipeline() -> Result {
+    use atoll_pumpkin::ChatConfig;
+    use atoll_types::{
+        Timestamp,
+        chat::{
+            Outcome, Rejection,
+            filter::{Action, Matcher, Rule},
+            limits::{Bucket, LimitReason, RateLimits},
+        },
+    };
+
+    let data = tempfile::tempdir()?;
+    // Speaker is an operator, so `/say` and `/team` are permitted.
+    let speaker =
+        uuid::Builder::from_md5_bytes(md5::compute("OfflinePlayer:Speaker").0).into_uuid();
+    std::fs::create_dir_all(data.path().join("data"))?;
+    std::fs::write(
+        data.path().join("data/ops.json"),
+        format!(r#"[{{"uuid":"{speaker}","name":"Speaker","level":4}}]"#),
+    )?;
+    let server = Engine::start(EngineConfig {
+        data_dir: data.path().to_owned(),
+        port: 0,
+        online_mode: false,
+        chat: Some(ChatConfig {
+            rules: vec![Rule {
+                matcher: Matcher::Pattern("forbidden".into()),
+                action: Action::Reject {
+                    reason: "Message refused.".into(),
+                },
+            }],
+            // Six attempts in total, whatever produced them.
+            limits: RateLimits {
+                player: Bucket {
+                    burst: 6,
+                    refill_ms: 60_000,
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await?;
+    let mut sender = Bot::connect_embedded(&server, BotOptions::named("Speaker")).await?;
+    let mut viewer = Bot::connect_embedded(&server, BotOptions::named("Viewer")).await?;
+    assert_eq!(sender.uuid(), speaker);
+    let heard = async |bot: &mut Bot, expected: &str| -> Result {
+        bot.wait_for(
+            |event| {
+                if let BotEvent::Chat { text, .. } | BotEvent::SystemMessage(text) = event {
+                    assert!(!text.contains("forbidden"), "{text}");
+                    return text == expected;
+                }
+                false
+            },
+            WAIT,
+        )
+        .await
+        .map_err(|e| format!("{expected}: {e}"))?;
+        Ok(())
+    };
+    let notice = async |bot: &mut Bot, expected: &str| -> Result {
+        bot.wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text == expected),
+            WAIT,
+        )
+        .await
+        .map_err(|e| format!("{expected}: {e}"))?;
+        Ok(())
+    };
+
+    sender.command("/me waves").await?;
+    heard(&mut viewer, "* Speaker waves").await?;
+    sender.command("/me forbidden dance").await?;
+    notice(&mut sender, "Message refused.").await?;
+    sender.command("/say hello all").await?;
+    heard(&mut viewer, "[Speaker] hello all").await?;
+    sender.command("/team add red").await?;
+    notice(&mut sender, "Created team red").await?;
+    sender.command("/team join red Speaker").await?;
+    notice(&mut sender, "Added Speaker to team red").await?;
+    sender.command("/team join red Viewer").await?;
+    notice(&mut sender, "Added Viewer to team red").await?;
+    sender.command("/teammsg team words").await?;
+    // Read the sender's own copy too, so its event queue keeps draining.
+    heard(&mut sender, "[red] <Speaker> team words").await?;
+    heard(&mut viewer, "[red] <Speaker> team words").await?;
+    let record = server.chat_as(speaker, "from a game")?;
+    assert_eq!(record.delivered, 2);
+    heard(&mut viewer, "<Speaker> from a game").await?;
+    sender.chat("plain chat").await?;
+    heard(&mut viewer, "<Speaker> plain chat").await?;
+    // The seventh attempt exceeds the shared quota.
+    sender.command("/me one too many").await?;
+    notice(&mut sender, "You are sending messages too quickly.").await?;
+
+    // Newest first: every producer left a record in the one history.
+    let (network, history) = server.chat_history().ok_or("no standalone chat history")?;
+    let records = history.records(network, 10, Timestamp::now())?;
+    assert_eq!(records.len(), 7);
+    assert!(
+        records[0]
+            .outcomes
+            .contains(&Outcome::Rejected(Rejection::Limited(LimitReason::Player)))
+    );
+    for record in &records[1..6] {
+        if record.delivered == 0 {
+            assert!(
+                record
+                    .outcomes
+                    .contains(&Outcome::Rejected(Rejection::Filtered(
+                        "Message refused.".into()
+                    )))
+            );
+        }
+    }
+    assert_eq!(records[1..].iter().filter(|r| r.delivered == 2).count(), 5);
+    assert_eq!(records[6].delivered, 2);
+    sender.disconnect().await?;
+    viewer.disconnect().await?;
+    server.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_bot_receives_chat() -> Result {
     scenario(async |server| {

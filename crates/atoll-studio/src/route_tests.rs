@@ -636,7 +636,11 @@ async fn a_saved_key_never_reaches_the_page_or_an_operation_output() {
 }
 
 /// Render until `done` holds for the page.
-async fn settle(dom: &mut VirtualDom, what: &str, done: impl Fn(&str) -> bool) -> String {
+pub(crate) async fn settle(
+    dom: &mut VirtualDom,
+    what: &str,
+    done: impl Fn(&str) -> bool,
+) -> String {
     timeout(Duration::from_secs(8), async {
         loop {
             let html = dioxus::ssr::render(dom);

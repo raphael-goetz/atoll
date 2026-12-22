@@ -126,27 +126,31 @@ pub(crate) async fn read_file(file: &ChosenFile) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Upload state shared by the editor preview and the model page.
+/// Model file state shared by the editor preview and the model page. This is
+/// a browser-side import only; storing in the library is a separate step.
 #[derive(Clone, PartialEq)]
 pub(crate) enum Upload {
     Empty,
-    Reading(String),
+    Reading(String, u64),
     Loaded(String, Shared<Loaded>),
     Rejected(String, model::Rejected),
 }
 
 impl Upload {
     pub(crate) fn entry(&self) -> Vec<FileEntry> {
-        let (name, status) = match self {
+        let (name, size, status) = match self {
             Self::Empty => return Vec::new(),
-            Self::Reading(name) => (name, FileStatus::Uploading(None)),
-            Self::Loaded(name, _) => (name, FileStatus::Complete),
-            Self::Rejected(name, rejected) => (name, FileStatus::Error(rejected.summary.clone())),
+            Self::Reading(name, size) => (name, *size, FileStatus::Uploading(None)),
+            // Read and checked here; "Uploaded" is reserved for the host's answer.
+            Self::Loaded(name, loaded) => (name, loaded.0.bytes.len() as u64, FileStatus::Queued),
+            Self::Rejected(name, rejected) => {
+                (name, 0, FileStatus::Error(rejected.summary.clone()))
+            }
         };
         vec![FileEntry {
             id: "model".into(),
             name: name.clone(),
-            size: 0,
+            size,
             status,
         }]
     }
@@ -174,12 +178,12 @@ pub(crate) fn ModelPicker(id: String, label: String, upload: Signal<Upload>) -> 
     rsx! {
         div { class: "ce-picker",
         FileDropzone { id, label, accept: ".bbmodel", max_bytes: MAX_MODEL_BYTES,
-            hint: "Read in this browser only. Nothing is uploaded until you save a draft.",
+            hint: "Checked in this browser. Store it in the asset library to use it in content.",
             files: upload.read().entry(),
             on_remove: move |_| upload.set(Upload::Empty),
             on_choose: move |files: Vec<ChosenFile>| {
                 let Some(file) = files.into_iter().next() else { return };
-                upload.set(Upload::Reading(file.name.clone()));
+                upload.set(Upload::Reading(file.name.clone(), file.size));
                 spawn(async move {
                     let next = match read_file(&file).await {
                         Ok(bytes) => Upload::from_bytes(file.name.clone(), &bytes),
@@ -228,7 +232,6 @@ pub(crate) fn Findings(findings: Vec<Finding>, summary: Option<String>) -> Eleme
 #[component]
 pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
     let upload = use_signal(|| Upload::Empty);
-    let state = upload();
     let expected = payload["model"]["hash"]
         .as_str()
         .unwrap_or_default()
@@ -237,6 +240,30 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    // Load the bound library asset from the host, under the session's scope.
+    let session = try_use_context::<crate::workspace::Session>();
+    let binding = (expected.clone(), path.clone());
+    let bound = use_resource(use_reactive!(|binding| async move {
+        let (hash, path) = binding;
+        let session = session?;
+        if hash.len() != 64 || !path.ends_with(".bbmodel") {
+            return None;
+        }
+        Some(match (session.client)().asset_bytes(&hash).await {
+            Ok(bytes) => Upload::from_bytes(path, &bytes),
+            Err(error) => Upload::Rejected(
+                path,
+                model::Rejected {
+                    summary: error.message,
+                    findings: Vec::new(),
+                },
+            ),
+        })
+    }));
+    let state = match (upload(), bound.read().clone().flatten()) {
+        (Upload::Empty, Some(from_host)) => from_host,
+        (local, _) => local,
+    };
     let transform = if schema == FURNITURE {
         furniture_transform(&payload)
     } else {
@@ -269,6 +296,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
             }
             p { class: "ui-field-help",
                 if path.is_empty() { "Choose the {noun}'s .bbmodel to preview it." }
+                else if expected.len() == 64 { "Previewing {path} from the asset library. Choose a local file to compare." }
                 else { "Choose {path} to preview it. Embedded textures are drawn as in game." }
             }
             ModelPicker { id: "ce-model-file", label: "Preview model", upload }
@@ -290,7 +318,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                 (Upload::Rejected(_, rejected), _) => rsx! {
                     Findings { findings: rejected.findings.clone(), summary: rejected.summary.clone() }
                 },
-                (Upload::Reading(_), _) => rsx! { p { aria_busy: "true", "Importing model…" } },
+                (Upload::Reading(..), _) => rsx! { p { aria_busy: "true", "Importing model…" } },
                 _ => rsx! { viewport::Placeholder {} },
             }
         }
@@ -302,7 +330,10 @@ pub(crate) fn base_look(schema: &str, payload: &Value) -> Option<String> {
     if schema != "atoll.item" || !payload["model"].is_null() {
         return None;
     }
-    let material = payload["material"].as_str().unwrap_or("its base material");
+    let material = payload["material"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .unwrap_or("its base material");
     Some(format!(
         "No custom model: this item uses the look of {material} on every client and keeps its own name, lore and behaviors. Add a model only for a custom look."
     ))

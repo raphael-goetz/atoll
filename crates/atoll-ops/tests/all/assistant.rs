@@ -312,7 +312,7 @@ async fn an_invented_item_model_is_repaired_away() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(system.contains("Leave out the model field"));
+    assert!(system.contains("leave out the model field"));
 }
 
 #[tokio::test]
@@ -598,4 +598,75 @@ async fn the_connection_test_explains_the_provider_answer_in_plain_words() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn an_item_draft_prompt_lists_the_network_assets() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let f = Fixture::new();
+    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
+        .await
+        .unwrap();
+    let mut grants = ALL.to_vec();
+    grants.push("content.write");
+    let user = f.user(&grants);
+    user.configure(local(&fake)).await;
+    // The model arrives through the chunked upload operations, as an agent's would.
+    let model = br#"{"parent":"minecraft:item/generated","textures":{"layer0":"demo:item/ember"}}"#;
+    let begun = user
+        .change("upload.begin", json!({"kind":"asset","size":model.len()}))
+        .await
+        .unwrap();
+    user.change(
+        "upload.append",
+        json!({"upload":begun["upload"],"offset":0,"data_base64":STANDARD.encode(model)}),
+    )
+    .await
+    .unwrap();
+    let receipt = user
+        .change("upload.finish", json!({"upload":begun["upload"]}))
+        .await
+        .unwrap();
+    let asset = user
+        .change(
+            "asset.register",
+            json!({"upload":receipt["upload"],"path":"demo:models/ember.json","used_as":"model"}),
+        )
+        .await
+        .unwrap();
+    user.turn(json!({"mode":"draft","kind":"item","environment":"dev",
+        "prompt":"An ember blade"}))
+        .await
+        .unwrap();
+    let prompt = fake.requests()[0].body.to_string();
+    assert!(prompt.contains("demo:models/ember.json"), "{prompt}");
+    assert!(prompt.contains(asset["hash"].as_str().unwrap()));
+    assert!(prompt.contains("Never invent a hash"));
+
+    // A listed model is accepted; the same path with another hash is not.
+    let mut listed = f.item();
+    listed["model"] = json!({"path":"demo:models/ember.json","hash":asset["hash"]});
+    let mut invented = listed.clone();
+    invented["model"]["hash"] = json!("ab".repeat(32));
+    fake.push(answer("demo:ember_blade", invented.clone()));
+    fake.push(answer("demo:ember_blade", listed.clone()));
+    let turn = user
+        .turn(json!({"mode":"draft","kind":"item","environment":"dev",
+            "prompt":"An ember blade with its own model"}))
+        .await
+        .unwrap();
+    assert_eq!(turn["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(turn["draft"]["payload"]["model"], listed["model"]);
+    // Staging checks an edited proposal against the library again.
+    let mut edited = turn["draft"].clone();
+    edited["payload"] = invented;
+    let refused = user
+        .call(
+            "assistant.stage",
+            Mode::DryRun,
+            json!({"draft":edited,"draft_id":"unused","expected":0}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.details["path"], "/draft/payload/model");
 }

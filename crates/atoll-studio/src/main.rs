@@ -8,6 +8,7 @@ mod content;
 mod control;
 mod instances;
 mod kraken;
+mod library;
 mod live;
 mod maps;
 mod networks;

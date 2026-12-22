@@ -566,6 +566,24 @@ pub fn release_registries(
     Ok((data.target, items, blocks))
 }
 
+/// Load the measured fonts and HUD definitions from a release's private
+/// registry artifact whose digest the caller already verified, such as a
+/// Kraken view artifact. Checks the target and recompiles the same
+/// [`HudRegistry`] as [`PackManifest::hud_registry`], without the archive.
+pub fn release_hud_registry(registry: &[u8]) -> Result<HudRegistry, Diagnostic> {
+    let data: Registry = serde_json::from_slice(registry).map_err(|_| integrity("/registry"))?;
+    if data.target != data.target.target.profile() || data.target.target != data.allocations.target
+    {
+        return Err(integrity("/target"));
+    }
+    HudRegistry::compile(
+        &data.content,
+        &data.allocations.glyphs,
+        &data.glyph_advances,
+    )
+    .map_err(|_| integrity("/registry/glyph_advances"))
+}
+
 fn verify_members(zip: &[u8], files: &BTreeMap<String, Artifact>) -> Result<(), Diagnostic> {
     let invalid = |_| integrity("/files");
     let mut archive = ZipArchive::new(Cursor::new(zip)).map_err(invalid)?;

@@ -1,5 +1,6 @@
 //! Atoll management CLI, API host and local MCP server.
 
+mod backup;
 mod bootstrap;
 mod friendly;
 mod mcp;
@@ -179,7 +180,27 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
                 .arg(arg!(--"idempotency-key" <ID> "Remote apply request ID (defaults to the plan's ULID)"))
                 .arg(arg!(--review "Review and confirm a new plan interactively with ATOLL_SESSION")
                     .conflicts_with_all(["dry-run", "plan", "apply"])),
-        ));
+        ))
+        .subcommand(
+            Command::new("upload")
+                .about("Upload a file to a running host and register it as an asset")
+                .arg(arg!(<file> "PNG, OGG, model JSON or .bbmodel file").value_parser(clap::value_parser!(std::path::PathBuf)))
+                .arg(arg!(--path <KEY> "Library path, for example mynetwork:models/lantern.bbmodel").required(true))
+                .arg(
+                    clap::Arg::new("as")
+                        .long("as")
+                        .value_name("USE")
+                        .help("texture, item_texture, block_texture, font, sound, model or blockbench (guessed from the file name)"),
+                )
+                .arg(arg!(--replace "Overwrite the asset already stored at this path")),
+        )
+        .subcommand(
+            Command::new("import-world")
+                .about("Upload a world ZIP to a running host and import it as a new map")
+                .arg(arg!(<file> "ZIP with level.dat at its root or one folder deep").value_parser(clap::value_parser!(std::path::PathBuf)))
+                .arg(arg!(--name <NAME> "Name of the new map").required(true))
+                .arg(arg!(--category <NAME> "Optional map browser category")),
+        );
     let mut cli = Command::new(env!("CARGO_PKG_NAME"))
         .version(env!("CARGO_PKG_VERSION"))
         .long_version(LONG_VERSION)
@@ -200,6 +221,8 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
                 .subcommand_required(true)
                 .subcommand(bootstrap::command()),
         )
+        .subcommand(backup::command())
+        .subcommand(backup::restore_command())
         .subcommand(ops)
         .subcommand(mcp::agent_command())
         .subcommand(mcp::command());
@@ -243,6 +266,15 @@ async fn execute(
     {
         return bootstrap::run(args);
     }
+    if let Some(args) = matches
+        .subcommand_matches("backup")
+        .and_then(|backup| backup.subcommand_matches("keygen"))
+    {
+        return backup::keygen(args);
+    }
+    if let Some(args) = matches.subcommand_matches("restore") {
+        return backup::restore(args);
+    }
     let (name, args, input) = if let Some(ops) = matches.subcommand_matches("ops") {
         let Some((command, args)) = ops.subcommand() else {
             return Err(invalid("Choose an ops command"));
@@ -264,6 +296,38 @@ async fn execute(
                 .and_then(|entries| entries.iter().find(|d| d["name"] == *name))
                 .cloned()
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Operation not found"));
+        }
+        if matches!(command, "upload" | "import-world") {
+            let remote = remote.ok_or_else(|| {
+                invalid("Supply --server or ATOLL_SERVER; uploads go to a running host")
+            })?;
+            let file = args
+                .get_one::<std::path::PathBuf>("file")
+                .ok_or_else(|| invalid("Name a file"))?;
+            return if command == "upload" {
+                let path = args.get_one::<String>("path").ok_or_else(|| {
+                    invalid("Add --path, for example mynetwork:models/lantern.bbmodel")
+                })?;
+                remote
+                    .upload_asset(
+                        file,
+                        path,
+                        args.get_one::<String>("as").map(String::as_str),
+                        args.get_flag("replace"),
+                    )
+                    .await
+            } else {
+                let name = args
+                    .get_one::<String>("name")
+                    .ok_or_else(|| invalid("Add --name for the new map"))?;
+                remote
+                    .import_world(
+                        file,
+                        name,
+                        args.get_one::<String>("category").map(String::as_str),
+                    )
+                    .await
+            };
         }
         let name = args
             .get_one::<String>("name")

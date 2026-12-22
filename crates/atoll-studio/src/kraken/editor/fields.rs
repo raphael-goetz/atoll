@@ -406,6 +406,44 @@ fn RichText(
     }
 }
 
+/// An `AssetRef` binding: exactly a path and a hash.
+fn asset_ref(node: &Value) -> bool {
+    node["properties"]
+        .as_object()
+        .is_some_and(|p| p.len() == 2 && p.contains_key("path") && p.contains_key("hash"))
+}
+
+/// Schema descriptions come from Rust doc comments. Show authors only what
+/// helps them: replace known internal notes and drop sentences about code.
+pub(super) fn author_help(description: &str) -> Option<String> {
+    if description.starts_with("Namespaced identifier")
+        || description.contains("No implicit namespace")
+    {
+        return Some("A namespaced name such as mynetwork:lantern. Use lowercase letters, digits, dots, dashes and underscores.".into());
+    }
+    if description.contains("BLAKE3") {
+        return Some("Filled in when you choose a file from the asset library.".into());
+    }
+    let kept: Vec<&str> = description
+        .split_inclusive(". ")
+        .filter(|sentence| {
+            ![
+                "crate",
+                "serde",
+                "Rust",
+                "wire",
+                "struct",
+                "enum",
+                "JSON Pointer",
+            ]
+            .iter()
+            .any(|word| sentence.contains(word))
+        })
+        .collect();
+    let text = kept.concat().trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct Form {
     pub def: Rc<Definition>,
@@ -503,7 +541,7 @@ fn ObjectFields(form: Form, node: Value, path: String, value: Value) -> Element 
                             }
                         } else {
                             div { class: "ui-row",
-                                Button { label: "Add {label}", size: ControlSize::Small,
+                                Button { id: format!("{}-add", field_id(&key)), label: "Add {label}", size: ControlSize::Small,
                                     on_press: {
                                         let initial = seed(&form.def.schema["json_schema"],schema);
                                         let key = key.clone();
@@ -593,12 +631,25 @@ pub(super) fn Node(
     let error = form.errors.get(&path).cloned();
     let help = hint["hint"]
         .as_str()
-        .or(node["description"].as_str())
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .or_else(|| node["description"].as_str().and_then(author_help));
     let set = {
         let path = path.clone();
         move |value| body.write().set(&path, value)
     };
+    if asset_ref(node) {
+        let family = form.def.schema["id"].as_str().unwrap_or_default();
+        let texture = match family {
+            "atoll.item" => "item",
+            "atoll.block" => "block",
+            _ => "",
+        };
+        return rsx! {
+            crate::library::AssetField { id, label: if required { format!("{label} (required)") } else { label },
+                field: path.clone(), value, error, texture,
+                on_select: { let mut set = set; move |binding| set(binding) } }
+        };
+    }
     if let Some(items) = value.as_array() {
         return rsx! {
             Fieldset { legend: "{label} · {items.len()}",

@@ -355,9 +355,11 @@ time, or a spent budget. It spends a few tokens. **Turn off** applies
   and open questions, is planned as `kraken.draft.create`. After the user
   applies it, `assistant.stage` plans `kraken.draft.add` in that draft. The
   draft then follows the normal Kraken review. Tern never requests review
-  or release. Studio offers only the Item kind: an item proposal must leave
-  out `model` (Tern cannot see or upload assets, so a reference would be
-  invented), and the item keeps the look of its base material. Mobs need a
+  or release. Studio offers only the Item kind. An item proposal may leave
+  out `model` and keeps the look of its base material, or use the exact path
+  and hash of a model in the network's asset library. The prompt lists up to
+  40 library files; any other reference is rejected, in the turn and again
+  when the proposal is staged. Mobs need a
   rigged model entry and menus a schema no operation installs yet, so the
   API still accepts those kinds but Studio does not offer them.
 - **Operate** plans one mutation the model proposes. Applying it ends the
