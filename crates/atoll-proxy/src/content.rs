@@ -60,6 +60,8 @@ struct Presentation {
     list: Option<CompiledServerList>,
     motd: Option<CompiledMotd>,
     icon: Option<String>,
+    /// The longest answer that fits, found by [`Self::fitted`].
+    fits: Option<ServerStatus>,
 }
 
 /// The last evaluation. A failed one keeps the packet of the one before.
@@ -167,7 +169,7 @@ impl Presentation {
                 Ok(Some(status)) => Some((online, status)),
                 _ => None,
             });
-        let Some((online, status)) = found else {
+        let Some((online, mut status)) = found else {
             tracing::warn!(
                 release,
                 "The server list entry of this release cannot be shown"
@@ -178,7 +180,7 @@ impl Presentation {
             tracing::warn!(
                 release,
                 online,
-                "A server list line of this release is too long for more players than this. The last answer that fits then stays"
+                "A server list line of this release is too long for more players than this. The last answer of this release that fits then stays"
             );
         }
         if self.icon.is_some() && edge::status_packet(&status).is_err() {
@@ -187,8 +189,21 @@ impl Presentation {
                 "The server list icon of this release is left out, because the answer would exceed 32767 bytes. Use a smaller PNG or less formatting"
             );
             self.icon = None;
+            status.favicon = None;
         }
+        self.fits = Some(status);
         self
+    }
+
+    /// The first answer of a release whose lines are too long right now. The
+    /// texts are those of the activation check, the counts are the real ones.
+    fn first(&self, online: u32, max: u32) -> Option<Arc<[u8]>> {
+        let mut status = self.fits.clone()?;
+        let authored = self.list.is_some();
+        status.players = status
+            .players
+            .map(|(_, shown)| (online, if authored { shown } else { max }));
+        edge::status_packet(&status).ok().map(Arc::from)
     }
 }
 
@@ -220,6 +235,12 @@ impl LiveContent {
                     .transpose()
                     .map_err(|error| error.to_string())
             });
+        if packet.is_err()
+            && !same
+            && let Some(first) = shown.first(online, max)
+        {
+            last.packet = Some(first);
+        }
         match packet {
             Ok(packet) => last.packet = packet,
             Err(problem) if !last.warned => {
@@ -357,6 +378,7 @@ impl Consumer {
             list: list.and_then(|id| view.get::<CompiledServerList>(id).cloned()),
             motd: first(MOTD).and_then(|id| view.get::<CompiledMotd>(id).cloned()),
             icon: None,
+            fits: None,
         };
         // The proxy never shows the maintenance variant, so its icon is not read.
         let hash = list
@@ -569,11 +591,32 @@ mod tests {
         let mut payload = motd("Short");
         payload["lines"][0] = line;
         let live = bench.show(MOTD, payload).await?;
-        // Without an earlier answer the configured text applies.
-        assert!(live.ping(1250, 0).is_none());
+        // The activation check found the answer for one digit.
+        let packet = live.ping(1250, 0).ok_or(anyhow::anyhow!("no answer"))?;
+        let status = decode_status_response(&packet)?;
+        assert!(status.motd.contains("i9"));
+        assert_eq!((status.online_players, status.max_players), (1250, 20));
         assert!(live.text(0, 2)?.contains("i0"));
         assert!(live.text(1250, 4)?.contains("i0"));
         assert!(live.text(7, 6)?.contains("i7"));
+
+        // The text of the release before never stays under a new one.
+        let before = Bench::new()?.show(MOTD, motd("Earlier")).await?;
+        let earlier = before.content.shown.borrow().clone();
+        let long = live.content.shown.borrow().clone();
+        let (sender, shown) = watch::channel(earlier);
+        let content = LiveContent {
+            shown,
+            answer: Arc::default(),
+        };
+        let text = |online| -> anyhow::Result<String> {
+            let packet = content.answer(online, 20, Instant::now(), Timestamp::now());
+            let packet = packet.ok_or(anyhow::anyhow!("no answer"))?;
+            Ok(decode_status_response(&packet)?.motd)
+        };
+        assert!(text(1250)?.contains("Earlier"));
+        sender.send_replace(long);
+        assert!(text(1250)?.contains("i9"));
         Ok(())
     }
 
