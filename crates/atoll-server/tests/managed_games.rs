@@ -8,11 +8,21 @@
 //! three), `parkour` (timed runs, best time across a server restart) and
 //! `queue` (players join through the proxy and its queue; no console line and
 //! no arena command is sent by hand).
+//! `sounds` plays no game: a release with sounds placed on two lobby templates
+//! and on a published map reaches one server of each through the same path.
 //! Pass a scenario name to run only that one; all run by default.
 //!
 //! Every wait is bounded by an event the game produces. The bounds are far
 //! below the game's own time limits, so a slow machine can fail a wait but
 //! never lets a round end by its clock instead of the rule under test.
+
+#[path = "support/native_map.rs"]
+mod native_map;
+#[path = "support/managed_sounds.rs"]
+mod sounds;
+// Shared with other programs, which also provision releases without artifacts.
+#[allow(dead_code)]
+mod support;
 
 use std::{
     env, fs,
@@ -35,6 +45,7 @@ use atoll_game_host::{Capability, GameManifest, testing};
 use atoll_node::Agent;
 use atoll_proxy::{
     Backend, DirectoryPublisher, MojangVerifier, Proxy, ProxyConfig, Snapshot,
+    packs::PackConfig,
     sanctions::{EdgeConfig, local_authority},
 };
 use atoll_store::{BlobId, Storage, Store};
@@ -76,6 +87,10 @@ async fn main() -> Result<()> {
     if wanted("queue") {
         timeout(Duration::from_secs(300), queued_ring()).await??;
         println!("queue: a queued match ran its game through the proxy");
+    }
+    if wanted("sounds") {
+        timeout(Duration::from_secs(300), sounds::placed_sounds()).await??;
+        println!("sounds: each server played only the sounds of its place");
     }
     Ok(())
 }
@@ -159,7 +174,7 @@ struct Host {
     group: Value,
     network: NetworkId,
     data: tempfile::TempDir,
-    game: BlobId,
+    game: Option<BlobId>,
     service: tokio::task::JoinHandle<std::io::Result<()>>,
     attempts: Vec<Attempt>,
 }
@@ -203,7 +218,7 @@ impl Host {
     }
 
     /// Open the public listener.
-    async fn open_edge(&mut self) -> Result<SocketAddr> {
+    async fn open_edge(&mut self, packs: Option<PackConfig>) -> Result<SocketAddr> {
         let (authority, token) =
             local_authority(self.store.clone(), self.network, InstanceId::generate());
         let control = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -236,6 +251,10 @@ impl Host {
             channels: Default::default(),
         })
         .await?;
+        let proxy = match packs {
+            Some(packs) => proxy.with_packs(packs)?,
+            None => proxy,
+        };
         let java = tokio::spawn(async move {
             let _ = proxy.serve(listener).await;
         });
@@ -306,8 +325,17 @@ impl Host {
             .join(assignment.id.to_string())
     }
 
-    /// Guard the generation's process and wait until it is ready with both
-    /// pins staged.
+    /// The operator of a remote node places the forwarding key once per
+    /// instance. Returns the instance's private data directory.
+    fn place_key(&self, assignment: &Assignment) -> Result<PathBuf> {
+        let private = self.instance_root(assignment).join("data");
+        fs::create_dir_all(&private)?;
+        fs::write(private.join("forwarding.secret"), FORWARDING)?;
+        Ok(private)
+    }
+
+    /// Guard the generation's process and wait until it is ready, with both
+    /// pins of a game staged.
     async fn ready(&mut self, assignment: &Assignment) -> Result<()> {
         let root = self.instance_root(assignment);
         self.attempts
@@ -325,9 +353,11 @@ impl Host {
             }
             sleep(Duration::from_millis(75)).await;
         }
-        let staged = root.join("data/games");
-        ensure!(staged.join(format!("{}.wasm", self.game)).is_file());
-        ensure!(staged.join(format!("{}.json", self.game)).is_file());
+        if let Some(game) = self.game {
+            let staged = root.join("data/games");
+            ensure!(staged.join(format!("{game}.wasm")).is_file());
+            ensure!(staged.join(format!("{game}.json")).is_file());
+        }
         Ok(())
     }
 
@@ -471,7 +501,7 @@ impl Host {
         };
         ensure!(stored.instance_id == assignment.id);
         ensure!(stored.generation == assignment.generation);
-        ensure!(stored.record.digest == self.game.to_string());
+        ensure!(Some(&stored.record.digest) == self.game.map(|game| game.to_string()).as_ref());
         // The outbox is empty once control stored the record.
         ensure!(
             fs::read_dir(&outbox)?.next().is_none(),
@@ -548,13 +578,14 @@ enum Access {
     Proxy,
 }
 
-/// Control, a node and one arena replica running `component` with `manifest`.
+fn budget(servers: u32) -> Value {
+    json!({"cpu_millis":1000 * servers, "memory_mib":1024 * servers})
+}
+
+/// Control and an enrolled node with room for `servers` servers, but no group
+/// yet. Returns the pin of the server executable.
 #[allow(clippy::too_many_lines)]
-async fn launch(
-    component: &[u8],
-    manifest: &GameManifest,
-    access: Access,
-) -> Result<(Host, Assignment)> {
+async fn install(servers: u32) -> Result<(Host, BlobId)> {
     let root = tempfile::tempdir()?;
     let data = root.path();
     #[cfg(unix)]
@@ -584,11 +615,10 @@ async fn launch(
         .await
     });
     let owner = Client::new(&origin)?.cookie(session.token);
-    let budget = json!({"cpu_millis":1000, "memory_mib":1024});
     let network = apply(
         &owner,
         "network.create",
-        json!({"name":"games", "budget":budget}),
+        json!({"name":"games", "budget":budget(servers)}),
     )
     .await?;
     let network: NetworkId = serde_json::from_value(network["id"].clone())?;
@@ -608,11 +638,10 @@ async fn launch(
         }),
     )
     .await?;
-    // Two ports: a restarted generation may bind while the old one drains.
-    let sockets = [
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
-    ];
+    // A spare port: a restarted generation may bind while the old one drains.
+    let sockets = (0..=servers)
+        .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+        .collect::<std::io::Result<Vec<_>>>()?;
     let ports: Vec<Value> = sockets
         .iter()
         .map(|socket| {
@@ -625,7 +654,7 @@ async fn launch(
         &owner,
         "node.register",
         json!({
-            "network_id":network, "environment":"dev", "name":"local", "capacity":budget,
+            "network_id":network, "environment":"dev", "name":"local", "capacity":budget(servers),
             "ports":ports, "credential_id":identity["id"]
         }),
     )
@@ -661,6 +690,29 @@ async fn launch(
         cache.join(&digest[2..]),
     )?;
 
+    let host = Host {
+        store,
+        edge: None,
+        owner,
+        agent,
+        group: Value::Null,
+        network,
+        data: root,
+        game: None,
+        service,
+        attempts: Vec::new(),
+    };
+    Ok((host, runtime))
+}
+
+/// Control, a node and one arena replica running `component` with `manifest`.
+async fn launch(
+    component: &[u8],
+    manifest: &GameManifest,
+    access: Access,
+) -> Result<(Host, Assignment)> {
+    let (mut host, runtime) = install(1).await?;
+    let (store, owner, network) = (&host.store, &host.owner, host.network);
     // The build and its manifest are ordinary content-addressed pins.
     let game = store.blobs().put(component)?;
     let pinned = store.blobs().put(&serde_json::to_vec(manifest)?)?;
@@ -683,21 +735,21 @@ async fn launch(
         .as_bytes(),
     )?;
     let template = apply(
-        &owner,
+        owner,
         "template.create",
         json!({"network_id":network, "name":"games"}),
     )
     .await?;
-    apply(&owner, "template.publish", json!({
+    apply(owner, "template.publish", json!({
         "network_id":network, "template_id":template["id"],
         "manifest":{"runtime_digest":runtime, "configuration":config, "protocol":PROTOCOL_VERSION,
             "distro":"arena", "game":game, "game_manifest":pinned,
             "capacity":{"players":8,"matches":1},
-            "resources":{"steady":budget, "startup":budget}}
+            "resources":{"steady":budget(1), "startup":budget(1)}}
     }))
     .await?;
     let group = apply(
-        &owner,
+        owner,
         "group.create",
         json!({
             "network_id":network, "name":"games", "environment":"dev", "kind":"arena",
@@ -705,24 +757,11 @@ async fn launch(
         }),
     )
     .await?;
-    let mut host = Host {
-        store,
-        edge: None,
-        owner,
-        agent,
-        group: json!({"network_id":network, "group_id":group["id"]}),
-        network,
-        data: root,
-        game,
-        service,
-        attempts: Vec::new(),
-    };
+    host.group = json!({"network_id":network, "group_id":group["id"]});
+    host.game = Some(game);
     let assignment = host.instance().await?.assignment;
     if access == Access::Proxy {
-        // The operator of a remote node places the key once per instance.
-        let private = host.instance_root(&assignment).join("data");
-        fs::create_dir_all(&private)?;
-        fs::write(private.join("forwarding.secret"), FORWARDING)?;
+        host.place_key(&assignment)?;
     }
     host.ready(&assignment).await?;
     Ok((host, assignment))
@@ -960,7 +999,7 @@ async fn queued_ring() -> Result<()> {
         }),
     )
     .await?;
-    let address = host.open_edge().await?;
+    let address = host.open_edge(None).await?;
     let names = ["Queued1", "Queued2"];
     let mut bots = Vec::new();
     for name in names {

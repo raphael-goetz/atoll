@@ -489,7 +489,7 @@ async fn acceptance() -> Result<()> {
             None,
         )
         .await?;
-        let native = native_map::publish(&store, runtime, &checkpoint)?;
+        let native = native_map::publish(&store, runtime, &checkpoint, |_| Ok(None))?;
         managed_arena(
             &mut host,
             data,
