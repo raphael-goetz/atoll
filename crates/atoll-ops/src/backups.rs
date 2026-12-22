@@ -2,7 +2,9 @@
 //!
 //! The registry configures, requests, lists and verifies backups; a scheduler
 //! started with the job loop takes them on the configured interval and after
-//! each request, then applies retention. The engine is
+//! each request. Retention and the expiry of generations from before a privacy
+//! erasure run on their own schedule, whether or not backups succeed or are
+//! enabled, and again after each successful backup. The engine is
 //! [`atoll_store::backup`]. Only the public recipient key reaches the server:
 //! the recovery key is created offline with `atoll backup keygen` and is
 //! needed only by the offline `atoll restore`.
@@ -19,8 +21,8 @@ use std::{
 use atoll_store::{
     ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
     backup::{
-        BackupError, BackupOptions, GenerationSummary, Recipient, Repository, Retention,
-        VerifyReport,
+        BackupError, BackupOptions, GenerationSummary, PruneReport, Recipient, Repository,
+        Retention, VerifyReport,
     },
 };
 use atoll_types::{ApiError, ErrorCode};
@@ -39,9 +41,16 @@ const DEDUP_KEY: &str = "backup.key";
 // Written by privacy erasure (crates/atoll-auth/src/privacy/files.rs): copies
 // taken before `erased_at` must be gone by `expire_at`.
 const ERASURES: Table<Value, Erasure> = Table::new("privacy.backup_expiry", 1);
-// Expire affected generations this long before the deadline, so the privacy
-// sweep never removes a schedule whose copies still exist.
+// Expire affected generations this long before the deadline, so a repository
+// that cannot be reached for a while does not miss it.
 const ERASURE_SLACK: u64 = 24 * 60 * 60;
+// A generation carries the whole second its run started in, and an erasure
+// commits shortly after its own timestamp. A generation this young may still
+// hold the erased data, so it goes as well.
+const ERASURE_MARGIN: u64 = 60;
+// Time between two retention runs, and before a failed one is repeated.
+const CLEANUP: u64 = 60 * 60;
+const CLEANUP_RETRY: u64 = 60;
 
 #[derive(Serialize, Deserialize)]
 struct Erasure {
@@ -53,19 +62,39 @@ fn seconds(at: atoll_types::Timestamp) -> u64 {
     u64::try_from(at.into_jiff().as_second()).unwrap_or(0)
 }
 
-/// The newest erasure whose backup deadline is within the slack window.
-fn expire_before(store: &Store, now: u64) -> Result<Option<u64>, ApiError> {
+/// Generations created before this may hold the data of an erasure.
+fn covered(erased_at: atoll_types::Timestamp) -> u64 {
+    seconds(erased_at) + ERASURE_MARGIN
+}
+
+/// Generations created before this are due for deletion, because an erasure
+/// covers them whose backup deadline is within the slack window.
+fn expire_before(tx: &impl ReadTransaction, now: u64) -> Result<Option<u64>, atoll_store::Error> {
     let mut cutoff = None;
-    store.read(|tx| {
-        tx.visit(ERASURES, |_, row| {
-            if seconds(row.value.expire_at) <= now + ERASURE_SLACK {
-                cutoff = cutoff.max(Some(seconds(row.value.erased_at)));
-            }
-            Ok(())
-        })
+    tx.visit(ERASURES, |_, row| {
+        if seconds(row.value.expire_at) <= now + ERASURE_SLACK {
+            cutoff = cutoff.max(Some(covered(row.value.erased_at)));
+        }
+        Ok(())
     })?;
     Ok(cutoff)
 }
+
+/// Whether no generation from before this erasure is left, so that its backup
+/// deadline may be forgotten. True without a repository.
+pub fn erasure_expired(
+    tx: &impl ReadTransaction,
+    erased_at: atoll_types::Timestamp,
+) -> Result<bool, ApiError> {
+    if tx.get(CONFIG, &())?.is_none() {
+        return Ok(true);
+    }
+    Ok(tx
+        .get(STATUS, &())?
+        .and_then(|row| row.value.expired_before)
+        .is_some_and(|cutoff| cutoff >= covered(erased_at)))
+}
+
 const TICK: Duration = Duration::from_secs(10);
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
@@ -139,6 +168,12 @@ struct BackupState {
     last_success: Option<GenerationSummary>,
     last_failure: Option<Failure>,
     last_prune: Option<PruneSummary>,
+    /// Unix seconds of the next retention run; at once when absent.
+    #[serde(default)]
+    next_cleanup: Option<u64>,
+    /// Every generation created before this was deleted because of an erasure.
+    #[serde(default)]
+    expired_before: Option<u64>,
 }
 
 fn now() -> u64 {
@@ -174,12 +209,7 @@ fn configured(store: &Store) -> Result<BackupConfig, ApiError> {
     store
         .read(|tx| tx.get(CONFIG, &()))?
         .map(|row| row.value)
-        .ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::NotFound,
-                "Backups are not configured. Run backup.configure first",
-            )
-        })
+        .ok_or_else(not_configured)
 }
 
 async fn blocking<T: Send + 'static>(
@@ -453,7 +483,21 @@ impl Mutation for Configure {
         tx: &mut WriteTx,
     ) -> Result<BackupConfig, ApiError> {
         ctx.service::<Initialized>()?.0.clone()?;
+        let moved = tx
+            .get(CONFIG, &())?
+            .is_none_or(|row| row.value.repository != input.repository);
         tx.put(CONFIG, &(), &input, None)?;
+        let mut state = tx
+            .get(STATUS, &())?
+            .map(|row| row.value)
+            .unwrap_or_default();
+        // Apply the new policy on the next tick. What was expired in another
+        // repository says nothing about this one.
+        state.next_cleanup = None;
+        if moved {
+            state.expired_before = None;
+        }
+        tx.put(STATUS, &(), &state, None)?;
         Ok(input)
     }
 }
@@ -464,73 +508,161 @@ struct Requested {
     requested: bool,
 }
 
-macro_rules! request_op {
-    ($handler:ident, $name:literal, $summary:literal, $description:literal, $grant:literal, $risk:expr, $field:ident) => {
-        struct $handler;
-
-        impl Operation for $handler {
-            type Input = Empty;
-            type Output = Requested;
-            const NAME: &'static str = $name;
-            const SUMMARY: &'static str = $summary;
-            const DESCRIPTION: &'static str = $description;
-            const CAPABILITY: &'static str = $grant;
-            const RISK: Risk = $risk;
-            const IDEMPOTENT: bool = true;
-        }
-
-        impl Mutation for $handler {
-            fn preview(
-                &self,
-                _: &Context,
-                _: &Empty,
-                state: &impl ReadTransaction,
-            ) -> Result<Preview, ApiError> {
-                if state.get(CONFIG, &())?.is_none() {
-                    return Err(ApiError::new(
-                        ErrorCode::NotFound,
-                        "Backups are not configured. Run backup.configure first",
-                    ));
-                }
-                Ok(Preview {
-                    observed: Value::Null,
-                    impact: Impact {
-                        changes: json!({ stringify!($field): true }),
-                        resources: vec!["backup:repository".into()],
-                        ..Impact::default()
-                    },
-                })
-            }
-
-            fn apply(&self, _: &Context, _: Empty, tx: &mut WriteTx) -> Result<Requested, ApiError> {
-                let mut state = tx.get(STATUS, &())?.map(|row| row.value).unwrap_or_default();
-                state.$field = true;
-                tx.put(STATUS, &(), &state, None)?;
-                Ok(Requested { requested: true })
-            }
-        }
-    };
+fn not_configured() -> ApiError {
+    ApiError::new(
+        ErrorCode::NotFound,
+        "Backups are not configured. Run backup.configure first",
+    )
 }
 
-request_op!(
-    Create,
-    "backup.create",
-    "Take a backup generation now",
-    "The scheduler starts it within seconds, without stopping the network, and applies retention afterwards. Follow the result with backup.status.",
-    "backups.run",
-    Risk::Write,
-    requested
-);
+fn request(tx: &mut WriteTx, set: impl FnOnce(&mut BackupState)) -> Result<Requested, ApiError> {
+    let mut state = tx
+        .get(STATUS, &())?
+        .map(|row| row.value)
+        .unwrap_or_default();
+    set(&mut state);
+    tx.put(STATUS, &(), &state, None)?;
+    Ok(Requested { requested: true })
+}
 
-request_op!(
-    Prune,
-    "backup.prune",
-    "Apply backup retention now",
-    "Removes generations the retention policy does not keep, then objects no kept generation references.",
-    "backups.manage",
-    Risk::Destructive,
-    prune_requested
-);
+struct Create;
+
+impl Operation for Create {
+    type Input = Empty;
+    type Output = Requested;
+    const NAME: &'static str = "backup.create";
+    const SUMMARY: &'static str = "Take a backup generation now";
+    const DESCRIPTION: &'static str = "The scheduler starts it within seconds, without stopping the network, and applies retention afterwards. Follow the result with backup.status.";
+    const CAPABILITY: &'static str = "backups.run";
+    const RISK: Risk = Risk::Write;
+    const IDEMPOTENT: bool = true;
+}
+
+impl Mutation for Create {
+    fn preview(
+        &self,
+        _: &Context,
+        _: &Empty,
+        state: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        if state.get(CONFIG, &())?.is_none() {
+            return Err(not_configured());
+        }
+        Ok(Preview {
+            observed: Value::Null,
+            impact: Impact {
+                changes: json!({ "requested": true }),
+                resources: vec!["backup:repository".into()],
+                ..Impact::default()
+            },
+        })
+    }
+
+    fn apply(&self, _: &Context, _: Empty, tx: &mut WriteTx) -> Result<Requested, ApiError> {
+        request(tx, |state| state.requested = true)
+    }
+}
+
+struct Prune;
+
+impl Operation for Prune {
+    type Input = Empty;
+    type Output = Requested;
+    const NAME: &'static str = "backup.prune";
+    const SUMMARY: &'static str = "Apply backup retention now";
+    const DESCRIPTION: &'static str = "Removes generations the retention policy does not keep, then objects no kept generation references. The plan names each generation it deletes and each one that stays. A deleted generation cannot be restored.";
+    const CAPABILITY: &'static str = "backups.manage";
+    const RISK: Risk = Risk::Destructive;
+    const IDEMPOTENT: bool = true;
+}
+
+fn date(seconds: u64) -> Result<atoll_types::Timestamp, ApiError> {
+    "1970-01-01T00:00:00Z"
+        .parse::<atoll_types::Timestamp>()
+        .ok()
+        .and_then(|epoch| epoch.checked_add(Duration::from_secs(seconds)))
+        .ok_or_else(|| unavailable("A backup generation has no valid creation time"))
+}
+
+fn listed(generations: &[GenerationSummary]) -> Result<Vec<Value>, ApiError> {
+    generations
+        .iter()
+        .map(|g| {
+            Ok(json!({
+                "generation": g.id,
+                "created_at": date(g.created_at)?,
+                "stored_bytes": g.stored_bytes,
+            }))
+        })
+        .collect()
+}
+
+impl Mutation for Prune {
+    fn preview(
+        &self,
+        _: &Context,
+        _: &Empty,
+        state: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let config = state.get(CONFIG, &())?.ok_or_else(not_configured)?.value;
+        let cutoff = expire_before(state, now())?;
+        let plan = Repository::open(&config.repository)
+            .and_then(|repo| repo.prune_plan(&config.retention, cutoff))
+            .map_err(|e| backup_error(&e))?;
+        let mut warnings = vec![format!(
+            "Deletes {} of {} generations and frees {} bytes. {} generations stay",
+            plan.removed.len(),
+            plan.removed.len() + plan.kept.len(),
+            plan.bytes_freed,
+            plan.kept.len(),
+        )];
+        if plan.kept.is_empty() && !plan.removed.is_empty() {
+            warnings.push(
+                "No generation stays, because a privacy erasure covers all of them. Take a new backup right away".into(),
+            );
+        }
+        if config
+            .retention
+            .max_bytes
+            .is_some_and(|max| plan.bytes_kept > max)
+        {
+            warnings.push(
+                "The generations that stay exceed the storage limit. Keep fewer or raise the limit"
+                    .into(),
+            );
+        }
+        let recovery = if plan.removed.is_empty() {
+            "Nothing is deleted".to_owned()
+        } else {
+            "A deleted generation cannot be brought back. To keep one, copy the repository elsewhere or change the retention with backup.configure before you apply this plan".to_owned()
+        };
+        Ok(Preview {
+            // A backup taken in between can change what is deleted. The plan
+            // is then stale and has to be made again.
+            observed: json!({
+                "removed": plan.removed.iter().map(|g| &g.id).collect::<Vec<_>>(),
+                "kept": plan.kept.iter().map(|g| &g.id).collect::<Vec<_>>(),
+            }),
+            impact: Impact {
+                changes: json!({
+                    "prune_requested": true,
+                    "removed": listed(&plan.removed)?,
+                    "kept": listed(&plan.kept)?,
+                    "bytes_freed": plan.bytes_freed,
+                    "bytes_kept": plan.bytes_kept,
+                }),
+                resources: vec!["backup:repository".into()],
+                warnings,
+                recovery: vec![recovery],
+                ..Impact::default()
+            },
+        })
+    }
+
+    fn apply(&self, _: &Context, _: Empty, tx: &mut WriteTx) -> Result<Requested, ApiError> {
+        request(tx, |state| state.prune_requested = true)
+    }
+}
 
 fn update(store: &Store, change: impl FnOnce(&mut BackupState)) -> Result<(), ApiError> {
     store.write(|tx| {
@@ -545,7 +677,86 @@ fn update(store: &Store, change: impl FnOnce(&mut BackupState)) -> Result<(), Ap
     Ok(())
 }
 
-/// Take a due or requested backup and apply retention. Returns whether
+/// Apply retention and delete what a due erasure covers.
+fn clean(
+    store: &Store,
+    config: &BackupConfig,
+    repo: &Result<Repository, BackupError>,
+    now: u64,
+) -> Result<(), ApiError> {
+    let cutoff = store.read(|tx| expire_before(tx, now))?;
+    let result: Result<PruneReport, String> =
+        repo.as_ref().map_err(ToString::to_string).and_then(|repo| {
+            repo.prune(&config.retention, cutoff)
+                .map_err(|e| e.to_string())
+        });
+    if let Err(error) = &result {
+        tracing::warn!(%error, "backup retention failed");
+    }
+    update(store, |s| {
+        s.prune_requested = false;
+        match result {
+            Ok(report) => {
+                s.next_cleanup = Some(now + CLEANUP);
+                s.expired_before = s.expired_before.max(cutoff);
+                s.last_prune = Some(PruneSummary {
+                    at: now,
+                    removed: report.removed.len(),
+                    objects_removed: report.objects_removed,
+                    bytes_held: report.bytes_held,
+                    over_limit: report.over_limit,
+                });
+            }
+            Err(error) => {
+                s.next_cleanup = Some(now + CLEANUP_RETRY);
+                s.last_failure = Some(Failure {
+                    at: now,
+                    message: format!("retention: {error}"),
+                });
+            }
+        }
+    })
+}
+
+/// Write one generation. At the storage limit, remove what this generation
+/// replaces under the policy and try once more.
+fn back_up(
+    store: &Store,
+    config: &BackupConfig,
+    repo: &Result<Repository, BackupError>,
+    now: u64,
+) -> Result<GenerationSummary, String> {
+    let repo = repo.as_ref().map_err(ToString::to_string)?;
+    let options = BackupOptions {
+        dedup_key: sealing::raw_key(store.data_dir(), DEDUP_KEY)
+            .map_err(|_| "the deduplication key is unavailable".to_owned())?,
+        max_bytes: config.retention.max_bytes,
+        created_at: Some(now),
+    };
+    let result = match store.backup(repo, &options) {
+        Err(BackupError::LimitReached { limit, needed }) => {
+            let cutoff = store
+                .read(|tx| expire_before(tx, now))
+                .map_err(|e| e.to_string())?;
+            match repo.make_room(&config.retention, cutoff, now) {
+                Ok(report) if !report.removed.is_empty() => {
+                    tracing::info!(
+                        removed = report.removed.len(),
+                        bytes_freed = report.bytes_freed,
+                        "made room for a backup"
+                    );
+                    store.backup(repo, &options)
+                }
+                Ok(_) => Err(BackupError::LimitReached { limit, needed }),
+                Err(error) => Err(error),
+            }
+        }
+        result => result,
+    };
+    result.map_err(|e| e.to_string())
+}
+
+/// Apply due retention, then take a due or requested backup. Returns whether
 /// anything ran. Public for hosts and tests that drive the schedule.
 pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
     let (config, state) = store.read(|tx| {
@@ -556,65 +767,38 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
                 .unwrap_or_default(),
         ))
     })?;
-    let Some(config) = config.filter(|c| c.enabled) else {
+    let Some(config) = config else {
         return Ok(false);
     };
     let interval = u64::from(config.interval_minutes) * 60;
-    let due = state.requested || state.last_attempt.is_none_or(|t| now >= t + interval);
-    if !due && !state.prune_requested {
+    let backup_due = config.enabled
+        && (state.requested || state.last_attempt.is_none_or(|t| now >= t + interval));
+    // A disabled or failing backup must not keep old generations alive.
+    let cleanup_due = state.prune_requested || state.next_cleanup.is_none_or(|at| now >= at);
+    if !backup_due && !cleanup_due {
         return Ok(false);
     }
     let repo = Repository::open(&config.repository);
-    if due {
-        update(store, |s| {
-            s.requested = false;
-            s.last_attempt = Some(now);
-        })?;
-        let result = repo.as_ref().map_err(|e| e.to_string()).and_then(|repo| {
-            let options = BackupOptions {
-                dedup_key: sealing::raw_key(store.data_dir(), DEDUP_KEY)
-                    .map_err(|_| "the deduplication key is unavailable".to_owned())?,
-                max_bytes: config.retention.max_bytes,
-                created_at: Some(now),
-            };
-            store.backup(repo, &options).map_err(|e| e.to_string())
-        });
-        match result {
-            Ok(generation) => {
-                tracing::info!(generation = %generation.id, objects = generation.objects, "backup completed");
-                update(store, |s| s.last_success = Some(generation))?;
-            }
-            Err(message) => {
-                tracing::warn!(error = %message, "backup failed");
-                update(store, |s| {
-                    s.last_failure = Some(Failure { at: now, message })
-                })?;
-                if !state.prune_requested {
-                    return Ok(true);
-                }
-            }
-        }
+    if cleanup_due {
+        clean(store, &config, &repo, now)?;
     }
-    let cutoff = expire_before(store, now)?;
-    match repo.and_then(|repo| repo.prune(&config.retention, cutoff)) {
-        Ok(report) => update(store, |s| {
-            s.prune_requested = false;
-            s.last_prune = Some(PruneSummary {
-                at: now,
-                removed: report.removed.len(),
-                objects_removed: report.objects_removed,
-                bytes_held: report.bytes_held,
-                over_limit: report.over_limit,
-            });
-        })?,
-        Err(error) => {
-            tracing::warn!(error = %error, "backup retention failed");
+    if !backup_due {
+        return Ok(true);
+    }
+    update(store, |s| {
+        s.requested = false;
+        s.last_attempt = Some(now);
+    })?;
+    match back_up(store, &config, &repo, now) {
+        Ok(generation) => {
+            tracing::info!(generation = %generation.id, objects = generation.objects, "backup completed");
+            update(store, |s| s.last_success = Some(generation))?;
+            clean(store, &config, &repo, now)?;
+        }
+        Err(message) => {
+            tracing::warn!(error = %message, "backup failed");
             update(store, |s| {
-                s.prune_requested = false;
-                s.last_failure = Some(Failure {
-                    at: now,
-                    message: format!("retention: {error}"),
-                });
+                s.last_failure = Some(Failure { at: now, message })
             })?;
         }
     }

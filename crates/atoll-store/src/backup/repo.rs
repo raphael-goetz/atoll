@@ -151,6 +151,19 @@ pub struct VerifyReport {
     pub problems: Vec<String>,
 }
 
+/// What a retention run would do, by [`Repository::prune_plan`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PrunePlan {
+    /// Generations that would be deleted, oldest first.
+    pub removed: Vec<GenerationSummary>,
+    /// Generations that would stay, oldest first.
+    pub kept: Vec<GenerationSummary>,
+    /// Bytes of objects only deleted generations use.
+    pub bytes_freed: u64,
+    /// Bytes of the objects the remaining generations use.
+    pub bytes_kept: u64,
+}
+
 /// Result of [`Repository::prune`].
 #[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PruneReport {
@@ -594,16 +607,60 @@ impl Repository {
         policy: &Retention,
         expire_before: Option<u64>,
     ) -> Result<PruneReport, BackupError> {
+        self.prune_for(policy, expire_before, None)
+    }
+
+    /// Like [`Self::prune`], but as if a generation created at `incoming`
+    /// were there already. It removes what the next backup would replace, so
+    /// that a repository at its storage limit can take that backup. The
+    /// newest generation stays, because the next backup may still fail.
+    pub fn make_room(
+        &self,
+        policy: &Retention,
+        expire_before: Option<u64>,
+        incoming: u64,
+    ) -> Result<PruneReport, BackupError> {
+        self.prune_for(policy, expire_before, Some(incoming))
+    }
+
+    /// What [`Self::prune`] would remove and keep now. Changes nothing.
+    pub fn prune_plan(
+        &self,
+        policy: &Retention,
+        expire_before: Option<u64>,
+    ) -> Result<PrunePlan, BackupError> {
+        let manifests = self.manifests()?;
+        let keep = kept(&manifests, policy, expire_before, None);
+        let (kept, removed): (Vec<_>, Vec<_>) =
+            manifests.iter().partition(|m| keep.contains(m.id.as_str()));
+        let objects = |list: &[&Manifest]| -> BTreeMap<String, u64> {
+            list.iter()
+                .flat_map(|m| m.objects.iter().map(|o| (o.id.clone(), o.size)))
+                .collect()
+        };
+        let held = objects(&kept);
+        let bytes_freed = objects(&removed)
+            .iter()
+            .filter(|(id, _)| !held.contains_key(*id))
+            .map(|(_, size)| size)
+            .sum();
+        Ok(PrunePlan {
+            removed: removed.into_iter().map(Manifest::summary).collect(),
+            kept: kept.into_iter().map(Manifest::summary).collect(),
+            bytes_freed,
+            bytes_kept: held.values().sum(),
+        })
+    }
+
+    fn prune_for(
+        &self,
+        policy: &Retention,
+        expire_before: Option<u64>,
+        incoming: Option<u64>,
+    ) -> Result<PruneReport, BackupError> {
         let _lock = self.lock()?;
         let manifests = self.manifests()?;
-        let pairs: Vec<(&str, u64)> = manifests
-            .iter()
-            .map(|m| (m.id.as_str(), m.created_at))
-            .collect();
-        let mut keep = policy.keep(&pairs);
-        if let Some(cutoff) = expire_before {
-            keep.retain(|id| pairs.iter().any(|(g, at)| g == id && *at >= cutoff));
-        }
+        let keep = kept(&manifests, policy, expire_before, incoming);
         let mut report = PruneReport::default();
         let mut referenced = BTreeSet::new();
         for manifest in &manifests {
@@ -811,6 +868,31 @@ impl Repository {
         }
         Ok(report)
     }
+}
+
+/// The generations a policy keeps, given one more created at `incoming`.
+/// `manifests` are sorted, oldest first.
+fn kept<'a>(
+    manifests: &'a [Manifest],
+    policy: &Retention,
+    expire_before: Option<u64>,
+    incoming: Option<u64>,
+) -> BTreeSet<&'a str> {
+    // Generation IDs are never empty.
+    const INCOMING: &str = "";
+    let mut pairs: Vec<(&str, u64)> = manifests
+        .iter()
+        .map(|m| (m.id.as_str(), m.created_at))
+        .collect();
+    let newest = pairs.last().map(|(id, _)| *id);
+    pairs.extend(incoming.map(|at| (INCOMING, at)));
+    let mut keep = policy.keep(&pairs);
+    keep.remove(INCOMING);
+    keep.extend(newest);
+    if let Some(cutoff) = expire_before {
+        keep.retain(|id| pairs.iter().any(|(g, at)| g == id && *at >= cutoff));
+    }
+    keep
 }
 
 fn object_id(id: &str) -> bool {

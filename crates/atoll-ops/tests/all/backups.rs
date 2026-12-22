@@ -246,3 +246,218 @@ async fn secrets_are_scoped_rotated_and_never_disclosed() {
     .unwrap();
     assert!(reveal(&host.store, &production, "database").is_err());
 }
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn instant(seconds: u64) -> Timestamp {
+    "1970-01-01T00:00:00Z"
+        .parse::<Timestamp>()
+        .unwrap()
+        .checked_add(std::time::Duration::from_secs(seconds))
+        .unwrap()
+}
+
+/// Replaces one large record, so that every generation needs its own object.
+fn fill(store: &Store, letter: &str) {
+    const FILL: Table<str, String> = Table::new("fixture.fill", 1);
+    store
+        .write(|tx| {
+            tx.put(FILL, "large", &letter.repeat(400_000), None)
+                .map(drop)
+        })
+        .unwrap();
+}
+
+fn erased(store: &Store, at: u64, deadline: u64) {
+    const ERASURES: Table<str, Value> = Table::new("privacy.backup_expiry", 1);
+    store
+        .write(|tx| {
+            tx.put(
+                ERASURES,
+                "job_fixture",
+                &json!({"subject": "00", "erased_at": instant(at), "expire_at": instant(deadline)}),
+                Some(0),
+            )
+            .map(drop)
+        })
+        .unwrap();
+}
+
+const OWNER: &[&str] = &[
+    "backups.read",
+    "backups.run",
+    "backups.manage",
+    "ops.production",
+];
+
+// Fails on main: a backup that fails at the limit returned from `tick` before
+// retention ran, so nothing ever freed the space it needed.
+#[tokio::test]
+async fn a_full_repository_recovers_by_itself() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    let config = |max: Option<u64>| {
+        json!({
+            "repository": path,
+            "recipient": key.recipient().to_string(),
+            "retention": {"hourly": 2, "daily": 0, "weekly": 0, "max_bytes": max},
+        })
+    };
+    host.change(&owner, "backup.configure", config(None))
+        .await
+        .unwrap();
+    let start = unix_now() / 3600 * 3600;
+    for (hour, letter) in ["a", "b"].into_iter().enumerate() {
+        fill(&host.store, letter);
+        assert!(atoll_ops::backups::tick(&host.store, start + hour as u64 * 3600).unwrap());
+    }
+    let repo = Repository::open(&path).unwrap();
+    assert_eq!(repo.generations().unwrap().len(), 2);
+    // Room for two such generations, not for three.
+    let limit = repo.usage().unwrap() + 100_000;
+    host.change(&owner, "backup.configure", config(Some(limit)))
+        .await
+        .unwrap();
+    fill(&host.store, "c");
+    assert!(atoll_ops::backups::tick(&host.store, start + 2 * 3600).unwrap());
+    let times: Vec<_> = repo
+        .generations()
+        .unwrap()
+        .iter()
+        .map(|g| g.created_at)
+        .collect();
+    assert_eq!(times, [start + 3600, start + 2 * 3600]);
+
+    // A limit below one generation cannot be met. The newest one stays and
+    // the status names the problem.
+    host.change(&owner, "backup.configure", config(Some(1)))
+        .await
+        .unwrap();
+    assert!(atoll_ops::backups::tick(&host.store, start + 3 * 3600).unwrap());
+    assert_eq!(
+        repo.latest().unwrap().created_at,
+        start + 2 * 3600,
+        "a failed backup removed the newest generation"
+    );
+    let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert!(
+        status["unsatisfied"].to_string().contains("storage limit"),
+        "{status}"
+    );
+}
+
+// Fails on main: `tick` returned before retention when backups are disabled
+// and when the backup failed, so the old generation stayed.
+#[tokio::test]
+async fn erasure_deadlines_hold_while_backups_fail_or_are_disabled() {
+    for (enabled, max) in [(true, Some(1)), (false, None::<u64>)] {
+        let host = Host::new();
+        let owner = host.client(OWNER);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("repo");
+        let key = RecoveryKey::generate().unwrap();
+        let config = |enabled: bool, max: Option<u64>| {
+            json!({
+                "repository": path,
+                "recipient": key.recipient().to_string(),
+                "retention": {"hourly": 24, "daily": 7, "weekly": 4, "max_bytes": max},
+                "enabled": enabled,
+            })
+        };
+        host.change(&owner, "backup.configure", config(true, None))
+            .await
+            .unwrap();
+        let start = unix_now() / 3600 * 3600;
+        assert!(atoll_ops::backups::tick(&host.store, start).unwrap());
+        host.change(&owner, "backup.configure", config(enabled, max))
+            .await
+            .unwrap();
+        let day = 24 * 3600;
+        erased(&host.store, start + 100, start + 100 + 10 * day);
+        let repo = Repository::open(&path).unwrap();
+        // Long before the deadline the generation stays.
+        assert!(atoll_ops::backups::tick(&host.store, start + 4000).unwrap());
+        assert_eq!(repo.generations().unwrap().len(), 1);
+        let expired = |store: &Store| {
+            store
+                .read(|tx| {
+                    Ok(atoll_ops::backups::erasure_expired(
+                        tx,
+                        instant(start + 100),
+                    )?)
+                })
+                .unwrap()
+        };
+        assert!(!expired(&host.store));
+        assert!(atoll_ops::backups::tick(&host.store, start + 100 + 9 * day).unwrap());
+        assert!(repo.generations().unwrap().is_empty(), "enabled: {enabled}");
+        assert!(expired(&host.store));
+    }
+}
+
+// Fails on main: the plan held nothing but `prune_requested: true`.
+#[tokio::test]
+async fn the_prune_plan_names_what_it_deletes_and_what_stays() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    let config = |hourly: u32| {
+        json!({
+            "repository": path,
+            "recipient": key.recipient().to_string(),
+            "retention": {"hourly": hourly, "daily": 0, "weekly": 0, "max_bytes": null},
+        })
+    };
+    host.change(&owner, "backup.configure", config(3))
+        .await
+        .unwrap();
+    let start = unix_now() / 3600 * 3600;
+    for (hour, letter) in ["a", "b", "c"].into_iter().enumerate() {
+        fill(&host.store, letter);
+        assert!(atoll_ops::backups::tick(&host.store, start + hour as u64 * 3600).unwrap());
+    }
+    let repo = Repository::open(&path).unwrap();
+    let before = repo.generations().unwrap();
+    assert_eq!(before.len(), 3);
+    host.change(&owner, "backup.configure", config(1))
+        .await
+        .unwrap();
+    let plan = Call {
+        mode: Mode::Plan,
+        input: json!({}),
+        plan_id: None,
+    };
+    let plan: Plan = serde_json::from_value(
+        host.registry
+            .dispatch(&owner.fresh(), "backup.prune", plan)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let changes = &plan.impact.changes;
+    for (listed, generation) in [
+        (&changes["removed"][0], &before[0]),
+        (&changes["removed"][1], &before[1]),
+        (&changes["kept"][0], &before[2]),
+    ] {
+        assert_eq!(listed["generation"], generation.id);
+        assert_eq!(listed["created_at"], json!(instant(generation.created_at)));
+        assert_eq!(listed["stored_bytes"], generation.stored_bytes);
+    }
+    assert_eq!(changes["removed"].as_array().map(Vec::len), Some(2));
+    assert_eq!(changes["kept"].as_array().map(Vec::len), Some(1));
+    assert!(changes["bytes_freed"].as_u64().unwrap() > 0);
+    assert!(plan.impact.recovery[0].contains("cannot be brought back"));
+    // Planning deletes nothing.
+    assert_eq!(repo.generations().unwrap(), before);
+}

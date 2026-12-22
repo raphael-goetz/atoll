@@ -340,13 +340,21 @@ fn expired(
             files.push(job);
         }
     }
-    let mut backups = Vec::new();
+    let mut due = Vec::new();
     tx.visit(BACKUPS, |job, row| {
         if row.value.expire_at <= limits.now {
-            backups.push(job);
+            due.push((job, row.value.erased_at));
         }
         Ok(())
     })?;
+    let mut backups = Vec::new();
+    for (job, erased_at) in due {
+        // Never forget a deadline while older generations are still there,
+        // such as in a repository that cannot be reached.
+        if atoll_ops::backups::erasure_expired(tx, erased_at)? {
+            backups.push(job);
+        }
+    }
     Ok((files, backups))
 }
 
