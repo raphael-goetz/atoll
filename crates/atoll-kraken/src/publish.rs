@@ -446,6 +446,13 @@ pub(crate) fn commit(
     deploy(tx, network, current, proposal, publisher, None)
 }
 
+/// Why the guard of a rollout publishes its baseline again.
+#[derive(Clone, Copy)]
+pub(crate) struct GuardRecovery {
+    /// Distinct rejecting consumers, if they were the reason.
+    pub(crate) rejections: Option<usize>,
+}
+
 // Both reviewed publications and preauthorized canary recovery use the
 // same CAS, audit, delivery event and retry receipt.
 pub(crate) fn deploy(
@@ -454,7 +461,7 @@ pub(crate) fn deploy(
     mut item: Draft,
     proposal: &Candidate,
     publisher: AccountId,
-    automatic_rejections: Option<usize>,
+    recovery: Option<GuardRecovery>,
 ) -> Result<()> {
     let mut all = environments(tx, network)?;
     if !all.contains_key(&item.environment) {
@@ -467,7 +474,8 @@ pub(crate) fn deploy(
     let manifest = &proposal.manifest;
     let release = manifest.release;
     let audit = ReleaseAudit {
-        automatic_rejections,
+        guard_recovery: recovery.is_some(),
+        automatic_rejections: recovery.and_then(|recovery| recovery.rejections),
         network,
         release,
         environment: env.name.clone(),

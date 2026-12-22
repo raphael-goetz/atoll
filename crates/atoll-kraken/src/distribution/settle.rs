@@ -220,7 +220,7 @@ pub(crate) fn revert(
     policy: &mut Policy,
     base: &ReleaseManifest,
     (reason, now): (SettleReason, Timestamp),
-    who: Attribution,
+    mut who: Attribution,
 ) -> Result<()> {
     let gate = policy
         .open()
@@ -236,16 +236,20 @@ pub(crate) fn revert(
         .filter(|_| env.generation == gate.plan.generation)
         .ok_or_else(|| conflict("rollout generation changed"))?;
     let withdrawn = release(tx, scope.0, head)?;
-    let rejections = (reason != SettleReason::Cancelled).then_some(gate.rejected.len());
-    let restored = restore::automatic(
-        tx,
-        scope.0,
-        &withdrawn,
-        base,
-        recovery.authorized_by,
-        rejections,
-        who,
-    )?;
+    // A person who cancels takes this decision. In every other case it was
+    // authorized with the gate.
+    let responsible = match (reason, &who.actor) {
+        (SettleReason::Cancelled, history::Subject::Account(account)) => *account,
+        (SettleReason::Cancelled, _) => {
+            return Err(invalid("only an account can cancel a published release"));
+        }
+        _ => {
+            who.approvals.insert(recovery.authorized_by);
+            recovery.authorized_by
+        }
+    };
+    let rejections = (reason == SettleReason::Rejected).then_some(gate.rejected.len());
+    let restored = restore::automatic(tx, scope.0, &withdrawn, base, responsible, rejections, who)?;
     // Never replay the withdrawn generation to anyone.
     policy.floor = policy.floor.max(restored.generation);
     policy.rollout = None;

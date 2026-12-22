@@ -785,6 +785,7 @@ fn reject(
                 Attribution {
                     correlation: Some(correlation),
                     reason: history::Reason::RejectionThreshold(rejections),
+                    approvals: [recovery.authorized_by].into(),
                     ..Attribution::system()
                 },
             )?;

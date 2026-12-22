@@ -189,9 +189,12 @@ pub enum ReleaseKind {
 /// Durable evidence of a successful publication. No payloads or discussion text.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseAudit {
-    /// Distinct rejecting consumers of a preauthorized recovery. Zero if the
-    /// guard ended because no consumer tried the release.
-    /// In this case the publisher authorized the guard before distribution.
+    /// This release restores the baseline of a guarded rollout. The publisher
+    /// authorized the guard before distribution, or cancelled it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guard_recovery: bool,
+    /// Distinct rejecting consumers that led to a guard recovery. Absent if
+    /// no consumer tried the release or a person cancelled it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_rejections: Option<usize>,
     /// Network containing the deployment.

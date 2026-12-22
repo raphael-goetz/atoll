@@ -121,6 +121,7 @@ async fn distinct_rejections_recover_only_the_canary_and_skip_the_failure_on_rep
     assert_eq!(gate.recovery.unwrap().restored, Some(restored.release));
     let evidence = cms.release_audit(restored.release)?;
     assert_eq!(evidence.kind, ReleaseKind::Rollback(baseline.release));
+    assert!(evidence.guard_recovery);
     assert_eq!(evidence.automatic_rejections, Some(2));
     assert_eq!(evidence.publisher, actor);
     let history = cms.mutation_history(100, None)?;
@@ -452,6 +453,9 @@ async fn a_release_that_every_canary_rejects_never_reaches_the_others() -> TestR
     let head = bench.cms.active_release("dev")?.unwrap();
     assert_eq!(ended[0].restored, Some(head.release));
     assert_eq!(head.digest, baseline.digest);
+    let audit = bench.cms.release_audit(head.release)?;
+    assert!(audit.guard_recovery);
+    assert_eq!(audit.automatic_rejections, Some(2));
     // The others skip the rejected generation.
     let after = loop {
         match timeout(Duration::from_secs(5), regular.next()).await?? {
@@ -719,8 +723,10 @@ async fn a_mistyped_start_can_be_cancelled_after_the_publication() -> TestResult
     }))?;
     // Without the intent a release before its start stays.
     assert!(bench.hub.finish_rollout(release.generation).is_err());
+    // Another person cancels than the one who scheduled.
+    let canceller = AccountId::generate();
     let staff = Actor {
-        account: bench.actor,
+        account: canceller,
         agent: None,
         staff: true,
     };
@@ -731,11 +737,15 @@ async fn a_mistyped_start_can_be_cancelled_after_the_publication() -> TestResult
             tx,
             &bench.cms,
             "kraken.rollout.finish",
-            Attribution::account(bench.actor),
+            Attribution::account(canceller),
         )?))
     })?;
     let head = bench.cms.active_release("dev")?.unwrap();
     assert_eq!(head.digest, baseline.digest);
+    let audit = bench.cms.release_audit(head.release)?;
+    assert_eq!(audit.publisher, canceller);
+    assert!(audit.guard_recovery);
+    assert_eq!(audit.automatic_rejections, None);
     assert_eq!(state["completed"]["reason"], "cancelled");
     assert_eq!(state["completed"]["restored"], json!(head.release));
     assert_eq!(state["generation"], release.generation + 1);

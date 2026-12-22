@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::{
     Compatibility, Draft, Kraken, ReleaseKind, ReleaseManifest, Result, draft, graph,
     history::{self, Attribution},
-    publish,
+    publish::{self, GuardRecovery},
     release::{conflict, environment, release},
     schema::{field_error, invalid},
     storage,
@@ -191,7 +191,7 @@ impl<S: Storage> Kraken<S> {
 
 /// Called only by the guard that authenticated and deduplicated the triggering
 /// rejection, or ended without success, or was cancelled by a person. The
-/// caller verified the baseline bytes and rechecked the policy in this writer.
+/// caller names the account responsible for this decision, verified the baseline bytes and rechecked the policy in this writer.
 /// Record a distinct policy decision. Never manufacture human review votes.
 pub(crate) fn automatic(
     tx: &mut impl WriteTransaction,
@@ -200,7 +200,7 @@ pub(crate) fn automatic(
     baseline: &ReleaseManifest,
     actor: AccountId,
     rejections: Option<usize>,
-    mut who: Attribution,
+    who: Attribution,
 ) -> Result<ReleaseManifest> {
     let env = environment(tx, network, &failed.environment)?;
     if failed.parent != Some(baseline.release)
@@ -219,8 +219,14 @@ pub(crate) fn automatic(
     }
     draft::insert(tx, network, &item)?;
     let saved = publish::submit(tx, network, &item, &candidate)?;
-    publish::deploy(tx, network, saved, &candidate, actor, rejections)?;
-    who.approvals.insert(actor);
+    publish::deploy(
+        tx,
+        network,
+        saved,
+        &candidate,
+        actor,
+        Some(GuardRecovery { rejections }),
+    )?;
     history::record(
         tx,
         network,
