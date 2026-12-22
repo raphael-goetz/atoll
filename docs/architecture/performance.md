@@ -44,10 +44,12 @@ on four Tokio workers.
 | `atoll-proxy` | `atoll-proxy` plus two `atoll-server` replicas, `lobby` and `arena`, with modern forwarding | the proxy, offline mode, client compression threshold 256 |
 | `paper` | Paper 26.4.1 | the server, offline mode |
 | `velocity` | Velocity in front of two Paper servers, `lobby` and `arena`, with modern forwarding | Velocity, offline mode, client compression threshold 256 (not yet measured) |
+| `velocity-fast` | The same with Velocity at compression level 1 | An extra row, not part of the main comparison (not yet measured) |
 
-All Atoll and Paper servers in a comparison use the same settings: the vanilla
-superflat preset, view distance 4, simulation distance 4, offline mode,
-compression threshold 256, loopback only. The bots ask for view distance 4.
+All Atoll and Paper servers in a comparison use the vanilla superflat preset,
+view distance 4, simulation distance 4, offline mode and loopback only. The bots
+ask for view distance 4. The
+[settings that differ](#settings-that-differ) are listed below.
 Bots stay inside their arenas, so the terrain they see is generated during
 the joins and the warm-up, before the window. The proxy scenario uses the same flat terrain on both
 replicas, because the void lobby and arena distros kick walking bots for
@@ -260,12 +262,13 @@ aarch64 (SHA-256 verified), default Paper configuration with these
 `white-list=false` (Paper 26.4.1 defaults to an empty whitelist),
 `level-type=minecraft:flat`, `generate-structures=false`, `spawn-protection=0`,
 `view-distance=4`, `simulation-distance=4`, `max-players=500`,
-`network-compression-threshold=256`, `difficulty=peaceful`, `enable-rcon=true`.
+`network-compression-threshold=256` (`-1` behind Velocity), `difficulty=peaceful`,
+`enable-rcon=true`.
 The bundled spark profiler stayed on, as shipped. JVM: Aikar's G1 flags with
 `-Xms2G -Xmx2G` (`java_flags` in `crates/atoll-testkit/src/bin/atoll-bench/main.rs`).
 Paper's player tracking range is 128 blocks (`entities.tracking-range.player` in `paper-world-defaults.yml`); whether the view distance caps it was not checked.
 Atoll used the same terrain preset (vanilla `minecraft:flat`), distances,
-threshold and bot load. One difference remains: Atoll has no difficulty setting
+threshold and bot load. One difference in this run: Atoll has no difficulty setting
 and ran at Pumpkin's default, normal, where Paper ran peaceful; Atoll's natural
 spawner was 4.0 % of its server CPU samples.
 
@@ -285,6 +288,26 @@ Velocity 4.4.1 build 1 and Temurin 25.0.5.1+2 for Linux x86_64. Every round uses
 the same heaps: `-Xms2G -Xmx2G` for each Paper server (`--paper-heap 2G`) and
 `-Xms512M -Xmx512M` for Velocity. `--steps` adds the 100-bot step to the running
 servers, so Java code is warm for longer. Its results follow.
+
+### Settings that differ
+
+Each side runs the way its own documentation recommends for a proxy on the same
+host. The driver sets these values in its copy of the prepared directory, so they
+do not depend on what was prepared.
+
+| Setting | Atoll | Paper and Velocity |
+|---|---|---|
+| Server to client, without a proxy | Compressed from 256 bytes at zlib level 4, the engine's default | Compressed from 256 bytes at Paper's default level |
+| Server to proxy | Uncompressed: the server offers no compression to forwarded logins | Uncompressed: `network-compression-threshold=-1` |
+| Proxy to client | Compressed from 256 bytes at zlib level 1, which is fixed | Compressed from 256 bytes at Velocity's default level (`compression-level = -1`, zlib's 6) |
+| Difficulty | Normal, because there is no setting. The spawner runs and mobs can appear | `peaceful`, so no hostile mobs |
+| World | Generated at the start of every session and saved | The same, from a copy without a world |
+| Memory | Grows with use | A fixed heap, touched at the start: the memory column mostly shows the heap that was chosen |
+
+A higher level costs Velocity more CPU and sends fewer bytes, so compare the
+bytes per player-second next to the CPU. `velocity-fast` runs Velocity at level 1
+to show how much of the difference is the level. It is a separate row, because
+nobody runs Velocity that way by default.
 
 The driver expects fixed ports above its `--port-base`: 21 for the direct Paper
 server, 23 and 25 for the servers `lobby` and `arena` under

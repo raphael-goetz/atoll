@@ -50,7 +50,9 @@ Options (defaults in brackets):
                        settings of the committed baseline. Other options
                        override single settings
   --scenarios LIST     lobby, arena, build, survival, survival-terrain, dev,
-                       atoll, atoll-proxy, paper, velocity [atoll,atoll-proxy]
+                       atoll, atoll-proxy, paper, velocity, velocity-fast
+                       (Velocity at Atoll's compression level)
+                       [atoll,atoll-proxy]
   --bots LIST          bot counts, ascending. A suite adds bots to the running
                        processes, other runs start new ones per count [20,100]
   --steps              add the bots of each count to the running processes, as a
@@ -435,6 +437,22 @@ fn java_flags(heap: &str) -> Vec<String> {
     flags
 }
 
+/// A fresh Paper directory with the settings of the comparison. `compression`
+/// is the threshold in bytes, or -1 for none.
+fn paper_home(source: &Path, target: &Path, compression: &str) -> Result<PathBuf> {
+    let home = prepared::copy(source, target)?;
+    prepared::set(
+        &home.join("server.properties"),
+        &[
+            ("network-compression-threshold", compression),
+            ("view-distance", "4"),
+            ("simulation-distance", "4"),
+            ("difficulty", "peaceful"),
+        ],
+    )?;
+    Ok(home)
+}
+
 fn paper(args: &Args, dir: &Path, name: &str, rcon_port: u16) -> Result<Proc> {
     let java = args
         .java
@@ -544,7 +562,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 .paper_dir
                 .as_deref()
                 .context("--paper-dir is required")?;
-            let home = prepared::copy(source, &dir.join("paper"))?;
+            let home = paper_home(source, &dir.join("paper"), "256")?;
             let server = paper(args, &home, "paper", base + 22)?;
             procs::wait_port(base + 21, Duration::from_secs(240)).await?;
             Ok(Topology {
@@ -555,7 +573,7 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 lenient: true,
             })
         }
-        "velocity" => {
+        "velocity" | "velocity-fast" => {
             let java = args.java.as_deref().context("--java is required")?;
             let source = args
                 .paper_proxied_dir
@@ -566,7 +584,9 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 .as_deref()
                 .context("--velocity-dir is required")?;
             // The same shape as `atoll-proxy`: two servers that bots switch between.
-            let home = |name: &str| prepared::copy(&source.join(name), &dir.join(name));
+            // Uncompressed towards a proxy on the same host, as Paper's and
+            // Velocity's documentation recommend and as Atoll does by default.
+            let home = |name: &str| paper_home(&source.join(name), &dir.join(name), "-1");
             let lobby = paper(args, &home("lobby")?, "lobby", base + 24)?;
             let arena = paper(args, &home("arena")?, "arena", base + 26)?;
             procs::wait_port(base + 23, Duration::from_secs(240)).await?;
@@ -586,6 +606,19 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
             .map(String::from)
             .to_vec();
             let velocity_dir = prepared::copy(velocity_dir, &dir.join("velocity"))?;
+            // Velocity's own default is zlib's, level 6. Atoll always uses level 1.
+            let level = if scenario == "velocity-fast" {
+                "1"
+            } else {
+                "-1"
+            };
+            prepared::set(
+                &velocity_dir.join("velocity.toml"),
+                &[
+                    ("compression-threshold", "256"),
+                    ("compression-level", level),
+                ],
+            )?;
             let proxy = Proc::spawn("velocity", java, &argv, &velocity_dir, None)?;
             procs::wait_port(base + 27, Duration::from_secs(120)).await?;
             Ok(Topology {

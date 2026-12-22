@@ -18,6 +18,30 @@ pub(crate) fn copy(source: &Path, target: &Path) -> Result<PathBuf> {
     Ok(target.to_owned())
 }
 
+/// Set values in the copy's configuration, so that a comparison does not depend
+/// on what the prepared file says. Every line has the form `key = value`.
+pub(crate) fn set(path: &Path, values: &[(&str, &str)]) -> Result<()> {
+    let text = std::fs::read_to_string(path).context("reading a prepared configuration")?;
+    std::fs::write(path, replace(&text, values)?).context("writing a server configuration")?;
+    Ok(())
+}
+
+fn replace(text: &str, values: &[(&str, &str)]) -> Result<String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    for (key, value) in values {
+        let line = lines
+            .iter_mut()
+            .find(|line| {
+                line.split_once('=')
+                    .is_some_and(|(name, _)| name.trim() == *key)
+            })
+            .with_context(|| format!("the prepared configuration has no {key}"))?;
+        *line = format!("{key}={value}");
+    }
+    lines.push(String::new());
+    Ok(lines.join("\n"))
+}
+
 fn copy_all(source: &Path, target: &Path, top: bool) -> Result<()> {
     std::fs::create_dir_all(target)?;
     for entry in std::fs::read_dir(source).context("reading a prepared server directory")? {
@@ -48,6 +72,23 @@ fn leftover(name: &str, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_comparison_sets_its_own_values() -> Result<()> {
+        let text = "view-distance=10\n#x=1\nnetwork-compression-threshold=256\n";
+        let set = replace(text, &[("network-compression-threshold", "-1")])?;
+        assert_eq!(
+            set,
+            "view-distance=10\n#x=1\nnetwork-compression-threshold=-1\n"
+        );
+        let toml = "[advanced]\ncompression-level = -1\n";
+        assert_eq!(
+            replace(toml, &[("compression-level", "1")])?,
+            "[advanced]\ncompression-level=1\n"
+        );
+        assert!(replace(text, &[("difficulty", "peaceful")]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn a_copy_leaves_worlds_players_and_logs_behind() -> Result<()> {

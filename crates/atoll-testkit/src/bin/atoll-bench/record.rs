@@ -176,7 +176,13 @@ pub(crate) struct Observation<'a> {
 /// The record of a bot count that was never measured, so that the tables and
 /// later checks know about it. An error text with a path is left out, because
 /// records are published.
-pub(crate) fn failure(run: &str, machine: Value, settings: Value, step: &Step<'_>, why: &str) -> Value {
+pub(crate) fn failure(
+    run: &str,
+    machine: Value,
+    settings: Value,
+    step: &Step<'_>,
+    why: &str,
+) -> Value {
     let reason = if why.contains(['/', '\\']) {
         "see the output of the run"
     } else {
