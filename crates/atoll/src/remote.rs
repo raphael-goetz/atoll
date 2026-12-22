@@ -93,7 +93,27 @@ pub(super) fn sign_in_advice(error: ApiError) -> ApiError {
     }
 }
 
+/// Whether the command uses an API token, which cannot confirm a plan.
+pub(super) fn uses_token(args: &ArgMatches) -> bool {
+    option(args, "token").is_some() || env::var("ATOLL_TOKEN").is_ok_and(|token| !token.is_empty())
+}
+
+/// Name the host in the error of a command that a person may expect to be
+/// answered by this machine.
+fn at_host(server: &str, mut error: ApiError) -> ApiError {
+    if matches!(error.code, ErrorCode::Unavailable | ErrorCode::Unauthorized) {
+        error.message = format!("{} ({server})", error.message);
+        if error.code == ErrorCode::Unavailable {
+            return error.with_guidance(format!(
+                "Check that Atoll runs at {server}, or choose another host with --server. After atoll auth logout --server {server}, and without ATOLL_SERVER, this command answers from this machine."
+            ));
+        }
+    }
+    error
+}
+
 pub(super) struct Remote {
+    server: String,
     client: Client,
     staff_session: bool,
 }
@@ -154,14 +174,32 @@ impl Remote {
             (None, None) => {}
         }
         Ok(Some(Self {
+            server,
             client,
             staff_session,
         }))
     }
 
     pub(super) async fn catalog(&self) -> Result<Value, ApiError> {
-        serde_json::to_value(self.client.discover().await?)
+        let operations = self
+            .client
+            .discover()
+            .await
+            .map_err(|error| at_host(&self.server, error))?;
+        serde_json::to_value(operations)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot serialize operation metadata"))
+    }
+
+    /// Run a generated command such as `system info`, which looks local.
+    pub(super) async fn generated(
+        self,
+        name: &str,
+        args: &ArgMatches,
+        call: Call,
+    ) -> Result<Value, ApiError> {
+        let server = self.server.clone();
+        let result = self.invoke(name, args, call).await;
+        Ok(result.map_err(|error| at_host(&server, error))?["output"].take())
     }
 
     pub(super) async fn invoke(

@@ -164,10 +164,16 @@ fn human_output(out: &mut impl Write, matches: &ArgMatches, value: &Value) -> io
         // plan.get shows the plan of another command.
         && result["operation"].is_null()
     {
-        let approve = if result["impact"]["approvals"]
+        let protected = result["impact"]["approvals"]
             .as_array()
-            .is_some_and(|needed| !needed.is_empty())
-        {
+            .is_some_and(|needed| !needed.is_empty());
+        if protected && remote::uses_token(matches) {
+            return writeln!(
+                out,
+                "Review the plan. An API token cannot confirm it. Ask a staff member to confirm it with atoll ops call plan.approve --review, with this plan_id and digest as input. Then repeat the command with --apply {id} in place of --plan"
+            );
+        }
+        let approve = if protected {
             format!(" --approve-plan {digest}")
         } else {
             String::new()
@@ -376,7 +382,7 @@ async fn execute(
         let (name, args, input) = friendly::parse(matches);
         if let Some(remote) = remote::Remote::from_args(matches)? {
             let call = make_call(args, input)?;
-            return Ok(remote.invoke(&name, args, call).await?["output"].take());
+            return remote.generated(&name, args, call).await;
         }
         (name, args, input)
     };
