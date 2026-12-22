@@ -718,21 +718,21 @@ impl ItemRuntime {
         // The engine starts the cooldown of consumables when they finish. For
         // other uses it follows the carrier's own use, which a running
         // cooldown would block. A click on a block may still have that use
-        // ahead of it, in its second packet. If that packet never comes,
-        // nobody eats and the click alone starts the cooldown.
+        // ahead of it, in its second packet. If nobody is eating by then, the
+        // use alone starts the cooldown of a consumable.
+        let meal = match action {
+            ItemAction::Use(hand) if accepted.consumable => Some(*hand),
+            _ => None,
+        };
         if earlier.is_some() {
-            if let Some((group, _)) = &accepted.cooldown
-                && accepted.consumable
-            {
-                self.clicks.forget(player, group);
+            if let (Some((group, _)), Some(hand)) = (&accepted.cooldown, meal) {
+                self.clicks.may_eat(player, group, hand);
             }
             return true;
         }
         let on_block = matches!(action, ItemAction::UseOnBlock(_));
-        if let Some((group, ticks)) = accepted.cooldown
-            && (on_block || !accepted.consumable)
-        {
-            self.clicks.note(player, group, ticks, on_block);
+        if let Some((group, ticks)) = accepted.cooldown {
+            self.clicks.note(player, group, ticks, on_block, meal);
         }
         self.emit(&accepted.event);
         // An accepted custom block interaction belongs to the host. Placing

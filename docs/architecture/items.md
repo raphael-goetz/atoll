@@ -95,7 +95,7 @@ policy outside Pumpkin.
   The server sends the Java cooldown packet. An accepted use performs the
   ordinary use of the carrier, such as throwing an ender pearl, and then
   starts the cooldown. A consumable starts its cooldown on completion, or at
-  once if a click on a block does not lead to eating. A cooldown is counted in
+  once if the use does not lead to eating, for example without hunger. A cooldown is counted in
   whole ticks and a started tick is cut off, so 1.03 seconds are 20 ticks.
 - One right click is one use. A stock client sends “use on block” and, if it
   predicts no result, “use” right after it with the next sequence number. The
@@ -103,7 +103,8 @@ policy outside Pumpkin.
   is left of it. It must arrive before the end of the next tick. Each packet
   also counts when it arrives alone.
 - A use without a target works while the player looks at a custom block, for
-  custom and ordinary items. The block answers only a click on itself.
+  custom and ordinary items. The block answers only a click on itself. A full
+  bucket stays full if its content would go into a custom block.
 - Placing a custom block is a use of its item. It needs the complete, unforged
   stack, the permission and a finished cooldown. The event and the cooldown
   follow once the block is placed. If the block cannot be placed, for example
@@ -180,7 +181,7 @@ there, do not build a protected item on a plain item that works on entities.
 | Use | `use_is_denied_allowed_cooled_down_and_left_alone_for_vanilla`, `a_use_with_a_cooldown_performs_the_use_of_its_carrier`, `one_click_on_a_block_is_one_use`, `a_use_after_a_finished_click_is_a_new_use` and `a_crossbow_loads_shoots_and_loads_again`; `a_pearl_is_thrown_while_looking_at_a_custom_block` in the [block tests](../../crates/atoll-testkit/tests/all/block_writes.rs) |
 | Use that places a block | `placing_a_block_obeys_the_permission_of_its_item` and `a_forged_stack_places_no_block` in the [block tests](../../crates/atoll-testkit/tests/all/block_writes.rs) |
 | Hit | `hit_is_denied_allowed_and_repeated_without_any_cooldown` |
-| Consume | `consume_is_denied_allowed_cooled_down_and_left_alone_for_vanilla`, and `consume_is_denied_when_the_permission_ends_while_eating` for a permission revoked after the use |
+| Consume | `consume_is_denied_allowed_cooled_down_and_left_alone_for_vanilla`, and `consume_is_denied_when_the_permission_ends_while_eating` for a permission revoked after the use; `a_use_of_food_without_hunger_starts_the_cooldown` |
 | Equip | `equip_is_denied_allowed_and_repeated_without_any_cooldown` |
 
 ### Crafting grid
@@ -209,6 +210,8 @@ lands in between.
 - A bow without arrows still counts as a use: it reports the event and starts
   its cooldown, although nothing is drawn. The same holds for an unloaded
   crossbow without ammunition.
+- A dispenser with a full bucket that faces a custom slab or tripwire block
+  loses the content of the bucket. The custom block is unchanged.
 - Starting to eat counts as a use, but the cooldown starts only when the meal
   is finished. A player who starts and stops reports a use each time. Reward
   the completed consumption, not the use.

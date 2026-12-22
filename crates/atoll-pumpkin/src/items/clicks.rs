@@ -11,7 +11,9 @@
 //!
 //! The engine skips the carrier's own use while the item's cooldown runs. An
 //! accepted use therefore only notes its cooldown here. The engine starts it
-//! itself after most uses; the end of the tick starts it for the rest.
+//! itself after most uses; the end of the tick starts it for the rest. A
+//! consumable cools down once it is finished. If the player does not begin to
+//! eat, for example without hunger, the use still starts the cooldown.
 
 use std::{
     collections::HashMap,
@@ -56,6 +58,9 @@ struct Start {
     ticks: i32,
     /// Full ticks to leave for the second packet of the click.
     wait: u8,
+    /// Hand of a consumable that the player may be eating at the tick end. The
+    /// engine then starts the cooldown itself.
+    meal: Option<Hand>,
 }
 
 #[derive(Default)]
@@ -86,6 +91,15 @@ fn sequence(player: &Player) -> Option<i32> {
         }
         _ => None,
     }
+}
+
+/// The hand whose item the player is eating, drawing or holding up.
+fn active_hand(player: &Player) -> Option<Hand> {
+    *player
+        .living_entity
+        .active_hand
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Clicks {
@@ -144,20 +158,37 @@ impl Clicks {
     }
 
     /// Note a cooldown that starts once the carrier's own use is over. After a
-    /// click `on_block` that use may still come with the second packet.
-    pub(super) fn note(&self, player: &Player, group: String, ticks: i32, on_block: bool) {
+    /// click `on_block` that use may still come with the second packet. `meal`
+    /// is the hand that may begin to eat now.
+    pub(super) fn note(
+        &self,
+        player: &Player,
+        group: String,
+        ticks: i32,
+        on_block: bool,
+        meal: Option<Hand>,
+    ) {
         let wait = if on_block { WAIT } else { 0 };
         self.lock()
             .entry(player.gameprofile.id)
             .or_default()
             .starts
-            .push(Start { group, ticks, wait });
+            .push(Start {
+                group,
+                ticks,
+                wait,
+                meal,
+            });
     }
 
-    /// Drop the noted cooldown of a group, because the engine will start it.
-    pub(super) fn forget(&self, player: &Player, group: &str) {
+    /// The second packet of a click has come, and its hand may begin to eat.
+    pub(super) fn may_eat(&self, player: &Player, group: &str, hand: Hand) {
         if let Some(recent) = self.lock().get_mut(&player.gameprofile.id) {
-            recent.starts.retain(|start| start.group != group);
+            for start in &mut recent.starts {
+                if start.group == group {
+                    start.meal = Some(hand);
+                }
+            }
         }
     }
 
@@ -187,6 +218,7 @@ impl Clicks {
                         return true;
                     }
                     if let Some(player) = &player
+                        && !(start.meal.is_some() && start.meal == active_hand(player))
                         && !player.is_on_cooldown(&start.group)
                     {
                         player.start_cooldown(start.group.clone(), start.ticks);

@@ -37,6 +37,7 @@ const RATION: usize = 5;
 const FANG: usize = 6;
 const PEARL: usize = 7;
 const CROSSBOW: usize = 8;
+const LOAF: usize = 9;
 
 /// Long enough that no test outlives it, so "still cooling down" never
 /// depends on how fast the machine is.
@@ -57,7 +58,7 @@ fn registry() -> Result<Arc<ItemRegistry>> {
     let cooldown = json!({"seconds": 60.0});
     let snack = |seconds: f32| json!({"consume_seconds": seconds, "animation": "eat", "consume_particles": false});
     let food = json!({"nutrition": 1, "saturation": 0.5, "can_always_eat": true});
-    let items: [(usize, &str, &str, Value); 8] = [
+    let items: [(usize, &str, &str, Value); 9] = [
         (
             WAND,
             "wand",
@@ -104,6 +105,16 @@ fn registry() -> Result<Arc<ItemRegistry>> {
             "crossbow",
             "minecraft:crossbow",
             json!({"use_cooldown": {"seconds": 0.5}}),
+        ),
+        // Only for hungry players, and nobody here is hungry.
+        (
+            LOAF,
+            "loaf",
+            "minecraft:paper",
+            json!({
+                "food": {"nutrition": 1, "saturation": 0.5, "can_always_eat": false},
+                "consumable": snack(0.2), "use_cooldown": {"seconds": 1.0}
+            }),
         ),
     ];
     let mut entries = Vec::new();
@@ -564,6 +575,39 @@ async fn consume_is_denied_allowed_cooled_down_and_left_alone_for_vanilla() -> R
         assert_eq!((seen.events.len(), seen.cooldowns.len()), (0, 0));
         vanilla(seen.slots.get(&1), "minecraft:golden_apple", 1)?;
         assert_eq!(seen.slots.get(&0), Some(&two));
+        stage.finish().await
+    })
+    .await
+}
+
+/// Without hunger nobody eats, so no finished meal starts the cooldown. The use
+/// starts it instead, or it could be repeated without limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_use_of_food_without_hunger_starts_the_cooldown() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let block = stage.stone().await?;
+        let loaves = stage.give(LOAF, 2).await?;
+        stage.permit(LOAF, true);
+        stage.step().await?;
+        for on_block in [true, false] {
+            // Two clicks at once: the second meets the noted cooldown.
+            for _ in 0..2 {
+                if on_block {
+                    stage.actor.click_block(block).await?;
+                } else {
+                    stage.actor.use_item().await?;
+                }
+            }
+            let seen = stage.step().await?;
+            assert_eq!(
+                seen.events,
+                [(Use, id(LOAF)?, None), (Use, id(LOAF)?, Some(Cooldown))]
+            );
+            assert_eq!(seen.cooldowns, [("port:loaf".to_owned(), 20)]);
+            assert_eq!(seen.slots, BTreeMap::from([(0, loaves.clone())]));
+            stage.ticks(25).await?;
+        }
         stage.finish().await
     })
     .await
