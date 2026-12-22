@@ -529,8 +529,17 @@ impl Installed {
         Ok(template.copy_with_count(count))
     }
 
-    fn visible(&self, server: &Server, player: Uuid) -> bool {
-        server.pack_channel.get().is_none()
+    /// Does showing this item depend on the resource pack? One without a
+    /// model has the look of its material on every client.
+    fn needs_pack(&self, id: ContentId) -> bool {
+        self.registry
+            .get(id)
+            .is_none_or(|item| item.item_model.is_some())
+    }
+
+    fn visible(&self, id: ContentId, server: &Server, player: Uuid) -> bool {
+        !self.needs_pack(id)
+            || server.pack_channel.get().is_none()
             || self.release.is_some_and(|release| {
                 crate::packs::current(server, PlayerId(player))
                     .is_some_and(|gate| gate.base_usable(release))
@@ -635,7 +644,7 @@ impl ItemRuntime {
         let Some(item) = active.registry.get(identity.id).filter(|_| {
             !inert
                 && active.matches(identity, stack)
-                && active.visible(&server, uuid)
+                && active.visible(identity.id, &server, uuid)
                 && match action {
                     ItemAction::Consume(hand) => {
                         same_stack(stack, &player.inventory().get_stack_in_hand(*hand))
@@ -888,7 +897,7 @@ impl RunningEngine {
                 let online = server
                     .get_player_by_uuid(player)
                     .ok_or(ItemError::Offline)?;
-                if !active.visible(&server, player) {
+                if !active.visible(id, &server, player) {
                     return Err(ItemError::PackUnavailable);
                 }
                 let inventory = online.inventory();
@@ -965,5 +974,53 @@ impl RunningEngine {
                 ))
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod pack_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{Distro, Engine, EngineConfig, EngineError};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_item_without_a_model_is_usable_without_the_pack() -> Result<(), EngineError> {
+        let (plain, modeled) = (ContentId::generate(), ContentId::generate());
+        let set: atoll_content::ContentSet = serde_json::from_value(json!({
+            "assets": {"demo:coin.json": "a".repeat(64)},
+            "entries": [
+                {"id": plain, "key": "demo:blade", "schema_version": 1,
+                    "definition": {"kind": "item", "data": {
+                        "display_name": [{"text": "Blade"}], "material": "minecraft:iron_sword"}}},
+                {"id": modeled, "key": "demo:coin", "schema_version": 1,
+                    "definition": {"kind": "item", "data": {
+                        "display_name": [{"text": "Coin"}], "material": "minecraft:paper",
+                        "model": {"path": "demo:coin.json", "hash": "a".repeat(64)}}}},
+            ]
+        }))
+        .unwrap();
+        let selectors = BTreeMap::from([(modeled, "demo:coin".parse().unwrap())]);
+        let registry = Arc::new(ItemRegistry::compile(&set, &selectors).unwrap());
+        let active = Installed::prepare(Some(ReleaseId::generate()), registry, "en").unwrap();
+        let data = tempfile::tempdir()?;
+        let engine = Engine::start(EngineConfig {
+            port: 0,
+            online_mode: false,
+            data_dir: data.path().to_owned(),
+            ..Distro::Lobby.settings()
+        })
+        .await?;
+        let player = Uuid::from_u128(1);
+        // A direct server has no pack gate.
+        assert!(active.visible(modeled, &engine.server, player));
+        // Behind the proxy this player has no usable pack.
+        crate::packs::install(&engine.server)?;
+        assert!(!active.visible(modeled, &engine.server, player));
+        assert!(active.visible(plain, &engine.server, player));
+        // An unknown ID is never usable by accident.
+        assert!(!active.visible(ContentId::generate(), &engine.server, player));
+        engine.shutdown().await
     }
 }
