@@ -28,8 +28,9 @@ pub const MANAGE: &str = "moderation.staff";
 pub trait StaffAccounts: Send + Sync + 'static {
     /// Whether this staff account exists.
     fn known(&self, account: AccountId) -> Result<bool, ApiError>;
-    /// Whether this account is active and holds `moderation.sanction` in the
-    /// network, which deciding a case or an appeal needs.
+    /// Whether this account is active and holds both `moderation.read` and
+    /// `moderation.sanction` in the network. Handling a case needs the first,
+    /// deciding it or its appeal the second.
     fn moderates(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError>;
 }
 

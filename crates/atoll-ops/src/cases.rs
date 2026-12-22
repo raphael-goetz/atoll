@@ -553,7 +553,7 @@ impl Operation for Reassign {
     type Output = Ownership;
     const NAME: &'static str = "moderation.case.reassign";
     const SUMMARY: &'static str = "Give an unresolved case to another moderator or release it";
-    const DESCRIPTION: &'static str = "For staff directory managers, also while the current assignee is still on the team. The new assignee needs moderation.sanction in this network and must not have issued a sanction whose appeal is pending. The timeline records who moved the case, from whom and to whom.";
+    const DESCRIPTION: &'static str = "For staff directory managers, also while the current assignee is still on the team. The new assignee needs moderation.read and moderation.sanction in this network and must not have issued a sanction whose appeal is pending. The timeline records who moved the case, from whom and to whom.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = MANAGE;
     const IDEMPOTENT: bool = true;
@@ -587,7 +587,7 @@ impl Mutation for Reassign {
         {
             return Err(ApiError::new(
                 ErrorCode::InvalidInput,
-                "assignee: this account cannot moderate this network. Assign it a role with moderation.sanction first, or name another moderator",
+                "assignee: this account cannot moderate this network. It needs a role with both moderation.read and moderation.sanction, such as moderator. Assign one first, or name another moderator",
             ));
         }
         let from = case.assignee.filter(|_| case.status == Status::Claimed);

@@ -133,12 +133,12 @@ private event and evidence in the same transaction.
 ### Cases of someone who left
 
 A claim does not block a case once its owner lost the rights. An assignee who is disabled or no
-longer holds `moderation.sanction` in the network counts as departed, and
-any other moderator can claim the case. `moderation.staff.remove` releases
+longer holds both `moderation.read` and `moderation.sanction` in the network
+counts as departed, and any other moderator can claim the case. `moderation.staff.remove` releases
 the claims of the removed account in the same change. A holder of
 `moderation.staff` can also move or release any unresolved case with
 `moderation.case.reassign`, while the assignee is still on the team. The new
-assignee needs `moderation.sanction`. Each of these adds a `reassigned`
+assignee needs both grants. Each of these adds a `reassigned`
 entry that names who acted, the previous and the new assignee. The issuer of
 an appealed sanction can neither take over nor receive its case.
 

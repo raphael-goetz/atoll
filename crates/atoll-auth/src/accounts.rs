@@ -203,7 +203,9 @@ impl atoll_ops::moderation_staff::StaffAccounts for crate::Authenticator {
             }
             let scope = Scope::Network(network);
             let grants = roles::grants(tx, &row.value.assignments, Some(&scope))?;
-            Ok(grants.contains("moderation.sanction"))
+            Ok(["moderation.read", "moderation.sanction"]
+                .iter()
+                .all(|grant| grants.contains(*grant)))
         })?)
     }
 }

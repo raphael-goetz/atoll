@@ -909,3 +909,38 @@ async fn a_stale_directory_revision_is_a_conflict() {
     assert_eq!(listed.unwrap()["entries"][0]["limits"]["rank"], 5);
     assert_eq!(set(1, 6).await.unwrap()["revision"], 2);
 }
+
+#[tokio::test]
+async fn a_holder_of_the_sanction_duty_alone_neither_keeps_nor_gets_a_case() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let moved_on = team.moderator(network, "moved").await;
+    let heir = team.moderator(network, "heir").await;
+    let case = team.open_case(&heir, team.player(network)).await;
+    team.claim(&moved_on, &owner, case).await.unwrap();
+
+    // duty.sanctions grants moderation.sanction without moderation.read.
+    confirmed(
+        &team.registry,
+        &team.admin,
+        "role.assign",
+        json!({"account_id":moved_on.principal.id, "scope":Scope::Network(network),
+            "role":"duty.sanctions"}),
+    )
+    .await
+    .unwrap();
+    let error = team.claim(&heir, &owner, case).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    team.dismiss(network, &moved_on).await;
+    team.claim(&heir, &owner, case).await.unwrap();
+    let view = team.case(&owner, case).await;
+    moved(&view, &heir, Some(&moved_on), Some(&heir));
+
+    let error = team
+        .reassign(&owner, &owner, case, Some(&moved_on))
+        .await
+        .unwrap_err();
+    refused(&error, ErrorCode::InvalidInput, "moderation.read");
+    refused(&error, ErrorCode::InvalidInput, "moderation.sanction");
+}
