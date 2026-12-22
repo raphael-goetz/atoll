@@ -133,10 +133,12 @@ impl TickContext<'_> {
             .is_some()
     }
 
+    // The engine stops waiting for a client's report after three seconds. A
+    // client that never sends one must not hold up a restore.
     fn present(&self, uuid: Uuid) -> Option<Arc<Player>> {
         self.server
             .get_player_by_uuid(uuid)
-            .filter(|p| !p.client.closed() && p.client_loaded.load(Relaxed))
+            .filter(|p| !p.client.closed() && p.has_client_loaded())
     }
 
     /// Capture the staff character's state on this server before anything
