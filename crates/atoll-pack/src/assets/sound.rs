@@ -1,5 +1,6 @@
 //! Single-stream Ogg Vorbis, following Vorbis I, appendix A.2. The final PCM
-//! granule supplies the duration. Codebooks and audio samples are not decoded.
+//! granule supplies the duration, checked against the number of audio packets.
+//! Codebooks and audio samples are not decoded.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -43,7 +44,14 @@ pub(crate) fn validate(mut bytes: &[u8], limits: &Limits) -> Result<SoundMetadat
         return Err(invalid("Vorbis sample rate out of range"));
     }
 
-    let samples = scan_stream(bytes, first.serial)?;
+    let (samples, packets) = scan_stream(bytes, first.serial)?;
+    // Every packet after the first completes at least half a short block. The
+    // end of the stream may trim less than one long block.
+    let (short, long) = (1u64 << (id[28] & 15), 1u64 << (id[28] >> 4));
+    let least = packets.saturating_sub(1).saturating_mul(short / 2);
+    if samples < least.saturating_sub(long) {
+        return Err(invalid("Vorbis length is too short for its audio packets"));
+    }
     let duration = (u128::from(samples) * 1000).div_ceil(u128::from(sample_rate));
     if duration > u128::from(limits.max_duration_ms) {
         return Err(invalid("Vorbis duration exceeds the limit"));
@@ -62,11 +70,13 @@ enum Packet {
     Audio,
 }
 
-fn scan_stream(mut bytes: &[u8], serial: u32) -> Result<u64, Diagnostics> {
+/// Final granule position and number of audio packets.
+fn scan_stream(mut bytes: &[u8], serial: u32) -> Result<(u64, u64), Diagnostics> {
     let mut packet = Packet::Comment(Vec::new());
     let mut continued = false;
     let mut sequence = 1u32;
     let mut samples = 0;
+    let mut packets = 0;
     while !bytes.is_empty() {
         let page = Page::read(&mut bytes).ok_or_else(|| invalid("invalid Ogg page or checksum"))?;
         // A single stream must have exactly one final page and no trailing data.
@@ -112,6 +122,7 @@ fn scan_stream(mut bytes: &[u8], serial: u32) -> Result<u64, Diagnostics> {
                     if !audio || (!continued && part.first().is_none_or(|b| b & 1 != 0)) {
                         return Err(invalid("invalid Vorbis audio packet boundary"));
                     }
+                    packets += u64::from(end);
                 }
             }
             continued = !end;
@@ -126,7 +137,7 @@ fn scan_stream(mut bytes: &[u8], serial: u32) -> Result<u64, Diagnostics> {
     if continued || samples == 0 {
         return Err(invalid("missing or incomplete Vorbis audio"));
     }
-    Ok(samples)
+    Ok((samples, packets))
 }
 
 fn check_comment(packet: &[u8]) -> Option<()> {
@@ -247,6 +258,19 @@ mod tests {
             assert!(validate(&file, &limits).is_err());
         }
         Ok(())
+    }
+
+    // The five packets of 512-sample blocks complete 1024 samples, of which the
+    // end may trim fewer than 512.
+    #[test]
+    fn a_length_below_the_minimum_of_the_audio_packets_is_refused() {
+        for (samples, valid) in [(1u64, false), (511, false), (512, true), (800, true)] {
+            let mut file = SHORT.to_vec();
+            file[AUDIO + 6..AUDIO + 14].copy_from_slice(&samples.to_le_bytes());
+            seal(&mut file[AUDIO..]);
+            let result = validate(&file, &Limits::default());
+            assert_eq!(result.is_ok(), valid, "{samples}: {result:?}");
+        }
     }
 
     #[test]
