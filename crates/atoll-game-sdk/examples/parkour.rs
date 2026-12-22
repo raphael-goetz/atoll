@@ -77,8 +77,9 @@ struct Parkour {
     runners: BTreeMap<PlayerId, Runner>,
     /// Players with a place on the course, at most [`MAX_PLAYERS`].
     places: BTreeSet<PlayerId>,
-    /// Whether anyone finished a run this round.
-    scored: bool,
+    /// Best time this round by player name. It outlives the player's handle,
+    /// so somebody who leaves and returns continues from the recorded value.
+    times: BTreeMap<String, u64>,
     live: bool,
 }
 
@@ -202,7 +203,6 @@ impl Parkour {
 
     fn finished(&mut self, ctx: &Ctx, player: PlayerId, runner: &mut Runner, ticks: u64) {
         runner.finished += 1;
-        self.scored = true;
         if let Err(error) = add_stat(player, "runs", 1) {
             ctx.log(&format!("stat refused: {}", error_name(error)));
         }
@@ -213,15 +213,17 @@ impl Parkour {
             "{player} finished in {ticks}",
             &[("player", &name), ("ticks", &ticks.to_string())],
         ));
-        if runner.best.is_none_or(|best| ticks < best) {
+        let held = self.times.get(&name).copied();
+        runner.best = Some(held.map_or(ticks, |best| best.min(ticks)));
+        if held.is_none_or(|best| ticks < best) {
             // The round's total of the statistic is the best time, so a faster
             // run records the difference.
             let value = |ticks: u64| i64::try_from(ticks).unwrap_or(i64::MAX);
-            let change = value(ticks) - runner.best.map_or(0, value);
+            let change = value(ticks) - held.map_or(0, value);
             if let Err(error) = add_stat(player, "best_ticks", change) {
                 ctx.log(&format!("stat refused: {}", error_name(error)));
             }
-            runner.best = Some(ticks);
+            self.times.insert(name, ticks);
             let _ = ctx.send(
                 player,
                 &text(
@@ -307,7 +309,7 @@ impl Game for Parkour {
             falls: Cooldowns::new(),
             runners: BTreeMap::new(),
             places: BTreeSet::new(),
-            scored: false,
+            times: BTreeMap::new(),
             live: false,
         })
     }
@@ -320,7 +322,7 @@ impl Game for Parkour {
         }
         self.clock.reset();
         self.clock.start(ctx.tick());
-        self.scored = false;
+        self.times.clear();
         self.live = true;
     }
 
@@ -370,7 +372,7 @@ impl Game for Parkour {
         }
         // An empty course waits for players unless there is a time to keep.
         let done = if self.places.is_empty() {
-            self.scored
+            !self.times.is_empty()
         } else {
             self.places.iter().all(|player| {
                 self.runners

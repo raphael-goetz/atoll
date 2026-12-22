@@ -352,6 +352,10 @@ fn a_parkour_player_who_leaves_early_keeps_the_best_time() -> Result {
     run(&mut game, &[runner], 12);
     run_slow_then_leave(&mut game, runner);
     assert!(game.round_active(), "the other player still runs");
+    // Back in the same round, a slower run does not change the best time.
+    game.player_joined(runner, "Runner");
+    run(&mut game, &[runner], 20);
+    game.player_left(runner);
     // The last player leaves too: the round ends with the time it holds.
     game.player_left(other);
     game.tick();
