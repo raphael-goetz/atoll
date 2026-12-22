@@ -150,6 +150,10 @@ async fn one_broken_group_or_network_does_not_stop_the_others() {
     let [damaged, unknown, healthy] = &fixtures[..] else {
         unreachable!()
     };
+    // Its rollout has to be advanced after it began.
+    healthy.node.inventory(&host, json!({})).await;
+    op.change("group.scale", healthy.scale(1)).await;
+    healthy.ready_replica(&host).await;
     let edit = |f: &Fixture, change: &dyn Fn(&mut Value)| {
         host.store
             .write(|tx| {
@@ -173,8 +177,21 @@ async fn one_broken_group_or_network_does_not_stop_the_others() {
     assert!(blocked["release"].is_null());
     assert_eq!(state["revision"], 1);
     let state = group(&host, healthy).await;
+    assert_eq!(state["rollout"]["status"], "running");
+    let controller = host.client(Principal::new("rollout-controller", ["network.write"]));
+    for _ in 0..6 {
+        rollout::serve(&host, &healthy.node, &healthy.group, 100_000, None).await;
+        let errors = control::advance_rollouts(&host.registry, &controller.ctx)
+            .await
+            .unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        rollout::exit_drained(&host, &healthy.node).await;
+    }
+    let state = group(&host, healthy).await;
     assert_eq!(state["rollout"]["status"], "completed");
     assert_eq!(state["revision"], 2);
+    let scaled = atoll_control::scaling::run_once(&host.store, Timestamp::now()).unwrap();
+    assert!(scaled.is_empty(), "{scaled:?}");
 }
 
 #[tokio::test]

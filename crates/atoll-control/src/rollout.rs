@@ -1089,7 +1089,14 @@ pub fn pending_rollouts(
     let mut pending = BTreeMap::new();
     if let Some(networks) = tx.get(crate::repository::NETWORKS, &())? {
         for &network_id in networks.value.keys() {
-            let s = Snapshot::load(tx, network_id)?;
+            // One unreadable network must not stop the rollouts of the others.
+            let s = match Snapshot::load(tx, network_id) {
+                Ok(s) => s,
+                Err(error) => {
+                    tracing::error!(network = %network_id, code = ?error.code, "deployment state unreadable, its rollouts wait");
+                    continue;
+                }
+            };
             for group in s.desired.groups.values() {
                 if !group.rollout.as_ref().is_some_and(Rollout::running) {
                     continue;
