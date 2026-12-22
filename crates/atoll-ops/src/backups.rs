@@ -45,6 +45,11 @@ const ERASURES: Table<Value, Erasure> = Table::new("privacy.backup_expiry", 1);
 // Expire affected generations this long before the deadline, so a repository
 // that cannot be reached for a while does not miss it.
 const ERASURE_SLACK: u64 = 24 * 60 * 60;
+// While expiry would delete the last generation and backups are enabled, wait
+// for a new backup until this long before the deadline.
+const ERASURE_LAST_CALL: u64 = 2 * CLEANUP;
+// How long before the deadline the status says that nothing would be left.
+const ERASURE_NOTICE: u64 = 7 * 24 * 60 * 60;
 // A generation carries the whole second its run started in, and an erasure
 // commits shortly after its own timestamp. A generation this young may still
 // hold the erased data, so it goes as well.
@@ -71,9 +76,18 @@ fn covered(erased_at: atoll_types::Timestamp) -> u64 {
 /// Generations created before this are due for deletion, because an erasure
 /// covers them whose backup deadline is within the slack window.
 fn expire_before(tx: &impl ReadTransaction, now: u64) -> Result<Option<u64>, atoll_store::Error> {
+    expire_within(tx, now, ERASURE_SLACK)
+}
+
+/// [`expire_before`] for the erasures whose deadline is at most `ahead` away.
+fn expire_within(
+    tx: &impl ReadTransaction,
+    now: u64,
+    ahead: u64,
+) -> Result<Option<u64>, atoll_store::Error> {
     let mut cutoff = None;
     tx.visit(ERASURES, |_, row| {
-        if seconds(row.value.expire_at) <= now + ERASURE_SLACK {
+        if seconds(row.value.expire_at) <= now + ahead {
             cutoff = cutoff.max(Some(covered(row.value.erased_at)));
         }
         Ok(())
@@ -353,12 +367,14 @@ impl ReadOperation for Status {
     async fn execute(&self, ctx: &Context, _: Empty) -> Result<StatusOutput, ApiError> {
         let store = store(ctx)?;
         blocking(move || {
-            let (config, state) = store.read(|tx| {
+            let now = now();
+            let (config, state, expiring) = store.read(|tx| {
                 Ok((
                     tx.get(CONFIG, &())?.map(|row| row.value),
                     tx.get(STATUS, &())?
                         .map(|row| row.value)
                         .unwrap_or_default(),
+                    expire_within(tx, now, ERASURE_NOTICE)?,
                 ))
             })?;
             let repo = config
@@ -369,8 +385,19 @@ impl ReadOperation for Status {
                 .and_then(|r| r.generations().ok())
                 .map_or(0, |g| g.len());
             let bytes_held = repo.as_ref().and_then(|r| r.usage().ok());
+            let mut unsatisfied = unsatisfied(config.as_ref(), &state, now);
+            if let Some(inventory) = repo.as_ref().and_then(|r| r.inventory().ok()) {
+                if inventory.is_empty() && state.last_success.is_some() {
+                    unsatisfied.push(
+                        "The repository holds no generation, so nothing can be restored".into(),
+                    );
+                }
+                if expiring.is_some_and(|cutoff| inventory.emptied_by(cutoff)) {
+                    unsatisfied.push("Every generation is from before a privacy erasure and is deleted within the next days. Without a new backup nothing can be restored".into());
+                }
+            }
             Ok(StatusOutput {
-                unsatisfied: unsatisfied(config.as_ref(), &state, now()),
+                unsatisfied,
                 pending: state.requested || state.prune_requested,
                 config,
                 generations,
@@ -801,14 +828,16 @@ fn update(store: &Store, change: impl FnOnce(&mut BackupState)) -> Result<(), Ap
     Ok(())
 }
 
-/// Apply retention and delete what a due erasure covers.
+/// Apply retention and delete what an erasure covers whose deadline is at most
+/// `ahead` away.
 fn clean(
     store: &Store,
     config: &BackupConfig,
     repo: &Result<Repository, BackupError>,
     now: u64,
+    ahead: u64,
 ) -> Result<(), ApiError> {
-    let cutoff = store.read(|tx| expire_before(tx, now))?;
+    let cutoff = store.read(|tx| expire_within(tx, now, ahead))?;
     let result = attempt(repo, |repo| repo.prune(&config.retention, cutoff));
     record(store, now, &result, |s| {
         s.next_cleanup = Some(
@@ -905,10 +934,7 @@ fn back_up(
     };
     let result = match store.backup(repo, &options) {
         Err(BackupError::LimitReached { limit, needed }) => {
-            let cutoff = store
-                .read(|tx| expire_before(tx, now))
-                .map_err(|e| e.to_string())?;
-            match repo.make_room(&config.retention, cutoff, now) {
+            match repo.make_room(&config.retention, now) {
                 Ok(report) if !report.removed.is_empty() => {
                     tracing::info!(
                         removed = report.removed.len(),
@@ -955,10 +981,21 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
         let planned = state.prune_planned.unwrap_or_default();
         prune_planned(store, &config, &repo, &planned, now)?;
     }
-    if cleanup_due {
-        clean(store, &config, &repo, now)?;
+    // Expiry must not leave the repository empty while a backup can still
+    // replace what goes.
+    let last_ones = cleanup_due && config.enabled && {
+        let cutoff = store.read(|tx| expire_before(tx, now))?;
+        cutoff.is_some_and(|cutoff| {
+            repo.as_ref()
+                .ok()
+                .and_then(|repo| repo.inventory().ok())
+                .is_some_and(|inventory| inventory.emptied_by(cutoff))
+        })
+    };
+    if cleanup_due && !last_ones {
+        clean(store, &config, &repo, now, ERASURE_SLACK)?;
     }
-    if !backup_due {
+    if !backup_due && !last_ones {
         return Ok(true);
     }
     update(store, |s| {
@@ -969,13 +1006,16 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
         Ok(generation) => {
             tracing::info!(generation = %generation.id, objects = generation.objects, "backup completed");
             update(store, |s| s.last_success = Some(generation))?;
-            clean(store, &config, &repo, now)?;
+            clean(store, &config, &repo, now, ERASURE_SLACK)?;
         }
         Err(message) => {
             tracing::warn!(error = %message, "backup failed");
             update(store, |s| {
                 s.last_failure = Some(Failure { at: now, message })
             })?;
+            if last_ones {
+                clean(store, &config, &repo, now, ERASURE_LAST_CALL)?;
+            }
         }
     }
     Ok(true)

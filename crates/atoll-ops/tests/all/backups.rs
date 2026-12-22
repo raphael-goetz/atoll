@@ -397,7 +397,11 @@ async fn erasure_deadlines_hold_while_backups_fail_or_are_disabled() {
                 .unwrap()
         };
         assert!(!expired(&host.store));
-        assert!(atoll_ops::backups::tick(&host.store, start + 100 + 9 * day).unwrap());
+        assert!(atoll_ops::backups::tick(&host.store, start + 200 + 9 * day).unwrap());
+        // A failing backup may still replace the last generation, so that one
+        // waits until shortly before the deadline.
+        assert_eq!(repo.generations().unwrap().len(), usize::from(enabled));
+        assert!(atoll_ops::backups::tick(&host.store, start + 10 * day - 3600).unwrap());
         assert!(repo.generations().unwrap().is_empty(), "enabled: {enabled}");
         assert!(expired(&host.store));
     }
@@ -682,4 +686,54 @@ async fn an_unreadable_generation_does_not_stop_an_erasure_deadline() {
     assert!(report.problems.is_empty(), "{:?}", report.problems);
     assert!(atoll_ops::backups::tick(&host.store, start + 4 * 3600).unwrap());
     assert!(covered(&host.store));
+}
+
+// Fails without the fix: the expiry ran before the backup, so a backup that
+// failed right after it left an empty repository a day early, and the status
+// said nothing about either.
+#[tokio::test]
+async fn expiry_takes_a_backup_before_it_deletes_the_last_generation() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    let config = json!({
+        "repository": path,
+        "recipient": key.recipient().to_string(),
+        "interval_minutes": 7 * 24 * 60,
+    });
+    host.change(&owner, "backup.configure", config)
+        .await
+        .unwrap();
+    let start = unix_now() - 24 * 3600;
+    assert!(atoll_ops::backups::tick(&host.store, start).unwrap());
+    let repo = Repository::open(&path).unwrap();
+    let old = repo.latest().unwrap().id;
+    // The deadline is close, and the next backup is not due for days.
+    erased(&host.store, start + 100, start + 24 * 3600);
+    let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert!(
+        status["unsatisfied"]
+            .to_string()
+            .contains("from before a privacy erasure"),
+        "{status}"
+    );
+    assert!(atoll_ops::backups::tick(&host.store, start + 3600).unwrap());
+    let left = repo.generations().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_ne!(left[0].id, old);
+    assert_eq!(left[0].created_at, start + 3600);
+
+    // An empty repository is reported although the last backup succeeded.
+    for name in std::fs::read_dir(path.join("generations")).unwrap() {
+        std::fs::remove_file(name.unwrap().path()).unwrap();
+    }
+    let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert!(
+        status["unsatisfied"]
+            .to_string()
+            .contains("holds no generation"),
+        "{status}"
+    );
 }

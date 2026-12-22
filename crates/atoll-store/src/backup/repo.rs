@@ -165,6 +165,22 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    /// Whether deleting everything created before `cutoff` would delete every
+    /// generation there is.
+    pub fn emptied_by(&self, cutoff: u64) -> bool {
+        !self.generations.is_empty()
+            && self.unreadable.is_empty()
+            && self
+                .generations
+                .iter()
+                .all(|g| g.summary.created_at < cutoff)
+    }
+
+    /// Whether there is no generation, not even an unreadable one.
+    pub fn is_empty(&self) -> bool {
+        self.generations.is_empty() && self.unreadable.is_empty()
+    }
+
     /// What [`Repository::prune`] would remove and keep.
     pub fn plan(&self, policy: &Retention, expire_before: Option<u64>) -> PrunePlan {
         let pairs = self
@@ -690,13 +706,8 @@ impl Repository {
     /// were there already. It removes what the next backup would replace, so
     /// that a repository at its storage limit can take that backup. The
     /// newest generation stays, because the next backup may still fail.
-    pub fn make_room(
-        &self,
-        policy: &Retention,
-        expire_before: Option<u64>,
-        incoming: u64,
-    ) -> Result<PruneReport, BackupError> {
-        self.prune_for(policy, expire_before, Some(incoming))
+    pub fn make_room(&self, policy: &Retention, incoming: u64) -> Result<PruneReport, BackupError> {
+        self.prune_for(policy, None, Some(incoming))
     }
 
     /// Read what is in the repository once, to plan retention from it.
