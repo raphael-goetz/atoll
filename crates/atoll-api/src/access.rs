@@ -137,6 +137,7 @@ pub(super) fn node_operation(name: &str) -> bool {
             | NODE_ARTIFACT
             | atoll_ops::control::NODE_MAP
             | atoll_ops::follow::NODE_CONTENT
+            | atoll_ops::control::NODE_RESULTS
             | atoll_ops::instances::NODE_ACCESS
     )
 }

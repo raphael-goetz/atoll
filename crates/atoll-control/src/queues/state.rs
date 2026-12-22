@@ -9,7 +9,7 @@ use atoll_routing::seats::{Claim, Ledger, Member, ReservationId, SeatError};
 use atoll_types::{GroupId, PlayerId, Timestamp, players::SessionEpoch};
 use serde::{Deserialize, Serialize};
 
-use super::{Attachment, Countdown, Position, QueuePolicy, QueueView, TicketView};
+use super::{Attachment, Countdown, MatchFailure, Position, QueuePolicy, QueueView, TicketView};
 
 const LEASE_SECONDS: u32 = 30;
 const ROSTER_SECONDS: u32 = 60;
@@ -83,6 +83,8 @@ pub(crate) struct Book {
     ranked: Option<Timestamp>,
     entries: BTreeMap<PlayerId, Ticket>,
     rooms: BTreeMap<GroupId, Countdown>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    failures: BTreeMap<GroupId, MatchFailure>,
 }
 
 impl Book {
@@ -230,6 +232,8 @@ impl Book {
     fn advance(&mut self, policy: &QueuePolicy, now: Timestamp) {
         self.entries.retain(|_, t| t.expires > now);
         self.rooms
+            .retain(|group, _| policy.rooms.iter().any(|rule| *group == rule.group));
+        self.failures
             .retain(|group, _| policy.rooms.iter().any(|rule| *group == rule.group));
         let mut ready = BTreeMap::<_, Vec<_>>::new();
         let mut present = BTreeSet::new();
@@ -585,6 +589,7 @@ impl Book {
             matches: self.leases.values().map(|l| l.view.clone()).collect(),
             rankings: self.rankings,
             rooms: self.rooms.clone(),
+            failures: self.failures.clone(),
             ..self.counts(now)
         };
         for t in self.entries.values().filter(|t| t.expires > now) {

@@ -1,0 +1,63 @@
+//! Privacy source for durable game round results.
+
+use atoll_control::privacy::{self as rounds, Subject};
+use atoll_store::ReadTransaction;
+use atoll_types::ApiError;
+use serde_json::Value;
+
+use super::{Source, Target, handlers::project_rows};
+use crate::players;
+
+fn with<T>(
+    tx: &impl ReadTransaction,
+    who: Target,
+    act: impl FnOnce(&Subject<'_>) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let names = players::known_names(tx, who.subject)?;
+    act(&Subject {
+        network: who.subject.network,
+        player: who.subject.player,
+        names: &names,
+    })
+}
+
+pub(super) fn source() -> Source {
+    Source {
+        name: "game_results",
+        tables: rounds::TABLES,
+        discover: |tx, who| with(tx, who, |subject| rounds::discover(tx, subject)),
+        export: |tx, who, _| {
+            let rows = with(tx, who, |subject| rounds::export(tx, subject))?;
+            Ok((!rows.is_empty()).then_some(Value::Array(rows)))
+        },
+        redact: |_, rows| {
+            project_rows(
+                rows,
+                &[
+                    "game",
+                    "version",
+                    "recorded_at",
+                    "outcome",
+                    "named_winner",
+                    "rank",
+                    "score",
+                    "stats",
+                ],
+            )
+        },
+        erase: |tx, who, _, _| {
+            let names = players::known_names(tx, who.subject)?;
+            rounds::erase(
+                tx,
+                &Subject {
+                    network: who.subject.network,
+                    player: who.subject.player,
+                    names: &names,
+                },
+            )
+        },
+        // Kept until erased. A time limit needs a policy field first.
+        preview: |_, _| Ok(0),
+        retain: |_, _| Ok(0),
+    }
+}

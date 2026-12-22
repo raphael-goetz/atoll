@@ -82,6 +82,7 @@ pub(crate) fn prepare(
         // A direct pin alone does not provide a complete world tree.
         return Err(PrepareError::Map);
     }
+    stage_games(&objects, directory, manifest)?;
     let config = objects
         .with_max_bytes(1024 * 1024)
         .get(manifest.configuration)?;
@@ -108,6 +109,47 @@ pub(crate) fn prepare(
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o500))?;
     }
     Ok(fs::canonicalize(executable)?)
+}
+
+/// The instance data directory shared by its generations (`../data` from
+/// the attempt directory, as rendered into `atoll.toml`).
+pub(crate) fn data_dir(directory: &Path) -> PathBuf {
+    directory.parent().unwrap_or(directory).join("data")
+}
+
+/// Stage the pinned game component and its manifest into `data/games` as
+/// `<digest>.wasm` and `<digest>.json`, replacing builds of earlier
+/// generations. Both blobs were verified above. Without a pinned game the
+/// directory is removed, so the arena starts no game host.
+fn stage_games(
+    objects: &BlobStore,
+    directory: &Path,
+    manifest: &atoll_control::Manifest,
+) -> Result<(), PrepareError> {
+    let games = data_dir(directory).join("games");
+    match fs::remove_dir_all(&games) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let (Some(component), Some(game_manifest)) = (manifest.game, manifest.game_manifest) else {
+        return Ok(());
+    };
+    fs::create_dir_all(&games)?;
+    let name = component.to_string();
+    for (pin, extension, limit) in [
+        (component, "wasm", 64 << 20),
+        (game_manifest, "json", 1 << 20),
+    ] {
+        let bytes = objects.clone().with_max_bytes(limit).get(pin)?;
+        let mut temporary = NamedTempFile::new_in(&games)?;
+        temporary.write_all(&bytes)?;
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist(games.join(format!("{name}.{extension}")))
+            .map_err(|error| error.error)?;
+    }
+    Ok(())
 }
 
 fn section<'a>(parent: &'a mut Table, name: &str) -> Result<&'a mut Table, PrepareError> {
@@ -317,6 +359,35 @@ mod tests {
         run(&job)?;
         job.manifest.configuration = stage.put(b"[server]\ndistro = 'survival'")?;
         assert!(matches!(run(&job), Err(PrepareError::Distro)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_pinned_game_is_staged_and_replaced_per_generation() -> TestResult {
+        let cache = tempfile::tempdir()?;
+        let stage = BlobStore::open(cache.path())?;
+        let mut job = work(stage.put(b"runtime")?, stage.put(b"[server]")?)?;
+        let instance = tempfile::tempdir()?;
+        let attempt = instance.path().join("1");
+        fs::create_dir_all(&attempt)?;
+        let component = stage.put(b"\0asm component")?;
+        let manifest = stage.put(br#"{"game":"capture","version":"1"}"#)?;
+        job.manifest.game = Some(component);
+        job.manifest.game_manifest = Some(manifest);
+        prepare(cache.path(), &attempt, &job, 5000, None)?;
+        let games = instance.path().join("data/games");
+        assert_eq!(
+            fs::read(games.join(format!("{component}.wasm")))?,
+            b"\0asm component"
+        );
+        assert_eq!(
+            fs::read(games.join(format!("{component}.json")))?,
+            br#"{"game":"capture","version":"1"}"#
+        );
+        job.manifest.game = None;
+        job.manifest.game_manifest = None;
+        prepare(cache.path(), &attempt, &job, 5000, None)?;
+        assert!(!games.exists(), "a generation without a game stages none");
         Ok(())
     }
 

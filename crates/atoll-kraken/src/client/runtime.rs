@@ -637,6 +637,13 @@ impl View {
         self.entry(id)?.value.downcast_ref()
     }
 
+    /// Every effective definition of one compiled type, in unspecified order.
+    pub fn iter<T: Send + Sync + 'static>(&self) -> impl Iterator<Item = (ContentId, &T)> {
+        self.slots
+            .iter()
+            .filter_map(|(id, slot)| Some((*id, slot.at(self.reached)?.value.downcast_ref::<T>()?)))
+    }
+
     /// Effective revision of a single definition, including partial activation.
     pub fn revision(&self, id: ContentId) -> Option<RevisionRef> {
         Some(self.entry(id)?.revision)

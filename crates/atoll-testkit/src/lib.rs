@@ -247,6 +247,12 @@ pub enum BotEvent {
     },
     /// The server released these entity IDs.
     EntitiesRemoved(Vec<i32>),
+    /// The server changed this client's game mode (0 survival, 1 creative,
+    /// 2 adventure, 3 spectator).
+    GameMode(u8),
+    /// The server attached the camera to this entity ID. The bot's own ID
+    /// means its own view.
+    Camera(i32),
     /// An action bar, title, boss bar or sidebar packet as a stock client gets it.
     Hud(atoll_wire::hud::HudPacket),
     /// An inventory window opened, changed or closed.
@@ -480,6 +486,12 @@ impl Bot {
     pub async fn attack(&self, entity_id: i32) -> Result<(), BotError> {
         self.send(serverbound::swing()?, Change::None).await?;
         self.send(serverbound::attack(entity_id)?, Change::None)
+            .await
+    }
+
+    /// Close an open window, as the client does on Escape.
+    pub async fn close_window(&self, window: i32) -> Result<(), BotError> {
+        self.send(atoll_wire::menus::close(window)?, Change::None)
             .await
     }
 

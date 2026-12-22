@@ -4,6 +4,7 @@
 
 mod authority;
 mod gate;
+pub(crate) mod observe;
 mod replica;
 pub(crate) mod social;
 

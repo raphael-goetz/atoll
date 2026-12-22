@@ -429,6 +429,7 @@ version = "0.0.0"
 dependencies = [
  "argon2",
  "atoll-ai",
+ "atoll-control",
  "atoll-kraken",
  "atoll-moderation",
  "atoll-ops",
@@ -444,6 +445,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "tracing",
  "zip",
 ]
 
@@ -538,6 +540,7 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
+ "uuid",
 ]
 
 [[package]]
@@ -858,6 +861,7 @@ dependencies = [
  "atoll-chat",
  "atoll-content",
  "atoll-model",
+ "atoll-moderation",
  "atoll-observe",
  "atoll-types",
  "atoll-wire",
@@ -908,9 +912,11 @@ dependencies = [
  "atoll-game-host",
  "atoll-kraken",
  "atoll-model",
+ "atoll-moderation",
  "atoll-node",
  "atoll-ops",
  "atoll-pack",
+ "atoll-proxy",
  "atoll-pumpkin",
  "atoll-store",
  "atoll-testkit",
@@ -918,6 +924,7 @@ dependencies = [
  "atoll-wire",
  "atoll-world",
  "axum",
+ "blake3",
  "clap",
  "md5",
  "png",
@@ -973,6 +980,7 @@ version = "0.0.0"
 dependencies = [
  "atoll-api",
  "atoll-auth",
+ "atoll-chat",
  "atoll-client",
  "atoll-content",
  "atoll-kraken",

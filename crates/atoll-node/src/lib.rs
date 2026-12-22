@@ -12,6 +12,7 @@ pub use arena_map::ArenaMap;
 mod inventory;
 mod local;
 mod monitor;
+mod outbox;
 mod runtime;
 mod transfer;
 
@@ -28,11 +29,11 @@ use std::{
 
 use atoll_client::Client;
 use atoll_control::{
-    Assignments, Enroll, Intent, MAX_RESTARTS, Node, Phase, Poll, Report, RuntimeOutcome,
-    RuntimePhase, Transition, Work,
+    Assignments, Enroll, Intent, MAX_RESTARTS, Node, Phase, Poll, Report, ReportResults,
+    ResultsReceipt, RuntimeOutcome, RuntimePhase, Transition, Work,
 };
 use atoll_ops::{
-    control::{NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT},
+    control::{NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT, NODE_RESULTS},
     instances::{Exchange, NODE_ACCESS, Response, Work as Access},
 };
 use atoll_types::{ApiError, ErrorCode, InstanceId, NetworkId, NodeId, Scope, Timestamp};
@@ -46,6 +47,7 @@ pub use monitor::MONITOR_LOST;
 use monitor::Survivor;
 #[doc(hidden)]
 pub use monitor::{exec_server, supervise};
+use outbox::Outbox;
 
 /// Versioned template pin for the server entry point bundled with `atoll up`.
 /// Publish these bytes as the runtime artifact only for a local node. This
@@ -418,7 +420,49 @@ impl Agent {
         if let Err(error) = self.access().await {
             warn!(code = %error.code, "instance access exchange failed");
         }
+        // Failures are logged per instance and retried on the next tick.
+        let _logged = self.results().await;
         Ok(())
+    }
+
+    /// Submit sealed game rounds from each running arena's `data/results`,
+    /// one bounded report per instance and tick, and delete each file once
+    /// control stored it. A record refused as invalid moves to `data/refused`.
+    /// After any other error the files stay for the next tick; the remaining
+    /// instances still report. Returns the first such error.
+    pub async fn results(&mut self) -> Result<(), ApiError> {
+        let Some(snapshot) = &self.snapshot else {
+            return Ok(());
+        };
+        let outboxes: Vec<_> = snapshot
+            .assignments
+            .iter()
+            .filter(|w| w.assignment.intent == Intent::Run && w.manifest.game.is_some())
+            .map(|w| Outbox {
+                instance: w.assignment.id,
+                generation: w.assignment.generation,
+                dir: artifacts::data_dir(&self.processes.directory(w)).join("results"),
+            })
+            .collect();
+        let (network_id, node_id) = (self.config.network_id, self.config.node_id);
+        outbox::drain(&outboxes, |instance_id, generation, records| {
+            let client = self.client.clone();
+            async move {
+                let request = ReportResults {
+                    network_id,
+                    node_id,
+                    instance_id,
+                    generation,
+                    records,
+                };
+                let plan = client.plan(NODE_RESULTS, &request).await?;
+                let receipt = client
+                    .apply::<ResultsReceipt>(NODE_RESULTS, &request, plan.plan_id, None)
+                    .await?;
+                Ok(receipt.output)
+            }
+        })
+        .await
     }
 
     /// Hand console commands to running generations and answer relayed log

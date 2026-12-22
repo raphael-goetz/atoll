@@ -432,7 +432,7 @@ mod tests {
 
     // An editor who may bind the actions of the menu and the NPC below.
     fn author(store: &Store, network: NetworkId) -> Kraken {
-        Kraken::new(store.clone(), network).with_binding_permissions(["menus.open", "games.emit"])
+        Kraken::new(store.clone(), network).with_binding_permissions(["cms.write"])
     }
 
     fn text(value: &str) -> Value {
