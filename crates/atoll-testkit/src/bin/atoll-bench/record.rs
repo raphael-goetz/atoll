@@ -2,7 +2,10 @@
 //!
 //! [`build`] only computes, so tests can give it made-up snapshots.
 
-use std::{collections::BTreeMap, time::SystemTime};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, SystemTime},
+};
 
 use atoll_wire::stats::WireStats;
 use serde_json::{Value, json};
@@ -18,6 +21,8 @@ use crate::{
 pub(crate) struct Snapshot {
     pub(crate) at: Instant,
     pub(crate) wall: SystemTime,
+    /// The hardware clock without the kernel's rate correction, where there is one.
+    pub(crate) raw: Option<Duration>,
     pub(crate) usage: Vec<Usage>,
     pub(crate) metrics: Vec<BTreeMap<String, f64>>,
     pub(crate) wire: WireStats,
@@ -34,6 +39,28 @@ fn clock_step_ms(first: &Snapshot, last: &Snapshot) -> f64 {
         Err(back) => -back.duration().as_secs_f64(),
     };
     (wall - last.at.duration_since(first.at).as_secs_f64()) * 1000.0
+}
+
+/// CLOCK_MONOTONIC_RAW. Linux corrects the rate of the wall clock and of the
+/// monotonic clock together, so only this one shows a wrong correction.
+#[cfg(target_os = "linux")]
+pub(crate) fn raw_clock() -> Option<Duration> {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::MonotonicRaw);
+    let seconds = u64::try_from(now.tv_sec).ok()?;
+    Some(Duration::new(seconds, u32::try_from(now.tv_nsec).ok()?))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn raw_clock() -> Option<Duration> {
+    None
+}
+
+/// How much faster the monotonic clock ran than the raw one, as a share. All
+/// ticks and windows follow the monotonic clock.
+fn clock_rate_error(first: &Snapshot, last: &Snapshot) -> Option<f64> {
+    let raw = last.raw?.checked_sub(first.raw?)?.as_secs_f64();
+    let kept = last.at.duration_since(first.at).as_secs_f64();
+    (raw > 0.0).then(|| kept / raw - 1.0)
 }
 
 fn delta(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, key: &str) -> f64 {
@@ -263,6 +290,7 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
         "join_seconds": step.join_seconds,
         "window_s": seconds,
         "clock_step_ms": clock_step_ms(first, last),
+        "clock_rate_error": clock_rate_error(first, last),
         "player_seconds": player_seconds,
         "connected_min": players.fewest,
         // Over the whole session, because a bot that is gone stays gone.
@@ -286,8 +314,6 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
 /// Made-up windows that go through the same [`build`] as measured ones.
 #[cfg(test)]
 pub(crate) mod sample {
-    use std::time::Duration;
-
     use super::*;
     use crate::procs::parse_prometheus;
 
@@ -302,6 +328,7 @@ pub(crate) mod sample {
             Snapshot {
                 at: at + elapsed,
                 wall: wall + elapsed,
+                raw: Some(Duration::from_secs(100) + elapsed),
                 usage: vec![Usage {
                     user: 1.0 + scale as f64 * cpu * 0.3,
                     system: 1.0,

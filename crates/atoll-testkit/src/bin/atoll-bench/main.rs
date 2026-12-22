@@ -600,6 +600,7 @@ fn snapshot(procs: &[Proc], tally: &Tally) -> Result<Snapshot> {
     Ok(Snapshot {
         at: Instant::now(),
         wall: SystemTime::now(),
+        raw: record::raw_clock(),
         usage: procs.iter().map(Proc::usage).collect::<Result<_>>()?,
         metrics: procs.iter().map(Proc::metrics).collect(),
         wire: stats::snapshot(),

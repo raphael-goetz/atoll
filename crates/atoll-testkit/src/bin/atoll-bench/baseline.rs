@@ -208,6 +208,10 @@ pub(crate) fn metrics(record: &Value) -> Result<Vec<(Key, Class, f64)>> {
 /// window. Ordinary time synchronisation stays far below it.
 const CLOCK_STEP_MS: f64 = 100.0;
 
+/// Largest rate difference between the monotonic clock and the raw one. Time
+/// synchronisation corrects by 0.05 % at most.
+const CLOCK_RATE: f64 = 0.001;
+
 /// Corrections per position report above which the bots walked somewhere else
 /// than the server saw them.
 const CORRECTIONS: f64 = 0.02;
@@ -238,6 +242,15 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
     if step.abs() > CLOCK_STEP_MS {
         found.push(format!(
             "the system clock moved by {step:.0} ms during the window"
+        ));
+    }
+    // Only Linux has the raw clock.
+    let rate = &record["clock_rate_error"];
+    let checked = !rate.is_null() || record["machine"]["os"] == "linux";
+    if checked && high(rate).abs() > CLOCK_RATE {
+        found.push(format!(
+            "the system clock ran {:+.2} % off the hardware clock",
+            high(rate) * 100.0
         ));
     }
     let bots = record["bots"].as_u64().unwrap_or(0);
@@ -894,6 +907,8 @@ mod tests {
         type Broken = (&'static str, Value, &'static str);
         let cases: Vec<Broken> = vec![
             ("/clock_step_ms", json!(-101.0), "clock moved by -101 ms"),
+            ("/clock_rate_error", json!(-0.0833), "clock ran -8.33 % off"),
+            ("/clock_rate_error", Value::Null, "off the hardware clock"),
             ("/connected_min", json!(19), "at least 19 online"),
             ("/failed_joins", json!(1), "1 failed joins"),
             ("/disconnects", json!(1), "1 lost connections"),

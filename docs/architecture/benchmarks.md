@@ -94,9 +94,15 @@ read-only, the way they serve a real map. The flight check is unchanged.
   packets are those the bots inflated, so the sender compressed them. The proxy
   also counts its own frames, compressions and socket writes. The server has no
   counter for its socket writes.
-- **Clock.** Every record holds how far the wall clock moved away from the
-  monotonic clock during the window. More than 100 ms makes the run incomplete,
-  because a machine whose clock jumps cannot time anything.
+- **Clock.** Every record holds two clock checks over the window. The wall clock
+  may not move more than 100 ms against the monotonic clock: that finds a jump.
+  It cannot find a wrong rate, because Linux applies one rate correction to both.
+  So the monotonic clock may also not run more than 0.1 % faster or slower than
+  the raw hardware clock (`CLOCK_MONOTONIC_RAW`), which has no such correction.
+  A record outside either limit is refused. macOS has no raw clock here and
+  stores no rate. A hardware clock that is wrong itself, for example inside a
+  virtual machine, shows only against another machine: compare the start and end
+  of a long run with a second computer.
 - **Refused records.** A record counts only if the load happened. Otherwise the
   command fails, and neither a check nor a baseline accepts the record. It is
   refused if
