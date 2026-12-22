@@ -55,9 +55,10 @@ compiler refuses a build whose hitbox names a bone the rig lacks or has twice.
   [bot test](../../crates/atoll-testkit/tests/all/hitboxes.rs) measured one actor
   with 8 moving boxes over 40 ticks: 320 position packets for a close viewer
   (8 per tick) and 80 for a distant one (2 per tick). Turning boxes change their
-  size too and took 640 and 160 packets. For 10 close and 90 distant viewers
-  that adds up to 260 position packets per tick instead of 800. The hit check always uses the exact boxes of every
-  tick.
+  size too: 640 packets for the close viewer, 128 to 160 for the distant one,
+  whose samples can fall on equal poses of a swing. By the first two numbers, 10
+  close and 90 distant viewers cost 260 position packets per tick instead of 800.
+  The hit check always uses the exact boxes of every tick.
 - **Clicks:** the engine reports attacks and interactions on IDs outside the
   world (vendor patch P092). The ID only selects an actor. At the next tick
   boundary the [validator](../../crates/atoll-model/src/rig/hitbox.rs) checks
