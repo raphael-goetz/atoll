@@ -120,8 +120,9 @@ read-only, the way they serve a real map. The flight check is unchanged.
 - **Refused records.** A record counts only if the load happened. Otherwise the
   command fails, and neither a check nor a baseline accepts the record. It is
   refused if
-  - a bot could not join, was kicked or lost its connection, or had confirmed no
-    position after a join or a switch;
+  - a bot could not join, was kicked or lost its connection;
+  - one position from the server did not decode since the session began. The bot
+    cannot confirm it, and a server ignores the movement of such a player;
   - the bots did less than 70 % of the moves, attacks, finished edits or
     switches that their roles and tick rate should give. The driver derives that
     number from the constants the bots run with. Where only a few actions are

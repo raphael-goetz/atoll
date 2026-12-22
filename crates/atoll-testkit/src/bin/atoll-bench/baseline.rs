@@ -282,10 +282,10 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
             "at least {online} online, {failed} failed joins, {lost} lost connections"
         ));
     }
-    let unconfirmed = high(&record["unconfirmed"]);
-    if unconfirmed > 0.0 {
+    let lost_positions = high(&record["undecoded_positions"]);
+    if lost_positions > 0.0 {
         found.push(format!(
-            "{unconfirmed} joins or switches without a confirmed position"
+            "{lost_positions} positions from the server did not decode, so its bots were not where they walked"
         ));
     }
     let actions = &record["actions"];
@@ -697,7 +697,7 @@ fn load_table(records: &[Value]) -> String {
     }
     let mut text = String::from(
         "What the bots did, summed over all rounds including refused ones, and what the load should give:\n\n\
-         | Scenario | Bots | Moves | Attacks | Edits done (sent) | Switches (failed) | Corrections | Unconfirmed | Undecoded packets | Lowest ticks/s | Skipped bot ticks | Driver cores, most |\n\
+         | Scenario | Bots | Moves | Attacks | Edits done (sent) | Switches (failed) | Corrections | Undecoded positions | Undecoded packets | Lowest ticks/s | Skipped bot ticks | Driver cores, most |\n\
          |---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for ((scenario, bots), records) in rows {
@@ -732,7 +732,7 @@ fn load_table(records: &[Value]) -> String {
             expected("switches"),
             action("switch_failures"),
             action("corrections"),
-            top("unconfirmed"),
+            top("undecoded_positions"),
             share(action("undecoded"), action("packets")),
             share(
                 action("skipped_ticks"),
@@ -1063,7 +1063,11 @@ mod tests {
             ("/connected_min", json!(19), "at least 19 online"),
             ("/failed_joins", json!(1), "1 failed joins"),
             ("/disconnects", json!(1), "1 lost connections"),
-            ("/unconfirmed", json!(1), "without a confirmed position"),
+            (
+                "/undecoded_positions",
+                json!(1),
+                "1 positions from the server did not decode",
+            ),
             ("/actions/moves", json!(1500), "1500 moves"),
             ("/actions/attacks", json!(100), "100 attacks"),
             ("/actions/edits_done", json!(0), "0 edits_done"),

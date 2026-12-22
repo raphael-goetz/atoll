@@ -956,7 +956,7 @@ async fn measure(
         fewest: if minimum == usize::MAX { 0 } else { minimum },
         failed_joins: tally.failed.load(Relaxed),
         disconnects: tally.disconnected.load(Relaxed),
-        unconfirmed: tally.unconfirmed.load(Relaxed),
+        undecoded_positions: tally.undecoded_positions.load(Relaxed),
         switches: tally.switches.load(Relaxed),
         switch_failures: tally.switch_failures.load(Relaxed),
     };

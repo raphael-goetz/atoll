@@ -159,7 +159,7 @@ pub(crate) struct Players {
     pub(crate) fewest: usize,
     pub(crate) failed_joins: usize,
     pub(crate) disconnects: usize,
-    pub(crate) unconfirmed: usize,
+    pub(crate) undecoded_positions: u64,
     pub(crate) switches: u64,
     pub(crate) switch_failures: u64,
 }
@@ -343,7 +343,7 @@ pub(crate) fn build(seen: &Observation<'_>) -> Value {
         // Over the whole session, because a bot that is gone stays gone.
         "failed_joins": players.failed_joins,
         "disconnects": players.disconnects,
-        "unconfirmed": players.unconfirmed,
+        "undecoded_positions": players.undecoded_positions,
         "session_switches": players.switches,
         "session_switch_failures": players.switch_failures,
         "driver": { "cores": driver / seconds, "threads": crate::DRIVER_THREADS },
@@ -570,7 +570,7 @@ pub(crate) mod sample {
                 fewest: 20,
                 failed_joins: 0,
                 disconnects: 0,
-                unconfirmed: 0,
+                undecoded_positions: 0,
                 switches: 60,
                 switch_failures: 0,
             },

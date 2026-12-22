@@ -144,8 +144,9 @@ pub struct Reception {
     pub packets: u64,
     /// Packets that a [`BotOptions::lenient`] bot could not decode.
     pub undecoded: u64,
-    /// Positions sent by the server that the bot confirmed.
-    pub confirmed: u64,
+    /// Undecoded packets that carried a position. The bot could not confirm it,
+    /// so the server ignores its movement from then on.
+    pub undecoded_positions: u64,
 }
 
 /// Client observations in wire order. Positions are absolute X, Y, Z in blocks.

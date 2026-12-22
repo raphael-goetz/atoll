@@ -32,7 +32,7 @@ type Writer = FrameWriter<Output>;
 pub(super) struct Received {
     packets: AtomicU64,
     undecoded: AtomicU64,
-    confirmed: AtomicU64,
+    undecoded_positions: AtomicU64,
 }
 
 impl Received {
@@ -40,7 +40,7 @@ impl Received {
         Reception {
             packets: self.packets.load(Relaxed),
             undecoded: self.undecoded.load(Relaxed),
-            confirmed: self.confirmed.load(Relaxed),
+            undecoded_positions: self.undecoded_positions.load(Relaxed),
         }
     }
 }
@@ -431,6 +431,9 @@ impl Play {
         match self.interpret(bytes) {
             Err(_) if self.lenient => {
                 self.received.undecoded.fetch_add(1, Relaxed);
+                if atoll_wire::is_position_sync(bytes) {
+                    self.received.undecoded_positions.fetch_add(1, Relaxed);
+                }
                 Ok(PlayPacket::Other)
             }
             result => result,
@@ -502,7 +505,6 @@ impl Play {
                         pitch,
                     )?)
                     .await?;
-                self.received.confirmed.fetch_add(1, Relaxed);
                 if !self.loaded {
                     self.writer.write(serverbound::player_loaded()?).await?;
                     self.loaded = true;
@@ -697,7 +699,14 @@ mod tests {
         assert!(matches!(play.decode(&[5])?, PlayPacket::Other));
         assert!(matches!(play.decode(&[5, 1])?, PlayPacket::Other));
         let seen = play.received.read();
-        assert_eq!((seen.packets, seen.undecoded, seen.confirmed), (3, 1, 0));
+        assert_eq!((seen.packets, seen.undecoded), (3, 1));
+        assert_eq!(seen.undecoded_positions, 0);
+        // A teleport whose body is cut off after its ID.
+        let id = (0..=127).find(|id| atoll_wire::is_position_sync(&[*id]));
+        let id = id.ok_or("no position packet")?;
+        assert!(matches!(play.decode(&[id])?, PlayPacket::Other));
+        let seen = play.received.read();
+        assert_eq!((seen.undecoded, seen.undecoded_positions), (2, 1));
         Ok(())
     }
 

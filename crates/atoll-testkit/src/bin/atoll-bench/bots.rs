@@ -92,8 +92,8 @@ pub(crate) struct Tally {
     pub(crate) connected: AtomicUsize,
     pub(crate) failed: AtomicUsize,
     pub(crate) disconnected: AtomicUsize,
-    /// Joins and switches after which the bot had confirmed no position.
-    pub(crate) unconfirmed: AtomicUsize,
+    /// Positions from the server that did not decode, so no bot confirmed them.
+    pub(crate) undecoded_positions: AtomicU64,
     pub(crate) moves: AtomicU64,
     pub(crate) attacks: AtomicU64,
     pub(crate) edits: AtomicU64,
@@ -152,6 +152,8 @@ impl Tally {
         self.packets.fetch_add(now.packets - seen.packets, Relaxed);
         self.undecoded
             .fetch_add(now.undecoded - seen.undecoded, Relaxed);
+        self.undecoded_positions
+            .fetch_add(now.undecoded_positions - seen.undecoded_positions, Relaxed);
         *seen = now;
     }
 
@@ -464,9 +466,6 @@ pub(crate) async fn play(
     motion.arrive(spawn, role, &load);
     // Everything up to here belongs to the login.
     let mut seen = Reception::default();
-    if bot.reception().confirmed == 0 {
-        tally.unconfirmed.fetch_add(1, Relaxed);
-    }
     tally.receive(&bot, &mut seen);
     while let Ok(event) = bot.events().try_recv() {
         if let BotEvent::Disconnect { .. } = event {
@@ -639,7 +638,6 @@ fn skipped(between: Duration) -> u64 {
 }
 
 async fn switch(bot: &mut Bot, target: &str, tally: &Tally) -> bool {
-    let confirmed = bot.reception().confirmed;
     if bot.command(&format!("/server {target}")).await.is_err() {
         return false;
     }
@@ -658,9 +656,6 @@ async fn switch(bot: &mut Bot, target: &str, tally: &Tally) -> bool {
         .unwrap_or(false)
     {
         tally.switches.fetch_add(1, Relaxed);
-        if bot.reception().confirmed == confirmed {
-            tally.unconfirmed.fetch_add(1, Relaxed);
-        }
         true
     } else {
         tally.switch_failures.fetch_add(1, Relaxed);
