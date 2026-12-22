@@ -5,7 +5,7 @@ use std::io::{Cursor, Read, Write};
 use atoll_content::{
     AssetHash, BlockRegistry, ContentId, ContentSet, Definition, GlyphAdvances, HudRegistry,
     ItemComponents, ItemFallback, ItemRegistry, Key, Recording, SCHEMA_VERSION, Severity,
-    SoundArea, SoundRegistry,
+    SoundArea, SoundError, SoundRegistry,
 };
 use atoll_model::RuntimeRig;
 use atoll_store::BlobId;
@@ -619,19 +619,29 @@ pub fn release_hud_registry(registry: &[u8]) -> Result<HudRegistry, Diagnostic> 
 /// Load the sounds and emitters from a release's private registry artifact
 /// whose digest the caller already verified, such as a Kraken view artifact.
 /// Checks the target and uses the lengths measured when the pack was built.
-pub fn release_sound_registry(registry: &[u8]) -> Result<SoundRegistry, Diagnostic> {
+///
+/// `None` means that the pack was built before lengths were measured. Such a
+/// release has no placed sounds, so nothing it promises is missing.
+pub fn release_sound_registry(registry: &[u8]) -> Result<Option<SoundRegistry>, Diagnostic> {
     let data: Registry = serde_json::from_slice(registry).map_err(|_| integrity("/registry"))?;
     if data.target != data.target.target.profile() || data.target.target != data.allocations.target
     {
         return Err(integrity("/target"));
     }
-    SoundRegistry::compile(&data.content, &data.recordings).map_err(|error| {
-        Diagnostic::error(
+    let placed = data
+        .content
+        .entries
+        .iter()
+        .any(|entry| matches!(entry.definition, Definition::SoundEmitter(_)));
+    match SoundRegistry::compile(&data.content, &data.recordings) {
+        Ok(sounds) => Ok(Some(sounds)),
+        Err(SoundError::Recording) if data.recordings.is_empty() && !placed => Ok(None),
+        Err(error) => Err(Diagnostic::error(
             DiagnosticCode::Integrity,
             "/registry/recordings",
             error.to_string(),
-        )
-    })
+        )),
+    }
 }
 
 fn verify_members(zip: &[u8], files: &BTreeMap<String, Artifact>) -> Result<(), Diagnostic> {

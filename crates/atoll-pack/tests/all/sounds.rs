@@ -142,7 +142,7 @@ fn event_names_survive_unrelated_changes_and_reordering() {
         catalog(&second, "harbor")["bell/ring"]
     );
     assert_eq!(catalog(&first, "town"), catalog(&second, "town"));
-    let events = release_sound_registry(&second.registry).unwrap();
+    let events = release_sound_registry(&second.registry).unwrap().unwrap();
     let keys: Vec<_> = events.sounds().map(|s| (s.id, s.key.to_string())).collect();
     assert_eq!(
         keys,
@@ -185,7 +185,7 @@ fn the_registry_carries_lengths_and_a_stereo_point_is_reported() {
     let (content, blobs) = release(&resealed(1, 16_000));
     let pack = build(&content, &blobs);
     assert!(pack.warnings.is_empty(), "{:?}", pack.warnings);
-    let sounds = release_sound_registry(&pack.registry).unwrap();
+    let sounds = release_sound_registry(&pack.registry).unwrap().unwrap();
     // 800 samples at 8 kHz, played at 1.25 of its speed.
     let bell = sounds.sound(id(1)).unwrap();
     assert_eq!((bell.duration_ms, bell.range), (80.0, 48.0));
@@ -202,4 +202,25 @@ fn the_registry_carries_lengths_and_a_stereo_point_is_reported() {
     assert_eq!(pack.warnings[0].severity, Severity::Warning);
     assert_eq!(pack.warnings[0].path, "/entries/2/definition/data/sound");
     assert!(release_sound_registry(b"{}").is_err());
+}
+
+#[test]
+fn a_registry_from_before_measured_lengths_is_accepted_without_placed_sounds() {
+    let (mut content, blobs) = release(OGG);
+    let old = |pack: &CompiledPack| {
+        let mut registry: Value = serde_json::from_slice(&pack.registry).unwrap();
+        let measured = registry.as_object_mut().unwrap().remove("recordings");
+        assert!(measured.is_some());
+        serde_json::to_vec(&registry).unwrap()
+    };
+    // A placed sound needs its length, so this registry is damaged.
+    let error = release_sound_registry(&old(&build(&content, &blobs))).unwrap_err();
+    assert_eq!(error.path, "/registry/recordings");
+    // The release that such a build could contain.
+    content.entries.retain(|entry| entry.id != id(3));
+    assert!(
+        release_sound_registry(&old(&build(&content, &blobs)))
+            .unwrap()
+            .is_none()
+    );
 }

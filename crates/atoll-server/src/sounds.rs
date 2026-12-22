@@ -26,7 +26,15 @@ pub(crate) fn install(
     let Some(bytes) = view.artifact(REGISTRY_ARTIFACT) else {
         return Ok(None);
     };
-    let registry = release_sound_registry(bytes).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    let Some(registry) =
+        release_sound_registry(bytes).map_err(|d| anyhow::anyhow!("{}", d.message))?
+    else {
+        tracing::warn!(
+            %release,
+            "This release was built before sound lengths were measured. Build its pack again to play sounds from the server"
+        );
+        return Ok(None);
+    };
     if registry.is_empty() {
         return Ok(None);
     }
