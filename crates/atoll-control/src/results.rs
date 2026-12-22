@@ -502,6 +502,111 @@ impl Query for ListGameBests {
     }
 }
 
+/// Privacy callbacks of the result store. The host's registry installs them.
+/// Results have no time limit yet: they stay until a player's erasure.
+pub mod privacy {
+    use atoll_store::{ReadTransaction, WriteTransaction, WriteTx};
+    use atoll_types::{ApiError, NetworkId, PlayerId};
+    use serde_json::{Value, json};
+
+    use super::{RESULTS, StoredResult};
+
+    /// All tables that hold players of game rounds.
+    pub const TABLES: &[&str] = &[RESULTS.name];
+
+    /// A player as round results name them.
+    pub struct Subject<'a> {
+        /// Network that played the rounds.
+        pub network: NetworkId,
+        /// Game identity in places and statistics.
+        pub player: PlayerId,
+        /// Known names, because a game may name a player as the winner.
+        pub names: &'a [String],
+    }
+
+    impl Subject<'_> {
+        fn is(&self, player: &str) -> bool {
+            // Records keep the identity as text of any accepted spelling.
+            player.parse::<PlayerId>().is_ok_and(|id| id == self.player)
+        }
+
+        fn won(&self, row: &StoredResult) -> bool {
+            row.record.winner.as_deref().is_some_and(|winner| {
+                self.names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(winner))
+            })
+        }
+
+        fn played(&self, row: &StoredResult) -> bool {
+            row.record.placements.iter().any(|p| self.is(&p.player))
+                || row.record.stats.iter().any(|s| self.is(&s.player))
+                || self.won(row)
+        }
+    }
+
+    /// Whether any stored round names the player.
+    pub fn discover(tx: &impl ReadTransaction, who: &Subject<'_>) -> Result<bool, ApiError> {
+        let mut found = false;
+        tx.visit(RESULTS, |(network, _), row| {
+            found |= network == who.network && who.played(&row.value);
+            Ok(())
+        })?;
+        Ok(found)
+    }
+
+    /// The player's own places and statistics of every round, without other
+    /// players, arenas and the texts of the game.
+    pub fn export(tx: &impl ReadTransaction, who: &Subject<'_>) -> Result<Vec<Value>, ApiError> {
+        let mut rounds = Vec::new();
+        tx.visit(RESULTS, |(network, _), row| {
+            let row = row.value;
+            if network != who.network || !who.played(&row) {
+                return Ok(());
+            }
+            let place = row.record.placements.iter().find(|p| who.is(&p.player));
+            let stats: Vec<_> = row
+                .record
+                .stats
+                .iter()
+                .filter(|s| who.is(&s.player))
+                .map(|s| json!({"stat": s.stat, "delta": s.delta}))
+                .collect();
+            rounds.push(json!({
+                "game": row.record.game, "version": row.record.version,
+                "recorded_at": row.recorded_at, "outcome": row.record.outcome,
+                "named_winner": who.won(&row), "rank": place.map(|p| p.rank),
+                "score": place.map(|p| p.score), "stats": stats,
+            }));
+            Ok(())
+        })?;
+        Ok(rounds)
+    }
+
+    /// Remove the player from every round. The round stays with the other
+    /// players' places and statistics. Winner and summary are texts of the
+    /// game that can name the player, so they go too. The key stays, so a
+    /// repeated report cannot bring the record back.
+    pub fn erase(tx: &mut WriteTx, who: &Subject<'_>) -> Result<(), ApiError> {
+        let mut rows = Vec::new();
+        tx.visit(RESULTS, |key, row| {
+            if key.0 == who.network && who.played(&row.value) {
+                rows.push((key, row));
+            }
+            Ok(())
+        })?;
+        for (key, mut row) in rows {
+            let record = &mut row.value.record;
+            record.placements.retain(|p| !who.is(&p.player));
+            record.stats.retain(|s| !who.is(&s.player));
+            record.winner = None;
+            record.summary.clear();
+            tx.put(RESULTS, &key, &row.value, Some(row.version))?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

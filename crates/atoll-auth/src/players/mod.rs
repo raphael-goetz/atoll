@@ -137,6 +137,24 @@ fn resolve(
     Ok(Subject { network, player })
 }
 
+/// Every retained name of a player, including the current one.
+pub(crate) fn known_names(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+) -> Result<Vec<String>, ApiError> {
+    Ok(tx.get(PROFILES, &subject)?.map_or_else(Vec::new, |row| {
+        let mut names: Vec<_> = row
+            .value
+            .history
+            .names
+            .into_iter()
+            .map(|p| p.value)
+            .collect();
+        names.push(row.value.profile.name);
+        names
+    }))
+}
+
 fn observe<T: Eq>(periods: &mut Vec<Period<T>>, value: T, now: Timestamp) -> Result<(), ApiError> {
     if let Some(previous) = periods.last_mut() {
         if previous.value == value {
