@@ -30,6 +30,8 @@ pub(super) struct Renderer<'a> {
     pub(super) glyph_advances: GlyphAdvances,
     pub(super) font_textures: BTreeMap<String, Bitmap>,
     pub(super) recordings: BTreeMap<AssetHash, Recording>,
+    /// Recordings already in [`Self::files`], by file name.
+    recorded: BTreeMap<String, AssetHash>,
     pub(super) warnings: Vec<Diagnostic>,
     size: u64,
 }
@@ -75,6 +77,7 @@ impl<'a> Renderer<'a> {
             glyph_advances: BTreeMap::new(),
             font_textures: BTreeMap::new(),
             recordings: BTreeMap::new(),
+            recorded: BTreeMap::new(),
             warnings: Vec::new(),
             files: BTreeMap::new(),
             limits: Limits::default(),
@@ -336,20 +339,24 @@ impl<'a> Renderer<'a> {
                         finding.message = format!("{event}, {}: {}", asset.path, finding.message);
                         finding
                     };
-                    let bytes = self
-                        .read(asset, &pointer, DiagnosticCode::MissingAsset)
-                        .map_err(named)?;
-                    let audio = assets::sound::validate(&bytes, &self.limits)
-                        .map_err(|e| named(invalid(&pointer, e)))?;
-                    self.recordings.insert(
-                        asset.hash.clone(),
-                        Recording {
-                            duration_ms: audio.duration_ms,
-                            channels: audio.channels,
-                        },
-                    );
-                    self.put(file(&name, "sounds", ".ogg"), bytes, &pointer)
-                        .map_err(named)?;
+                    let target = file(&name, "sounds", ".ogg");
+                    // Thousands of variants can share one large recording.
+                    if self.recorded.get(&target) != Some(&asset.hash) {
+                        let bytes = self
+                            .read(asset, &pointer, DiagnosticCode::MissingAsset)
+                            .map_err(named)?;
+                        let audio = assets::sound::validate(&bytes, &self.limits)
+                            .map_err(|e| named(invalid(&pointer, e)))?;
+                        self.recordings.insert(
+                            asset.hash.clone(),
+                            Recording {
+                                duration_ms: audio.duration_ms,
+                                channels: audio.channels,
+                            },
+                        );
+                        self.put(target.clone(), bytes, &pointer).map_err(named)?;
+                        self.recorded.insert(target, asset.hash.clone());
+                    }
                     value["name"] = json!(name);
                     value["stream"] = json!(stream);
                     value["preload"] = json!(preload);

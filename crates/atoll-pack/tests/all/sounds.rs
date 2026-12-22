@@ -3,16 +3,17 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     io::{Cursor, Read},
 };
 
 use atoll_content::{ContentId, ContentSet, Severity, SoundArea};
 use atoll_pack::compiler::{
-    CompileOptions, CompiledPack, Diagnostic, DiagnosticCode, Target, compile,
+    AssetSource, CompileOptions, CompiledPack, Diagnostic, DiagnosticCode, Target, compile,
     release_sound_registry,
 };
-use atoll_store::BlobId;
+use atoll_store::{BlobError, BlobId};
 use serde_json::{Value, json};
 use zip::ZipArchive;
 
@@ -242,4 +243,27 @@ fn too_many_placed_sounds_in_one_chunk_block_the_pack() {
         message.starts_with("33 placed sounds reach chunk ") && message.contains("of map harbor"),
         "{message}"
     );
+}
+
+#[test]
+fn variants_that_share_a_recording_read_it_once() {
+    struct Counted(HashMap<BlobId, Vec<u8>>, Cell<usize>);
+    impl AssetSource for Counted {
+        fn read(&self, id: BlobId) -> Result<Option<Vec<u8>>, BlobError> {
+            self.1.set(self.1.get() + 1);
+            self.0.read(id)
+        }
+    }
+    let hash = BlobId::digest(OGG);
+    let variant = json!({"source":{"kind":"file","asset":{"path":"harbor:bell.ogg","hash":hash}}});
+    let content: ContentSet = serde_json::from_value(json!({
+        "assets":{"harbor:bell.ogg":hash},
+        "entries":[entry(1, "harbor:bell", "sound", json!({"variants":vec![variant; 50]}))]
+    }))
+    .unwrap();
+    let blobs = Counted(HashMap::from([(hash, OGG.to_vec())]), Cell::new(0));
+    let pack = compile(&content, &blobs, CompileOptions::new(Target::Java26_4_1)).unwrap();
+    assert_eq!(blobs.1.get(), 1);
+    let sounds = catalog(&pack, "harbor");
+    assert_eq!(sounds["bell"]["sounds"].as_array().map(Vec::len), Some(50));
 }
