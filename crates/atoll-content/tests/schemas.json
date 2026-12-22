@@ -2007,6 +2007,15 @@
             "description": "Static Java model or rigid Blockbench project for the pack compiler.",
             "$ref": "#/$defs/AssetRef"
           },
+          "permission": {
+            "description": "Permission node, such as `port:item.token`, that a player needs to use,\nhit with, consume or wear this item. The server enforces it and never\nsends it to clients. Without a node every player may interact.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 128,
+            "minLength": 3
+          },
           "tags": {
             "description": "Distinct server-side classification keys.",
             "type": "array",

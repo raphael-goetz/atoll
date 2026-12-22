@@ -45,6 +45,11 @@ impl JavaClient {
             .count();
         let cooking_display_count = RECIPES_COOKING.len();
         let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+        // Atoll P038: auto-fill never moves a host-owned stack into a vanilla grid.
+        let hook = server.item_hook.get().cloned();
+        let reserved = |stack: &pumpkin_data::item_stack::ItemStack| {
+            hook.as_ref().is_some_and(|hook| hook.reserved(stack))
+        };
 
         let (window_type, grid_width, crafting_inv) = {
             let screen_handler_arc = player
@@ -244,7 +249,7 @@ impl JavaClient {
         let active_ingredients: Vec<GenericIngredient<'_>> =
             ingredient_slots.iter().flatten().copied().collect();
         let amount_to_craft = if use_max {
-            compute_biggest_craftable(&active_ingredients, &player.inventory)
+            compute_biggest_craftable(&active_ingredients, &player.inventory, &reserved)
         } else if recipe_matches {
             current_min.saturating_add(1)
         } else {
@@ -267,7 +272,8 @@ impl JavaClient {
         // Fill each grid slot with exactly `amount_to_craft` matching items.
         for (idx, ing) in ingredient_slots.iter().enumerate() {
             let Some(ingredient) = ing else { continue };
-            let taken = take_n_ingredient(&player.inventory, ingredient, amount_to_craft);
+            let taken =
+                take_n_ingredient(&player.inventory, ingredient, amount_to_craft, &reserved);
             if !taken.is_empty() {
                 crafting_inv.set_stack(idx, taken);
             }

@@ -18,6 +18,7 @@ pub mod control;
 mod hooks;
 mod hud;
 pub mod instances;
+pub mod item_delivery;
 mod items;
 pub mod jobs;
 mod kraken;
