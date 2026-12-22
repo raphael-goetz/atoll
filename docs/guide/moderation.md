@@ -50,8 +50,8 @@ staff directory, in Studio on the Support page or with operations:
   without one.
 - `moderation.staff.set {account_id, limits: {rank, max_duration_secs,
   scopes, address_ranges, kinds}}` creates or replaces an entry. Ranks run
-  from 1 to 999. Higher ranks can sanction lower-ranked bound staff
-  characters.
+  from 1 to 999. Ranks do not protect a moderator's own player yet, see
+  [Known limit](#known-limit).
 - `moderation.staff.remove {account_id}` returns the account to the role
   default. To end moderation entirely, remove the role: repeat
   `role.assign` with `remove: true`.
@@ -66,3 +66,17 @@ a single manager therefore needs a second one to give that manager the right.
 A sanctioned player files an appeal in game (`/appeal`) or from a linked
 player session. A moderator who did not take part in the sanction claims the
 appeal's case and runs `moderation.appeal.decide`.
+
+## Known limit
+
+Atoll does not know which player belongs to which moderator. Nothing records
+that link today, so these two protections do not work yet:
+
+- A moderator can lift or shorten a sanction on their own player, and can
+  decide the appeal of their own player. Atoll only refuses whoever took part
+  in the original sanction.
+- A moderator can sanction the player of another moderator, whatever the
+  ranks are.
+
+Until then, agree in the team that nobody handles their own player, and check
+the audit log. It names who issued, lifted and decided.

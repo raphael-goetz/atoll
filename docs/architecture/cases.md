@@ -83,7 +83,8 @@ address-range opt-in.
   can never allow more than the manager holds. `set` refuses an account
   that does not exist, more than 64 scopes, a scope named twice and a
   malformed channel name. Removing an entry returns the account to the role
-  default and drops its character bindings.
+  default and drops its character bindings. No operation writes such
+  bindings yet, see the [known limit](../guide/moderation.md#known-limit).
 - Address ranges are opt-in for everyone. An entry has to grant them, also
   to a manager, and another manager writes that entry. Managers can grant
   them without holding them.

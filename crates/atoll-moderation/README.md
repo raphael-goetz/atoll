@@ -25,14 +25,20 @@ For a kick, select the live epoch from that same session authority. The edge
 checks the epoch again at delivery.
 
 - An entry holds an account's `RoleLimits`. Rank zero belongs to
-  ordinary players. A host lists staff characters in `bindings`; lower ranks
-  cannot sanction them.
+  ordinary players. Lower ranks cannot sanction a staff character listed in
+  `bindings`.
+- Known limit: nothing in Atoll writes `bindings` today, so the checks that
+  depend on them never apply. A moderator can lift a sanction on their own
+  player and decide their own appeal, unless they took part in the sanction,
+  and rank does not protect anyone's player. Only a host that installs
+  `bindings` itself with `decisions::configure` gets these protections.
 - A network scope covers the whole network. Other entries match exact group,
   server or channel IDs. A group assignment cannot issue a server-wide
   sanction by asserting that the server belongs to the group.
 - Limits apply to requester and confirmer independently, in addition to
-  [live capability checks](../atoll-auth/src/roles.rs). Self-targeting and equal
-  or higher rank deny the decision. A timed action
+  [live capability checks](../atoll-auth/src/roles.rs). A subject
+  bound to the actor, or to staff of equal or higher rank, denies the
+  decision. A timed action
   must fit the role's duration ceiling. Open-ended bans, mutes and confinement
   require `moderation.permanent` for both parties, including on review.
 - Address selectors are opt-in: no default allows them, not even the manager
