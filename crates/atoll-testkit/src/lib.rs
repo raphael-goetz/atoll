@@ -247,6 +247,10 @@ pub enum BotEvent {
     },
     /// The server released these entity IDs.
     EntitiesRemoved(Vec<i32>),
+    /// An action bar, title, boss bar or sidebar packet as a stock client gets it.
+    Hud(atoll_wire::hud::HudPacket),
+    /// An inventory window opened, changed or closed.
+    Window(atoll_wire::menus::WindowPacket),
     /// The server disconnected the bot or the transport failed.
     Disconnect {
         /// Server-supplied plain text or a transport diagnostic.
@@ -477,6 +481,20 @@ impl Bot {
         self.send(serverbound::swing()?, Change::None).await?;
         self.send(serverbound::attack(entity_id)?, Change::None)
             .await
+    }
+
+    /// Click a slot of an open window against a state ID, see
+    /// [`atoll_wire::menus::click`].
+    pub async fn click_window(
+        &self,
+        window: i32,
+        state: i32,
+        slot: i16,
+        button: i8,
+        mode: atoll_wire::menus::ClickMode,
+    ) -> Result<(), BotError> {
+        let packet = atoll_wire::menus::click(window, state, slot, button, mode)?;
+        self.send(packet, Change::None).await
     }
 
     /// End the client tick, as real clients do every 50 ms.
