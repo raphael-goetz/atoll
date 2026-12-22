@@ -79114,6 +79114,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
