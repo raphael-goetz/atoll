@@ -288,7 +288,9 @@ impl ContentSet {
             let Definition::Mob(mob) = &entry.definition else {
                 continue;
             };
-            let known = bones.get(&mob.model).map_or(&[][..], Vec::as_slice);
+            let known = bones
+                .get(&mob.model)
+                .map_or(&[] as &[String], Vec::as_slice);
             for (j, hitbox) in mob.hitboxes.iter().enumerate() {
                 let Some(bone) = &hitbox.bone else {
                     continue;

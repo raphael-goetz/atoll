@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use atoll_model::rig::{Audience, HitboxShape, Tracking};
 use atoll_pumpkin::{
-    RunningEngine,
+    Distro, Engine, MatchTemplate, RunningEngine,
     actors::{ActorHit, ActorId, ActorSpec, ActorStats, HitboxEvent, HitboxId, Interaction},
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions, InteractionChange, run_scenario};
@@ -338,4 +338,53 @@ async fn no_actor_means_no_actor_work_and_no_hitbox_means_no_hitbox_work() -> Re
         Ok(())
     });
     timeout(Duration::from_secs(40), run).await?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_click_from_another_world_has_no_effect() -> Result {
+    let dir = tempfile::tempdir()?;
+    let mut config = Distro::Arena.settings();
+    config.data_dir = dir.path().to_owned();
+    config.port = 0;
+    config.online_mode = false;
+    config.april_fools = false;
+    let server = Engine::start(config).await?;
+    let result = timeout(Duration::from_secs(40), other_world(&server)).await;
+    server.shutdown().await?;
+    result?
+}
+
+async fn other_world(server: &RunningEngine) -> Result {
+    let arena = server
+        .create_match(MatchTemplate {
+            map: "empty".into(),
+            revision: 1,
+            snapshot: None,
+        })
+        .await?;
+    let name = "Outside";
+    let uuid =
+        uuid::Builder::from_md5_bytes(md5::compute(format!("OfflinePlayer:{name}")).0).into_uuid();
+    server.place_player(uuid, arena.id)?;
+    let mut bot = Bot::connect(server.local_addr(), BotOptions::named(name)).await?;
+    bot.look(0., 0.).await?;
+
+    // Same coordinates, but actors live in the instance's default world.
+    let actors = server.actors();
+    let (send, mut events) = mpsc::unbounded_channel();
+    let _subscription = actors.subscribe_hitboxes(Arc::new(move |event| {
+        let _ = send.send(*event);
+    }));
+    let mut spec = ActorSpec::new(rig()?, vec![], bot.position());
+    spec.hitboxes = vec![ahead(1.)];
+    let id = actors.spawn(spec)?;
+    let target = actors.hitbox_entities(id)?[0];
+    bot.attack(target).await?;
+    bot.interact(target).await?;
+    refusals(server, 2).await?;
+    let stats = actors.stats();
+    assert_eq!((stats.hits, stats.hitbox_spawns), (0, 0));
+    assert!(events.try_recv().is_err(), "an event crossed worlds");
+    bot.disconnect().await?;
+    Ok(())
 }
