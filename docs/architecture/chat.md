@@ -377,7 +377,8 @@ An [erasure](privacy.md#durability-and-erasure) commits a row in
 applies it with its next policy refresh, about once a second: the player's
 messages leave the buffers, their reference leaves the recipient lists of
 other messages, and nothing of theirs is captured again. Text that others
-wrote stays. The row is pruned after 25 hours, when no window can reach back.
+wrote stays. Messages waiting in the relay for another proxy are dropped too.
+The row is pruned after 25 hours, when no window can reach back.
 Restarting the process discards ordinary buffers and local quota state. Preserved case copies follow the [case retention](cases.md#retention-and-erasure).
 
 ## Reproduce the checks

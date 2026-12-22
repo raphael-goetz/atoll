@@ -382,11 +382,14 @@ impl Host {
                 }
                 encode((config.revision > revision).then_some(config))?
             }
-            Request::ChatErasures => encode(
-                self.store
+            Request::ChatErasures => {
+                let erased = self
+                    .store
                     .read(|tx| Ok(atoll_chat::privacy::erased(tx, self.network)?))
-                    .map_err(|_| UNAVAILABLE)?,
-            )?,
+                    .map_err(|_| UNAVAILABLE)?;
+                self.relay.lock().map_err(|_| UNAVAILABLE)?.forget(&erased);
+                encode(erased)?
+            }
             Request::Cluster(op) => self
                 .cluster
                 .as_ref()
