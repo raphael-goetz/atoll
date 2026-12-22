@@ -84,12 +84,21 @@ pub async fn sync(ctx: &Context) -> Result<(), ApiError> {
 }
 
 /// Install the built-in content types that this network does not have yet and
-/// return their IDs. Installed versions stay as they are.
-pub async fn install_types(ctx: &Context, network: NetworkId) -> Result<Vec<String>, ApiError> {
-    blocking(ctx, move |store| {
+/// log them. Installed versions stay as they are. The log names those that
+/// differ from this build.
+pub async fn install_types(ctx: &Context, network: NetworkId) -> Result<(), ApiError> {
+    let sync = blocking(ctx, move |store| {
         Kraken::new(store, network).install_missing_builtins(&BindingCatalog::default())
     })
-    .await
+    .await?;
+    let added = sync.added();
+    if !added.is_empty() {
+        tracing::info!(%network, types = added.join(", "), "Installed built-in content types");
+    }
+    if !sync.differing.is_empty() {
+        tracing::warn!(%network, types = sync.differing.join(", "), "Installed content types differ from this build and stay as they are");
+    }
+    Ok(())
 }
 
 /// Ends content gates that nobody decided about. The host keeps one for its

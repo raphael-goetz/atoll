@@ -340,11 +340,22 @@ pub(super) fn Explorer() -> Element {
         spawn(async move {
             let result = cms.write(name, json!({})).await;
             receipt.set(Some(match result {
-                Ok(_) => {
+                Ok(done) => {
                     list.restart();
-                    Ok(format!(
-                        "{family} schemas are installed across this network."
-                    ))
+                    let differing: Vec<_> = done["differing"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| id.as_str())
+                        .collect();
+                    let mut text = format!("{family} schemas are installed across this network.");
+                    if !differing.is_empty() {
+                        text += &format!(
+                            " These differ from this build and stay as they are: {}.",
+                            differing.join(", ")
+                        );
+                    }
+                    Ok(text)
                 }
                 Err(error) => Err(error.message),
             }));

@@ -33,7 +33,7 @@ publication credentials in a trusted staff session.
 
 | Operations under `kraken.` | Additional grant | Effect |
 | --- | --- | --- |
-| `schema.install_builtins` | `cms.review` and staff | Install all built-in types atomically. Identical versions are safe to repeat. Conflicting catalogs fail. `schema.install_packs` and `schema.install_interactions` install a part of the same set. |
+| `schema.install_builtins` | `cms.review` and staff | Install all built-in types atomically. Safe to repeat. An installed type that differs from this build stays as it is, and the answer names it under `differing`. `schema.install_packs` and `schema.install_interactions` install a part of the same set. |
 | `schema.register` | `cms.review` and staff | Register one immutable custom version after rechecking every live entry in the family. |
 | `schema.list`, `schema.get`, `schema.describe` | None | List versions, fetch a schema or inspect its editor hints, bindings and references. |
 | `schema.check` | None | Validate a proposed schema and page through field diagnostics for its live authoring heads. |
@@ -70,7 +70,8 @@ Revoke the old grant and credential when narrowing access. A distribution
 grant alone does not revoke previous management rights or plan access.
 
 `atoll up` installs every built-in type in its network at each start and
-leaves installed versions alone. An empty type costs nothing, and the first
+leaves installed versions alone. The log names installed types that differ
+from this build. An empty type costs nothing, and the first
 entry then needs no setup step. In another network a staff member plans and
 applies `kraken.schema.install_builtins` with `{}` once.
 

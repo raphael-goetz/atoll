@@ -303,24 +303,52 @@ impl<S: Storage> Kraken<S> {
         self.install_schemas(&catalog.schemas(), true)
     }
 
-    /// Install the families of this catalog that the network does not have,
-    /// and return their IDs. Installed definitions are never compared, so an
-    /// installation from an earlier build still gets the new families.
-    pub fn install_missing_builtins(&self, catalog: &BindingCatalog) -> crate::Result<Vec<String>> {
-        let missing = self.store.read(|tx| {
-            let mut missing = Vec::new();
-            for schema in catalog.schemas() {
-                let key = (self.network, schema.id.clone(), schema.version);
-                if tx.get(crate::storage::SCHEMAS, &key)?.is_none() {
-                    missing.push(schema);
-                }
-            }
-            Ok(missing)
-        })?;
-        if !missing.is_empty() {
-            self.install_schemas(&missing, true)?;
+    /// Install the families of this catalog that the network does not have.
+    /// Installed versions are immutable, so the ones that differ from this
+    /// build stay in place and are only named.
+    pub fn install_missing_builtins(&self, catalog: &BindingCatalog) -> crate::Result<BuiltinSync> {
+        let sync = self
+            .store
+            .read(|tx| BuiltinSync::compare(tx, self.network, catalog.schemas()))?;
+        if !sync.missing.is_empty() {
+            self.install_schemas(&sync.missing, true)?;
         }
-        Ok(missing.into_iter().map(|schema| schema.id).collect())
+        Ok(sync)
+    }
+}
+
+/// Difference between the built-in types of this build and a network.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, Default)]
+pub struct BuiltinSync {
+    pub(crate) missing: Vec<Schema>,
+    /// IDs of types that the network has in this version with another
+    /// definition, usually from an earlier build.
+    pub differing: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BuiltinSync {
+    /// IDs of the types that the network did not have.
+    pub fn added(&self) -> Vec<String> {
+        self.missing.iter().map(|def| def.id.clone()).collect()
+    }
+
+    pub(crate) fn compare(
+        tx: &impl ReadTransaction,
+        network: atoll_types::NetworkId,
+        schemas: Vec<Schema>,
+    ) -> atoll_store::Result<Self> {
+        let mut sync = Self::default();
+        for schema in schemas {
+            let key = (network, schema.id.clone(), schema.version);
+            match tx.get(crate::storage::SCHEMAS, &key)? {
+                None => sync.missing.push(schema),
+                Some(saved) if saved.value != schema => sync.differing.push(schema.id),
+                Some(_) => {}
+            }
+        }
+        Ok(sync)
     }
 }
 

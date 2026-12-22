@@ -230,7 +230,7 @@ contracts! {
         PlanRetention => "retention.plan", PUBLISH, "Inspect exact removals under a network retention policy";
     }
     Write, register_mutation, Change, Write {
-        InstallBuiltins => "schema.install_builtins", REVIEW, "Install every built-in content type as staff. Installed types stay in place";
+        InstallBuiltins => "schema.install_builtins", REVIEW, "Install every missing built-in content type as staff. Installed types stay in place, and the answer names those that differ from this build";
         InstallPackSchemas => "schema.install_packs", REVIEW, "Install only the item, block, font, HUD and mob types as staff. kraken.schema.install_builtins includes them";
         InstallInteractionSchemas => "schema.install_interactions", REVIEW, "Install only the menu and NPC types with the default action catalog as staff. kraken.schema.install_builtins includes them";
         RegisterSchema => "schema.register", REVIEW, "Register an immutable custom schema version as staff after checking all live entries";

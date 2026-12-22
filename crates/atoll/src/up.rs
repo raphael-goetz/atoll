@@ -147,10 +147,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
     // A new network can hold every kind of content at once. Later runs add the
     // types that this build brings and leave installed ones alone.
-    let types = atoll_ops::environments::install_types(&seed.context, seed.network_id).await?;
-    if !types.is_empty() {
-        tracing::info!(count = types.len(), "Installed built-in content types");
-    }
+    atoll_ops::environments::install_types(&seed.context, seed.network_id).await?;
     let proxy_id = InstanceId::from_ulid(seed.node_id.into_ulid());
     // The proxy runs the same content environment as the bundled lobby.
     let (consumer, content) = atoll_proxy::content::follow(atoll_proxy::content::FollowConfig {
