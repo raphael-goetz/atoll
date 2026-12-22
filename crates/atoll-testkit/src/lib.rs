@@ -259,7 +259,7 @@ pub enum BotEvent {
     Camera(i32),
     /// An action bar, title, boss bar or sidebar packet as a stock client gets it.
     Hud(atoll_wire::hud::HudPacket),
-    /// The bot's own world, game mode, health or camera changed, or the server
+    /// The bot entered a world, its health changed, it died, or the server
     /// showed text above its hotbar. That text follows as a system message too.
     Player(atoll_wire::player::PlayerPacket),
     /// An inventory window opened, changed or closed.

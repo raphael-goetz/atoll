@@ -126,6 +126,14 @@ impl View {
         let mut lines = Vec::new();
         match event {
             BotEvent::Player(packet) => self.player(packet, &mut lines),
+            BotEvent::GameMode(mode) => self.mode(mode.into(), &mut lines),
+            BotEvent::Camera(entity) => lines.push((
+                "camera",
+                json!({
+                    "entity": entity, "own": entity == self.entity,
+                    "player": self.players.get(&entity).map(|uuid| self.who(*uuid)),
+                }),
+            )),
             BotEvent::PositionSync {
                 position,
                 yaw,
@@ -227,15 +235,6 @@ impl View {
                 self.dimension = Some(dimension);
                 self.dead = false;
                 self.mode(game_mode, lines);
-            }
-            PlayerPacket::GameMode(mode) => self.mode(mode, lines),
-            PlayerPacket::Camera(entity) => {
-                let player = self.players.get(&entity).map(|uuid| self.who(*uuid));
-                let own = entity == self.entity;
-                lines.push((
-                    "camera",
-                    json!({"entity": entity, "own": own, "player": player}),
-                ));
             }
             PlayerPacket::Health { health, food } => {
                 lines.push(("health", json!({"health": health, "food": food})));

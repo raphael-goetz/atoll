@@ -1,13 +1,10 @@
-//! What the server tells a client about its own player: world, game mode,
-//! health, death, camera and overlay text. Test bots report these.
+//! What the server tells a client about its own player: world, health, death
+//! and overlay text. Test bots report these.
 
 use pumpkin_data::packet::{PacketId, clientbound::play as id};
 use pumpkin_protocol::ser::{NetworkReadExt, NetworkReadSliceExt};
 
 use crate::{WireError, play::component, read_varint};
-
-/// `GAME_EVENT` type for a game mode change.
-const CHANGE_GAME_MODE: u8 = 3;
 
 /// One decoded packet about the client's own player.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,10 +25,6 @@ pub enum PlayerPacket {
         /// Game mode, as in [`PlayerPacket::Login`].
         game_mode: i32,
     },
-    /// The game mode changed.
-    GameMode(i32),
-    /// The view moved to this entity. Its own ID returns it to the player.
-    Camera(i32),
     /// Health in half hearts and food level.
     Health {
         /// Zero or less means dead.
@@ -92,15 +85,6 @@ pub fn decode(mut input: &[u8]) -> Result<Option<PlayerPacket>, WireError> {
                 game_mode,
             }
         }
-        id::GAME_EVENT => {
-            let event = input.get_u8().map_err(WireError::codec)?;
-            let value = input.get_f32_be().map_err(WireError::codec)?;
-            if event != CHANGE_GAME_MODE {
-                return Ok(None);
-            }
-            PlayerPacket::GameMode(value as i32)
-        }
-        id::SET_CAMERA => PlayerPacket::Camera(read_varint(input)?),
         id::SET_HEALTH => PlayerPacket::Health {
             health: input.get_f32_be().map_err(WireError::codec)?,
             food: read_varint(input)?,
@@ -125,10 +109,7 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_protocol::{
         VarInt,
-        java::client::play::{
-            CCombatDeath, CGameEvent, CLogin, CRespawn, CSetCamera, CSystemChatMessage, GameEvent,
-            PlayerSpawnData,
-        },
+        java::client::play::{CCombatDeath, CLogin, CRespawn, CSystemChatMessage, PlayerSpawnData},
     };
     use pumpkin_util::text::TextComponent;
 
@@ -186,21 +167,9 @@ mod tests {
     }
 
     #[test]
-    fn only_overlays_and_mode_changes_are_reported() -> Result<(), WireError> {
+    fn deaths_and_overlays_are_reported_but_not_chat() -> Result<(), WireError> {
         let text = TextComponent::text("hi");
         for (packet, expected) in [
-            (
-                encode(&CGameEvent::new(GameEvent::ChangeGameMode, 1.0))?,
-                Some(PlayerPacket::GameMode(1)),
-            ),
-            (
-                encode(&CGameEvent::new(GameEvent::BeginRaining, 1.0))?,
-                None,
-            ),
-            (
-                encode(&CSetCamera::new(VarInt(300)))?,
-                Some(PlayerPacket::Camera(300)),
-            ),
             (
                 encode(&CCombatDeath::new(VarInt(1), &text))?,
                 Some(PlayerPacket::Death("hi".into())),
