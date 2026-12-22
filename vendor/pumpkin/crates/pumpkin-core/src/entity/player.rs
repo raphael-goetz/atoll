@@ -8997,8 +8997,19 @@ impl Player {
             self.as_ref(),
         );
 
+        let slots = screen_handler.get_behaviour().slots.len();
+        let mut unknown = 0_usize;
         for (key, value) in packet.array_of_changed_slots {
-            screen_handler.set_received_hash(key as usize, value);
+            match usize::try_from(key) {
+                Ok(key) if key < slots => screen_handler.set_received_hash(key, value),
+                _ => unknown += 1,
+            }
+        }
+        if unknown > 0 {
+            // Once per packet, which can name 256 of them.
+            warn!(
+                "Click names {unknown} changed slots that do not exist, available slots: {slots}"
+            );
         }
 
         screen_handler.set_received_cursor_hash(packet.carried_item);

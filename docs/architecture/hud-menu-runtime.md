@@ -147,8 +147,8 @@ server logs a warning.
 ### Spectators
 
 Menus work in spectator mode, for example for eliminated players. All other
-windows stay read-only for spectators. A spectator cannot use items, so open
-their menu with `menu.open`.
+windows stay read-only for spectators. The client uses no items in this mode,
+so open their menu with `menu.open`.
 
 ### Actions
 
