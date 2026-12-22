@@ -1,7 +1,7 @@
 //! Map selectors are frozen in template revisions and resolved once per start.
 #![cfg(test)]
 
-#[path = "../../atoll-world/tests/support/arena.rs"]
+#[path = "../../../atoll-world/tests/support/arena.rs"]
 mod fixture;
 
 use atoll_control::{

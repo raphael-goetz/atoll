@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use atoll_client::Client;
 use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
-    AlertTone, AppShell, Banner, Button, ButtonVariant, Command, CommandIntent, Destination, Glyph,
-    NavGroup, Notification, NotificationCenter, ReadState, Scope, ShellAction, ShellNavigation,
-    WriteState,
+    ASSISTANT_NAME, AlertTone, AppShell, Banner, Button, ButtonVariant, Command, CommandIntent,
+    Destination, Glyph, NavGroup, Notification, NotificationCenter, ReadState, Scope, ShellAction,
+    ShellNavigation, WriteState,
 };
 use dioxus::prelude::*;
 
@@ -56,6 +56,16 @@ impl Session {
         self.live.read().connection(&[]).is_connected()
             && !matches!(*self.signing_out.read(), WriteState::Pending { .. })
     }
+}
+
+/// Tern needs a network in scope and a session that may call
+/// `assistant.status`, which `assistant.use` grants. Discovery already hides
+/// operations a session may not call, so absence means no button.
+pub(crate) fn assistant_available(
+    network: Option<NetworkId>,
+    catalog: &[OperationDescriptor],
+) -> bool {
+    network.is_some() && catalog.iter().any(|op| op.name == "assistant.status")
 }
 
 fn destinations(
@@ -317,6 +327,10 @@ pub(super) fn Workspace(
             },
             actions: rsx! { Palette {} },
             tools: rsx! {
+                if assistant_available(network, &catalog.read()) {
+                    Button { id: "studio-assistant-open", label: ASSISTANT_NAME, variant: ButtonVariant::Quiet,
+                        icon: Glyph::Assistant, on_press: move |_| assistant.toggle() }
+                }
                 NotificationCenter { id: "studio-notifications", compact: true, items,
                     empty_guidance: "Changes you follow on the overview will appear here.",
                     on_mark_all_read: move |_| read.set(live.peek().visible().events.keys().copied().collect())
@@ -372,6 +386,22 @@ pub(super) fn OperationsScreen(selected: String) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tern_needs_a_network_and_the_assistant_operation() {
+        let op = |name: &str| -> OperationDescriptor {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "version": 1, "summary": "", "description": "",
+                "capability": "assistant.use", "risk": "read", "idempotent": true,
+                "supports_plan": false, "input_schema": {}, "output_schema": {}
+            }))
+            .unwrap()
+        };
+        let network = Some(NetworkId::generate());
+        assert!(assistant_available(network, &[op("assistant.status")]));
+        assert!(!assistant_available(None, &[op("assistant.status")]));
+        assert!(!assistant_available(network, &[op("group.list")]));
+    }
 
     #[test]
     fn bell_tracks_the_visible_window_and_does_not_acknowledge_late_events() {

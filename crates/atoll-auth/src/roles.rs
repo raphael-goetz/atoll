@@ -79,7 +79,13 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("duty.social", &["social.inspect", "social.moderate"]);
     add(
         "builder",
-        &["maps.read", "maps.write", "content.read", "content.write"],
+        &[
+            "maps.read",
+            "maps.write",
+            "content.read",
+            "content.write",
+            "assistant.use",
+        ],
     );
     add(
         "developer",
@@ -91,6 +97,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "content.read",
             "content.write",
             "cms.write",
+            "assistant.use",
         ],
     );
     add(
@@ -110,6 +117,8 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "content.publish",
             "cms.write",
             "cms.review",
+            "assistant.use",
+            "assistant.manage",
             "maps.read",
             "maps.write",
             "maps.release",
@@ -266,6 +275,80 @@ mod tests {
                     .iter()
                     .all(|grant| valid_grant(grant))
             );
+        }
+    }
+
+    /// Capabilities that an operation requires but no staff role may carry.
+    /// Every entry needs a reason; an unlisted ungranted capability is a
+    /// defect (this is how Tern shipped with no role able to use it).
+    const NOT_FOR_STAFF_ROLES: &[(&str, &str)] = &[
+        (
+            "auth.login",
+            "credential state of the sign-in exchange, never a role grant (valid_grant refuses it)",
+        ),
+        (
+            "auth.logout",
+            "credential state of the sign-out exchange, never a role grant (valid_grant refuses it)",
+        ),
+        (
+            "social.read",
+            "player-facing: issued to linked player sessions by players::links, not to staff",
+        ),
+        (
+            "social.write",
+            "player-facing: issued to linked player sessions by players::links, not to staff",
+        ),
+    ];
+
+    #[test]
+    fn every_operation_capability_is_granted_to_a_builtin_role_or_excused() {
+        let registry = crate::registry().unwrap();
+        let granted: BTreeSet<&str> = BUILTINS
+            .values()
+            .flat_map(|role| role.capabilities.iter().map(String::as_str))
+            .collect();
+        for (grant, reason) in NOT_FOR_STAFF_ROLES {
+            assert!(!reason.is_empty(), "{grant} needs a reason");
+            assert!(
+                !granted.contains(grant),
+                "{grant} is excused but a built-in role grants it; remove the exception"
+            );
+        }
+        let excused: BTreeSet<&str> = NOT_FOR_STAFF_ROLES.iter().map(|(g, _)| *g).collect();
+        let mut missing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut used = BTreeSet::new();
+        for descriptor in registry.all_descriptors() {
+            used.insert(descriptor.capability);
+            if !granted.contains(descriptor.capability) && !excused.contains(descriptor.capability)
+            {
+                missing
+                    .entry(descriptor.capability)
+                    .or_default()
+                    .push(descriptor.name);
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "operations need capabilities that no built-in role grants: {missing:?}"
+        );
+        let stale: Vec<_> = excused.difference(&used).collect();
+        assert!(stale.is_empty(), "excused but unused: {stale:?}");
+    }
+
+    #[test]
+    fn tern_roles_follow_the_ai_requirements() {
+        let has = |role: &str, grant: &str| BUILTINS[role].capabilities.contains(grant);
+        for role in ["admin", "developer", "builder", "owner"] {
+            assert!(has(role, "assistant.use"), "{role}");
+        }
+        for role in ["admin", "owner"] {
+            assert!(has(role, "assistant.manage"), "{role}");
+        }
+        for role in BUILTINS.keys().filter(|r| !["admin", "owner"].contains(r)) {
+            assert!(!has(role, "assistant.manage"), "{role}");
+        }
+        for role in ["viewer", "supporter", "moderator"] {
+            assert!(!has(role, "assistant.use"), "{role}");
         }
     }
 

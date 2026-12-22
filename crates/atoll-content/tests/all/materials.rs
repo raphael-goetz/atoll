@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 #[test]
 fn material_defaults_match_the_pinned_profile() {
     let source: Value =
-        serde_json::from_str(include_str!("../../../vendor/pumpkin/assets/items.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../vendor/pumpkin/assets/items.json")).unwrap();
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for (name, entry) in source.as_object().unwrap() {
         if name != "air" {

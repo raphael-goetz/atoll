@@ -1,7 +1,7 @@
 //! Shared in-process social test installation with a virtual clock.
 
 use atoll_social::{Change, commit, overview, session};
-use atoll_store::{Storage, Store};
+use atoll_store::{ReadTransaction, Storage, Store};
 use atoll_types::{
     InstanceId, NetworkId, Timestamp,
     players::{PlayerRef, SessionEpoch},
@@ -18,6 +18,10 @@ pub(super) struct Network {
 }
 
 impl Network {
+    pub(super) fn tail(&self) -> u64 {
+        self.store.read(ReadTransaction::outbox_tail).unwrap()
+    }
+
     pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         Self {

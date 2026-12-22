@@ -1,3 +1,4 @@
+// Own test program: a `harness = false` [[test]] target that also builds for WASM.
 //! Run the same golden trace as a native executable and a browser-target WASM
 //! module. A failing assertion traps even when the host ignores exit codes.
 #![allow(clippy::unwrap_used)]

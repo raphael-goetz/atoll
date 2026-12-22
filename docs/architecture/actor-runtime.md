@@ -56,9 +56,9 @@ The tick registry exports gauges for live actors (`atoll_actors`), visible
 bones (`atoll_actor_bones`) and paired displays (`atoll_actor_displays`), and
 counters for spawned actors, display spawns, updates, removals, packets,
 bundles and events (`atoll_actor_*_total`). `Actors::stats` returns the same
-values to tests and tools. The [bot test](../../crates/atoll-testkit/tests/actors.rs)
+values to tests and tools. The [bot test](../../crates/atoll-testkit/tests/all/actors.rs)
 asserts the behaviour through these counters and the decoded packets, without
-timing checks. A [proxy test](../../crates/atoll-testkit/tests/proxy/packs.rs)
+timing checks. A [proxy test](../../crates/atoll-testkit/tests/all/proxy/packs.rs)
 checks two sessions on the same release with different base pack outcomes.
 
 ## Testing a released actor

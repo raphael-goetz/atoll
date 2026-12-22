@@ -256,7 +256,7 @@ trusted public origin with `--origin`. Each request needs an agent-audience
 bearer and the exact JSON `X-Atoll-Scope` header. The host checks Host and
 any supplied Origin, denies session cookies and confirmation headers,
 and authenticates every request independently. Forwarded headers cannot
-upgrade a plaintext connection. See the [transport tests](../../crates/atoll-api/tests/mcp.rs),
+upgrade a plaintext connection. See the [transport tests](../../crates/atoll-api/tests/all/mcp.rs),
 [stdio checks](../../crates/atoll/tests/cli.rs) and
 [rmcp client tests](../../crates/atoll-mcp/tests/tools.rs).
 
@@ -265,6 +265,24 @@ upgrade a plaintext connection. See the [transport tests](../../crates/atoll-api
 Tern is optional and off until an operator configures a provider for a
 network. It has no authority of its own. Each turn runs as the signed-in
 Studio user, so it can never do more than that user.
+
+### Who may use and configure Tern
+
+Two capabilities gate the assistant, and the built-in roles carry them:
+
+| Capability | Built-in roles | Covers |
+| --- | --- | --- |
+| `assistant.use` | `builder`, `developer`, `admin`, `owner` | `assistant.status`, `assistant.turn`, `assistant.stage` |
+| `assistant.manage` | `admin`, `owner` | `assistant.configure`: provider, key and budgets |
+
+`viewer`, `supporter`, `moderator` and the duty templates have neither.
+Holding `assistant.use` adds no authority over content: each turn still runs
+with the rights of the signed-in user, and Tern stays off until someone with
+`assistant.manage` has configured a provider. The grant only lets these
+roles spend the network's model budget. A signed-in user without
+`assistant.use` sees a note in the Tern drawer that their role does not
+include the assistant. A test walks the operation registry and fails when
+an operation needs a capability that no built-in role grants.
 
 ### Configure a provider
 

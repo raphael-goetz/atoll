@@ -1,5 +1,5 @@
 //! Local import and bake check. Set ATOLL_BBMODEL_CORPUS to a directory and run
-//! cargo test -p atoll-model --test corpus -- --ignored --nocapture.
+//! cargo test -p atoll-model --test all corpus:: -- --ignored --nocapture.
 //! Never print model content, asset keys, UUIDs or filesystem paths.
 
 use std::{

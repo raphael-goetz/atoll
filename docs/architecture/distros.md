@@ -182,7 +182,7 @@ Each world has its own [FIFO packet cache](../../vendor/pumpkin/crates/pumpkin-c
 keyed by protocol, compression and chunk position. Concurrent misses share
 one encode. The cache retains at most 4,096 entries and 32 MiB of packet
 bytes per world. Eviction permits a later re-encode. Per-connection encryption
-still happens after sharing. The [two-client test](../../crates/atoll-testkit/tests/storage.rs)
+still happens after sharing. The [two-client test](../../crates/atoll-testkit/tests/all/storage.rs)
 compares the delivered packets, decodes their light layers and checks encoder
 counts through `RunningEngine::chunk_cache_stats`.
 `RunningEngine::subsystem_work` reports four independent counts for terrain
@@ -348,7 +348,7 @@ digest and process template revision. Their resets reuse that exact snapshot.
 The [managed link test](../../crates/atoll-server/tests/runtime_link.rs)
 covers arena startup, create, reset and close both with and without a map.
 
-The [arena test](../../crates/atoll-testkit/tests/arena.rs) runs two matches
+The [arena test](../../crates/atoll-testkit/tests/all/arena.rs) runs two matches
 of one published flat map in one process. Bots in one match never see chat,
 host messages or entities from the other. Blocks, an entity and a scheduled
 tick changed in one match stay out of the other match and the snapshot. A
@@ -420,7 +420,7 @@ registry version, feature and other startup changes return a nonempty
 `restart_required` list with the **current** revision and values. Mixed
 requests never partially apply. A different registry version or missing compiled
 feature also requires a compatible artifact. See the [settings API](../../crates/atoll-pumpkin/src/settings.rs)
-and [stationary-player test](../../crates/atoll-testkit/tests/distros.rs).
+and [stationary-player test](../../crates/atoll-testkit/tests/all/distros.rs).
 
 ## Add a distro
 
@@ -540,12 +540,12 @@ belong to [step 30](../requirements/runtime.md#measurements-and-provisional-budg
 
 ## Step 34 proxy lobby joins
 
-Run the [ordinary lobby](../../crates/atoll-testkit/tests/proxy/lobby_burst.rs)
-and [cached pack](../../crates/atoll-testkit/tests/proxy/pack_benchmark.rs)
+Run the [ordinary lobby](../../crates/atoll-testkit/tests/all/proxy/lobby_burst.rs)
+and [cached pack](../../crates/atoll-testkit/tests/all/proxy/pack_benchmark.rs)
 probes serially.
 
 ```sh
-cargo test -p atoll-testkit --test proxy lobby_ -- --ignored --nocapture --test-threads=1
+cargo test -p atoll-testkit --test all lobby_ -- --ignored --nocapture --test-threads=1
 ```
 
 Each trial starts a fresh forwarded lobby and proxy on loopback with offline
@@ -561,12 +561,12 @@ The cached case uses a published required base and an immediate successful
 application report. Each bot's offer must match the published URL and SHA-1
 and its UUID must match the lobby's active gate. This measures proxy and
 server work. It excludes user confirmation, ZIP transfer and client rendering.
-The [delivery tests](../../crates/atoll-testkit/tests/proxy/packs.rs) check
+The [delivery tests](../../crates/atoll-testkit/tests/all/proxy/packs.rs) check
 the actual ZIP over HTTP separately.
 
 For a pre-delivery baseline, copy just `lobby_burst.rs` to the same test
 directory in a source snapshot of the comparison revision and include it
-from `crates/atoll-testkit/tests/proxy.rs` with
+from `crates/atoll-testkit/tests/all/proxy.rs` with
 `#[path = "proxy/lobby_burst.rs"] mod lobby_burst;`. Use the same command,
 which then selects only the ordinary lobby.
 
