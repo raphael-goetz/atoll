@@ -403,6 +403,55 @@ impl RunningEngine {
         receipt.wait().await?.1
     }
 
+    /// Whether this world has a published checkpoint, from this or an earlier
+    /// run.
+    pub fn has_checkpoint(&self) -> bool {
+        self.storage
+            .upgrade()
+            .is_some_and(|storage| storage.root.join(".atoll/CURRENT").is_file())
+    }
+
+    /// [`Self::checkpoint`] for a server that keeps playing. The world is
+    /// copied before the tick boundary and verified after it, so the tick
+    /// waits only for the flush and for the files that changed in between.
+    /// A failed required write fails the checkpoint and leaves the previous
+    /// one current. A shutdown supersedes a checkpoint in progress.
+    ///
+    /// The returned future does not borrow the engine.
+    pub fn background_checkpoint(
+        &self,
+    ) -> impl Future<Output = Result<SaveOutcome, EngineError>> + Send + 'static + use<> {
+        let background = self
+            .storage
+            .upgrade()
+            .filter(|_| self.capabilities().chunk_saving)
+            .and_then(|storage| storage.background());
+        let server = Arc::clone(&self.server);
+        let blocks = Arc::clone(&self.blocks);
+        let commands = self.commands();
+        async move {
+            let Some(background) = background else {
+                return Ok(SaveOutcome::Discarded);
+            };
+            let background = Arc::new(background);
+            let source = Arc::clone(&background);
+            let mut draft = tokio::task::spawn_blocking(move || source.draft()).await??;
+            let live = Arc::clone(&background);
+            let receipt = commands.try_enqueue(move |_| {
+                server
+                    .runtime
+                    .block_on(server.checkpoint(|| {
+                        blocks.save().map_err(|e| e.to_string())?;
+                        live.settle(&mut draft).map_err(|e| e.to_string())
+                    }))
+                    .map_err(EngineError::Checkpoint)?;
+                Ok::<_, EngineError>(draft)
+            })?;
+            let draft = receipt.wait().await?.1?;
+            tokio::task::spawn_blocking(move || background.seal(draft)).await?
+        }
+    }
+
     /// Load terrain according to the profile, or explicitly request generation.
     /// Explicit generation is refused for both empty and reject policies.
     pub async fn load_chunk(&self, x: i32, z: i32, generate: bool) -> Result<(), EngineError> {

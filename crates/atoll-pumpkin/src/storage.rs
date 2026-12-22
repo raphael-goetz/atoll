@@ -4,6 +4,8 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 
 use pumpkin_config::chunk::ChunkConfig;
@@ -17,7 +19,7 @@ use tempfile::TempDir;
 
 use crate::{
     EngineError,
-    checkpoint::{Writer, copy_tree, digest},
+    checkpoint::{Draft, Writer, copy_tree, digest},
     instance, setup_error,
 };
 
@@ -59,7 +61,7 @@ impl From<MissingChunkPolicy> for LevelPolicy {
 }
 
 /// World storage settings for the Rust host and `[server.storage]`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
     /// Defaults to a writable world.
@@ -74,31 +76,88 @@ pub struct StorageConfig {
     pub writer_generation: Option<u64>,
     /// Policy for terrain outside saved regions.
     pub missing_chunks: MissingChunkPolicy,
+    /// Seconds between checkpoints of a writable world while it runs. Zero
+    /// leaves only the final checkpoint of a drain. Backups hold the world as
+    /// of its last checkpoint.
+    pub checkpoint_seconds: u32,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            mode: StorageMode::default(),
+            source: None,
+            directory: None,
+            convert: false,
+            writer_generation: None,
+            missing_chunks: MissingChunkPolicy::default(),
+            checkpoint_seconds: 15 * 60,
+        }
+    }
 }
 
 pub(crate) struct Storage {
     pub root: PathBuf,
     pub policy: StoragePolicy,
-    pub writer: Option<Writer>,
+    /// Shared with a checkpoint that is still being verified.
+    pub writer: Option<Arc<Writer>>,
     _instance: Option<File>,
     #[cfg(unix)]
     _source: Option<File>,
     scratch: Option<TempDir>,
 }
 
-impl Storage {
-    pub(crate) fn publish(&self) -> Result<crate::SaveOutcome, EngineError> {
-        if self.writer.is_some()
-            && let Some(base) = self.policy.base()
-        {
-            let binding = fs::read_to_string(self.root.join(".atoll-base"))?;
-            if digest(base)?.to_hex().as_str() != binding {
-                return Err(EngineError::Checkpoint("immutable base changed".into()));
-            }
+/// An overlay is only valid together with the exact base it was made from.
+fn check_base(root: &Path, base: &Path) -> Result<(), EngineError> {
+    let binding = fs::read_to_string(root.join(".atoll-base"))?;
+    if digest(base)?.to_hex().as_str() != binding {
+        return Err(EngineError::Checkpoint("immutable base changed".into()));
+    }
+    Ok(())
+}
+
+/// What a checkpoint beside the running world needs, without holding on to the
+/// storage itself: a shutdown must be able to take that over at any time.
+pub(crate) struct Background {
+    writer: Arc<Writer>,
+    root: PathBuf,
+    base: Option<PathBuf>,
+}
+
+impl Background {
+    pub(crate) fn draft(&self) -> Result<Draft, EngineError> {
+        self.writer.draft()
+    }
+
+    pub(crate) fn settle(&self, draft: &mut Draft) -> Result<(), EngineError> {
+        self.writer.settle(draft)
+    }
+
+    pub(crate) fn seal(&self, draft: Draft) -> Result<crate::SaveOutcome, EngineError> {
+        if let Some(base) = &self.base {
+            check_base(&self.root, base)?;
         }
-        self.writer
-            .as_ref()
-            .map_or(Ok(crate::SaveOutcome::Discarded), Writer::publish)
+        self.writer.seal(draft)
+    }
+}
+
+impl Storage {
+    pub(crate) fn background(&self) -> Option<Background> {
+        Some(Background {
+            writer: Arc::clone(self.writer.as_ref()?),
+            root: self.root.clone(),
+            base: self.policy.base().map(Into::into),
+        })
+    }
+
+    pub(crate) fn publish(&self) -> Result<crate::SaveOutcome, EngineError> {
+        let Some(writer) = &self.writer else {
+            return Ok(crate::SaveOutcome::Discarded);
+        };
+        if let Some(base) = self.policy.base() {
+            check_base(&self.root, base)?;
+        }
+        writer.publish()
     }
 
     pub(crate) fn finish(self, save_chunks: bool) -> Result<crate::SaveOutcome, EngineError> {
@@ -114,6 +173,12 @@ impl Storage {
 }
 
 impl StorageConfig {
+    /// Time between checkpoints of a running world, if it takes any.
+    pub(crate) fn checkpoint_interval(&self) -> Option<Duration> {
+        (self.mode != StorageMode::ReadOnly && self.checkpoint_seconds > 0)
+            .then(|| Duration::from_secs(self.checkpoint_seconds.into()))
+    }
+
     pub(crate) fn validate(&self) -> Result<(), EngineError> {
         let readonly = self.mode == StorageMode::ReadOnly;
         match (self.mode, self.source.is_some(), self.convert) {
@@ -238,7 +303,7 @@ impl StorageConfig {
         let writer = if readonly {
             None
         } else {
-            Some(Writer::acquire(&root, self.writer_generation)?)
+            Some(Arc::new(Writer::acquire(&root, self.writer_generation)?))
         };
 
         let binding = root.join(".atoll-base");

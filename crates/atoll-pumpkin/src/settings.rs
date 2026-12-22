@@ -209,6 +209,18 @@ impl RunningEngine {
         receipt.wait().await?.1
     }
 
+    /// Time between checkpoints of the running world. `None` when it keeps no
+    /// changes, or takes a checkpoint only at shutdown.
+    pub fn checkpoint_interval(&self) -> Option<std::time::Duration> {
+        let applied = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
+        let config = &applied.config;
+        config
+            .capabilities
+            .chunk_saving
+            .then(|| config.storage.checkpoint_interval())
+            .flatten()
+    }
+
     /// Number of chunks inside player simulation areas and forced tickets.
     pub fn active_chunks(&self) -> usize {
         self.server

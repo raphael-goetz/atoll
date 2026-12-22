@@ -1,9 +1,15 @@
 //! Single-host ownership and durable publication of complete world snapshots.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering::SeqCst},
+    },
+    time::{Duration, SystemTime},
 };
 
 use tempfile::{NamedTempFile, TempDir};
@@ -31,6 +37,165 @@ pub(crate) struct Writer {
     control: PathBuf,
     generation: u64,
     lease: File,
+    /// Number of the newest snapshot. An older one still being verified stops.
+    latest: AtomicU64,
+    /// Number of the newest snapshot `CURRENT` was written for.
+    published: Mutex<u64>,
+}
+
+/// A file modified this shortly before it was copied may have changed again
+/// within the resolution of its timestamp, so it is copied a second time.
+const TIMESTAMP_SLACK: Duration = Duration::from_secs(2);
+
+/// A private copy of a live world. [`Writer::draft`] fills it while the world
+/// keeps changing, [`Writer::settle`] brings it up to one tick boundary by
+/// copying only what changed since, and [`Writer::seal`] makes it durable,
+/// verifies it and publishes it. Dropping it removes the copy.
+pub(crate) struct Draft {
+    staging: TempDir,
+    files: BTreeMap<PathBuf, Stamp>,
+    number: u64,
+}
+
+/// Source metadata from right before a file was copied.
+struct Stamp {
+    len: u64,
+    modified: SystemTime,
+    copied: SystemTime,
+}
+
+type Live<'a> = Option<&'a dyn Fn() -> bool>;
+
+fn superseded() -> io::Error {
+    io::Error::other("superseded by a newer checkpoint")
+}
+
+impl Stamp {
+    fn current(&self, metadata: &fs::Metadata) -> io::Result<bool> {
+        Ok(self.len == metadata.len()
+            && self.modified == metadata.modified()?
+            && self
+                .copied
+                .duration_since(self.modified)
+                .is_ok_and(|age| age > TIMESTAMP_SLACK))
+    }
+}
+
+impl Draft {
+    /// Copy everything that differs from the last pass. While the world is
+    /// `live`, files may vanish or change; the settling pass repairs that. A
+    /// live pass asks its function whether to give up.
+    fn sync(&mut self, root: &Path, relative: &Path, live: Live<'_>) -> io::Result<()> {
+        let mut names = BTreeSet::new();
+        let entries = match fs::read_dir(root.join(relative)) {
+            Err(error) if live.is_some() && error.kind() == io::ErrorKind::NotFound => {
+                return Ok(());
+            }
+            entries => entries?,
+        };
+        for entry in entries {
+            if live.is_some_and(|stop| stop()) {
+                return Err(superseded());
+            }
+            let entry = entry?;
+            let name = entry.file_name();
+            if relative.as_os_str().is_empty() && name == ".atoll" {
+                continue;
+            }
+            let child = relative.join(&name);
+            let target = self.staging.path().join(&child);
+            let metadata = match fs::symlink_metadata(entry.path()) {
+                Err(error) if live.is_some() && error.kind() == io::ErrorKind::NotFound => continue,
+                metadata => metadata?,
+            };
+            if metadata.is_dir() {
+                if target.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+                    fs::remove_file(&target)?;
+                    self.files.remove(&child);
+                }
+                fs::create_dir_all(&target)?;
+                self.sync(root, &child, live)?;
+            } else if metadata.is_file() {
+                self.copy(&entry.path(), &child, &target, &metadata, live)?;
+            } else {
+                return Err(io::Error::other("unexpected link or special file in world"));
+            }
+            names.insert(name);
+        }
+        // Remove what the world deleted since the last pass.
+        for entry in fs::read_dir(self.staging.path().join(relative))? {
+            let entry = entry?;
+            if names.contains(&entry.file_name()) {
+                continue;
+            }
+            let child = relative.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+                self.files.retain(|path, _| !path.starts_with(&child));
+            } else {
+                fs::remove_file(entry.path())?;
+                self.files.remove(&child);
+            }
+        }
+        Ok(())
+    }
+
+    fn copy(
+        &mut self,
+        source: &Path,
+        child: &Path,
+        target: &Path,
+        metadata: &fs::Metadata,
+        live: Live<'_>,
+    ) -> io::Result<()> {
+        if let Some(stamp) = self.files.get(child)
+            && stamp.current(metadata)?
+        {
+            return Ok(());
+        }
+        if target.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            fs::remove_dir_all(target)?;
+            self.files.retain(|path, _| !path.starts_with(child));
+        }
+        let copied = SystemTime::now();
+        let mut input = match File::open(source) {
+            Err(error) if live.is_some() && error.kind() == io::ErrorKind::NotFound => {
+                return Ok(());
+            }
+            input => input?,
+        };
+        // Truncates an earlier copy.
+        io::copy(&mut input, &mut File::create(target)?)?;
+        if live.is_none() {
+            let after = input.metadata()?;
+            if after.len() != metadata.len() || after.modified()? != metadata.modified()? {
+                return Err(io::Error::other("world changed while it was copied"));
+            }
+        }
+        let stamp = Stamp {
+            len: metadata.len(),
+            modified: metadata.modified()?,
+            copied,
+        };
+        self.files.insert(child.to_owned(), stamp);
+        Ok(())
+    }
+}
+
+/// Flush a private copy to disk before anything names it.
+fn sync_tree(root: &Path, stop: &impl Fn() -> bool) -> io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        if stop() {
+            return Err(superseded());
+        }
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            sync_tree(&entry.path(), stop)?;
+        } else {
+            File::open(entry.path())?.sync_all()?;
+        }
+    }
+    sync_directory(root)
 }
 
 impl Writer {
@@ -68,6 +233,8 @@ impl Writer {
             control,
             generation,
             lease,
+            latest: AtomicU64::new(0),
+            published: Mutex::new(0),
         })
     }
 
@@ -88,7 +255,8 @@ impl Writer {
         Ok(())
     }
 
-    pub(crate) fn publish(&self) -> Result<SaveOutcome, EngineError> {
+    /// The checkpoint directory, created on first use.
+    fn checkpoints(&self) -> Result<PathBuf, EngineError> {
         if !cfg!(feature = "world-write") {
             return Err(EngineError::InvalidConfig(
                 "world writer is not compiled in",
@@ -100,7 +268,46 @@ impl Writer {
             return Err(EngineError::InvalidConfig("linked checkpoint directory"));
         }
         fs::create_dir_all(&checkpoints)?;
-        let staging = TempDir::new_in(&checkpoints)?;
+        Ok(checkpoints)
+    }
+
+    fn number(&self) -> u64 {
+        self.latest.fetch_add(1, SeqCst) + 1
+    }
+
+    /// Copy the world as it is now, ahead of the tick boundary.
+    pub(crate) fn draft(&self) -> Result<Draft, EngineError> {
+        let mut draft = Draft {
+            staging: TempDir::new_in(self.checkpoints()?)?,
+            files: BTreeMap::new(),
+            number: 0,
+        };
+        let started = self.latest.load(SeqCst);
+        let stop = || self.latest.load(SeqCst) != started;
+        draft.sync(&self.root, Path::new(""), Some(&stop))?;
+        Ok(draft)
+    }
+
+    /// Bring a draft up to the current state. The caller holds every writer
+    /// back, as for [`Self::publish`].
+    pub(crate) fn settle(&self, draft: &mut Draft) -> Result<(), EngineError> {
+        self.check()?;
+        draft.number = self.number();
+        Ok(draft.sync(&self.root, Path::new(""), None)?)
+    }
+
+    /// Make a settled draft durable, name it by its content and publish it.
+    /// The world may keep changing meanwhile.
+    pub(crate) fn seal(&self, draft: Draft) -> Result<SaveOutcome, EngineError> {
+        let number = draft.number;
+        sync_tree(draft.staging.path(), &|| self.latest.load(SeqCst) != number)?;
+        let content = digest(draft.staging.path())?;
+        self.commit(draft.staging, content, number)
+    }
+
+    pub(crate) fn publish(&self) -> Result<SaveOutcome, EngineError> {
+        let staging = TempDir::new_in(self.checkpoints()?)?;
+        let number = self.number();
         let before = digest(&self.root)?;
         copy_tree(&self.root, staging.path(), false)?;
         if digest(staging.path())? != before || digest(&self.root)? != before {
@@ -108,13 +315,30 @@ impl Writer {
                 "world changed during verification".into(),
             ));
         }
-        let hash = before.to_hex().to_string();
+        self.commit(staging, before, number)
+    }
+
+    fn commit(
+        &self,
+        staging: TempDir,
+        content: blake3::Hash,
+        number: u64,
+    ) -> Result<SaveOutcome, EngineError> {
+        let mut published = self
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *published > number {
+            return Err(superseded().into());
+        }
+        let checkpoints = self.checkpoints()?;
+        let hash = content.to_hex().to_string();
         let target = checkpoints.join(&hash);
         if target.is_symlink() {
             return Err(EngineError::InvalidConfig("linked checkpoint"));
         }
         if target.try_exists()? {
-            if digest(&target)? != before {
+            if digest(&target)? != content {
                 return Err(EngineError::Checkpoint(
                     "stored checkpoint is corrupt".into(),
                 ));
@@ -124,14 +348,54 @@ impl Writer {
         }
         sync_directory(&checkpoints)?;
         self.check()?;
+        let previous = fs::read_to_string(self.control.join("CURRENT")).ok();
         let generation = self.generation;
         let manifest = format!("generation = {generation}\ndigest = \"{hash}\"\n");
         atomic_write(&self.control, "CURRENT", &manifest)?;
+        *published = number;
+        if let Some(previous) = previous.as_deref().and_then(named)
+            && previous != hash
+        {
+            // Every checkpoint is a full copy. The new one is durable, so a
+            // failure here only costs space until the next publication.
+            if let Err(error) = prune(&checkpoints, &[&hash, previous]) {
+                tracing::warn!(%error, "could not remove superseded world checkpoints");
+            }
+        }
         Ok(SaveOutcome::Saved {
             generation,
             digest: hash,
         })
     }
+}
+
+/// The checkpoint a manifest names.
+fn named(manifest: &str) -> Option<&str> {
+    let digest = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("digest = \"")?.strip_suffix('"'))?;
+    checkpoint_name(digest).then_some(digest)
+}
+
+fn checkpoint_name(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Remove every published checkpoint except those in `keep`. Staging copies
+/// have other names and belong to whoever is still writing them.
+fn prune(checkpoints: &Path, keep: &[&str]) -> io::Result<()> {
+    for entry in fs::read_dir(checkpoints)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some(name) = name.to_str()
+            && checkpoint_name(name)
+            && !keep.contains(&name)
+            && entry.file_type()?.is_dir()
+        {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    sync_directory(checkpoints)
 }
 
 fn parse_generation(value: &str) -> Result<u64, EngineError> {
@@ -270,6 +534,95 @@ mod tests {
         fs::create_dir(invalid)?;
         assert!(matches!(writer.publish(), Err(EngineError::Checkpoint(_))));
         assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_catches_up_with_every_kind_of_change_before_it_is_sealed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let writer = Writer::acquire(root, None)?;
+        fs::create_dir_all(root.join("region"))?;
+        fs::create_dir_all(root.join("gone/inner"))?;
+        fs::write(root.join("gone/inner/file"), b"old")?;
+        fs::write(root.join("region/changed"), b"first")?;
+        fs::write(root.join("region/removed"), b"old")?;
+        fs::write(root.join("swapped"), b"a file")?;
+        let mut draft = writer.draft()?;
+        // Same length and possibly the same timestamp as the copied version.
+        fs::write(root.join("region/changed"), b"later")?;
+        fs::write(root.join("region/added"), b"new")?;
+        fs::remove_file(root.join("region/removed"))?;
+        fs::remove_dir_all(root.join("gone"))?;
+        fs::remove_file(root.join("swapped"))?;
+        fs::create_dir(root.join("swapped"))?;
+        writer.settle(&mut draft)?;
+        let expected = digest(root)?;
+        // Later changes belong to the next checkpoint.
+        fs::write(root.join("region/changed"), b"after")?;
+        let SaveOutcome::Saved { digest: hash, .. } = writer.seal(draft)? else {
+            return Err("the checkpoint was discarded".into());
+        };
+        assert_eq!(hash, expected.to_hex().as_str());
+        let sealed = root.join(".atoll/checkpoints").join(&hash);
+        assert_eq!(digest(&sealed)?, expected);
+        assert_eq!(fs::read(sealed.join("region/changed"))?, b"later");
+        Ok(())
+    }
+
+    #[test]
+    fn a_slow_checkpoint_never_replaces_a_newer_one() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let writer = Writer::acquire(root, None)?;
+        fs::write(root.join("level.dat"), b"first")?;
+        let mut slow = writer.draft()?;
+        writer.settle(&mut slow)?;
+        fs::write(root.join("level.dat"), b"second")?;
+        writer.publish()?;
+        let current = fs::read(root.join(".atoll/CURRENT"))?;
+        assert!(writer.seal(slow).is_err());
+        assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
+        // Neither attempt leaves a staging copy behind.
+        assert_eq!(fs::read_dir(root.join(".atoll/checkpoints"))?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn the_newest_two_checkpoints_stay_and_a_failed_one_removes_nothing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let writer = Writer::acquire(root, None)?;
+        let mut published = Vec::new();
+        for content in ["one", "two", "three", "three", "four"] {
+            fs::write(root.join("level.dat"), content)?;
+            let mut draft = writer.draft()?;
+            writer.settle(&mut draft)?;
+            let SaveOutcome::Saved { digest, .. } = writer.seal(draft)? else {
+                return Err("the checkpoint was discarded".into());
+            };
+            published.push(digest);
+        }
+        let kept = || -> io::Result<Vec<String>> {
+            let mut names: Vec<_> = fs::read_dir(root.join(".atoll/checkpoints"))?
+                .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+                .collect::<io::Result<_>>()?;
+            names.sort_unstable();
+            Ok(names)
+        };
+        let mut newest = published[3..].to_vec();
+        newest.sort_unstable();
+        assert_eq!(kept()?, newest);
+        // Losing ownership fails the next checkpoint before it is named.
+        let mut draft = writer.draft()?;
+        writer.settle(&mut draft)?;
+        let current = fs::read(root.join(".atoll/CURRENT"))?;
+        fs::write(root.join(".atoll/generation"), "99")?;
+        assert!(matches!(writer.seal(draft), Err(EngineError::StaleWriter)));
+        assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
+        assert_eq!(kept()?, newest);
         Ok(())
     }
 }
