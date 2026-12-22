@@ -101,8 +101,10 @@ queues an engine effect:
   IDs and stacks of 1 to 99. A player's loadout is released when they leave
   or the match ends.
 - `stats.add-stat` adds to a player's statistic and returns the match total.
+  A round changes at most 768 statistics, counted by player and name.
 - `results.commit` accepts one result per round, only while the round runs,
-  with placements of current players.
+  with at most 256 placements of current players. Control accepts the same
+  numbers, so every sealed record fits into one report.
 
 When a round ends (finished, aborted by the host, at close, or by a trap)
 the host seals one immutable `RoundRecord`: match, game, build digest, round,
@@ -168,9 +170,13 @@ build in a match by its digest.
 
 The arena driver gives the game host a `ResultFiles` sink: each sealed
 `RoundRecord` becomes one JSON file in the instance's `data/results`, written
-to a temporary file, synced and renamed. The node agent submits up to 32 of
-them per instance and tick with `node.results` (reporting grant) and deletes
-each file once control answered. The arena seals its instance ID and
+to a temporary file, synced and renamed. The node agent submits them with
+`node.results` (reporting grant), one report per instance and tick with up to
+32 records and 160 KiB, and deletes each file once control stored it. If
+control refuses a report as invalid, the node submits its records one at a
+time and moves a record that is refused alone to `data/refused` with an error
+in its log. Other errors keep the files for the next tick; the remaining
+instances still report. The arena seals its instance ID and
 generation into the record key, because match numbers start again in every
 server process. Control stores every record once under its key
 (`control.game_results`), so a resubmission after a lost response or a crash

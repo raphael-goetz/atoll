@@ -35,6 +35,12 @@ use uuid::Uuid;
 /// Directory of sealed round records below the instance data directory.
 pub const RESULTS_DIR: &str = "results";
 
+// Whatever a game may commit, control accepts.
+const _: () = assert!(
+    atoll_game_host::MAX_PLACEMENTS == atoll_control::RESULT_PLACEMENTS
+        && atoll_game_host::MAX_ROUND_STATS == atoll_control::RESULT_STATS
+);
+
 /// The game host of this process, for console lines (`game ...`).
 static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
 

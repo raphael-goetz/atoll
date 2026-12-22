@@ -19,6 +19,15 @@ use crate::{Boundary, Change, Prepared, Query, forbidden, invalid, repository::S
 const RESULTS: Table<(NetworkId, String), StoredResult> = Table::new("control.game_results", 1);
 /// Records accepted in one submission.
 pub const RESULTS_PER_REPORT: usize = 32;
+/// Bytes of records in one submission. The API refuses request bodies above
+/// 256 KiB; the rest is room for the request around the records.
+pub const RESULTS_REPORT_BYTES: usize = 160 * 1024;
+/// Most places in one record, as in the game host.
+pub const RESULT_PLACEMENTS: usize = 256;
+/// Most statistic changes in one record, as in the game host. A record with
+/// this many and [`RESULT_PLACEMENTS`] places stays below
+/// [`RESULTS_REPORT_BYTES`].
+pub const RESULT_STATS: usize = 768;
 /// Records returned by one listing, newest first.
 const LISTED: usize = 256;
 
@@ -135,8 +144,8 @@ impl GameRecord {
         }
         if self.summary.len() > 256
             || self.winner.as_deref().is_some_and(|w| !text(w, 32))
-            || self.placements.len() > 256
-            || self.stats.len() > 4096
+            || self.placements.len() > RESULT_PLACEMENTS
+            || self.stats.len() > RESULT_STATS
             || !self
                 .placements
                 .iter()
@@ -438,5 +447,55 @@ impl Query for ListGameBests {
         });
         rows.truncate(LISTED);
         Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_largest_record_fits_into_one_report() {
+        let player = || uuid::Uuid::max().to_string();
+        // Every byte of these texts doubles in JSON.
+        let text = |len| "\"".repeat(len);
+        let (game, digest) = (text(64), "f".repeat(64));
+        let record = GameRecord {
+            key: GameRecord::key_of(
+                InstanceId::generate(),
+                u64::MAX,
+                &game,
+                &digest,
+                u32::MAX,
+                u32::MAX,
+            ),
+            match_id: u32::MAX,
+            game,
+            version: text(64),
+            digest,
+            round: u32::MAX,
+            outcome: RoundEnd::Finished,
+            winner: Some(text(32)),
+            summary: text(256),
+            placements: vec![
+                GamePlacement {
+                    player: player(),
+                    rank: u32::MAX,
+                    score: i32::MIN,
+                };
+                RESULT_PLACEMENTS
+            ],
+            stats: vec![
+                GameStat {
+                    player: player(),
+                    stat: text(32),
+                    delta: i64::MIN,
+                };
+                RESULT_STATS
+            ],
+        };
+        assert_eq!(record.check(), Ok(()));
+        let bytes = serde_json::to_vec(&record).unwrap().len();
+        assert!(bytes <= RESULTS_REPORT_BYTES, "{bytes} bytes");
     }
 }

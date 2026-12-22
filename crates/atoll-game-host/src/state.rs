@@ -16,7 +16,8 @@ use wasmtime_wasi::{
 };
 
 use crate::{
-    Budget, Capability, Effect, KitSlot, Loadout, Placement, Refusal, RoundOutcome, RoundResult,
+    Budget, Capability, Effect, KitSlot, Loadout, MAX_PLACEMENTS, MAX_ROUND_STATS, Placement,
+    Refusal, RoundOutcome, RoundResult,
     bindings::atoll::game::{
         blocks, host, kits, messages, positions, results, scores, stats, teleport, timers,
         types::{self, BlockPos, HostError, Vec3},
@@ -443,6 +444,18 @@ impl stats::Host for MatchState {
         if !self.data.stats.contains_key(&key) && self.data.stats.len() >= MAX_STATS {
             return Err(HostError::LimitExceeded);
         }
+        let changed = self.data.round_stats.get(&player);
+        if !changed.is_some_and(|stats| stats.contains_key(&key.1))
+            && self
+                .data
+                .round_stats
+                .values()
+                .map(BTreeMap::len)
+                .sum::<usize>()
+                >= MAX_ROUND_STATS
+        {
+            return Err(HostError::LimitExceeded);
+        }
         let total = self.data.stats.entry(key.clone()).or_insert(0);
         *total = total.saturating_add(delta);
         let total = *total;
@@ -471,6 +484,9 @@ impl results::Host for MatchState {
         }
         if result.placements.len() > self.data.roster.len() {
             return Err(HostError::InvalidArgument);
+        }
+        if result.placements.len() > MAX_PLACEMENTS {
+            return Err(HostError::LimitExceeded);
         }
         let mut placements = Vec::with_capacity(result.placements.len());
         for placement in result.placements {

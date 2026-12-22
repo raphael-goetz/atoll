@@ -14,6 +14,13 @@ use uuid::Uuid;
 
 use crate::RoundOutcome;
 
+/// Most places in one round result.
+pub const MAX_PLACEMENTS: usize = 256;
+/// Most statistic changes in one round, counted by player and statistic. Together
+/// with [`MAX_PLACEMENTS`] it keeps one record below the control plane's
+/// request limit.
+pub const MAX_ROUND_STATS: usize = 768;
+
 /// One filled inventory slot of an equipped kit.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct KitSlot {

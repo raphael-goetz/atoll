@@ -11,6 +11,7 @@ pub use arena_map::ArenaMap;
 mod inventory;
 mod local;
 mod monitor;
+mod outbox;
 mod runtime;
 
 pub use runtime::{CONSOLE_CAPABILITY, RuntimeLink};
@@ -25,9 +26,8 @@ use std::{
 
 use atoll_client::Client;
 use atoll_control::{
-    Assignments, Enroll, FetchArtifact, GameRecord, Intent, MAX_RESTARTS, Node, Phase, Poll,
-    RESULTS_PER_REPORT, Report, ReportResults, ResultsReceipt, RuntimeOutcome, RuntimePhase,
-    Transition, Work,
+    Assignments, Enroll, FetchArtifact, Intent, MAX_RESTARTS, Node, Phase, Poll, Report,
+    ReportResults, ResultsReceipt, RuntimeOutcome, RuntimePhase, Transition, Work,
 };
 use atoll_ops::{
     control::{
@@ -48,6 +48,7 @@ pub use monitor::MONITOR_LOST;
 use monitor::Survivor;
 #[doc(hidden)]
 pub use monitor::{exec_server, supervise};
+use outbox::Outbox;
 
 /// Versioned template pin for the server entry point bundled with `atoll up`.
 /// Publish these bytes as the runtime artifact only for a local node. This
@@ -394,79 +395,49 @@ impl Agent {
         if let Err(error) = self.access().await {
             warn!(code = %error.code, "instance access exchange failed");
         }
-        if let Err(error) = self.results().await {
-            warn!(code = %error.code, "game result submission failed");
-        }
+        // Failures are logged per instance and retried on the next tick.
+        let _logged = self.results().await;
         Ok(())
     }
 
-    /// Submit sealed game rounds from each running arena's `data/results`
-    /// outbox, at most 32 per instance and tick, and delete each file once
-    /// control stored it. A failed submission keeps the files for the next tick.
+    /// Submit sealed game rounds from each running arena's `data/results`,
+    /// one bounded report per instance and tick, and delete each file once
+    /// control stored it. A record refused as invalid moves to `data/refused`.
+    /// After any other error the files stay for the next tick; the remaining
+    /// instances still report. Returns the first such error.
     pub async fn results(&mut self) -> Result<(), ApiError> {
         let Some(snapshot) = &self.snapshot else {
             return Ok(());
         };
-        let running: Vec<_> = snapshot
+        let outboxes: Vec<_> = snapshot
             .assignments
             .iter()
             .filter(|w| w.assignment.intent == Intent::Run && w.manifest.game.is_some())
-            .map(|w| {
-                (
-                    w.assignment.id,
-                    w.assignment.generation,
-                    artifacts::data_dir(&self.processes.directory(w)).join("results"),
-                )
+            .map(|w| Outbox {
+                instance: w.assignment.id,
+                generation: w.assignment.generation,
+                dir: artifacts::data_dir(&self.processes.directory(w)).join("results"),
             })
             .collect();
-        for (instance_id, generation, dir) in running {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut files: Vec<PathBuf> = entries
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-                .collect();
-            files.sort();
-            files.truncate(RESULTS_PER_REPORT);
-            let mut records = Vec::new();
-            let mut sent = Vec::new();
-            for path in files {
-                match fs::read(&path)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<GameRecord>(&bytes).ok())
-                {
-                    Some(record) => {
-                        records.push(record);
-                        sent.push(path);
-                    }
-                    None => warn!(file = %path.display(), "unreadable game result kept"),
-                }
+        let (network_id, node_id) = (self.config.network_id, self.config.node_id);
+        outbox::drain(&outboxes, |instance_id, generation, records| {
+            let client = self.client.clone();
+            async move {
+                let request = ReportResults {
+                    network_id,
+                    node_id,
+                    instance_id,
+                    generation,
+                    records,
+                };
+                let plan = client.plan(NODE_RESULTS, &request).await?;
+                let receipt = client
+                    .apply::<ResultsReceipt>(NODE_RESULTS, &request, plan.plan_id, None)
+                    .await?;
+                Ok(receipt.output)
             }
-            if records.is_empty() {
-                continue;
-            }
-            let request = ReportResults {
-                network_id: self.config.network_id,
-                node_id: self.config.node_id,
-                instance_id,
-                generation,
-                records,
-            };
-            let plan = self.client.plan(NODE_RESULTS, &request).await?;
-            let receipt = self
-                .client
-                .apply::<ResultsReceipt>(NODE_RESULTS, &request, plan.plan_id, None)
-                .await?;
-            info!(instance = %instance_id, stored = receipt.output.stored,
-                duplicates = receipt.output.duplicates, "game results submitted");
-            for path in sent {
-                if let Err(error) = fs::remove_file(&path) {
-                    warn!(file = %path.display(), %error, "submitted game result not removed");
-                }
-            }
-        }
-        Ok(())
+        })
+        .await
     }
 
     /// Hand console commands to running generations and answer relayed log
