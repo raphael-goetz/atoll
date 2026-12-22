@@ -149,6 +149,14 @@ impl Fixture {
         self.root.path().join("world")
     }
 
+    /// What saving the world of this writer as a revision notes in the index.
+    fn published(&self, generation: u64) -> TestResult {
+        let branch = ("local".into(), "map".into(), "main".into());
+        Ok(atoll_store::Storage::write(&self.store, |tx| {
+            atoll_store::edits::publish(tx, &branch, generation)
+        })?)
+    }
+
     fn journal_with(&self, history: EditHistory) -> Journal {
         self.journal_of(b"head", 1, history)
     }
@@ -623,7 +631,7 @@ fn an_undo_lost_with_its_world_did_not_happen() -> TestResult {
         let number = apply(&first, &mut world, "one", edit, &quiet)?
             .number
             .ok_or("no number")?;
-        first.published()?;
+        fixture.published(1)?;
         let published = world.grid.clone();
 
         let second = open(b"published", 2);
@@ -683,7 +691,7 @@ fn edits_are_lost(head: &[u8]) -> TestResult {
     let mut world = World::new(Grid::default());
     let first = open(b"empty", 1);
     let kept = fill(&first, &mut world, 0)?;
-    first.published()?;
+    fixture.published(1)?;
     let published = world.grid.clone();
     let second = open(b"published", 2);
     for x in 1..5 {

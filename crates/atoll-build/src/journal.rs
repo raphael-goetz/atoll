@@ -370,8 +370,8 @@ impl Journal {
     /// being rolled back, is not in the world.
     ///
     /// Every session starts from the branch head in a new directory. What an
-    /// older generation left unfinished, or finished without a call of
-    /// [`Self::published`], was lost with its directory.
+    /// older generation left unfinished, or finished without the mark of
+    /// [`edits::publish`], was lost with its directory.
     pub fn settle(&self) -> Result<()> {
         self.store.write(|tx| {
             for (number, row) in edits::list(tx, &self.branch)? {
@@ -393,14 +393,6 @@ impl Journal {
         })?;
         self.sweep();
         Ok(())
-    }
-
-    /// Note that this world became a revision of the branch. Without it the
-    /// next session takes this one for lost.
-    pub fn published(&self) -> Result<()> {
-        Ok(self
-            .store
-            .write(|tx| edits::publish(tx, &self.branch, self.generation))?)
     }
 
     /// History of the branch, oldest first.

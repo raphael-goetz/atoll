@@ -31,6 +31,7 @@ use pumpkin_util::{
     text::TextComponent,
 };
 use pumpkin_world::chunk_system::ChunkPos;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{CommandError, EngineError, RunningEngine, blocks::BlockRuntime};
@@ -546,29 +547,44 @@ fn named_state(tag: &NbtTag) -> Option<u16> {
 }
 
 fn json_text(tag: &NbtTag) -> Option<String> {
-    let text = match tag {
-        NbtTag::String(text) => {
-            use serde_json::Value;
-            // Pumpkin and older versions of the game write JSON into the
-            // string. In present versions a plain string is the text itself.
-            match serde_json::from_str(text) {
-                Ok(Value::String(_) | Value::Array(_) | Value::Object(_)) => text.to_string(),
-                _ => serde_json::to_string(&**text).ok()?,
-            }
-        }
-        NbtTag::Compound(_) | NbtTag::List(_) => {
-            let component = TextComponent::from_nbt(tag);
-            // Also the answer to anything it cannot read.
-            if component == TextComponent::empty() {
-                return None;
-            }
-            serde_json::to_string(&component).ok()?
-        }
-        _ => return None,
-    };
-    // As the text display will read it.
-    serde_json::from_str::<TextComponent>(&text).ok()?;
-    Some(text)
+    let readable = |json: &str| serde_json::from_str::<TextComponent>(json).is_ok();
+    if let NbtTag::String(text) = tag {
+        // Pumpkin and older versions of the game write a component as JSON
+        // into the string. In present versions a plain string is the text.
+        return if readable(text) {
+            Some(text.to_string())
+        } else {
+            serde_json::to_string(&**text).ok()
+        };
+    }
+    // `TextComponent::from_nbt` turns an error into an empty text.
+    let json = json(tag)?.to_string();
+    readable(&json).then_some(json)
+}
+
+fn json(tag: &NbtTag) -> Option<Value> {
+    let float = |n: f64| Some(Value::Number(serde_json::Number::from_f64(n)?));
+    Some(match tag {
+        NbtTag::End => Value::Null,
+        NbtTag::Byte(n) => (*n).into(),
+        NbtTag::Short(n) => (*n).into(),
+        NbtTag::Int(n) => (*n).into(),
+        NbtTag::Long(n) => (*n).into(),
+        NbtTag::Float(n) => return float(f64::from(*n)),
+        NbtTag::Double(n) => return float(*n),
+        NbtTag::String(text) => (&**text).into(),
+        NbtTag::ByteArray(list) => list.iter().copied().collect(),
+        NbtTag::IntArray(list) => list.iter().copied().collect(),
+        NbtTag::LongArray(list) => list.iter().copied().collect(),
+        NbtTag::List(list) => Value::Array(list.iter().map(json).collect::<Option<_>>()?),
+        NbtTag::Compound(fields) => Value::Object(
+            fields
+                .child_tags
+                .iter()
+                .map(|(name, tag)| Some((name.to_string(), json(tag)?)))
+                .collect::<Option<_>>()?,
+        ),
+    })
 }
 
 fn untransformed(nbt: &NbtCompound) -> bool {

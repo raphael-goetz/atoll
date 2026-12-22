@@ -104,8 +104,9 @@ open.** Every session starts from the branch head in a new directory, and no
 host opens the old one again. See [Known limits](#known-limits).
 
 The history follows the world. A row records the writer generation of its
-session, and an undo or redo records it too. After the last save became a
-revision of the branch, the host marks what that generation did as published.
+session, and an undo or redo records it too. The transaction that
+makes the last save a revision of the branch also marks what that generation
+did as published.
 When a project opens, unfinished rows of older generations are removed. So are
 finished edits without the mark, and undos and redos without it are reset. The
 branch head plays no part, because a change of the map's metadata moves it
@@ -220,8 +221,8 @@ version where that is the reason. They do not mention the first.
 
 The game writes the block of a display as a name with properties and its text
 as a component. Both are translated to what the engine reads, a number and
-JSON. A plain string is the text itself, unless it is a JSON string, list or
-object: the engine and older versions of the game write those.
+JSON. A plain string is the text itself, unless it is a component written as
+JSON: the engine and older versions of the game write those.
 
 A falling block with the data of a command block is no second way in. A
 schematic brings no falling blocks, and one from a spawner has only its `id`
@@ -237,16 +238,18 @@ block could otherwise start by itself, if its place has redstone power.
   the process lives, and stops a half edit from being published. After a killed
   process the unsaved session is lost as before, because no host reopens its
   directory.
-- The mark for a published session is written right after the revision, not
-  with it. If the process dies in between, the next session takes the edits for
-  lost: they leave the history although the world has them.
 - The physics policy `Neighbors` is not available yet. Its updates would change
   blocks of the same edit after they were recorded.
 - Custom blocks notify their neighbors all the same.
 - Every bulk step ends with a save of the whole world inside one tick, also an
-  edit of one block and its undo. After a large edit this is far beyond the
-  8 ms budget of a tick. The log names the time as `elapsed_ms`. The first
-  build measures it.
+  edit of one block and its undo. The log names the time as `elapsed_ms`. In a
+  world with 1,024 changed chunks and a display in each it took 98 ms after an
+  edit of about a million blocks, and 104 ms after an edit of one block, once
+  each in a test build on a laptop with four fast cores. That is two ticks,
+  far beyond the 8 ms budget of an edit.
+- Chunks load one after another. In the same world, 1,024 saved chunks took
+  350 ms and the displays in them 72 ms more, at most 0.4 ms for one chunk. No
+  tick waits for that, but the builder does.
 - The ticks that write look at the clock at every change, so each can exceed
   its budget by one change.
 - Pruned history frees no disk space until a collection with

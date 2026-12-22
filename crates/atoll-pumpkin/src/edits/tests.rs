@@ -599,7 +599,17 @@ fn a_display_of_the_game_is_translated_or_refused() {
     let bold = compound(vec![("text", text("hello")), ("bold", NbtTag::Byte(1))]);
     let bold = shown(NbtTag::Compound(bold)).expect("a component");
     assert_eq!(bold.0.style.bold, Some(true));
-    assert_eq!(shown(text("42")), Some(TextComponent::text("42")));
+    // JSON that is no component is the text itself, as the game shows it.
+    for plain in ["42", "{}", "[]", "[1, 2]", "null", ""] {
+        assert_eq!(
+            shown(text(plain)),
+            Some(TextComponent::text(plain.to_owned()))
+        );
+    }
+    // An empty text is one, data without any text is not.
+    let empty = compound(vec![("text", text(""))]);
+    let empty = shown(NbtTag::Compound(empty));
+    assert_eq!(empty, Some(TextComponent::empty()));
     for refused in [NbtTag::Int(1), NbtTag::Compound(NbtCompound::new())] {
         assert!(shown(refused).is_none());
     }

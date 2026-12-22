@@ -53,11 +53,6 @@ impl Bulk {
         }
     }
 
-    /// See [`Journal::published`].
-    pub(crate) fn published(&self) -> Result<()> {
-        self.journal.published()
-    }
-
     /// Bring index and world in line when a world is opened. Blocks: call it
     /// from a blocking worker, before the first visit.
     pub(crate) fn open(&self, engine: Arc<RunningEngine>) -> Result<Option<Recovered>> {
