@@ -227,6 +227,11 @@ impl SoundRegistry {
         self.sounds.is_empty()
     }
 
+    /// Whether any emitter needs the biome of its listeners.
+    pub fn uses_biomes(&self) -> bool {
+        !self.any.biomes.is_empty() || self.worlds.values().any(|w| !w.biomes.is_empty())
+    }
+
     /// Find a sound by its permanent identity.
     pub fn sound(&self, id: ContentId) -> Option<&RegisteredSound> {
         self.sounds.get(&id)

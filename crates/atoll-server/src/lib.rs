@@ -10,6 +10,7 @@ mod items;
 mod menus;
 pub mod packs;
 mod runtime;
+mod sounds;
 
 use std::{
     fs,

@@ -19,6 +19,7 @@ mod lobby;
 mod menus;
 mod packs;
 mod settings;
+mod sounds;
 mod storage;
 #[cfg(all(test, feature = "full"))]
 mod survival_tests;
@@ -63,6 +64,7 @@ pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
 pub use menus::{MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus};
 pub use packs::PackGate;
 pub use settings::{RestartReason, SettingsReport};
+pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
 pub use tick::{CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics};
 pub use transport::{AdmissionGate, ManagedArrival};

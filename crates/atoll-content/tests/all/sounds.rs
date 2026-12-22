@@ -288,6 +288,38 @@ fn a_viewer_who_was_absent_starts_afresh_without_a_stop() {
 }
 
 #[test]
+fn a_hold_stops_everything_and_keeps_only_repeating_playbacks() {
+    let mut director = director(vec![region(BELL, "ambient", 0.0, 20.0)], 1);
+    let a = player(1);
+    let mut request = SoundRequest::new(id(TRACK), SoundChannel::Music);
+    request.repeat = true;
+    let (music, _) = director.play(&[a], &request).unwrap();
+    director
+        .play(&[a], &SoundRequest::new(id(TRACK), SoundChannel::Voice))
+        .unwrap();
+    assert_eq!(names(&director.advance(&[at(a, 5.0)])), ["+harbor:bell"]);
+    // Tick 1. Both channels of the track and the bell stop. A sound played
+    // during the hold waits for its end at tick 4.
+    let mut stopped = names(&director.hold(a, 3, true));
+    stopped.sort();
+    assert_eq!(stopped, ["-harbor:bell", "-harbor:track", "-harbor:track"]);
+    let late = SoundRequest::new(id(BELL), SoundChannel::Ui);
+    assert!(director.play(&[a], &late).unwrap().1.is_empty());
+    // Missing from a tick of the hold does not end it.
+    assert!(director.advance(&[]).is_empty());
+    assert!(director.advance(&[at(a, 5.0)]).is_empty());
+    let mut again = names(&director.advance(&[at(a, 5.0)]));
+    again.sort();
+    assert_eq!(again, ["+harbor:bell", "+harbor:bell", "+harbor:track"]);
+    assert_eq!(names(&director.stop(music)), ["-harbor:track"]);
+    // Without `keep` the viewer only hears emitters afterwards.
+    director.play(&[a], &request).unwrap();
+    assert_eq!(director.hold(a, 1, false).len(), 3);
+    assert_eq!(names(&director.advance(&[at(a, 5.0)])), ["+harbor:bell"]);
+    assert_eq!(director.active(a), 1);
+}
+
+#[test]
 fn biomes_dimensions_and_everywhere_select_their_viewers() {
     let mut nether = json!({"sound":id(TRACK),"area":{"kind":"everywhere"}});
     nether["world"] = json!("minecraft:the_nether");

@@ -201,6 +201,8 @@ struct Viewer {
     /// Instances whose use ended while another one kept the pair audible,
     /// with the tick at which the last of them falls silent.
     orphans: BTreeMap<(Key, SoundChannel), u64>,
+    /// First tick at which this viewer hears anything again.
+    quiet: u64,
 }
 
 impl Viewer {
@@ -250,7 +252,8 @@ impl Viewer {
 ///
 /// Call [`Self::advance`] once per tick with everyone who can hear the
 /// release. A viewer who is missing from a tick is forgotten without a packet
-/// and starts afresh when they return, for example after a respawn.
+/// and starts afresh when they return. Use [`Self::hold`] for a client that
+/// stays connected.
 #[derive(Debug)]
 pub struct SoundDirector {
     registry: Arc<SoundRegistry>,
@@ -298,7 +301,9 @@ impl SoundDirector {
     pub fn advance(&mut self, listeners: &[SoundListener<'_>]) -> Vec<SoundCommand> {
         self.tick += 1;
         let present: BTreeSet<_> = listeners.iter().map(|l| l.viewer).collect();
-        self.viewers.retain(|viewer, _| present.contains(viewer));
+        let tick = self.tick;
+        self.viewers
+            .retain(|viewer, state| present.contains(viewer) || state.quiet > tick);
         let mut out = Vec::new();
         for listener in listeners {
             self.evaluate(listener, &mut out);
@@ -311,6 +316,9 @@ impl SoundDirector {
         let tick = self.tick;
         let viewer = listener.viewer;
         let state = self.viewers.entry(viewer).or_default();
+        if state.quiet > tick {
+            return;
+        }
         self.work.viewers += 1;
 
         let mut wanted = BTreeMap::new();
@@ -382,7 +390,8 @@ impl SoundDirector {
     }
 
     /// Play a sound at once for exactly these viewers. Nobody else gets a
-    /// packet. Duplicate viewers count once.
+    /// packet. Duplicate viewers count once. A viewer on [`Self::hold`] hears
+    /// the sound when the hold ends.
     pub fn play(
         &mut self,
         audience: &[PlayerId],
@@ -418,17 +427,20 @@ impl SoundDirector {
         let mut out = Vec::new();
         for viewer in audience.iter().copied().collect::<BTreeSet<_>>() {
             let owner = Owner::Playback(id);
-            let clock = Clock {
-                seed: self.seed,
-                tick: self.tick,
-                viewer,
-            };
-            out.push(playing.start(viewer, clock.variant(owner)));
-            self.viewers
-                .entry(viewer)
-                .or_default()
-                .uses
-                .insert(owner, playing.clone());
+            let state = self.viewers.entry(viewer).or_default();
+            let mut playing = playing.clone();
+            if state.quiet > self.tick {
+                playing.next = Some(state.quiet);
+                playing.until = 0;
+            } else {
+                let clock = Clock {
+                    seed: self.seed,
+                    tick: self.tick,
+                    viewer,
+                };
+                out.push(playing.start(viewer, clock.variant(owner)));
+            }
+            state.uses.insert(owner, playing);
         }
         self.count(&out);
         Ok((id, out))
@@ -456,7 +468,47 @@ impl SoundDirector {
         out
     }
 
-    /// Drop a viewer whose client no longer plays anything.
+    /// Stop everything a connected viewer hears and start nothing for the
+    /// next `ticks` ticks, while their client changes worlds or respawns.
+    /// Emitters start afresh afterwards. With `keep`, explicit playbacks that
+    /// repeat start again too. Otherwise every playback ends for this viewer.
+    pub fn hold(&mut self, viewer: PlayerId, ticks: u32, keep: bool) -> Vec<SoundCommand> {
+        let tick = self.tick;
+        let quiet = tick + u64::from(ticks.max(1));
+        let state = self.viewers.entry(viewer).or_default();
+        let mut audible: BTreeSet<_> = std::mem::take(&mut state.orphans)
+            .into_iter()
+            .filter(|(_, until)| *until > tick)
+            .map(|(pair, _)| pair)
+            .collect();
+        audible.extend(
+            state
+                .uses
+                .values()
+                .filter(|u| u.until > tick)
+                .map(|u| (u.event.clone(), u.channel)),
+        );
+        state
+            .uses
+            .retain(|owner, u| keep && matches!(owner, Owner::Playback(_)) && u.next.is_some());
+        for kept in state.uses.values_mut() {
+            kept.next = Some(quiet);
+            kept.until = 0;
+        }
+        state.quiet = quiet;
+        let out: Vec<_> = audible
+            .into_iter()
+            .map(|(event, channel)| SoundCommand::Stop {
+                viewer,
+                event,
+                channel,
+            })
+            .collect();
+        self.count(&out);
+        out
+    }
+
+    /// Drop a viewer who disconnected.
     pub fn forget(&mut self, viewer: PlayerId) {
         self.viewers.remove(&viewer);
     }
