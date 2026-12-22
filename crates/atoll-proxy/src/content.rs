@@ -88,7 +88,11 @@ pub struct Consumer {
 /// Prepare a consumer without I/O.
 pub fn follow(config: FollowConfig) -> (Consumer, LiveContent) {
     let (shown, seen) = watch::channel(Arc::default());
-    (Consumer { config, shown }, LiveContent { shown: seen })
+    let content = LiveContent {
+        shown: seen,
+        answer: Arc::default(),
+    };
+    (Consumer { config, shown }, content)
 }
 
 impl Presentation {
