@@ -371,6 +371,18 @@ dependencies = [
 [[package]]
 name = "atoll-ai"
 version = "0.0.0"
+dependencies = [
+ "atoll-ai",
+ "axum",
+ "reqwest 0.13.5",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "zeroize",
+]
 
 [[package]]
 name = "atoll-api"
@@ -732,6 +744,7 @@ dependencies = [
 name = "atoll-ops"
 version = "0.0.0"
 dependencies = [
+ "atoll-ai",
  "atoll-auth",
  "atoll-chat",
  "atoll-content",

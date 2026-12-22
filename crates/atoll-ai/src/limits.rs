@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn token_and_prompt_limits_apply_to_local_models() {
         let limits = Limits {
-            token_budget: 150,
+            token_budget: 300,
             max_prompt_bytes: 1000,
             ..Limits::default()
         };

@@ -1,10 +1,11 @@
 //! Tern through the operation registry, against a deterministic fake
 //! OpenAI-compatible provider on a local HTTP endpoint.
+#![cfg(test)]
 
 use std::sync::{Arc, Mutex};
 
 use atoll_ai::fake::{FakeProvider, Reply};
-use atoll_kraken::{Kraken, Schema, builtin};
+use atoll_kraken::{Kraken, builtin};
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Principal, PrincipalKind, Registry,
     WriteServices,
@@ -12,7 +13,7 @@ use atoll_ops::{
     audit::AuditRow,
 };
 use atoll_store::{Storage, Store, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, TokenId};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, OperationId, PlanId, TokenId};
 use serde_json::{Value, json};
 
 const MARKER: &str = "sk-SYNTHETIC-MARKER-7f3a";
@@ -72,12 +73,6 @@ impl Fixture {
         let cms = Kraken::new(store.clone(), network);
         cms.register_builtins(&builtin::BindingCatalog::default())
             .unwrap();
-        cms.register_schema(Schema::new(
-            "atoll.mob",
-            atoll_content::SCHEMA_VERSION,
-            schemars::schema_for!(atoll_content::Mob).into(),
-        ))
-        .unwrap();
         let hash = store
             .blobs()
             .put(br#"{"parent":"minecraft:item/iron_sword"}"#)
@@ -168,12 +163,15 @@ impl User<'_> {
 
     /// Apply a plan Tern returned, as the signed-in user, with its token.
     async fn approve(&self, planned: &Value, token: Option<&str>) -> Result<Value, ApiError> {
+        let plan_id: PlanId = serde_json::from_value(planned["plan"]["plan_id"].clone()).unwrap();
         let call = Call {
             input: planned["input"].clone(),
             mode: Mode::Apply,
-            plan_id: Some(serde_json::from_value(planned["plan"]["plan_id"].clone()).unwrap()),
+            plan_id: Some(plan_id),
         };
+        // Like Studio's client: the plan ID is the retry key of its apply.
         let mut ctx = self.ctx.fresh();
+        ctx.request_id = OperationId::from_ulid(plan_id.into_ulid());
         if let Some(token) = token {
             ctx = ctx.with_approval_token(token);
         }
@@ -210,73 +208,83 @@ fn token(planned: &Value) -> String {
         .to_owned()
 }
 
-#[tokio::test]
-async fn prompts_produce_valid_item_mob_and_menu_drafts_through_operations() {
+/// Brief to plan, apply, stage and apply again, all through operations.
+async fn draft_through_operations(
+    kind: &str,
+    schema: &str,
+    key: &str,
+    payload: impl Fn(&Fixture) -> Value,
+) {
     let f = Fixture::new();
-    let fake = FakeProvider::start([
-        answer("demo:ember_blade", f.item()),
-        answer("demo:ash_wolf", Fixture::mob()),
-        answer("demo:shop", f.menu()),
-    ])
-    .await
-    .unwrap();
+    let fake = FakeProvider::start([answer(key, payload(&f))])
+        .await
+        .unwrap();
     let user = f.user(&ALL);
     user.configure(local(&fake)).await;
-    for (kind, schema) in [
-        ("item", builtin::ITEM),
-        ("mob", "atoll.mob"),
-        ("menu", builtin::MENU),
-    ] {
-        let turn = user
-            .turn(json!({"mode":"draft","kind":kind,"environment":"dev",
-                "prompt":format!("A {kind} for the ember quest")}))
-            .await
-            .unwrap();
-        assert_eq!(turn["draft"]["kind"], kind);
-        assert_eq!(turn["steps"].as_array().unwrap().len(), 1);
-        let planned = &turn["planned"];
-        assert_eq!(planned["operation"], "kraken.draft.create");
-        // Planning alone changes nothing: the token is still unused.
-        assert!(planned["plan"]["approval_token"].is_string());
-        let opened = user.approve(planned, Some(&token(planned))).await.unwrap();
-        let staged = user
-            .call(
-                "assistant.stage",
-                Mode::DryRun,
-                json!({"draft":turn["draft"],"draft_id":opened["draft_id"],
-                    "expected":opened["edit_version"]}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(staged["operation"], "kraken.draft.add");
-        assert_eq!(staged["input"]["schema"], schema);
-        let added = user.approve(&staged, Some(&token(&staged))).await.unwrap();
-        let entry = added["entry_id"].clone();
-        assert!(entry.is_string(), "{added}");
-        // Staged for review, never released.
-        let live = f
-            .cms
-            .get(serde_json::from_value(entry).unwrap(), None)
-            .unwrap();
-        assert!(live.is_none());
-        let draft = user
-            .call(
-                "kraken.draft.get",
-                Mode::DryRun,
-                json!({"draft_id":opened["draft_id"]}),
-            )
-            .await
-            .unwrap()
-            .to_string();
-        assert!(draft.contains("Assumed an iron base"), "{draft}");
-        assert!(draft.contains("Which biome?"));
-    }
+    let turn = user
+        .turn(json!({"mode":"draft","kind":kind,"environment":"dev",
+            "prompt":format!("A {kind} for the ember quest")}))
+        .await
+        .unwrap();
+    assert_eq!(turn["draft"]["kind"], kind);
+    assert_eq!(turn["draft"]["key"], key);
+    assert_eq!(turn["steps"].as_array().unwrap().len(), 1);
+    let planned = &turn["planned"];
+    assert_eq!(planned["operation"], "kraken.draft.create");
+    assert!(planned["plan"]["approval_token"].is_string());
+    let opened = user.approve(planned, Some(&token(planned))).await.unwrap();
+    let staged = user
+        .call(
+            "assistant.stage",
+            Mode::DryRun,
+            json!({"draft":turn["draft"],"draft_id":opened["draft_id"],
+                "expected":opened["edit_version"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(staged["operation"], "kraken.draft.add");
+    assert_eq!(staged["input"]["schema"], schema);
+    let added = user.approve(&staged, Some(&token(&staged))).await.unwrap();
+    let entry = added["entry_id"].clone();
+    assert!(entry.is_string(), "{added}");
+    // Staged for review, never released.
+    let live = f
+        .cms
+        .get(serde_json::from_value(entry).unwrap(), None)
+        .unwrap();
+    assert!(live.is_none());
+    let draft = user
+        .call(
+            "kraken.draft.get",
+            Mode::DryRun,
+            json!({"draft_id":opened["draft_id"]}),
+        )
+        .await
+        .unwrap()
+        .to_string();
+    assert!(draft.contains("Assumed an iron base"), "{draft}");
+    assert!(draft.contains("Which biome?"));
     // Every plan Tern issued is audited on the assistant surface.
     let audit = f.audit_text();
     assert!(
         audit.contains(&format!("\"surface\":\"{SURFACE}\"")),
         "{audit}"
     );
+}
+
+#[tokio::test]
+async fn a_prompt_produces_an_item_draft_through_operations() {
+    draft_through_operations("item", builtin::ITEM, "demo:ember_blade", Fixture::item).await;
+}
+
+#[tokio::test]
+async fn a_prompt_produces_a_mob_draft_through_operations() {
+    draft_through_operations("mob", builtin::MOB, "demo:ash_wolf", |_| Fixture::mob()).await;
+}
+
+#[tokio::test]
+async fn a_prompt_produces_a_menu_draft_through_operations() {
+    draft_through_operations("menu", builtin::MENU, "demo:shop", Fixture::menu).await;
 }
 
 #[tokio::test]

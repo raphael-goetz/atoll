@@ -143,7 +143,10 @@ pub fn AssistantPanel(
         format!("{ASSISTANT_NAME} is off for this network. An operator can configure a provider with assistant.configure.")
     });
     let blocked = plan.as_ref().is_some_and(|p| !p.approvals.is_empty());
-    let approvals = plan.as_ref().map(|p| p.approvals.join(", ")).unwrap_or_default();
+    let approvals = plan
+        .as_ref()
+        .map(|p| p.approvals.join(", "))
+        .unwrap_or_default();
     rsx! {
         div { id: "{id}", class: "ui-assistant-panel ui-stack",
             if let Some(usage) = &usage {

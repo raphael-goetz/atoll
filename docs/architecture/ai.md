@@ -288,7 +288,9 @@ is stored. The operation is excluded from MCP.
 ```
 
 Tern appends `/chat/completions` to the endpoint and never follows
-redirects. Each request first reserves its worst case (prompt estimate plus
+redirects. A turn may run for up to 180 seconds, longer than the default
+30-second request deadline, and each provider request for at most 120
+seconds, so a slow local model can answer. Each request first reserves its worst case (prompt estimate plus
 `max_completion_tokens`, priced at the configured rates) in one store
 write, so concurrent turns cannot overspend the network budget together.
 The reported usage then replaces the reservation. Without a usage report,
@@ -332,13 +334,36 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
 
 1. Start the host and sign in to Studio as a staff member of a network with
    `assistant.manage`, `assistant.use`, `content.read` and `cms.write`.
-2. Install the content schemas: `kraken.schema.install_builtins` and
-   `kraken.schema.install_packs` provide `atoll.menu` and `atoll.item`.
-   There is no built-in mob schema yet. Register `atoll.mob` version 1 with
-   `kraken.schema.register`, using the JSON Schema of `atoll_content::Mob`.
+2. Install the content schemas. `kraken.schema.install_packs` installs
+   `atoll.item` and `atoll.mob` with the block, font and HUD schemas.
+   `atoll.menu` belongs to the network's binding catalog and is installed
+   with the other built-in schemas by `Kraken::register_builtins`; no
+   registry operation installs it yet.
 3. Plan and apply `assistant.configure` from the operations console. For a
    remote provider, use `"kind":"remote"`, the provider's base URL, a model
    name, `api_key`, `pricing` and a cost budget above zero.
 4. Open **Tern** in the header, choose Draft, a kind and the environment,
    and describe the content. Review the plan, apply it, then apply the
    staging plan. Inspect the result under Kraken drafts.
+
+### Not built yet
+
+These requirements from [AI requirements](../requirements/ai.md) are not
+part of step 96 and are not implemented. Do not read the assistant as
+covering them.
+
+| ID | Missing |
+| --- | --- |
+| AI-027 | Verify mode. Ask, Draft and Operate exist |
+| AI-028 | Running-step progress and cancellation next to the editor |
+| AI-030 | Search and pinning of approved assets before generating |
+| AI-031 | Seeded Blockbench model generation |
+| AI-034 | Semantic diff, target preview and checks in the assistant panel |
+| AI-035 | Disposable test worlds for generated content |
+| AI-036 | Editing a proposal and rerunning checks in the panel |
+| AI-038 | Approval for sending project material to a remote provider. Tern sends none yet |
+| AI-042 | Opt-in Rust inference worker |
+| AI-043 | Verification report levels |
+| AI-044 | Release gates for assistant output |
+| AI-045 | Provider evaluation suites |
+| AI-046 | Saved recipes and scheduled evaluations |

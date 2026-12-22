@@ -1,4 +1,5 @@
 //! The provider client and session loop against the deterministic fake.
+#![cfg(test)]
 
 use std::{
     sync::Mutex,
@@ -155,6 +156,9 @@ async fn repeated_or_persistent_invalid_answers_stop_the_turn() {
         ..Limits::default()
     };
     let books = Books::new(ProviderKind::Local, limits);
+    let fake = FakeProvider::start([Reply::Answer(r#"{"key":"a:b","name":"x"}"#.into())])
+        .await
+        .unwrap();
     let error = run(
         &client(&fake, ProviderKind::Local),
         &books,

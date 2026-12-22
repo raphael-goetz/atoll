@@ -41,6 +41,11 @@ pub const MANAGE: &str = "assistant.manage";
 pub const SURFACE: &str = "assistant";
 const KEY_FILE: &str = "assistant.key";
 const MAX_PROMPT: usize = 4000;
+/// Time budget of one `assistant.turn`, long enough for a slow local model.
+/// Each provider request gets what remains, at most [PROVIDER_TIMEOUT].
+pub const TURN_BUDGET: Duration = Duration::from_secs(180);
+/// Upper bound of one provider request.
+pub const PROVIDER_TIMEOUT: Duration = Duration::from_secs(120);
 
 const SETTINGS: Table<str, Settings> = Table::new("assistant.settings", 1);
 const LEDGER: Table<str, Ledger> = Table::new("assistant.ledger", 1);
@@ -63,11 +68,11 @@ pub struct AssistantHost {
 
 impl AssistantHost {
     /// Share the installation's registry with Tern. Each provider request
-    /// is bounded by the request deadline and at most 25 seconds.
+    /// is bounded by the turn's remaining budget and [PROVIDER_TIMEOUT].
     pub fn new(registry: Arc<Registry>) -> Self {
         Self {
             registry,
-            timeout: Duration::from_secs(25),
+            timeout: PROVIDER_TIMEOUT,
         }
     }
 }
@@ -487,8 +492,8 @@ pub struct Turn {
 /// Schema ID and version a draft of this kind is staged under.
 pub fn draft_schema(kind: DraftKind) -> (&'static str, u32) {
     match kind {
-        DraftKind::Item => (atoll_kraken::builtin::ITEM, atoll_content::SCHEMA_VERSION),
-        DraftKind::Mob => ("atoll.mob", atoll_content::SCHEMA_VERSION),
+        DraftKind::Item => (atoll_kraken::builtin::ITEM, atoll_kraken::builtin::VERSION),
+        DraftKind::Mob => (atoll_kraken::builtin::MOB, atoll_kraken::builtin::VERSION),
         DraftKind::Menu => (atoll_kraken::builtin::MENU, atoll_kraken::builtin::VERSION),
     }
 }
@@ -852,8 +857,8 @@ impl ReadOperation for Stage {
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     // Turns spend budget and nest agent calls. Keep them off MCP.
-    registry.register_read_hidden(GetStatus)?;
-    registry.register_read_hidden(TakeTurn)?;
-    registry.register_read_hidden(Stage)?;
+    registry.register_read_hidden(GetStatus, None)?;
+    registry.register_read_hidden(TakeTurn, Some(TURN_BUDGET))?;
+    registry.register_read_hidden(Stage, None)?;
     registry.register_mutation(Configure)
 }
