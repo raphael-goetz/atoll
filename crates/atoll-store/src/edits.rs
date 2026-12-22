@@ -38,7 +38,8 @@ pub struct EditRevision {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EditState {
-    /// Announced. The world has no journal folder and no block of it yet.
+    /// Announced, or about to be rolled back. If the world has no journal
+    /// folder, it has no block of this edit either.
     Started,
     /// The journal folder exists. Any batch in it may be in the world.
     Writing,

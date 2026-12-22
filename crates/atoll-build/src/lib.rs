@@ -2,8 +2,10 @@
 //! Bind authenticated accounts to verified Java UUIDs before issuing visits.
 //! Call Project::evict_idle periodically, including after the last visit.
 
+pub mod apply;
 pub mod edit;
 mod host;
+pub mod journal;
 #[cfg(test)]
 mod tests;
 
@@ -69,6 +71,21 @@ pub enum Error {
     /// Target must be a loaded in-bounds block and the state must be valid.
     #[error("invalid or unloaded block")]
     Block,
+    /// A bulk edit was refused before it wrote anything.
+    #[error(transparent)]
+    Edit(#[from] edit::EditError),
+    /// The builder cancelled a bulk edit. The world is as it was before.
+    #[error("edit cancelled")]
+    Cancelled,
+    /// The history has no such edit, or it is not in a state for this.
+    #[error("no such edit to undo or redo")]
+    NoSuchEdit,
+    /// The edit index failed.
+    #[error(transparent)]
+    Index(#[from] atoll_store::Error),
+    /// A journal record failed.
+    #[error(transparent)]
+    Record(#[from] atoll_store::BlobError),
     /// Catalog failure.
     #[error(transparent)]
     World(#[from] WorldError),
