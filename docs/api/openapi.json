@@ -11636,7 +11636,7 @@
                 "type": "string"
               },
               "key": {
-                "description": "Idempotency key: game, build digest, match and round.",
+                "description": "Idempotency key: arena instance, generation, game, build digest,\nmatch and round, joined by `/`.",
                 "type": "string"
               },
               "match_id": {
@@ -60911,7 +60911,7 @@
                 "type": "string"
               },
               "key": {
-                "description": "Idempotency key: game, build digest, match and round.",
+                "description": "Idempotency key: arena instance, generation, game, build digest,\nmatch and round, joined by `/`.",
                 "type": "string"
               },
               "match_id": {
@@ -61031,7 +61031,7 @@
         "description": "Submit sealed round records from an assignment of this node.",
         "properties": {
           "generation": {
-            "description": "Generation that played the rounds, at most the current one.",
+            "description": "The node's current generation of the instance. Each record's key names\nthe generation that played it, which may be an earlier one.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -81375,7 +81375,7 @@
           }
         ],
         "summary": "Each player's best round total of one game statistic, such as a fastest run time, from durable round results",
-        "x-capability": "network.read",
+        "x-capability": "players.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
@@ -81461,7 +81461,7 @@
           }
         ],
         "summary": "List durable game round results, winners, placements and statistic changes, newest first",
-        "x-capability": "network.read",
+        "x-capability": "players.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
