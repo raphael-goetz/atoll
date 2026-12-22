@@ -515,11 +515,12 @@ async fn suite(host: &Host, transport: &Transport) {
             .is_err()
     );
 
-    // A misplaced input is refused with the expected shape.
-    let misplaced = json!({"input":{"plan_id":"misplaced-marker"}});
-    let misplaced = call(&client, "plan_get", misplaced).await.unwrap_err();
+    // job.get takes its field at the top level. Wrapped in input it is refused
+    // with the expected shape, before the registry sees an input.
+    let misplaced = json!({"input":{"job_id":"misplaced-marker"}});
+    let misplaced = call(&client, "job_get", misplaced).await.unwrap_err();
     assert_eq!(misplaced.code, ErrorCode::InvalidInput);
-    assert_eq!(misplaced.details["expected"]["plan_id"], "<string>");
+    assert_eq!(misplaced.details["expected"]["job_id"], "<string>");
 
     // Every call is audited with the tool, mode, outcome and redacted input.
     let rows = host.audit(&delegation).await;
@@ -547,7 +548,7 @@ async fn suite(host: &Host, transport: &Transport) {
     let refused = rows
         .iter()
         .find(|row| {
-            row["operation"] == "plan.get"
+            row["operation"] == "job.get"
                 && row["metadata"]["request"]["params"] == json!({"redacted_keys":1})
         })
         .expect("the misplaced call has an audit row");
