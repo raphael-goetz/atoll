@@ -888,6 +888,120 @@ async fn the_drawer_applies_an_operate_plan_and_finishes_an_item_draft() {
 }
 
 #[tokio::test]
+async fn the_drawer_says_what_a_menu_needs_and_then_finishes_it() {
+    use atoll_ai::fake::{FakeProvider, Reply};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = change(
+        &owner,
+        "network.create",
+        json!({"name":"tern","budget":{"cpu_millis":1000,"memory_mib":1024}}),
+    )
+    .await;
+    let id: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    change(&scoped, "kraken.schema.install_packs", json!({})).await;
+    // A released item for the icon, made with the operations a person has.
+    let opened = change(
+        &scoped,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Icon"}),
+    )
+    .await;
+    let draft = &opened["draft_id"];
+    let added = change(
+        &scoped,
+        "kraken.draft.add",
+        json!({"draft_id":draft,"expected":opened["edit_version"],"key":"demo:icon",
+            "schema":"atoll.item","version":1,"payload":draft_reply()["payload"]}),
+    )
+    .await;
+    let current = scoped
+        .read::<Value>("kraken.draft.get", &json!({"draft_id":draft}))
+        .await
+        .unwrap()
+        .output;
+    let request = change(
+        &scoped,
+        "kraken.review.request",
+        json!({"draft_id":draft,"expected":current["edit_version"]}),
+    )
+    .await;
+    let candidate = json!({"draft_id":draft,"candidate":request["candidate"]});
+    change(&scoped, "kraken.review.approve", candidate.clone()).await;
+    change(&scoped, "kraken.release.publish", candidate).await;
+
+    let text = |words: &str| json!({"translations":{"en":words},"packaged":words});
+    let menu = json!({"key":"demo:shop","name":"Shop","assumptions":[],"questions":[],
+        "payload":{"locales":{"network_default":"en","required":["en"]},
+            "pages":[{"title":text("Shop"),"rows":1,
+                "slots":[{"index":4,"item":added["entry_id"],"label":text("Ember blade")}]}]}});
+    let fake = FakeProvider::start([Reply::Answer(menu.to_string())])
+        .await
+        .unwrap();
+    change(
+        &scoped,
+        "assistant.configure",
+        json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}}),
+    )
+    .await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/overview?network={id}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the Tern button", |html| {
+        html.contains("studio-assistant-open")
+    })
+    .await;
+    interact(&mut dom, "studio-assistant-open", None);
+    settle(&mut dom, "the provider", |html| html.contains("fake-local")).await;
+    interact(&mut dom, "tern-mode-option-draft", None);
+    interact(&mut dom, "tern-kind", Some("menu"));
+
+    // The refusal names the button that helps, and costs nothing.
+    interact(&mut dom, "tern-prompt", Some("draft a shop"));
+    interact(&mut dom, "tern-prompt-send", None);
+    settle(&mut dom, "what is missing", |html| {
+        html.contains("Install menu and NPC schemas")
+    })
+    .await;
+    assert!(fake.requests().is_empty());
+    change(&scoped, "kraken.schema.install_interactions", json!({})).await;
+
+    interact(&mut dom, "tern-prompt", Some("draft a shop"));
+    interact(&mut dom, "tern-prompt-send", None);
+    settle(&mut dom, "the plan for the draft", |html| {
+        html.contains("Review plan · Open draft")
+    })
+    .await;
+    interact(&mut dom, "tern-apply", None);
+    settle(&mut dom, "the staging plan", |html| {
+        html.contains("Review plan · Stage entry")
+    })
+    .await;
+    interact(&mut dom, "tern-apply", None);
+    let html = settle(&mut dom, "the staged menu", |html| {
+        html.contains("Open the staged menu in the entry editor")
+    })
+    .await;
+    assert!(!html.contains("Review plan"));
+    assert_eq!(fake.requests().len(), 1);
+    // The link leads to an editor that can open a menu.
+    let link = html
+        .split("href=\"")
+        .filter_map(|rest| rest.split_once('"'))
+        .map(|(href, _)| href.replace("&#38;", "&").replace("&amp;", "&"))
+        .find(|href| href.contains("screen=entry"))
+        .unwrap();
+    open(&owner, &link, &["demo:shop", "Save draft"]).await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_turn_and_an_apply_never_overlap() {
     use atoll_ai::fake::{FakeProvider, Reply};
     let tmp = tempfile::tempdir().unwrap();
