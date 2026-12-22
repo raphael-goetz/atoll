@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    MapMetadata, MapStore, RegionIndex, Result, WorldError, catalog,
+    MapMetadata, MapStore, RegionIndex, Result, Skipped, WorldError, catalog,
     chunk::{self, Chunk, ChunkError, ChunkKind},
     invalid, region,
 };
@@ -106,6 +106,7 @@ pub struct Prepared {
     id: BlobId,
     epoch: OperationId,
     blobs: BlobStore,
+    skipped: Vec<Skipped>,
 }
 
 // A successful collection invalidates every unpublished proof, including
@@ -116,6 +117,16 @@ impl Prepared {
     /// Immutable manifest address.
     pub fn id(&self) -> BlobId {
         self.id
+    }
+
+    /// Archive content that a ZIP import left out, such as system files.
+    pub fn skipped(&self) -> &[Skipped] {
+        &self.skipped
+    }
+
+    pub(crate) fn with_skipped(mut self, skipped: Vec<Skipped>) -> Self {
+        self.skipped = skipped;
+        self
     }
 
     /// Check the publication fence inside the caller's write transaction.
@@ -288,6 +299,7 @@ impl MapStore {
             id: revision,
             epoch,
             blobs: self.store.blobs().clone(),
+            skipped: Vec::new(),
         }
     }
 

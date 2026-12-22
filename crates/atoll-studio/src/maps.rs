@@ -175,10 +175,16 @@ pub(super) fn Maps(network: Option<String>) -> Element {
                     library.restart();
                 } }
             }
+            if allowed(session, "map.import") && allowed(session, "upload.begin") {
+                details { class:"ui-band ui-disclosure", open:items.is_empty(),
+                    summary { "Import world" }
+                    crate::library::WorldImport { on_imported: move |_| library.restart() }
+                }
+            }
             p { class:"ui-caption", role:"status", {format_quantity(count, "map", "maps")} }
             if items.is_empty() {
                 EmptyState { kind:EmptyKind::FirstUse, illustration:true, title:"No maps yet",
-                    guidance:"Import an Anvil world or create a map to start building.",
+                    guidance:"Import a world ZIP above or create a map to start building.",
                     action:rsx! {
                         if allowed(session, "map.import") {
                             Button { label:"Import map", variant:atoll_ui::ButtonVariant::Primary, icon:Glyph::Plus,

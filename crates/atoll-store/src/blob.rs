@@ -127,6 +127,35 @@ impl BlobStore {
         })
     }
 
+    /// Isolate unconsumed upload bytes from the shared artifact namespace. The
+    /// upload namespace has its own collection roots (pending uploads only) and
+    /// shares the staging barrier, so sweeping it never touches other objects.
+    pub fn uploads(&self) -> Result<Self, BlobError> {
+        let root = self.root.join("uploads");
+        fs::create_dir_all(&root)?;
+        check_directory(&root)?;
+        sync_directory(&self.root)?;
+        Ok(Self {
+            root,
+            ..self.clone()
+        })
+    }
+
+    /// Open an object for bounded streaming after verifying its digest. The
+    /// returned file is positioned at the start and never follows symlinks.
+    pub fn open_verified(&self, id: BlobId) -> Result<File, BlobError> {
+        let _guard = self.collection.read().map_err(lock_error)?;
+        let mut file = self.open_file(id)?;
+        self.verify_file(&file, id)?;
+        file.rewind()?;
+        Ok(file)
+    }
+
+    /// Whether a verified-looking object file exists at this address.
+    pub fn contains(&self, id: BlobId) -> bool {
+        self.open_file(id).is_ok()
+    }
+
     /// Create or open the blob directory. Reads verify integrity by default.
     /// The initial per-object limit is [`DEFAULT_BLOB_MAX_BYTES`].
     pub fn open(data: impl AsRef<Path>) -> Result<Self, BlobError> {

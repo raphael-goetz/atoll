@@ -27,7 +27,7 @@ fn maps(ctx: &Context) -> Result<MapStore, ApiError> {
 }
 
 // Never echo input-derived archive or filesystem paths in a wire diagnostic.
-fn diagnostic(error: WorldError) -> ApiError {
+pub(crate) fn diagnostic(error: WorldError) -> ApiError {
     if let WorldError::Metadata(issue) = &error {
         let mut error = ApiError::new(ErrorCode::InvalidInput, issue.reason);
         error.details = serde_json::json!({ "path": issue.path });

@@ -7,6 +7,7 @@
 
 pub mod actors;
 mod appeals;
+pub mod assets;
 pub mod assist;
 pub mod assistant;
 pub mod audit;
@@ -39,6 +40,7 @@ mod sealing;
 pub mod secrets;
 pub mod social;
 mod system;
+pub mod uploads;
 
 use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Instant};
 
@@ -185,12 +187,20 @@ pub struct Registry {
     workers: BTreeMap<&'static str, jobs::Worker>,
     maintenance: Vec<jobs::Maintenance>,
     webhook_audit: Option<Arc<dyn AuditSink>>,
+    uploads: uploads::Uploads,
 }
 
 impl Registry {
     /// Create an empty catalog.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Upload policy and in-flight accounting shared by every transport and
+    /// by the upload sweep of the job loop. Configure it with
+    /// [`uploads::Uploads::configure`].
+    pub fn uploads(&self) -> &uploads::Uploads {
+        &self.uploads
     }
 
     /// Build the shared catalog used by the local installation.
@@ -218,6 +228,8 @@ impl Registry {
         appeals::register(&mut registry)?;
         backups::register(&mut registry)?;
         secrets::register(&mut registry)?;
+        uploads::register(&mut registry)?;
+        assets::register(&mut registry)?;
         discord::register(&mut registry)?;
         assist::register(&mut registry)?;
         Ok(registry)
@@ -264,6 +276,14 @@ impl Registry {
                     .map_err(|_| ApiError::new(ErrorCode::Internal, "Write worker stopped"))?
             })
         })
+    }
+
+    /// Extend the request deadline of an already registered operation whose
+    /// work grows with a file's size.
+    pub(crate) fn set_budget(&mut self, name: &str, budget: std::time::Duration) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.budget = Some(budget);
+        }
     }
 
     fn insert<O: Operation>(
