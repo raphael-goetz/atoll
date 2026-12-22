@@ -1,0 +1,381 @@
+//! Fixtures are generated here: a solid-color PNG and a one-cube project.
+//! No game assets are involved.
+#![allow(clippy::unwrap_used, reason = "test fixtures")]
+
+use atoll_model::rig::{Affine, Easing, Motion, Sampler};
+use base64_fixture::encode;
+use dioxus::prelude::*;
+use serde_json::{Value, json};
+
+use super::{
+    Shared, Upload,
+    model::Loaded,
+    raster::{Camera, render, shade},
+    rig::{Timeline, evaluate},
+};
+
+mod base64_fixture {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    pub(crate) fn encode(bytes: &[u8]) -> String {
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(TABLE[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+}
+
+const RED: [u8; 4] = [200, 40, 40, 255];
+
+fn png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        let data: Vec<u8> = (0..width * height).flat_map(|_| color).collect();
+        writer.write_image_data(&data).unwrap();
+    }
+    bytes
+}
+
+/// One 16-unit cube on a bone pivoting at its center, all six faces painted
+/// from one embedded texture, and a clip that turns the bone about Y.
+fn project() -> Value {
+    let face = json!({"texture":0,"uv":[0,0,16,16]});
+    let faces: serde_json::Map<String, Value> = ["north", "south", "east", "west", "up", "down"]
+        .into_iter()
+        .map(|d| (d.to_owned(), face.clone()))
+        .collect();
+    json!({
+        "meta": {"format_version": "5.0"},
+        "name": "crate",
+        "resolution": {"width": 16, "height": 16},
+        "textures": [{"name": "red", "source": format!("data:image/png;base64,{}", encode(&png(16, 16, RED)))}],
+        "outliner": [{"uuid": "body", "name": "body", "origin": [0, 8, 0], "children": ["cube"]}],
+        "elements": [{"uuid": "cube", "name": "cube", "from": [-8, 0, -8], "to": [8, 16, 8],
+            "origin": [0, 8, 0], "faces": faces}],
+        "animations": [
+            {"uuid": "spin", "name": "spin", "length": 1.0, "loop": "loop", "animators": {
+                "body": {"name": "body", "keyframes": [
+                    {"channel": "rotation", "time": 0, "interpolation": "linear", "data_points": [{"x": 0, "y": 0, "z": 0}]},
+                    {"channel": "rotation", "time": 1, "interpolation": "linear", "data_points": [{"x": 0, "y": 90, "z": 0}]}
+                ]}
+            }},
+            {"uuid": "bob", "name": "bob", "length": 1.0, "loop": "loop", "animators": {
+                "body": {"name": "body", "keyframes": [
+                    {"channel": "position", "time": 0, "interpolation": "linear", "data_points": [{"x": 0, "y": 0, "z": 0}]},
+                    {"channel": "position", "time": 1, "interpolation": "linear", "data_points": [{"x": 0, "y": 16, "z": 0}]}
+                ]}
+            }}
+        ]
+    })
+}
+
+fn loaded() -> Loaded {
+    Loaded::from_bbmodel(&serde_json::to_vec(&project()).unwrap()).unwrap()
+}
+
+fn bounds(triangles: &[super::model::Triangle]) -> ([f64; 3], [f64; 3]) {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for p in triangles.iter().flat_map(|t| t.positions) {
+        for i in 0..3 {
+            min[i] = min[i].min(p[i]);
+            max[i] = max[i].max(p[i]);
+        }
+    }
+    (min, max)
+}
+
+#[test]
+fn a_known_cube_becomes_twelve_textured_triangles_one_block_wide() {
+    let model = loaded();
+    assert_eq!(model.images.len(), 1);
+    assert_eq!(model.images[0].rgba[..4], RED);
+    let triangles = model.triangles(Motion::Rest).unwrap();
+    assert_eq!(triangles.len(), 12);
+    assert!(triangles.iter().all(|t| t.image == Some(0)));
+    let (min, max) = bounds(&triangles);
+    for axis in 0..3 {
+        assert!(
+            (max[axis] - min[axis] - 1.).abs() < 1e-9,
+            "axis {axis}: {min:?} {max:?}"
+        );
+    }
+    assert!(
+        (min[1] - 0.).abs() < 1e-9,
+        "the cube stands on the origin: {min:?}"
+    );
+    assert_eq!(super::summary(&triangles), "12 triangles · 12 textured");
+}
+
+#[test]
+fn the_rasterizer_draws_the_front_face_with_its_texture_and_leaves_the_background_clear() {
+    let triangles = loaded().triangles(Motion::Rest).unwrap();
+    let images = loaded().images;
+    let camera = Camera {
+        yaw: 0.,
+        pitch: 0.,
+        distance: 4.,
+        target: [0., 0.5, 0.],
+        fov: 40.,
+    };
+    let frame = render(&triangles, &images, &camera, 64, 48);
+    // Looking down -Z from +Z, the south face fills the middle of the frame.
+    let south = triangles
+        .iter()
+        .find(|t| t.positions.iter().all(|p| (p[2] - 0.5).abs() < 1e-9))
+        .unwrap();
+    let light = shade(south);
+    let center = frame.pixel(32, 24);
+    assert_eq!(center[3], 255);
+    for k in 0..3 {
+        assert_eq!(center[k], (f64::from(RED[k]) * light).round() as u8);
+    }
+    assert_eq!(frame.pixel(0, 0), [0, 0, 0, 0]);
+    // A face one block wide at distance 3.5 spans about 2 tan-scaled units.
+    let focal = 24. / (20_f64).to_radians().tan();
+    let expected = (focal / 3.5).powi(2);
+    let covered = frame.covered() as f64;
+    assert!(
+        (covered - expected).abs() / expected < 0.1,
+        "{covered} vs {expected}"
+    );
+}
+
+#[test]
+fn orbiting_and_zooming_stay_within_bounds() {
+    let mut camera = Camera::framing(&loaded().triangles(Motion::Rest).unwrap());
+    camera.orbit(0., 10_000.);
+    assert_eq!(camera.pitch, 89.);
+    let frame = render(
+        &loaded().triangles(Motion::Rest).unwrap(),
+        &[],
+        &camera,
+        32,
+        24,
+    );
+    assert!(
+        frame.covered() > 0,
+        "a missing texture still draws its checker"
+    );
+    camera.zoom(1e9);
+    assert_eq!(camera.distance, 200.);
+}
+
+#[test]
+fn the_timeline_samples_the_same_pose_as_the_server() {
+    let model = loaded();
+    let clip = &model.model().animations[0];
+    let sampler = Sampler::new(clip, Easing::Linear).unwrap();
+    let server: Vec<Affine> = model
+        .rig
+        .pose(Affine::IDENTITY, Motion::Clip(&sampler, 0.25))
+        .unwrap()
+        .worlds()
+        .collect();
+    let timeline = Timeline {
+        clip: "spin".into(),
+        time_ms: 1250,
+        looping: true,
+        ..Timeline::default()
+    };
+    let frame = evaluate(&model, &timeline).unwrap();
+    assert_eq!(frame.worlds, server, "looping wraps 1.25 s to 0.25 s");
+    let body = model.rig.bone_index("body").unwrap();
+    let turned = frame.worlds[body].linear;
+    assert!((turned[0][0] - 22.5_f64.to_radians().cos()).abs() < 1e-9);
+
+    let blended = evaluate(
+        &model,
+        &Timeline {
+            blend: "bob".into(),
+            weight: 0,
+            ..timeline.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(blended.worlds, server, "weight zero is clip A alone");
+    let half = evaluate(
+        &model,
+        &Timeline {
+            blend: "bob".into(),
+            weight: 100,
+            ..timeline
+        },
+    )
+    .unwrap();
+    assert!((half.worlds[body].translation[1] - (0.5 + 0.25)).abs() < 1e-9);
+}
+
+#[test]
+fn an_unsupported_project_reports_its_diagnostics_with_source_pointers() {
+    let mut source = project();
+    source["elements"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"uuid":"poly","type":"mesh","vertices":{},"faces":{}}));
+    let Upload::Rejected(_, rejected) = Upload::from_bytes(
+        "broken.bbmodel".into(),
+        &serde_json::to_vec(&source).unwrap(),
+    ) else {
+        panic!("a mesh must be rejected");
+    };
+    assert!(
+        rejected.summary.contains("unsupported"),
+        "{}",
+        rejected.summary
+    );
+    assert_eq!(rejected.findings[0].path, "/elements/1");
+    let html = dioxus::ssr::render_element(rsx! {
+        super::Findings { findings: rejected.findings.clone(), summary: rejected.summary.clone() }
+    });
+    assert!(html.contains("This model cannot be imported"));
+    assert!(html.contains("/elements/1"));
+    assert!(html.contains("Polygon meshes are not supported"));
+
+    let Upload::Rejected(_, json) = Upload::from_bytes("x.bbmodel".into(), b"{") else {
+        panic!()
+    };
+    assert!(json.summary.contains("line 1"), "{}", json.summary);
+}
+
+#[test]
+fn invalid_definitions_report_errors_at_their_fields() {
+    let model = json!({"path":"demo:models/chair.bbmodel","hash":"ab".repeat(32)});
+    let furniture = json!({"model": model, "rotation": "cardinal",
+        "display": {"scale": 9.0},
+        "collision_boxes": [{"min":[0,0,0],"max":[1,0,1]}]});
+    let errors = super::errors(super::FURNITURE, &furniture);
+    assert!(
+        errors.contains_key("/collision_boxes/0/max/1"),
+        "{errors:?}"
+    );
+    assert!(errors.contains_key("/display/scale"), "{errors:?}");
+    let fixed = json!({"model": model, "rotation": "cardinal",
+        "collision_boxes": [{"min":[0,0,0],"max":[1,1,1]}]});
+    assert!(super::errors(super::FURNITURE, &fixed).is_empty());
+    assert!(super::errors("game.quest", &furniture).is_empty());
+    let schema = super::furniture_schema();
+    assert_eq!(schema["id"], "atoll.furniture");
+    assert!(schema["json_schema"]["properties"]["display"].is_object());
+}
+
+#[test]
+fn the_preview_renders_its_states_on_the_server() {
+    let item = dioxus::ssr::render_element(rsx! {
+        super::ContentPreview { schema: "atoll.item", payload: json!({"model":{"path":"demo:models/sword.bbmodel","hash":""}}) }
+    });
+    assert!(item.contains("3D preview"));
+    assert!(item.contains("Choose demo:models/sword.bbmodel to preview it."));
+    assert!(item.contains("No model loaded"));
+    assert!(!item.contains("not available yet"));
+    let furniture = dioxus::ssr::render_element(rsx! {
+        super::ContentPreview { schema: super::FURNITURE, payload: json!({}) }
+    });
+    assert!(furniture.contains("Placing furniture in game is not available yet"));
+
+    let model = Shared::new(loaded());
+    let triangles = Shared::new(model.0.triangles(Motion::Rest).unwrap());
+    let images = Shared::new(model.0.images.clone());
+    let framing = Camera::framing(&triangles.0);
+    let viewport = dioxus::ssr::render_element(rsx! {
+        super::viewport::Viewport { id: "v", label: "Crate", framing, triangles, images }
+    });
+    assert!(viewport.contains(r#"role="img""#));
+    assert!(viewport.contains(r#"tabindex="0""#));
+    assert!(viewport.contains("12 triangles"));
+}
+
+#[test]
+fn the_rig_inspector_and_timeline_render_on_the_server() {
+    #[component]
+    fn Fixture(model: Shared<Loaded>) -> Element {
+        let selected = use_signal(|| 0usize);
+        let timeline = use_signal(|| Timeline {
+            clip: "spin".into(),
+            ..Timeline::default()
+        });
+        let frame = evaluate(&model.0, &timeline.read()).unwrap();
+        rsx! {
+            super::rig::RigInspector { loaded: model.clone(), worlds: Shared::new(frame.worlds), selected }
+            super::rig::TimelineControls { loaded: model, timeline }
+        }
+    }
+    let model = Shared::new(loaded());
+    let html = dioxus::ssr::render_element(rsx! { Fixture { model } });
+    for text in [
+        "Bone tree",
+        "body",
+        "Pivot (sixteenths, parent-relative)",
+        "Timeline",
+        "spin",
+        "bob",
+        "Blend with",
+        "Loop",
+    ] {
+        assert!(html.contains(text), "missing {text}");
+    }
+}
+
+#[test]
+fn furniture_boxes_and_seats_are_drawn_as_guides() {
+    let payload = json!({"model":{"path":"demo:models/chair.bbmodel","hash":"ab".repeat(32)},
+        "rotation":"cardinal","collision_boxes":[{"min":[-0.5,0,-0.5],"max":[0.5,0.5,0.5]}],
+        "interaction_boxes":[{"min":[-0.5,0,-0.5],"max":[0.5,1,0.5]}],
+        "seats":[{"position":[0,0.5,0],"yaw":0}]});
+    let (lines, legend) = super::guides(super::FURNITURE, &payload);
+    assert_eq!(
+        lines.len(),
+        10 + 3 * 12,
+        "grid, two boxes and one seat marker"
+    );
+    assert!(legend[1].contains("1 collision boxes"));
+    let (item, _) = super::guides("atoll.item", &payload);
+    assert_eq!(item.len(), 10);
+    let camera = Camera::framing(&loaded().triangles(Motion::Rest).unwrap());
+    let mut frame = render(&[], &[], &camera, 64, 48);
+    assert_eq!(frame.covered(), 0);
+    super::raster::overlay(&mut frame, &lines, &camera);
+    assert!(frame.covered() > 0);
+}
+
+#[test]
+fn the_generated_sample_imports_cleanly_and_animates() {
+    let bytes = super::sample::project().unwrap();
+    let Upload::Loaded(_, model) = Upload::from_bytes(super::sample::NAME.into(), &bytes) else {
+        panic!("the sample must import");
+    };
+    let model = &model.0;
+    assert_eq!(model.model().bones.len(), 2);
+    assert_eq!(model.model().animations.len(), 2);
+    assert_eq!(model.images.len(), 1);
+    assert!(model.findings().iter().all(|f| f.severity != "error"));
+    let rest = evaluate(model, &Timeline::default()).unwrap();
+    let nod = evaluate(
+        model,
+        &Timeline {
+            clip: "nod".into(),
+            time_ms: 500,
+            ..Timeline::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rest.triangles.len(), 24);
+    assert_ne!(rest.triangles, nod.triangles, "the head turns at 0.5 s");
+}

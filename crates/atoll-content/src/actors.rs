@@ -57,13 +57,46 @@ pub struct Seat {
     pub yaw: f32,
 }
 
+/// Transform from the model's own origin to the placed furnishing's origin.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FurnitureDisplay {
+    /// Offset in blocks, applied last.
+    #[serde(default)]
+    pub translation: Vec3,
+    /// XYZ Euler angles in degrees.
+    #[serde(default)]
+    pub rotation: Vec3,
+    /// Uniform scale factor.
+    #[serde(default = "unit_scale")]
+    #[schemars(extend("exclusiveMinimum" = 0, "maximum" = 4))]
+    pub scale: f32,
+}
+
+fn unit_scale() -> f32 {
+    1.
+}
+
+impl Default for FurnitureDisplay {
+    fn default() -> Self {
+        Self {
+            translation: [0.; 3],
+            rotation: [0.; 3],
+            scale: 1.,
+        }
+    }
+}
+
 /// A placeable model with independent physical and clickable volumes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Furniture {
     /// Source model.
     pub model: AssetRef,
-    /// Placement rule.
+    /// Model placement relative to the furnishing's origin.
+    #[serde(default)]
+    pub display: FurnitureDisplay,
+    /// Placement rule, including the rotation step.
     pub rotation: Rotation,
     /// Rider anchors, in boarding order.
     #[serde(default)]
@@ -79,6 +112,15 @@ pub struct Furniture {
 impl Furniture {
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
         cx.asset("/model", &self.model);
+        cx.position("/display/translation", &self.display.translation);
+        for (axis, angle) in self.display.rotation.iter().enumerate() {
+            if !angle.is_finite() {
+                cx.invalid(&format!("/display/rotation/{axis}"), "Angle must be finite");
+            }
+        }
+        if !(self.display.scale > 0. && self.display.scale <= 4.) {
+            cx.invalid("/display/scale", "Scale must be above 0 and at most 4");
+        }
         for (i, seat) in self.seats.iter().enumerate() {
             cx.position(&format!("/seats/{i}/position"), &seat.position);
             if !seat.yaw.is_finite() {
