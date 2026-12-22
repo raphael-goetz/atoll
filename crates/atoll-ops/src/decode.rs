@@ -31,19 +31,28 @@ fn invalid(path: String, message: impl Into<String>) -> ApiError {
 }
 
 fn explain(root: &Value, path: &Path, message: &str) -> ApiError {
-    let (at, schemas) = locate(root, path);
+    let (at, schemas, rest) = locate(root, path);
     let place = if at.is_empty() {
         "the input".to_owned()
     } else {
         format!("`{at}`")
     };
-    if let Some(name) = quoted(message, "missing field `")
+    // Unless the walk arrived, `schemas` describe a value further out, and
+    // only a general text is true.
+    if rest == 0
+        && let Some(name) = quoted(message, "missing field `")
         && fields(&schemas).contains(&name)
     {
         let path = join(&at, name);
         return invalid(path.clone(), format!("Missing required field `{path}`"));
     }
-    if let Some(name) = quoted(message, "unknown field `") {
+    // The path of an unknown field ends with that field, one step further.
+    if rest <= 1
+        && let Some(name) = quoted(message, "unknown field `")
+        && schemas.iter().any(|schema| {
+            schema["properties"].is_object() || schema["additionalProperties"] == false
+        })
+    {
         let valid = fields(&schemas);
         let mut error = match nearest(name, &valid) {
             Some(near) => {
@@ -77,7 +86,7 @@ fn explain(root: &Value, path: &Path, message: &str) -> ApiError {
             return error;
         }
     }
-    if message.starts_with("invalid type: ") {
+    if rest == 0 && message.starts_with("invalid type: ") {
         let types = types(&schemas);
         if !types.is_empty() {
             return invalid(
@@ -114,13 +123,15 @@ fn quoted<'a>(message: &'a str, prefix: &str) -> Option<&'a str> {
     message.strip_prefix(prefix)?.split('`').next()
 }
 
-/// Follow a path as far as the schema publishes it, and return the published
-/// part with every schema that may describe the value there. Free-form map
-/// keys end the walk.
-fn locate<'a>(root: &'a Value, path: &Path) -> (String, Vec<&'a Value>) {
+/// Follow a path as far as the schema publishes it. Returns the published
+/// part, every schema that may describe the value there and the number of
+/// steps that are left. A free-form map key is caller data and appears as
+/// `<key>`.
+fn locate<'a>(root: &'a Value, path: &Path) -> (String, Vec<&'a Value>, usize) {
     let mut at = String::new();
     let mut here = expand(root, [root]);
-    for segment in path {
+    let steps = path.iter().len();
+    for (done, segment) in path.iter().enumerate() {
         let (next, label) = match segment {
             Segment::Map { key } | Segment::Enum { variant: key } => (
                 here.iter()
@@ -138,15 +149,25 @@ fn locate<'a>(root: &'a Value, path: &Path) -> (String, Vec<&'a Value>) {
                     .collect(),
                 format!("{at}[{index}]"),
             ),
-            Segment::Unknown => break,
+            Segment::Unknown => return (at, here, steps - done),
+        };
+        let (next, label) = match segment {
+            Segment::Map { .. } if next.is_empty() => (
+                here.iter()
+                    .filter_map(|schema| schema.get("additionalProperties"))
+                    .filter(|values| values.is_object())
+                    .collect(),
+                join(&at, "<key>"),
+            ),
+            _ => (next, label),
         };
         if next.is_empty() {
-            break;
+            return (at, here, steps - done);
         }
         at = label;
         here = expand(root, next);
     }
-    (at, here)
+    (at, here, 0)
 }
 
 /// Resolve references, and list the alternatives of nullable and union types.
@@ -327,7 +348,63 @@ mod tests {
             let error = reject(input.clone());
             assert!(!json!(error).to_string().contains("marker"), "{error:?}");
         }
-        let labels = reject(json!({"node_id":"a","labels":{"marker":"x"}}));
-        assert_eq!(labels.details["path"], "labels");
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct World {
+        // As in sanction.issue and map.metadata.update.
+        translations: std::collections::BTreeMap<String, String>,
+        dimensions: std::collections::BTreeMap<String, Ports>,
+    }
+
+    #[test]
+    fn an_error_inside_a_map_describes_the_entry_and_not_the_map() {
+        let schema = schemars::schema_for!(World).into();
+        let reject = |input: Value| decode::<World>(&schema, &input).unwrap_err();
+        for (input, path, text) in [
+            (
+                json!({"translations":{"marker":7},"dimensions":{}}),
+                "translations.<key>",
+                "Wrong type in `translations.<key>`. Expected string",
+            ),
+            (
+                json!({"translations":{},"dimensions":{"marker":{"first":1,"last":2,"other":3}}}),
+                "dimensions.<key>",
+                "Unknown field in `dimensions.<key>`. Valid fields: first, last",
+            ),
+            (
+                json!({"translations":{},"dimensions":{"marker":{"first":1}}}),
+                "dimensions.<key>.last",
+                "Missing required field `dimensions.<key>.last`",
+            ),
+            (
+                json!({"translations":[],"dimensions":{}}),
+                "translations",
+                "Wrong type in `translations`. Expected object",
+            ),
+        ] {
+            let error = reject(input);
+            assert_eq!(error.message, text);
+            assert_eq!(error.details["path"], path);
+            assert!(!json!(error).to_string().contains("marker"));
+        }
+    }
+
+    #[test]
+    fn an_unpublished_path_gets_the_general_text() {
+        // The schema says nothing about the entries of the map.
+        let schema = json!({"type":"object","properties":{
+            "dimensions":{"type":"object"}, "translations":{"type":"object"}
+        }});
+        for input in [
+            json!({"translations":{"marker":7},"dimensions":{}}),
+            json!({"translations":{},"dimensions":{"marker":{"first":1,"last":2,"other":3}}}),
+        ] {
+            let error = decode::<World>(&schema, &input).unwrap_err();
+            assert!(error.message.starts_with("Invalid value in `"), "{error}");
+            assert!(!json!(error).to_string().contains("marker"));
+        }
     }
 }
