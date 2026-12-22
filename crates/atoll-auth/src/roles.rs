@@ -115,6 +115,12 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "webhooks.read",
             "webhooks.manage",
             "webhooks.replay",
+            // Taking and checking backups is routine administration.
+            // Changing where they go or deleting generations is not.
+            "backups.read",
+            "backups.run",
+            "secrets.read",
+            "secrets.manage",
         ],
     );
 
@@ -133,6 +139,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "moderation.permanent",
             "audit.export",
             "audit.retention",
+            "backups.manage",
         ]
         .map(String::from),
     );

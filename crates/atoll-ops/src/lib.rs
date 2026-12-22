@@ -10,6 +10,7 @@ mod appeals;
 pub mod assistant;
 pub mod audit;
 pub mod auth;
+pub mod backups;
 mod blocks;
 mod cases;
 mod chat;
@@ -30,6 +31,7 @@ mod previews;
 pub mod privacy;
 mod sanctions;
 mod sealing;
+pub mod secrets;
 pub mod social;
 mod system;
 
@@ -47,6 +49,11 @@ pub use previews::{RenderService, mark_render_roots};
 pub use system::{SystemInfoInput, SystemInfoOutput};
 
 pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
+
+/// Store-wide migrations of this release, in order. Hosts run them when they
+/// open the store; an interrupted run resumes on the next start. Each entry
+/// declares whether the previous release can still read the result.
+pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[];
 
 /// Registry invocation after a transport resolves request metadata.
 /// Omitting the mode can never commit a mutation.
@@ -204,6 +211,8 @@ impl Registry {
         cases::register(&mut registry)?;
         assistant::register(&mut registry)?;
         appeals::register(&mut registry)?;
+        backups::register(&mut registry)?;
+        secrets::register(&mut registry)?;
         Ok(registry)
     }
 

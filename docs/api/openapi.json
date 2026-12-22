@@ -5241,6 +5241,580 @@
         "title": "TokenId",
         "type": "string"
       },
+      "backup.configure.Input": {
+        "$defs": {
+          "Retention": {
+            "additionalProperties": false,
+            "description": "How many generations to keep per period, plus a storage limit. The newest\ngeneration in each of the latest `hourly` hours, `daily` days and `weekly`\nISO weeks survives; the newest generation overall always survives.",
+            "properties": {
+              "daily": {
+                "description": "Days with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hourly": {
+                "description": "Hours with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_bytes": {
+                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "weekly": {
+                "description": "Weeks with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hourly",
+              "daily",
+              "weekly"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Where and how often backups are taken.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "Scheduled and requested backups run only while enabled.",
+            "type": "boolean"
+          },
+          "interval_minutes": {
+            "default": 15,
+            "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recipient": {
+            "description": "Public recipient key printed by `atoll backup keygen`. The matching\nrecovery key never reaches the server.",
+            "type": "string"
+          },
+          "repository": {
+            "description": "Absolute path of the repository directory, outside the data directory.\nPrefer another disk or a mounted network share.",
+            "type": "string"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/backup.configure.Input/$defs/Retention",
+            "default": {
+              "daily": 7,
+              "hourly": 24,
+              "max_bytes": null,
+              "weekly": 4
+            },
+            "description": "Generation retention and storage limit."
+          }
+        },
+        "required": [
+          "repository",
+          "recipient"
+        ],
+        "title": "BackupConfig",
+        "type": "object"
+      },
+      "backup.configure.Output": {
+        "$defs": {
+          "Retention": {
+            "additionalProperties": false,
+            "description": "How many generations to keep per period, plus a storage limit. The newest\ngeneration in each of the latest `hourly` hours, `daily` days and `weekly`\nISO weeks survives; the newest generation overall always survives.",
+            "properties": {
+              "daily": {
+                "description": "Days with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hourly": {
+                "description": "Hours with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_bytes": {
+                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "weekly": {
+                "description": "Weeks with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hourly",
+              "daily",
+              "weekly",
+              "max_bytes"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Where and how often backups are taken.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "Scheduled and requested backups run only while enabled.",
+            "type": "boolean"
+          },
+          "interval_minutes": {
+            "default": 15,
+            "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recipient": {
+            "description": "Public recipient key printed by `atoll backup keygen`. The matching\nrecovery key never reaches the server.",
+            "type": "string"
+          },
+          "repository": {
+            "description": "Absolute path of the repository directory, outside the data directory.\nPrefer another disk or a mounted network share.",
+            "type": "string"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/backup.configure.Output/$defs/Retention",
+            "default": {
+              "daily": 7,
+              "hourly": 24,
+              "max_bytes": null,
+              "weekly": 4
+            },
+            "description": "Generation retention and storage limit."
+          }
+        },
+        "required": [
+          "repository",
+          "recipient",
+          "interval_minutes",
+          "retention",
+          "enabled"
+        ],
+        "title": "BackupConfig",
+        "type": "object"
+      },
+      "backup.create.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "backup.create.Output": {
+        "description": "The request is queued; follow it with backup.status.",
+        "properties": {
+          "requested": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requested"
+        ],
+        "title": "Requested",
+        "type": "object"
+      },
+      "backup.list.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "backup.list.Output": {
+        "$defs": {
+          "GenerationSummary": {
+            "description": "One generation as listed without the recovery key.",
+            "properties": {
+              "created_at": {
+                "description": "Creation time in Unix seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Sortable generation identifier.",
+                "type": "string"
+              },
+              "objects": {
+                "description": "Distinct objects the generation references.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stored_bytes": {
+                "description": "Bytes of those objects, shared ones included.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "created_at",
+              "objects",
+              "stored_bytes"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/backup.list.Output/$defs/GenerationSummary"
+        },
+        "title": "Array_of_GenerationSummary",
+        "type": "array"
+      },
+      "backup.prune.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "backup.prune.Output": {
+        "description": "The request is queued; follow it with backup.status.",
+        "properties": {
+          "requested": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requested"
+        ],
+        "title": "Requested",
+        "type": "object"
+      },
+      "backup.status.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "backup.status.Output": {
+        "$defs": {
+          "BackupConfig": {
+            "additionalProperties": false,
+            "description": "Where and how often backups are taken.",
+            "properties": {
+              "enabled": {
+                "default": true,
+                "description": "Scheduled and requested backups run only while enabled.",
+                "type": "boolean"
+              },
+              "interval_minutes": {
+                "default": 15,
+                "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "recipient": {
+                "description": "Public recipient key printed by `atoll backup keygen`. The matching\nrecovery key never reaches the server.",
+                "type": "string"
+              },
+              "repository": {
+                "description": "Absolute path of the repository directory, outside the data directory.\nPrefer another disk or a mounted network share.",
+                "type": "string"
+              },
+              "retention": {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/Retention",
+                "default": {
+                  "daily": 7,
+                  "hourly": 24,
+                  "max_bytes": null,
+                  "weekly": 4
+                },
+                "description": "Generation retention and storage limit."
+              }
+            },
+            "required": [
+              "repository",
+              "recipient",
+              "interval_minutes",
+              "retention",
+              "enabled"
+            ],
+            "type": "object"
+          },
+          "Failure": {
+            "description": "A failed run, without paths or secrets.",
+            "properties": {
+              "at": {
+                "description": "Unix seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "message": {
+                "description": "What failed.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "message"
+            ],
+            "type": "object"
+          },
+          "GenerationSummary": {
+            "description": "One generation as listed without the recovery key.",
+            "properties": {
+              "created_at": {
+                "description": "Creation time in Unix seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Sortable generation identifier.",
+                "type": "string"
+              },
+              "objects": {
+                "description": "Distinct objects the generation references.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stored_bytes": {
+                "description": "Bytes of those objects, shared ones included.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "created_at",
+              "objects",
+              "stored_bytes"
+            ],
+            "type": "object"
+          },
+          "PruneSummary": {
+            "description": "Outcome of the latest retention run.",
+            "properties": {
+              "at": {
+                "description": "Unix seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "bytes_held": {
+                "description": "Bytes held afterwards.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "objects_removed": {
+                "description": "Objects removed.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "over_limit": {
+                "description": "Whether retained generations alone exceed the storage limit.",
+                "type": "boolean"
+              },
+              "removed": {
+                "description": "Generations removed.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "at",
+              "removed",
+              "objects_removed",
+              "bytes_held",
+              "over_limit"
+            ],
+            "type": "object"
+          },
+          "Retention": {
+            "additionalProperties": false,
+            "description": "How many generations to keep per period, plus a storage limit. The newest\ngeneration in each of the latest `hourly` hours, `daily` days and `weekly`\nISO weeks survives; the newest generation overall always survives.",
+            "properties": {
+              "daily": {
+                "description": "Days with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hourly": {
+                "description": "Hours with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_bytes": {
+                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "weekly": {
+                "description": "Weeks with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hourly",
+              "daily",
+              "weekly",
+              "max_bytes"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Settings, the latest results and every unmet backup policy.",
+        "properties": {
+          "bytes_held": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/BackupConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generations": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/Failure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_prune": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/PruneSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_success": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/GenerationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "unsatisfied": {
+            "description": "Empty when the policy is met.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "config",
+          "generations",
+          "bytes_held",
+          "last_success",
+          "last_failure",
+          "last_prune",
+          "pending",
+          "unsatisfied"
+        ],
+        "title": "StatusOutput",
+        "type": "object"
+      },
+      "backup.verify.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "default": null,
+            "description": "Generation to check; the newest when omitted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "VerifyInput",
+        "type": "object"
+      },
+      "backup.verify.Output": {
+        "description": "Result of [`Repository::verify`].",
+        "properties": {
+          "entries": {
+            "description": "Files decrypted and checked, when a recovery key was supplied.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "generation": {
+            "description": "Verified generation.",
+            "type": "string"
+          },
+          "objects": {
+            "description": "Objects checked by digest.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "problems": {
+            "description": "Problems, each naming an object or a path. Empty when intact.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "generation",
+          "objects",
+          "entries",
+          "problems"
+        ],
+        "title": "VerifyReport",
+        "type": "object"
+      },
       "batch.get.Input": {
         "$defs": {
           "PlanId": {
@@ -64394,6 +64968,179 @@
         "title": "SanctionPage",
         "type": "object"
       },
+      "secret.delete.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "description": "Environment such as `dev` or `production`.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Secret name within the service.",
+            "type": "string"
+          },
+          "service": {
+            "description": "Service such as a group or game name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "service",
+          "name"
+        ],
+        "title": "DeleteInput",
+        "type": "object"
+      },
+      "secret.delete.Output": {
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "environment",
+          "service",
+          "name",
+          "version"
+        ],
+        "title": "Changed",
+        "type": "object"
+      },
+      "secret.list.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "default": null,
+            "description": "Only this environment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service": {
+            "default": null,
+            "description": "Only this service.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "Filter",
+        "type": "object"
+      },
+      "secret.list.Output": {
+        "$defs": {
+          "Summary": {
+            "description": "One secret without its value.",
+            "properties": {
+              "environment": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "service": {
+                "type": "string"
+              },
+              "updated_at": {
+                "$ref": "#/components/schemas/secret.list.Output/$defs/Timestamp"
+              },
+              "version": {
+                "description": "Increases with every rotation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "environment",
+              "service",
+              "name",
+              "version",
+              "updated_at"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/secret.list.Output/$defs/Summary"
+        },
+        "title": "Array_of_Summary",
+        "type": "array"
+      },
+      "secret.set.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "description": "Environment such as `dev` or `production`.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Secret name within the service.",
+            "type": "string"
+          },
+          "service": {
+            "description": "Service such as a group or game name.",
+            "type": "string"
+          },
+          "value": {
+            "description": "The new value. Setting an existing secret rotates it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "service",
+          "name",
+          "value"
+        ],
+        "title": "SetInput",
+        "type": "object"
+      },
+      "secret.set.Output": {
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "environment",
+          "service",
+          "name",
+          "version"
+        ],
+        "title": "Changed",
+        "type": "object"
+      },
       "social.friend.Input": {
         "$defs": {
           "FriendAction": {
@@ -71374,6 +72121,648 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.configure": {
+      "post": {
+        "description": "Creates the repository directory on apply. A repository that already belongs to another recipient is refused. Retention keeps the newest generation of each of the latest hourly, daily and weekly periods and never deletes objects a kept generation references.",
+        "operationId": "backup.configure",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/backup.configure.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/backup.configure.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Set the backup repository, recipient key, interval and retention",
+        "x-capability": "backups.manage",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.create": {
+      "post": {
+        "description": "The scheduler starts it within seconds, without stopping the network, and applies retention afterwards. Follow the result with backup.status.",
+        "operationId": "backup.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/backup.create.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/backup.create.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Take a backup generation now",
+        "x-capability": "backups.run",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.list": {
+      "post": {
+        "description": "Reads only the repository manifests' public parts; no key is needed.",
+        "operationId": "backup.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/backup.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/backup.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List backup generations, oldest first",
+        "x-capability": "backups.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.prune": {
+      "post": {
+        "description": "Removes generations the retention policy does not keep, then objects no kept generation references.",
+        "operationId": "backup.prune",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/backup.prune.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/backup.prune.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Apply backup retention now",
+        "x-capability": "backups.manage",
+        "x-idempotent": true,
+        "x-risk": "destructive",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.status": {
+      "post": {
+        "description": "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit.",
+        "operationId": "backup.status",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/backup.status.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/backup.status.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show backup settings, the latest results and unmet backup policy",
+        "x-capability": "backups.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.verify": {
+      "post": {
+        "description": "Reports each missing, truncated or damaged object by name. Decrypting file contents needs the recovery key and runs offline with atoll restore --verify-only.",
+        "operationId": "backup.verify",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/backup.verify.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/backup.verify.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Check every object of a backup generation by digest without restoring it",
+        "x-capability": "backups.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
@@ -91981,6 +93370,355 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/secret.delete": {
+      "post": {
+        "description": "The service loses access at once. Older backups still hold the sealed value until they expire.",
+        "operationId": "secret.delete",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/secret.delete.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/secret.delete.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Delete a service secret",
+        "x-capability": "secrets.manage",
+        "x-idempotent": true,
+        "x-risk": "destructive",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/secret.list": {
+      "post": {
+        "description": "Values are never returned. Versions show when a secret was last rotated.",
+        "operationId": "secret.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/secret.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/secret.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List service secrets by environment and service, without values",
+        "x-capability": "secrets.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/secret.set": {
+      "post": {
+        "description": "Seals the value for one environment and service. Rotating replaces the value at once; the previous value stops working. The value never appears in plans, outputs, audit records or logs.",
+        "operationId": "secret.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/secret.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/secret.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Create or rotate a service secret",
+        "x-capability": "secrets.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },

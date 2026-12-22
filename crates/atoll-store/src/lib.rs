@@ -27,9 +27,12 @@
 //! # Ok::<(), atoll_store::Error>(())
 //! ```
 
+pub mod backup;
 mod blob;
+mod dump;
 mod embedded;
 mod error;
+mod migrations;
 mod outbox;
 
 use std::marker::PhantomData;
@@ -38,8 +41,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub use blob::{BlobError, BlobId, BlobStore};
-pub use embedded::{Snapshot, Store, WriteTx};
+pub use dump::DumpSummary;
+pub use embedded::{DATABASE, FORMAT, Snapshot, Store, WriteTx};
 pub use error::{Error, Result};
+pub use migrations::{Batch, MigrationState, Reversibility, StoreMigration};
 pub use outbox::{Event, EventStream, Subscription};
 
 /// A logical table identified on disk by a unique name and a positive schema

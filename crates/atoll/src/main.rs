@@ -1,5 +1,6 @@
 //! Atoll management CLI, API host and local MCP server.
 
+mod backup;
 mod bootstrap;
 mod friendly;
 mod mcp;
@@ -200,6 +201,8 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
                 .subcommand_required(true)
                 .subcommand(bootstrap::command()),
         )
+        .subcommand(backup::command())
+        .subcommand(backup::restore_command())
         .subcommand(ops)
         .subcommand(mcp::agent_command())
         .subcommand(mcp::command());
@@ -242,6 +245,15 @@ async fn execute(
         .and_then(|auth| auth.subcommand_matches("bootstrap"))
     {
         return bootstrap::run(args);
+    }
+    if let Some(args) = matches
+        .subcommand_matches("backup")
+        .and_then(|backup| backup.subcommand_matches("keygen"))
+    {
+        return backup::keygen(args);
+    }
+    if let Some(args) = matches.subcommand_matches("restore") {
+        return backup::restore(args);
     }
     let (name, args, input) = if let Some(ops) = matches.subcommand_matches("ops") {
         let Some((command, args)) = ops.subcommand() else {

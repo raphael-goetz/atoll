@@ -83,11 +83,14 @@ with the deletion. A failed commit leaves the previous state intact.
 
 The `privacy.backup.expire` outbox event contains the job ID, erasure instant
 and deadline. The live `privacy.backup_expiry` table holds a digest of the
-random player reference for matching older snapshots. A backup operator must
-expire affected copies by that deadline and replay deletion decisions from
-the current authority before serving a restored snapshot. Full backup
-execution and restore verification belong to roadmap step 97. Restoring an
-older database alone also restores its outdated privacy state.
+random player reference for matching older snapshots. The backup scheduler
+([crates/atoll-ops/src/backups.rs](../../crates/atoll-ops/src/backups.rs))
+reads this table and deletes every backup generation taken before the
+erasure one day before the deadline, even if retention would keep it, and
+then collects the objects no surviving generation references. Copies the
+operator made outside the repository must be expired by hand. Replay deletion
+decisions from the current authority before serving a restored snapshot:
+restoring an older generation also restores its outdated privacy state.
 
 ## Social relationships and presence
 
