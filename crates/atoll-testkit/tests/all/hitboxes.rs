@@ -39,7 +39,7 @@ fn ahead(z: f64) -> HitboxShape {
 /// the exact sequence each one expects.
 fn subscribe(actors: &Actors) -> (Subscription, Receiver<HitboxEvent>) {
     let (send, events) = mpsc::channel(64);
-    let subscription = actors.subscribe_hitboxes(Arc::new(move |event| {
+    let subscription = actors.subscribe_hitboxes(Arc::new(move |event: &HitboxEvent| {
         let _ = send.try_send(*event);
     }));
     (subscription, events)
