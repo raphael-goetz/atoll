@@ -29,6 +29,7 @@ const LAMP: usize = 2;
 const CLICK: usize = 3;
 const PEARL: usize = 4;
 const BROKEN: usize = 5;
+const LEDGE: usize = 6;
 const NODE: &str = "port:item.lamp";
 /// Protocol state of `minecraft:stone`.
 const STONE: u16 = 1;
@@ -40,7 +41,8 @@ fn id(n: usize) -> Result<ContentId> {
 }
 
 /// A lamp on a note block carrier, the item that places it and its sound. An
-/// ender pearl is there to be thrown at it.
+/// ender pearl is there to be thrown at it, and a ledge on a slab carrier to
+/// be flooded.
 /// With `policy` the item has a permission and a long cooldown.
 fn content(policy: bool) -> Result<BlockContent> {
     content_with(policy, None)
@@ -82,6 +84,11 @@ fn content_with(policy: bool, unused: Option<Value>) -> Result<BlockContent> {
                     "sounds": {"place": id(CLICK)?, "break_sound": id(CLICK)?,
                         "interact": id(CLICK)?}
                 }}},
+            {"id": id(LEDGE)?, "key": "port:ledge", "schema_version": 1,
+                "definition": {"kind": "block", "data": {
+                    "model": model, "carrier": "slab", "collision": "slab",
+                    "hardness": 0.8, "fallback": "minecraft:stone_slab"
+                }}},
         ]
     });
     let mut selectors = BTreeMap::from([
@@ -120,8 +127,12 @@ fn content_with(policy: bool, unused: Option<Value>) -> Result<BlockContent> {
 }
 
 fn lamp() -> Result<LogicalBlockState> {
+    block(LAMP)
+}
+
+fn block(n: usize) -> Result<LogicalBlockState> {
     Ok(LogicalBlockState {
-        id: id(LAMP)?,
+        id: id(n)?,
         schema_version: 1,
         properties: BTreeMap::new(),
     })
@@ -577,7 +588,8 @@ fn lamp_sounds(events: &[BotEvent]) -> usize {
 }
 
 /// A use without a target looks through a custom block: the block neither
-/// swallows the throw nor answers it. Only a click on the block is one.
+/// swallows the throw nor answers it. Only a click on the block is one. A
+/// bucket is the exception, because the block cannot take its content.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_pearl_is_thrown_while_looking_at_a_custom_block() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -593,6 +605,12 @@ async fn a_pearl_is_thrown_while_looking_at_a_custom_block() -> Result<()> {
     engine
         .run_console_command("give Viewer minecraft:stick 1")
         .await?;
+
+    for bucket in ["water_bucket", "cod_bucket", "powder_snow_bucket"] {
+        engine
+            .run_console_command(&format!("give Viewer minecraft:{bucket} 1"))
+            .await?;
+    }
 
     // One lamp for each player, at eye height in the direction every bot
     // looks. A pearl takes its thrower along, so each player throws once.
@@ -617,9 +635,40 @@ async fn a_pearl_is_thrown_while_looking_at_a_custom_block() -> Result<()> {
     site.builder.use_item_on([x, 300, z], 1).await?;
     answered(&mut site.builder, 1).await?;
 
+    // A ledge to the west, seen from above. Water would enter the slab and be
+    // lost there. Powder snow lands in front of it like at any other block.
+    let [x, y, z] = site.viewer.position().map(|v| v.floor() as i32);
+    let ledge = [x - 3, y + 1, z];
+    let front = [x - 2, y + 1, z];
+    engine
+        .set_custom_blocks(vec![(ledge, Some(block(LEDGE)?))])
+        .await?;
+    let carrier = engine.loaded_block_state(ledge);
+    let full = engine.inventory(site.viewer.uuid())?;
+    assert_eq!(full.len(), 5, "{full:?}");
+    let mut sequence = 2;
+    for slot in [2, 3, 4] {
+        site.viewer.select_hotbar(slot).await?;
+        site.viewer.use_item_on(ledge, sequence + 1).await?;
+        sequence += 2;
+        site.viewer
+            .use_item_towards(0, sequence, 90.0, 10.0)
+            .await?;
+        answered(&mut site.viewer, sequence).await?;
+        let slots = engine.inventory(site.viewer.uuid())?;
+        let placed = slot == 4;
+        assert_eq!(slots == full, !placed, "{slots:?}");
+        assert_eq!(engine.loaded_block_state(front) == Some(0), !placed);
+        assert_eq!(engine.loaded_block_state(ledge), carrier);
+    }
+    let slots = engine.inventory(site.viewer.uuid())?;
+    let empty = slots.get(&4).context("bucket lost")?;
+    assert_eq!(empty.material, "minecraft:bucket");
+
     // The ordinary pearl, then the custom one.
     site.viewer.select_hotbar(0).await?;
-    for (bot, sequence) in [(&mut site.viewer, 3), (&mut site.builder, 2)] {
+    let last = sequence + 1;
+    for (bot, sequence) in [(&mut site.viewer, last), (&mut site.builder, 2)] {
         bot.use_item(0, sequence).await?;
         let heard = answered(bot, sequence).await?;
         assert_eq!(lamp_sounds(&heard), 0);
@@ -632,7 +681,7 @@ async fn a_pearl_is_thrown_while_looking_at_a_custom_block() -> Result<()> {
         (id(PEARL)?, ItemActionKind::Use, None)
     );
     ensure!(site.events.try_recv().is_err(), "one throw is one use");
-    assert_eq!(engine.placed_blocks().len(), 2);
+    assert_eq!(engine.placed_blocks().len(), 3);
     site.finish().await?;
     engine.shutdown().await?;
     Ok(())

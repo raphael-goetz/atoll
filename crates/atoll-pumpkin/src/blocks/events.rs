@@ -25,6 +25,7 @@ use pumpkin_core::{
 use pumpkin_data::{
     BlockDirection,
     data_component_impl::CustomDataImpl,
+    item::Item,
     item_stack::ItemStack,
     sound::SoundCategory,
     tag::{RegistryKey, get_tag_ids},
@@ -41,6 +42,16 @@ use super::BlockRuntime;
 
 const ID: &str = "atoll:id";
 const SCHEMA: &str = "atoll:schema_version";
+/// Buckets that place water. The sulfur cube bucket places no block.
+const WATER_BUCKETS: [u16; 7] = [
+    Item::WATER_BUCKET.id,
+    Item::AXOLOTL_BUCKET.id,
+    Item::COD_BUCKET.id,
+    Item::SALMON_BUCKET.id,
+    Item::TROPICAL_FISH_BUCKET.id,
+    Item::PUFFERFISH_BUCKET.id,
+    Item::TADPOLE_BUCKET.id,
+];
 
 /// Read Atoll's identity fields from a stack. Grants nothing by itself.
 pub(super) fn identity(stack: &ItemStack) -> Option<ItemIdentity> {
@@ -260,13 +271,20 @@ impl Hooks {
         if !self.0.is_world(&world) || player.gamemode.load() == GameMode::Spectator {
             return;
         }
+        let held = player.inventory().get_stack_in_hand(event.hand);
         // The engine also names the block in view for a use without a target.
         // The item policy has already accepted that use as a whole, and a
         // click on the block itself arrived in a packet of its own.
         if self.0.items.is_untargeted_use(&player) {
+            let sneaking = player.get_entity().is_sneaking();
+            if let Some(target) = emptied_into(&world, held.item, clicked, sneaking)
+                && self.0.stored(&target).is_some()
+            {
+                event.cancelled = true;
+                Self::resync(&player, &world, [clicked, target], event.hand);
+            }
             return;
         }
-        let held = player.inventory().get_stack_in_hand(event.hand);
         if let Some(identity) = identity(&held)
             && let Some(block) = self.0.registry().placed_by(identity.id)
         {
@@ -286,6 +304,27 @@ impl Hooks {
             self.play(&world, &clicked, block.block.sounds.interact);
         }
     }
+}
+
+/// The clicked cell, if a full bucket would put its content there. The engine
+/// empties the bucket even if the write guard refuses the cell, so a use that
+/// aims at an owned cell must stop before.
+fn emptied_into(
+    world: &World,
+    bucket: &Item,
+    clicked: BlockPos,
+    sneaking: bool,
+) -> Option<BlockPos> {
+    let (block, state) = world.get_block_and_state(&clicked);
+    let fills = match bucket.id {
+        // Lava never enters the clicked block.
+        id if id == Item::POWDER_SNOW_BUCKET.id => state.replaceable(),
+        id if WATER_BUCKETS.contains(&id) => {
+            !sneaking && block.is_waterloggable() && !state.is_waterlogged()
+        }
+        _ => false,
+    };
+    fills.then_some(clicked)
 }
 
 fn occupied(world: &Arc<World>, target: &BlockPos) -> bool {
