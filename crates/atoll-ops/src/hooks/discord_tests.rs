@@ -9,8 +9,8 @@ use std::{
     },
 };
 
-use atoll_moderation::cases::{self, Filing, Reporter};
-use atoll_store::{Storage, Store, WriteTx};
+use atoll_moderation::cases::{self, Filed, Filing, Reporter};
+use atoll_store::{Event, EventStream, Storage, Store, WriteTx};
 use atoll_types::{AccountId, CaseId, NetworkId, TokenId, players::PlayerRef};
 use axum::{
     Router,
@@ -19,7 +19,7 @@ use axum::{
     routing::post,
 };
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 
 use super::*;
 use crate::{
@@ -66,7 +66,7 @@ async fn fake_discord(limited: u32) -> (Arc<FakeDiscord>, String) {
     fake.limited.store(limited, Ordering::SeqCst);
     let sink = fake.clone();
     let app = Router::new().route(
-        "/api/webhooks/1/synthetic",
+        "/api/webhooks/1/{token}",
         post(move |headers: HeaderMap, body: Bytes| async move {
             let value: Value = serde_json::from_slice(&body).unwrap();
             sink.bodies.lock().unwrap().push((headers, value));
@@ -88,11 +88,13 @@ async fn fake_discord(limited: u32) -> (Arc<FakeDiscord>, String) {
 }
 
 fn context(store: &Store, network: NetworkId) -> Context {
-    let mut principal = Principal::new(
-        AccountId::generate().to_string(),
-        ["webhooks.manage", "webhooks.read", "webhooks.private"],
-    )
-    .authenticated(PrincipalKind::Staff, TokenId::generate(), Staff);
+    let grants = ["webhooks.manage", "webhooks.read", "webhooks.private"];
+    staff(store, network, &grants)
+}
+
+fn staff(store: &Store, network: NetworkId, grants: &[&str]) -> Context {
+    let mut principal = Principal::new(AccountId::generate().to_string(), grants.iter().copied())
+        .authenticated(PrincipalKind::Staff, TokenId::generate(), Staff);
     principal.scope = format!("network:{network}");
     Context::new(principal).with_service(WriteServices::new(store.clone(), Audit))
 }
@@ -118,17 +120,55 @@ async fn apply(registry: &Registry, ctx: &Context, op: &str, input: Value) -> Va
 }
 
 async fn history(registry: &Registry, ctx: &Context, id: &Value) -> Value {
-    registry
-        .dispatch(
-            &ctx.fresh(),
-            "webhook.history",
-            Call {
-                input: json!({ "id": id }),
-                ..Call::default()
-            },
-        )
-        .await
+    read(registry, ctx, "webhook.history", json!({ "id": id })).await
+}
+
+async fn read(registry: &Registry, ctx: &Context, op: &str, input: Value) -> Value {
+    let call = Call {
+        input,
+        ..Call::default()
+    };
+    registry.dispatch(&ctx.fresh(), op, call).await.unwrap()
+}
+
+fn report(store: &Store, network: NetworkId, subject: PlayerRef, reason: &str) -> Filed {
+    store
+        .write(|tx| {
+            Ok(cases::report(
+                tx,
+                network,
+                Filing {
+                    statement: CaseId::generate(),
+                    reporter: Reporter::Player(PlayerRef::generate()),
+                    subject,
+                    reason: reason.into(),
+                    evidence: vec![],
+                    at: Timestamp::now(),
+                },
+            )?)
+        })
         .unwrap()
+}
+
+/// Every outbox fact committed so far.
+async fn facts(store: &Store) -> Vec<Event> {
+    let tail = store.read(|tx| tx.outbox_tail()).unwrap();
+    let mut stream = store.subscribe_from(0);
+    let mut facts = Vec::new();
+    for _ in 0..tail {
+        facts.push(stream.recv().await.unwrap().unwrap());
+    }
+    facts
+}
+
+/// Audit rows of one operation on one destination.
+fn audited(id: &Value, operation: &str) -> usize {
+    let rows = AUDITED.lock().unwrap().clone();
+    serde_json::Deserializer::from_str(&rows)
+        .into_iter::<Value>()
+        .map(Result::unwrap)
+        .filter(|row| row["operation"] == operation && row["target"] == *id)
+        .count()
 }
 
 #[tokio::test]
@@ -269,5 +309,234 @@ async fn discord_studio_links_must_be_https_without_queries() {
             Some(ErrorCode::InvalidInput),
             "{link}"
         );
+    }
+}
+
+#[tokio::test]
+async fn exhausted_discord_delivery_alerts_and_leaves_the_case_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let ctx = context(&store, network);
+    let moderator = staff(&store, network, &["moderation.read", "moderation.evidence"]);
+    let registry = Registry::standard().unwrap();
+    let (discord, url) = fake_discord(u32::MAX).await;
+    let created = apply(
+        &registry,
+        &ctx,
+        "webhook.create",
+        json!({
+            "url": url, "description": "Moderation channel", "format": "discord",
+            "events": ["case.opened"], "allow_private": true, "development_http": true,
+        }),
+    )
+    .await;
+    let id = created["id"].clone();
+    let case = report(&store, network, PlayerRef::generate(), "Spams the lobby").case_id;
+    let lookup = json!({ "id": case });
+    let before = read(&registry, &moderator, "moderation.case.get", lookup.clone()).await;
+    assert_eq!(before["case"]["status"], "open");
+
+    assert!(worker::ingest(&store).await.unwrap());
+    let mut now = Timestamp::now();
+    for attempt in 1..=8usize {
+        assert_eq!(audited(&id, "webhook.delivery.failed"), 0);
+        assert!(worker::deliver(&store, Arc::new(Audit), now).await.unwrap());
+        let item = history(&registry, &ctx, &id).await[0].clone();
+        assert_eq!(item["attempts"].as_array().unwrap().len(), attempt);
+        assert_eq!(item["attempts"][attempt - 1]["status"], 429);
+        if attempt < 8 {
+            assert_eq!(item["status"], "queued");
+            now = serde_json::from_value(item["next_attempt_at"].clone()).unwrap();
+        } else {
+            assert_eq!(item["status"], "failed");
+            assert_eq!(item["failure"], "attempt_limit");
+        }
+    }
+
+    // The failure is visible on the destination, in the audit and as a fact.
+    assert_eq!(audited(&id, "webhook.delivery.failed"), 1);
+    let alerts: Vec<_> = facts(&store)
+        .await
+        .into_iter()
+        .filter(|fact| fact.topic == "webhook.delivery.failed")
+        .collect();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].payload["destination"], id);
+    let view = read(&registry, &ctx, "webhook.get", json!({ "id": id })).await;
+    assert_eq!(view["failed"], 1);
+    assert!(view["last_failure_at"].is_string());
+    let bodies = discord.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 8);
+    assert!(bodies.iter().all(|(_, body)| *body == bodies[0].1));
+
+    // The case never depended on Discord: same content, still workable.
+    let after = read(&registry, &moderator, "moderation.case.get", lookup).await;
+    assert_eq!(after, before);
+    let claimed = apply(
+        &registry,
+        &moderator,
+        "moderation.case.claim",
+        json!({
+            "id": case, "expected_revision": after["case"]["revision"], "change": "claim",
+        }),
+    )
+    .await;
+    assert_eq!(claimed["case"]["status"], "claimed");
+}
+
+#[tokio::test]
+async fn staff_notes_and_reasons_reach_no_outbox_fact_and_no_delivery() {
+    const NOTE: &str = "note-marker-7f3a";
+    const REASON: &str = "reason-marker-91bc";
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let ctx = context(&store, network);
+    let moderator = staff(&store, network, &["moderation.read"]);
+    let registry = Registry::standard().unwrap();
+    let (receiver, url) = fake_discord(0).await;
+    let mut destinations = Vec::new();
+    for format in ["discord", "atoll"] {
+        let mut input = json!({
+            "url": url, "description": "Moderation", "format": format,
+            "events": ["case.opened", "case.escalated", "appeal.filed", "appeal.decided"],
+            "allow_private": true, "development_http": true,
+        });
+        // Only the Discord format hides the path that `apply` looks for.
+        if format == "atoll" {
+            input["url"] = json!(url.replace("synthetic", "envelope"));
+        }
+        let created = apply(&registry, &ctx, "webhook.create", input).await;
+        destinations.push(created["id"].clone());
+    }
+
+    let subject = PlayerRef::generate();
+    let case = report(&store, network, subject, REASON).case_id;
+    let lookup = json!({ "id": case });
+    let open = read(&registry, &moderator, "moderation.case.get", lookup.clone()).await;
+    apply(
+        &registry,
+        &moderator,
+        "moderation.case.comment",
+        json!({
+            "id": case, "expected_revision": open["case"]["revision"],
+            "change": { "comment": NOTE },
+        }),
+    )
+    .await;
+    // Two more reporters escalate the case, so a notification about it is
+    // also rendered after the note was added.
+    for _ in 0..2 {
+        report(&store, network, subject, REASON);
+    }
+    let noted = read(&registry, &moderator, "moderation.case.get", lookup).await;
+    assert_eq!(noted["case"]["priority"], "high");
+    assert!(noted.to_string().contains(NOTE), "staff read the note");
+    assert!(noted.to_string().contains(REASON));
+
+    while worker::ingest(&store).await.unwrap() {}
+    let now = Timestamp::now();
+    while worker::deliver(&store, Arc::new(Audit), now).await.unwrap() {}
+
+    let facts = facts(&store).await;
+    let count = |topic: &str| facts.iter().filter(|fact| fact.topic == topic).count();
+    assert_eq!(count(atoll_moderation::notify::CASE_TOPIC), 2);
+    assert!(
+        facts
+            .iter()
+            .any(|fact| fact.payload["operation"] == "moderation.case.comment"),
+        "the note itself left a fact"
+    );
+    let bodies = receiver.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 4, "both formats got both notifications");
+    let mut surfaces: Vec<String> = bodies.iter().map(|(_, body)| body.to_string()).collect();
+    surfaces.extend(facts.iter().map(|fact| fact.payload.to_string()));
+    for id in &destinations {
+        let history = history(&registry, &ctx, id).await;
+        assert_eq!(history.as_array().unwrap().len(), 2);
+        surfaces.push(history.to_string());
+    }
+    surfaces.push(AUDITED.lock().unwrap().clone());
+    for surface in &surfaces {
+        for marker in [NOTE, REASON] {
+            assert!(!surface.contains(marker), "{marker} leaked in {surface}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn transport_failures_never_reveal_the_address_of_a_discord_webhook() {
+    const TOKEN: &str = "address-token-5d20";
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let ctx = context(&store, network);
+    let registry = Registry::standard().unwrap();
+    // Bound but never listening: connections are refused and no other test
+    // can take the port meanwhile.
+    let closed = TcpSocket::new_v4().unwrap();
+    closed.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    let url = format!(
+        "http://{}/api/webhooks/1/{TOKEN}",
+        closed.local_addr().unwrap()
+    );
+    let input = json!({
+        "url": url, "description": "Moderation channel", "format": "discord",
+        "events": ["case.opened"], "allow_private": true, "development_http": true,
+    });
+    let mut surfaces = Vec::new();
+    let plan = Call {
+        mode: Mode::Plan,
+        input: input.clone(),
+        plan_id: None,
+    };
+    let planned = registry
+        .dispatch(&ctx.fresh(), "webhook.create", plan.clone())
+        .await
+        .unwrap();
+    surfaces.push(planned.to_string());
+    // A refused address is not repeated in the refusal.
+    let mut refused = plan;
+    refused.input["url"] = json!(format!("{url}?wait=true"));
+    let error = registry
+        .dispatch(&ctx.fresh(), "webhook.create", refused)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    surfaces.push(format!("{error} {error:?}"));
+
+    let created = apply(&registry, &ctx, "webhook.create", input).await;
+    surfaces.push(created.to_string());
+    let id = created["id"].clone();
+    report(&store, network, PlayerRef::generate(), "Spams the lobby");
+    assert!(worker::ingest(&store).await.unwrap());
+    let mut now = Timestamp::now();
+    for attempt in 1..=8usize {
+        assert!(worker::deliver(&store, Arc::new(Audit), now).await.unwrap());
+        let item = history(&registry, &ctx, &id).await[0].clone();
+        let record = &item["attempts"][attempt - 1];
+        assert_eq!(record["status"], Value::Null);
+        assert_eq!(record["error"], "connect");
+        if attempt < 8 {
+            now = serde_json::from_value(item["next_attempt_at"].clone()).unwrap();
+        } else {
+            assert_eq!(item["status"], "failed");
+        }
+    }
+    assert_eq!(audited(&id, "webhook.create"), 1);
+    assert_eq!(audited(&id, "webhook.delivery.failed"), 1);
+
+    let list = read(&registry, &ctx, "webhook.list", json!({})).await;
+    assert_eq!(list[0]["url"], "http://127.0.0.1/…");
+    assert_eq!(list[0]["failed"], 1);
+    surfaces.push(list.to_string());
+    surfaces.push(history(&registry, &ctx, &id).await.to_string());
+    surfaces.extend(facts(&store).await.iter().map(|f| f.payload.to_string()));
+    surfaces.push(AUDITED.lock().unwrap().clone());
+    let stored = store.read(|tx| tx.scan(DESTINATIONS)).unwrap();
+    surfaces.push(serde_json::to_string(&stored[0].1.value).unwrap());
+    for surface in &surfaces {
+        assert!(!surface.contains(TOKEN), "the address leaked in {surface}");
     }
 }
