@@ -83,8 +83,8 @@ pub(crate) struct Metric {
     pub(crate) run_medians: Vec<f64>,
     /// (max - min) / median over all rounds.
     pub(crate) spread: f64,
-    /// Allowed relative increase. A check fails above `median * (1 + tolerance)`
-    /// plus the metric's small absolute slack.
+    /// Allowed relative change. A check fails above `median * (1 + tolerance)`
+    /// plus the metric's small absolute slack, and for work below it as well.
     pub(crate) tolerance: f64,
     /// False if the metric did not reproduce.
     pub(crate) gated: bool,
@@ -115,7 +115,8 @@ fn slack(metric: &str) -> f64 {
     }
 }
 
-/// Every comparable number of one record. Higher is worse for all of them.
+/// Every comparable number of one record. Higher memory and timing is worse,
+/// and any large change of work needs an explanation.
 pub(crate) fn metrics(record: &Value) -> Result<Vec<(Key, Class, f64)>> {
     ensure!(
         record["schema"].as_u64() == Some(u64::from(SCHEMA)),
@@ -451,7 +452,8 @@ pub(crate) struct Check {
     pub(crate) compared: usize,
     pub(crate) ungated: usize,
     pub(crate) failures: Vec<String>,
-    /// Metrics that fell by more than the tolerance: worth a new baseline.
+    /// Memory and timing that fell by more than the tolerance: worth a new
+    /// baseline. Work that fell is a failure, because less work is no gain.
     pub(crate) improved: Vec<String>,
 }
 
@@ -519,7 +521,14 @@ pub(crate) fn check(
         if value > metric.median + room {
             outcome.failures.push(line());
         } else if value < metric.median - room {
-            outcome.improved.push(line());
+            if metric.class == Class::Work {
+                outcome.failures.push(format!(
+                    "{}: the load or the output changed, record a new baseline if intended",
+                    line()
+                ));
+            } else {
+                outcome.improved.push(line());
+            }
         }
     }
     ensure!(
@@ -838,15 +847,18 @@ mod tests {
     }
 
     #[test]
-    fn a_large_drop_is_reported_without_failing() -> Result<()> {
+    fn lower_timing_is_reported_and_less_work_fails() -> Result<()> {
         let baseline = Baseline::from_records(&runs())?;
-        let outcome = check(
-            &baseline,
-            &[record("c", 1, 1.0, 20_000)],
-            &Class::ALL,
-            &expected(),
-        )?;
-        assert!(outcome.failures.is_empty() && outcome.improved.len() >= 2);
+        let faster = [record("c", 1, 1.0, 30_000)];
+        let outcome = check(&baseline, &faster, &Class::ALL, &expected())?;
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert!(!outcome.improved.is_empty());
+        // Half of the packets are missing: the bots were sent less.
+        let less = [record("c", 1, 1.0, 15_000)];
+        let outcome = check(&baseline, &less, &Class::ALL, &expected())?;
+        assert_eq!(outcome.failures.len(), 1, "{:?}", outcome.failures);
+        assert!(outcome.failures[0].starts_with("lobby 20 bots packets_per_ps"));
+        assert!(outcome.failures[0].contains("the load or the output changed"));
         Ok(())
     }
 

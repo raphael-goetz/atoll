@@ -137,8 +137,12 @@ the largest and the smallest round, divided by the median. The tolerance is 1.5
 times that spread, at least 5 % for work counters and at least 10 % for memory
 and timing. The check compares the median of the new rounds and fails if one
 metric rises by more. A metric that spread by more than a third does not
-reproduce: it is listed with `"gated": false`, reported and never gated. A
-decrease beyond the tolerance is printed so that the baseline can be renewed.
+reproduce: it is listed with `"gated": false`, reported and never gated.
+
+A decrease beyond the tolerance is printed for memory and timing, so that the
+baseline can be renewed. For work counters it fails the check: fewer packets
+mean that the load or the output changed. Record a new baseline if that was
+intended.
 
 - **Nightly.** [bench.yml](../../.github/workflows/bench.yml) checks the work
   counters and memory at 20 bots on a hosted runner. It does not gate timing,
