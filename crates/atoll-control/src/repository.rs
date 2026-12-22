@@ -113,6 +113,7 @@ pub struct Prepared<T> {
     pub(crate) queues: Option<Box<crate::queues::PendingSettings>>,
     pub(crate) scaling: Option<crate::scaling::PendingEvents>,
     pub(crate) console: Option<Box<crate::access::PendingCommand>>,
+    pub(crate) results: Option<Box<crate::results::PendingResults>>,
     output: T,
     snapshot: Snapshot,
 }
@@ -178,6 +179,9 @@ impl<T: Clone> Prepared<T> {
         }
         if let Some(console) = &self.console {
             console.commit(tx)?;
+        }
+        if let Some(results) = &self.results {
+            results.commit(tx)?;
         }
         s.maps.commit(tx)?;
         Ok(self.output.clone())
@@ -277,6 +281,7 @@ impl Snapshot {
             queues: None,
             scaling: None,
             console: None,
+            results: None,
             impact,
             output,
             snapshot: self,
