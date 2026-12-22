@@ -44,12 +44,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("viewer", &[]);
     add(
         "supporter",
-        &[
-            "support.read",
-            "support.respond",
-            "players.read",
-            "discord.link",
-        ],
+        &["support.read", "support.respond", "players.read"],
     );
     add(
         "moderator",
@@ -59,7 +54,6 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "moderation.sanction",
             "players.read",
             "players.sessions",
-            "discord.link",
             "moderation.assist",
         ],
     );
@@ -77,6 +71,10 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("duty.identity", &["players.read", "players.identity"]);
     add("duty.links", &["players.read", "players.links"]);
     add("duty.social", &["social.inspect", "social.moderate"]);
+    // Not a staff role: for the account that issues the API token of the
+    // network's own Discord integration. Whoever may confirm a code can bind
+    // any Discord account to its player, so no staff duty carries this grant.
+    add("integration.discord", &["discord.link"]);
     add(
         "builder",
         &[
@@ -358,6 +356,25 @@ mod tests {
         for role in ["viewer", "supporter", "moderator"] {
             assert!(!has(role, "assistant.use"), "{role}");
         }
+    }
+
+    #[test]
+    fn only_the_integration_role_and_the_delegating_owner_confirm_discord_links() {
+        // The owner keeps the grant because role.assign and token.create only
+        // hand on what the acting account holds.
+        for (&name, role) in BUILTINS.iter() {
+            assert_eq!(
+                role.capabilities.contains("discord.link"),
+                ["integration.discord", "owner"].contains(&name),
+                "{name}"
+            );
+        }
+        // Beyond the grants every role has, the integration can do nothing else.
+        let extra: Vec<_> = BUILTINS["integration.discord"]
+            .capabilities
+            .difference(&BUILTINS["viewer"].capabilities)
+            .collect();
+        assert_eq!(extra, ["discord.link"]);
     }
 
     #[test]

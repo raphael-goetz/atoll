@@ -48,7 +48,13 @@ A Discord webhook URL contains its token. For `format: "discord"` the URL is
 sealed with a node-local key file (`webhook-urls.key`) and only a masked form
 (`https://host/…`) is stored in the view. `webhook.get`, `webhook.list`, plans,
 previews, review copies and receipts show the masked form and a digest; the
-worker unseals the URL only to send.
+worker unseals the URL only to send. A failed attempt records a fixed word such
+as `connect` or `timeout`, never the text of the transport error. With the
+default `format: "atoll"` the URL is shown as entered, so a Discord webhook URL
+belongs only in a destination with `format: "discord"`.
+
+When all attempts fail, the delivery is marked `failed`, an audit row and an
+outbox fact `webhook.delivery.failed` are written, and the case stays as it was.
 
 ## Linking a Minecraft player to Discord
 
@@ -60,6 +66,60 @@ worker unseals the URL only to send.
 
 Links and codes are registered with the privacy registry: export contains the
 link, erasure removes link and code, and retention deletes expired codes.
+
+### Who may confirm a link
+
+Only the network's own Discord integration may call `discord.link.confirm`.
+The operation checks that the code belongs to the player. It cannot check that
+the caller speaks for the Discord account: it takes the account ID as given.
+Whoever holds `discord.link` and learns a player's code can therefore bind any
+Discord account to that player. For this reason the staff roles `supporter`
+and `moderator`, every `duty.*` role and `admin` are refused.
+
+| Role | Holds `discord.link` | Meant for |
+| --- | --- | --- |
+| `integration.discord` | yes | The account behind the integration's API token. It is not a staff role; do not assign it to a team member. Beyond the grants every role has, it can do nothing else. |
+| `owner` | yes | Delegation. `role.assign` and `token.create` hand on only what the acting account holds, so without this grant nobody could set up the integration. |
+
+Atoll has no service accounts. An API token has no role of its own: its
+grants are the ones it names, limited at every request by the current roles of
+the account that issued it. No role can be marked as "not for a person", so
+`role.assign` does **not** refuse `integration.discord` for a team member's
+account. Three gaps follow from that until the verified path below exists:
+
+- The owner decides who gets the role, and nothing but this page and the
+  role's name warns against giving it to a person.
+- The owner can also put `discord.link` into a custom role.
+- Whoever can sign in to the integration's account, or as the owner, can
+  confirm a code by hand.
+
+To set the integration up:
+
+1. As the owner, create an account used by nobody else with `account.create`.
+2. Assign the role without a scope:
+   `role.assign {account_id, role: "integration.discord"}`. Only an
+   installation-wide session can issue tokens.
+3. Sign in once as that account and issue the token for one network:
+   `token.create {kind: "api", label: "Discord integration", capabilities: ["discord.link"], scope: {"network": "<id>"}, expires_at}`.
+4. Give the integration only the token. Removing the role or disabling the
+   account ends the token's access at once.
+
+Installations that used an earlier version: `supporter` and `moderator` lose
+the grant with the update, without a migration, and so do the tokens such an
+account issued. An integration that ran on one needs the steps above. Custom
+roles that name `discord.link` keep it. Stored links stay, but none of them
+proves control over the Discord account; do not base access decisions on them.
+
+### Open parts of step 88
+
+1. **One verified linking path.** Discord becomes a provider of the external
+   links in [`players/links.rs`](../../crates/atoll-auth/src/players/links.rs),
+   with proof of control over the Discord account. It replaces the code flow
+   above and decides what happens to links stored by it.
+2. **`Retry-After`.** A 429 answer is retried with the normal backoff; the
+   delay Discord asks for is ignored.
+3. **Delivery failures in Studio.** They are visible through `webhook.list`,
+   `webhook.history` and the audit log, but no Studio page shows them.
 
 ## AI moderation assist
 
@@ -113,7 +173,7 @@ All three return numbers only.
 
 | Grant | Roles | Why |
 | --- | --- | --- |
-| `discord.link` | supporter, moderator | Confirming a link is a support task and reveals no case data. |
+| `discord.link` | integration.discord | Never a staff role: see [who may confirm a link](#who-may-confirm-a-link). |
 | `moderation.assist` | moderator, duty.evidence | Triage reads case material and, with the evidence duty, preserved chat. Supporters have no case access. |
 | `moderation.assist.manage` | admin | Turning the assist on decides what leaves the network, like other integration settings. |
 | `moderation.read` | moderator | Reads status and the support summary. |
