@@ -605,3 +605,33 @@ fn a_recording_longer_than_its_interval_overlaps_itself() {
     }
     assert_eq!(starts, 2);
 }
+
+#[test]
+fn crossing_the_edge_of_an_emitter_does_not_stack_copies() {
+    let fountain = |x: f64, radius: u32| {
+        json!({"sound":id(TRACK),
+            "area":{"kind":"point","position":[x,10,8],"radius":radius}})
+    };
+    let mut director = director(vec![fountain(0.0, 30), fountain(40.0, 20)], 1);
+    let a = player(1);
+    // At 15 only the first is in reach, at 25 both are.
+    let spot = |tick: u32| if tick % 2 == 1 { 15.0 } else { 25.0 };
+    for tick in 1..=2 {
+        assert_eq!(
+            names(&director.advance(&[at(a, spot(tick))])),
+            ["+harbor:track"]
+        );
+    }
+    for tick in 3..=20 {
+        assert!(director.advance(&[at(a, spot(tick))]).is_empty(), "{tick}");
+    }
+    // Each recording ends after 20 ticks and starts once more.
+    for tick in 21..=22 {
+        assert_eq!(
+            names(&director.advance(&[at(a, spot(tick))])),
+            ["+harbor:track"]
+        );
+    }
+    // One stop silences both.
+    assert_eq!(names(&director.advance(&[at(a, 500.0)])), ["-harbor:track"]);
+}

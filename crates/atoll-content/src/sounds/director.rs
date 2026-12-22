@@ -181,10 +181,6 @@ impl Use {
         self.origin == SoundOrigin::Follow
     }
 
-    fn is(&self, event: &Key, channel: SoundChannel) -> bool {
-        self.channel == channel && &self.event == event
-    }
-
     fn start(&self, viewer: PlayerId, seed: i64) -> SoundCommand {
         SoundCommand::Play {
             viewer,
@@ -201,30 +197,21 @@ impl Use {
 #[derive(Debug, Default)]
 struct Viewer {
     uses: BTreeMap<Owner, Use>,
-    /// Instances whose use ended while another one kept the pair audible,
-    /// with the tick at which the last of them falls silent.
-    orphans: BTreeMap<(Key, SoundChannel), u64>,
+    /// Ended uses that still sound, because a stop would also silence another
+    /// use of the same event and channel. An emitter that starts again takes
+    /// its own back instead of adding a copy.
+    orphans: BTreeMap<Owner, Use>,
     /// First tick at which this viewer hears anything again.
     quiet: u64,
 }
 
 impl Viewer {
-    fn audible(&self, event: &Key, channel: SoundChannel, tick: u64) -> bool {
-        self.uses
-            .values()
-            .any(|u| u.is(event, channel) && u.until > tick)
-    }
-
     /// End one use and leave its instance to [`Self::reap`].
     fn end(&mut self, owner: Owner, tick: u64) {
         if let Some(ended) = self.uses.remove(&owner)
             && ended.until > tick
         {
-            let until = self
-                .orphans
-                .entry((ended.event, ended.channel))
-                .or_default();
-            *until = (*until).max(ended.until);
+            self.orphans.insert(owner, ended);
         }
     }
 
@@ -233,21 +220,32 @@ impl Viewer {
         if self.orphans.is_empty() {
             return;
         }
-        let orphans = std::mem::take(&mut self.orphans);
-        for ((event, channel), until) in orphans {
-            if until <= tick {
-                continue;
+        let audible: BTreeSet<_> = self
+            .uses
+            .values()
+            .filter(|u| u.until > tick)
+            .map(|u| (&u.event, u.channel))
+            .collect();
+        let mut stopped = BTreeSet::new();
+        self.orphans.retain(|_, u| {
+            if u.until <= tick {
+                return false;
             }
-            if self.audible(&event, channel, tick) {
-                self.orphans.insert((event, channel), until);
-            } else {
-                out.push(SoundCommand::Stop {
+            let kept = audible.contains(&(&u.event, u.channel));
+            if !kept {
+                stopped.insert((u.event.clone(), u.channel));
+            }
+            kept
+        });
+        out.extend(
+            stopped
+                .into_iter()
+                .map(|(event, channel)| SoundCommand::Stop {
                     viewer,
                     event,
                     channel,
-                });
-            }
-        }
+                }),
+        );
     }
 }
 
@@ -360,10 +358,14 @@ impl SoundDirector {
             .copied()
             .collect();
         for (id, source) in wanted {
-            state
-                .uses
-                .entry(Owner::Emitter(id))
-                .or_insert_with(|| Use::emitter(source, tick));
+            let owner = Owner::Emitter(id);
+            state.uses.entry(owner).or_insert_with(|| {
+                state
+                    .orphans
+                    .remove(&owner)
+                    .filter(|ended| ended.until > tick)
+                    .unwrap_or_else(|| Use::emitter(source, tick))
+            });
         }
         // A track that continues in the next region is joined before the old
         // region ends, so it plays on. A positioned sound with the same event
@@ -483,9 +485,9 @@ impl SoundDirector {
         let quiet = tick + u64::from(ticks.max(1));
         let state = self.viewers.entry(viewer).or_default();
         let mut audible: BTreeSet<_> = std::mem::take(&mut state.orphans)
-            .into_iter()
-            .filter(|(_, until)| *until > tick)
-            .map(|(pair, _)| pair)
+            .into_values()
+            .filter(|u| u.until > tick)
+            .map(|u| (u.event, u.channel))
             .collect();
         audible.extend(
             state
