@@ -11,7 +11,8 @@ use std::{
 };
 
 use atoll_model::rig::{
-    Affine, Attempt, Hitboxes, Interaction, Refusal, RigInstance, Sight, ViewerId, Volume,
+    Affine, Attempt, ClickZone, Hitboxes, Interaction, Refusal, RigInstance, Sight, ViewerId,
+    VolumeChange, VolumeFeed,
 };
 use atoll_types::PlayerId;
 use bytes::Bytes;
@@ -27,7 +28,7 @@ use pumpkin_protocol::java::server::play::ActionType;
 use pumpkin_util::GameMode;
 use uuid::Uuid;
 
-use super::{ActorId, Inner, Metrics, Queue, Session, State, Total, lock, wire};
+use super::{ActorId, Inner, Metrics, Queue, Session, State, Step, Total, lock, wire};
 
 /// Clicks on actors one viewer can queue per tick. Vanilla sends one.
 pub const MAX_CLICKS: usize = 8;
@@ -86,8 +87,8 @@ pub(super) struct Children {
     /// Entity ID and UUID per box, shared by all viewers.
     pub(super) entities: Vec<(i32, Uuid)>,
     pub(super) permission: Option<String>,
-    /// Volumes every paired viewer has. Empty without viewers.
-    sent: Vec<Volume>,
+    /// Volumes the paired viewers have.
+    feed: VolumeFeed,
     players: BTreeMap<ViewerId, PlayerId>,
 }
 
@@ -103,7 +104,7 @@ impl Children {
             boxes,
             entities,
             permission,
-            sent: Vec::new(),
+            feed: VolumeFeed::default(),
             players: BTreeMap::new(),
         }
     }
@@ -111,9 +112,9 @@ impl Children {
     /// Follow the pairings and the pose the display planner just settled.
     pub(super) fn step(
         &mut self,
+        step: &Step<'_>,
         instance: &RigInstance,
         bones: &[Affine],
-        sessions: &BTreeMap<ViewerId, Session>,
         queues: &mut BTreeMap<ViewerId, Queue>,
         events: &mut Vec<HitboxEvent>,
         metrics: &Metrics,
@@ -130,6 +131,27 @@ impl Children {
                 viewers.clear();
             }
         }
+        let volumes = if viewers.is_empty() {
+            Vec::new()
+        } else {
+            self.boxes.volumes()
+        };
+        // Only a viewer who can click soon needs the boxes every tick.
+        let zone = ClickZone::new(&volumes);
+        let close: BTreeMap<ViewerId, bool> = viewers
+            .iter()
+            .map(|&viewer| {
+                let close = zone.is_some_and(|zone| {
+                    step.sessions.get(&viewer).is_some_and(|session| {
+                        let (eye, reach) = session.clicker();
+                        zone.is_close(eye, reach)
+                    })
+                });
+                (viewer, close)
+            })
+            .collect();
+        // Actors take turns, so their distant updates do not share one tick.
+        let due = (step.tick + actor.0).is_multiple_of(u64::from(instance.tracking.far_ticks));
         let (entered, left) = self.boxes.pair(viewers);
         let hitbox = |index| HitboxId { actor, index };
         for viewer in left {
@@ -146,25 +168,21 @@ impl Children {
                 .extend(gone);
         }
 
-        let volumes = self.boxes.volumes();
-        if self.sent.len() == volumes.len() {
-            let moved = self.moves(&volumes);
-            if !moved.is_empty() {
-                for viewer in self.players.keys() {
-                    let queue = queues.entry(*viewer).or_default();
-                    queue.packets.extend(moved.iter().cloned());
-                }
+        for batch in self.feed.step(&volumes, due, &close) {
+            let packets = self.moves(&batch.changes);
+            for viewer in &batch.viewers {
+                let queue = queues.entry(*viewer).or_default();
+                queue.packets.extend(packets.iter().cloned());
+                queue.hitbox_updates += packets.len() as u64;
             }
-        } else {
-            // The first viewer entered or the last one left.
-            self.sent = volumes;
         }
 
         if entered.is_empty() {
             return;
         }
-        let mut packets = Vec::with_capacity(self.sent.len() * 2);
-        for (&(entity, uuid), volume) in self.entities.iter().zip(&self.sent) {
+        let volumes = self.feed.current();
+        let mut packets = Vec::with_capacity(volumes.len() * 2);
+        for (&(entity, uuid), volume) in self.entities.iter().zip(volumes) {
             packets.extend(
                 wire::interaction(entity, uuid, volume)
                     .into_iter()
@@ -172,7 +190,7 @@ impl Children {
             );
         }
         for viewer in entered {
-            let Some(session) = sessions.get(&viewer) else {
+            let Some(session) = step.sessions.get(&viewer) else {
                 continue;
             };
             let player = PlayerId(session.player.gameprofile.id);
@@ -184,19 +202,17 @@ impl Children {
         }
     }
 
-    /// Packets for volumes that changed noticeably. Records them as sent.
-    fn moves(&mut self, volumes: &[Volume]) -> Vec<Bytes> {
-        let mut packets = Vec::new();
-        for ((&(entity, _), sent), volume) in self.entities.iter().zip(&mut self.sent).zip(volumes)
-        {
-            if !volume.differs(sent) {
+    /// Packets for changed volumes, shared by one group of viewers.
+    fn moves(&self, changes: &[VolumeChange]) -> Vec<Bytes> {
+        let mut packets = Vec::with_capacity(changes.len());
+        for change in changes {
+            let Some(&(entity, _)) = self.entities.get(change.hitbox) else {
                 continue;
+            };
+            packets.extend(wire::interaction_move(entity, &change.volume));
+            if change.resized {
+                packets.extend(wire::interaction_size(entity, &change.volume));
             }
-            packets.extend(wire::interaction_move(entity, volume));
-            if (volume.width, volume.height) != (sent.width, sent.height) {
-                packets.extend(wire::interaction_size(entity, volume));
-            }
-            *sent = *volume;
         }
         packets
     }

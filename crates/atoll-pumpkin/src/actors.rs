@@ -14,6 +14,7 @@ mod hitboxes;
 mod wire;
 
 use std::{
+    cell::OnceCell,
     collections::BTreeMap,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
@@ -211,6 +212,8 @@ pub struct ActorStats {
     pub hitbox_spawns: u64,
     /// Interaction entities withdrawn, one per box and viewer.
     pub hitbox_removals: u64,
+    /// Position and size packets for moved boxes, counted per viewer.
+    pub hitbox_updates: u64,
     /// Accepted clicks.
     pub hits: u64,
     /// Clicks on a live hitbox ID that had no effect.
@@ -218,7 +221,7 @@ pub struct ActorStats {
 }
 
 const GAUGES: usize = 3;
-const TOTALS: usize = 16;
+const TOTALS: usize = 17;
 
 #[derive(Clone, Copy)]
 enum Total {
@@ -236,6 +239,7 @@ enum Total {
     HitboxPoses,
     HitboxSpawns,
     HitboxRemovals,
+    HitboxUpdates,
     Hits,
     Refused,
 }
@@ -267,6 +271,7 @@ impl Metrics {
                 registry.counter("atoll_actor_hitbox_poses_total")?,
                 registry.counter("atoll_actor_hitbox_spawns_total")?,
                 registry.counter("atoll_actor_hitbox_removals_total")?,
+                registry.counter("atoll_actor_hitbox_updates_total")?,
                 registry.counter("atoll_actor_hits_total")?,
                 registry.counter("atoll_actor_hits_refused_total")?,
             ],
@@ -603,6 +608,7 @@ impl Actors {
             hitbox_poses: metrics.get(Total::HitboxPoses),
             hitbox_spawns: metrics.get(Total::HitboxSpawns),
             hitbox_removals: metrics.get(Total::HitboxRemovals),
+            hitbox_updates: metrics.get(Total::HitboxUpdates),
             hits: metrics.get(Total::Hits),
             refused: metrics.get(Total::Refused),
         }
@@ -663,12 +669,26 @@ struct Queue {
     spawns: u64,
     updates: u64,
     hitbox_spawns: u64,
+    hitbox_updates: u64,
 }
 
 struct Session {
     player: Arc<Player>,
     world: WorldId,
     base: Option<ReleaseId>,
+    clicker: OnceCell<([f64; 3], f64)>,
+}
+
+impl Session {
+    /// Eye position and reach attribute, read once per tick and only when an
+    /// actor with hitboxes is paired.
+    fn clicker(&self) -> ([f64; 3], f64) {
+        *self.clicker.get_or_init(|| {
+            let eye = self.player.eye_position();
+            let reach = self.player.entity_interaction_range();
+            ([eye.x, eye.y, eye.z], reach)
+        })
+    }
 }
 
 impl Inner {
@@ -723,9 +743,9 @@ impl Inner {
                 };
                 if let Some(children) = &mut actor.children {
                     children.step(
+                        &step,
                         &actor.instance,
                         bones.as_deref().unwrap_or_default(),
-                        &sessions,
                         &mut queues,
                         &mut touched,
                         &self.metrics,
@@ -859,6 +879,7 @@ impl Inner {
             self.metrics.add(Total::DisplaySpawns, queue.spawns);
             self.metrics.add(Total::Updates, queue.updates);
             self.metrics.add(Total::HitboxSpawns, queue.hitbox_spawns);
+            self.metrics.add(Total::HitboxUpdates, queue.hitbox_updates);
             self.metrics
                 .add(Total::HitboxRemovals, queue.hitboxes_removed.len() as u64);
             self.metrics
@@ -958,6 +979,7 @@ fn viewers(server: &Server, state: &mut State) -> (ViewerIndex, BTreeMap<ViewerI
                         player: Arc::clone(player),
                         world: world_id,
                         base,
+                        clicker: OnceCell::new(),
                     },
                 );
             }

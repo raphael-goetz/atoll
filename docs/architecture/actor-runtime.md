@@ -44,8 +44,17 @@ compiler refuses a build whose hitbox names a bone the rig lacks or has twice.
 - **Children:** each box is one client-side interaction entity with an ID from
   the same counter. It is paired and removed together with the displays and is
   never saved. Interaction entities are upright with a square base, so the
-  client's box encloses the exact one. It moves when the volume changed by
-  more than 1/64 block.
+  client's box encloses the exact one.
+- **Box moves:** a changed volume (by more than 1/64 block) costs one position
+  packet per box and viewer, and a second one if its size changed. A viewer
+  gets it on the same tick only when close enough to click soon: within the
+  reach attribute, `REACH_MARGIN` and `APPROACH` (5.5 blocks, the way a
+  sprint-flying player covers during the pose history) of the actor's boxes.
+  Every other viewer gets the latest volume every `far_ticks` ticks (4 by
+  default), and at once on coming close. One animated actor with 8 moving boxes,
+  10 close and 90 distant viewers sends 260 position packets per tick on
+  average instead of 800. The hit check always uses the exact boxes of every
+  tick.
 - **Clicks:** the engine reports attacks and interactions on IDs outside the
   world (vendor patch P092). The ID only selects an actor. At the next tick
   boundary the [validator](../../crates/atoll-model/src/rig/hitbox.rs) checks
@@ -82,8 +91,8 @@ sounds, particles or scripts themselves.
 The tick registry exports gauges for live actors (`atoll_actors`), visible
 bones (`atoll_actor_bones`) and paired displays (`atoll_actor_displays`), and
 counters for spawned actors, display spawns, updates, removals, packets,
-bundles, events, ticks with actors, hitbox poses, hitbox spawns and removals,
-accepted hits and refused clicks (`atoll_actor_*_total`). `Actors::stats` returns the same
+bundles, events, ticks with actors, hitbox poses, hitbox spawns,
+removals and updates, accepted hits and refused clicks (`atoll_actor_*_total`). `Actors::stats` returns the same
 values to tests and tools. The [bot test](../../crates/atoll-testkit/tests/all/actors.rs)
 asserts the behaviour through these counters and the decoded packets, without
 timing checks. A [proxy test](../../crates/atoll-testkit/tests/all/proxy/packs.rs)

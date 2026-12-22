@@ -8,6 +8,7 @@
 
 mod adapter;
 mod display;
+mod feed;
 mod hitbox;
 mod math;
 mod sample;
@@ -22,6 +23,7 @@ use crate::{BakedRig, RigNode, RuntimeDisplay, RuntimeRig};
 
 pub use adapter::*;
 pub use display::*;
+pub use feed::*;
 pub use hitbox::*;
 pub use math::*;
 pub use sample::*;
