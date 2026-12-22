@@ -1,0 +1,338 @@
+use std::sync::{
+    Mutex, PoisonError,
+    atomic::{AtomicUsize, Ordering::Relaxed},
+};
+
+use super::*;
+use crate::{Distro, Engine, EngineConfig, SaveOutcome, WorldKind};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn state(name: &str) -> u16 {
+    state_from_name(name).unwrap_or_else(|| panic!("unknown state {name}"))
+}
+
+fn plain(name: &str) -> EditBlock {
+    let state = state(name);
+    EditBlock {
+        state,
+        entity: canonical_entity(state, None).flatten(),
+        custom: None,
+    }
+}
+
+fn air() -> EditBlock {
+    plain("minecraft:air")
+}
+
+/// A chest with three diamonds in its second slot.
+fn chest() -> EditBlock {
+    let mut item = NbtCompound::new();
+    item.put("Slot", NbtTag::Byte(1));
+    item.put_string("id", "minecraft:diamond".into());
+    item.put_int("count", 3);
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", "minecraft:chest".into());
+    nbt.put_list("Items", vec![NbtTag::Compound(item)]);
+    let state = state("minecraft:chest[facing=east,type=single,waterlogged=false]");
+    let bytes = encode(&nbt).expect("encodable data");
+    EditBlock {
+        state,
+        entity: canonical_entity(state, Some(&bytes)).flatten(),
+        custom: None,
+    }
+}
+
+#[test]
+fn states_resolve_and_turn_with_the_registry() {
+    let stairs = |facing: &str, shape: &str| {
+        state(&format!(
+            "minecraft:oak_stairs[facing={facing},half=bottom,shape={shape},waterlogged=false]"
+        ))
+    };
+    let start = stairs("north", "inner_left");
+    assert_eq!(
+        turn_state(start, false, 1),
+        Some(stairs("east", "inner_left"))
+    );
+    assert_eq!(turn_state(start, false, 4), Some(start));
+    // The mirror comes before the turn.
+    assert_eq!(
+        turn_state(stairs("east", "inner_left"), true, 1),
+        Some(stairs("north", "inner_right"))
+    );
+    assert_eq!(
+        block_of_state(start),
+        block_of_state(stairs("east", "straight"))
+    );
+    assert_eq!(state_from_name("minecraft:air"), Some(0));
+    for unknown in [
+        "minecraft:nothing",
+        "minecraft:oak_stairs[facing=north]",
+        "minecraft:oak_stairs[facing=north",
+        "",
+    ] {
+        assert_eq!(state_from_name(unknown), None, "{unknown}");
+    }
+    assert_eq!(block_of_state(u16::MAX), None);
+    assert_eq!(turn_state(u16::MAX, false, 1), None);
+}
+
+#[test]
+fn block_entity_data_is_canonical_and_belongs_to_its_block() {
+    let full = chest();
+    let bytes = full.entity.clone().expect("chest data");
+    // A second pass changes nothing, and the order of keys never matters.
+    assert_eq!(
+        canonical_entity(full.state, Some(&bytes)),
+        Some(Some(bytes.clone()))
+    );
+    for _ in 0..8 {
+        assert_eq!(chest(), full);
+    }
+    assert_ne!(plain("minecraft:chest").entity, None);
+    assert_ne!(plain("minecraft:chest").entity, full.entity);
+    let stone = state("minecraft:stone");
+    assert_eq!(canonical_entity(stone, None), Some(None));
+    assert_eq!(canonical_entity(stone, Some(&bytes)), None);
+    let furnace = plain("minecraft:furnace").state;
+    assert_eq!(canonical_entity(furnace, Some(&bytes)), None);
+    assert_eq!(canonical_entity(full.state, Some(b"\x0a\x08")), None);
+}
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    config: EngineConfig,
+}
+
+impl Fixture {
+    fn new() -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let config = EngineConfig {
+            data_dir: root.path().join("instance"),
+            port: 0,
+            online_mode: false,
+            world: WorldKind::Void,
+            ..Distro::Build.settings()
+        };
+        Ok(Self {
+            _root: root,
+            config,
+        })
+    }
+
+    async fn start(&self) -> Result<RunningEngine> {
+        Ok(Engine::start_build(self.config.clone(), Arc::new(|_| None)).await?)
+    }
+}
+
+fn options(budget: Duration, slices: &Arc<Mutex<Vec<u64>>>) -> EditOptions {
+    let slices = Arc::clone(slices);
+    EditOptions {
+        budget,
+        neighbors: false,
+        allowed: Arc::new(|| true),
+        written: Arc::new(move |n| {
+            slices
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(n);
+        }),
+    }
+}
+
+/// A 32 by 1 row of stone across two chunks, in negative coordinates.
+fn row() -> Vec<BlockWrite> {
+    (-24..8)
+        .map(|x| BlockWrite {
+            position: [x, 80, -1],
+            old: air(),
+            new: plain("minecraft:stone"),
+        })
+        .collect()
+}
+
+fn swapped(batch: &[BlockWrite]) -> Vec<BlockWrite> {
+    batch
+        .iter()
+        .map(|change| BlockWrite {
+            position: change.position,
+            old: change.new.clone(),
+            new: change.old.clone(),
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_batch_spreads_over_ticks_and_releases_its_tickets() -> Result {
+    let fixture = Fixture::new()?;
+    let engine = fixture.start().await?;
+    let mut held = Vec::new();
+    for x in [-24, -8, 0] {
+        held.push(engine.hold_build_chunk([x, 80, -1]).await?);
+    }
+    let blocks = row();
+    let batch = Arc::new(EditBatch {
+        blocks: blocks.clone(),
+        displays: Vec::new(),
+    });
+    let slices = Arc::new(Mutex::new(Vec::new()));
+    let before = engine.metrics().tick_count;
+    let skipped = engine
+        .write_edit(Arc::clone(&batch), options(Duration::ZERO, &slices))
+        .await?;
+    assert!(skipped.is_empty());
+    // An exhausted budget still makes progress, one slice in each tick.
+    let written = slices
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(written, [8, 8, 8, 8]);
+    engine.commands().try_enqueue(|_| ())?.wait().await?;
+    assert!(engine.metrics().tick_count >= before + 4);
+    for change in &blocks {
+        assert_eq!(engine.edit_block(change.position), Some(change.new.clone()));
+    }
+
+    // Again: nothing has its old content any more, so nothing is written.
+    let again = engine
+        .write_edit(batch, options(Duration::from_millis(5), &slices))
+        .await?;
+    assert_eq!(again.len(), blocks.len());
+
+    // Losing the permission in the third tick stops there.
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut revoked = options(Duration::ZERO, &slices);
+    revoked.allowed = Arc::new(move || asked.fetch_add(1, Relaxed) < 2);
+    let back = Arc::new(EditBatch {
+        blocks: swapped(&blocks),
+        displays: Vec::new(),
+    });
+    let result = engine.write_edit(back, revoked).await;
+    assert!(matches!(result, Err(EditWriteError::Denied)));
+    let gone = blocks
+        .iter()
+        .filter(|change| engine.edit_block(change.position) == Some(air()))
+        .count();
+    assert_eq!(gone, 16);
+
+    let world = engine.build_world().ok_or("no world")?;
+    let forced = || {
+        let position = pumpkin_world::chunk_system::ChunkPos::new(-2, -1);
+        world.level.is_chunk_loaded(&position)
+    };
+    assert!(forced());
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while forced() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    drop(world);
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_container_is_replaced_restored_and_saved_without_spilling() -> Result {
+    let fixture = Fixture::new()?;
+    let engine = fixture.start().await?;
+    let position = [1, 80, 1];
+    let held = engine.hold_build_chunk(position).await?;
+    let slices = Arc::default();
+    let write = |old: EditBlock, new: EditBlock| {
+        let batch = EditBatch {
+            blocks: vec![BlockWrite { position, old, new }],
+            displays: Vec::new(),
+        };
+        engine.write_edit(Arc::new(batch), options(Duration::from_millis(5), &slices))
+    };
+    let stone = plain("minecraft:stone");
+    assert!(write(air(), chest()).await?.is_empty());
+    assert_eq!(engine.edit_block(position), Some(chest()));
+    // Another block, the same block with other contents, and back.
+    let empty = EditBlock {
+        entity: canonical_entity(chest().state, None).flatten(),
+        ..chest()
+    };
+    for (old, new) in [
+        (chest(), stone.clone()),
+        (stone, chest()),
+        (chest(), empty.clone()),
+        (empty.clone(), chest()),
+    ] {
+        assert!(write(old, new.clone()).await?.is_empty());
+        assert_eq!(engine.edit_block(position), Some(new));
+    }
+    // A write that expects other contents leaves the chest alone.
+    assert_eq!(write(empty, air()).await?, [position]);
+    let world = engine.build_world().ok_or("no world")?;
+    assert!(world.entities.load().is_empty(), "nothing was dropped");
+    drop(world);
+
+    // The step runs after the save, and its failure is the save's.
+    let marker = fixture.config.data_dir.join("closed");
+    let path = marker.clone();
+    engine.save_edit(move || std::fs::write(path, b"")).await?;
+    assert!(marker.exists());
+    let failed = engine.save_edit(|| Err(io::Error::other("no space"))).await;
+    assert!(matches!(failed, Err(EngineError::Checkpoint(_))));
+    drop(held);
+    let SaveOutcome::Saved { .. } = engine.drain(Duration::ZERO).await? else {
+        panic!("missing checkpoint");
+    };
+
+    let engine = fixture.start().await?;
+    let _held = engine.hold_build_chunk(position).await?;
+    assert_eq!(engine.edit_block(position), Some(chest()));
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_display_is_added_once_read_back_and_removed() -> Result {
+    let fixture = Fixture::new()?;
+    let engine = fixture.start().await?;
+    let _held = engine.hold_build_chunk([0, 80, 0]).await?;
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", "minecraft:block_display".into());
+    let display = engine
+        .canonical_display(&EditDisplay {
+            id: Uuid::from_u128(7),
+            position: [-0.5, 80.25, 0.5],
+            rotation: [270.0, 12.0],
+            nbt: encode(&nbt).ok_or("encodable data")?,
+        })
+        .ok_or("a display")?;
+    assert_eq!(display.rotation, [270.0, 12.0]);
+    assert_eq!(engine.canonical_display(&display), Some(display.clone()));
+    let slices = Arc::default();
+    let write = |write: DisplayWrite| {
+        let batch = EditBatch {
+            blocks: Vec::new(),
+            displays: vec![write],
+        };
+        engine.write_edit(Arc::new(batch), options(Duration::from_millis(5), &slices))
+    };
+    let shown = || engine.edit_displays([-1, 80, 0], [-1, 80, 0]);
+    for _ in 0..2 {
+        write(DisplayWrite::Add(display.clone())).await?;
+        assert_eq!(shown(), std::slice::from_ref(&display));
+    }
+    assert!(engine.edit_displays([0, 80, 0], [0, 80, 0]).is_empty());
+    for _ in 0..2 {
+        write(DisplayWrite::Remove(display.id)).await?;
+        assert!(shown().is_empty());
+    }
+
+    let mut cow = NbtCompound::new();
+    cow.put_string("id", "minecraft:cow".into());
+    let cow = EditDisplay {
+        nbt: encode(&cow).ok_or("encodable data")?,
+        ..display
+    };
+    assert_eq!(engine.canonical_display(&cow), None);
+    engine.shutdown().await?;
+    Ok(())
+}

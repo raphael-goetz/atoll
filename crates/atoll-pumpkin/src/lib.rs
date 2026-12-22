@@ -11,6 +11,7 @@ mod checkpoint;
 mod config;
 mod console;
 mod distro;
+mod edits;
 mod hud;
 mod instance;
 pub mod items;
@@ -58,6 +59,10 @@ pub use chat::{ChatConfig, FORWARDED_REFUSAL};
 pub use checkpoint::SaveOutcome;
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
+pub use edits::{
+    BlockWrite, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions, EditWriteError,
+    block_of_state, canonical_entity, state_from_name, turn_state,
+};
 pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
 pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
 pub use menus::{MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus};

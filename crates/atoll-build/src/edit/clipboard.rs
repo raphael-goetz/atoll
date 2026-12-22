@@ -143,8 +143,11 @@ impl Clipboard {
             if by.is_mirrored() && !display.mirrors {
                 return Err(EditError::Orientation);
             }
+            let display = states
+                .canonical_display(display)
+                .ok_or(EditError::Orientation)?;
             if by == Transform::IDENTITY {
-                displays.push(display.clone());
+                displays.push(display);
                 continue;
             }
             let about_origin =
@@ -153,7 +156,7 @@ impl Clipboard {
             displays.push(Display {
                 position: std::array::from_fn(|i| point[i] - f64::from(min[i])),
                 yaw: by.yaw(display.yaw),
-                ..display.clone()
+                ..display
             });
         }
         Self::new(size, min, cells, displays)
@@ -174,13 +177,12 @@ pub(super) fn canonical(states: &dyn States, cell: &Cell) -> Result<Cell, EditEr
     states
         .block(cell.state)
         .ok_or(EditError::UnknownState(cell.state))?;
-    let Some(extra) = &cell.extra else {
-        return Ok(cell.clone());
-    };
+    let extra = cell.extra.as_deref().cloned().unwrap_or_default();
     let known = states
-        .canonical(cell.state, extra)
+        .canonical(cell.state, &extra)
         .ok_or(EditError::BlockEntity)?;
-    if known == **extra {
+    // Keep sharing data that is canonical already.
+    if known == extra {
         return Ok(cell.clone());
     }
     Ok(Cell::new(cell.state, known))

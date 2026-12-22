@@ -186,12 +186,17 @@ pub struct Display {
     pub mirrors: bool,
 }
 
-/// Compare floats by their bits: a record must match exactly what it stored.
+/// Whether two records mean the same display in the same place. A world may
+/// keep an angle in another range or lose its last bits.
 fn same_display(a: &Display, b: &Display) -> bool {
+    let same_angle = |a: f32, b: f32| {
+        let turn = (a - b).rem_euclid(360.0);
+        turn.min(360.0 - turn) < 0.001
+    };
     a.id == b.id
         && a.position.map(f64::to_bits) == b.position.map(f64::to_bits)
-        && a.yaw.to_bits() == b.yaw.to_bits()
-        && a.pitch.to_bits() == b.pitch.to_bits()
+        && same_angle(a.yaw, b.yaw)
+        && same_angle(a.pitch, b.pitch)
         && a.data == b.data
 }
 
@@ -269,8 +274,15 @@ pub trait States {
     fn oriented(&self, state: u16, transform: Transform) -> Option<u16>;
     /// The form in which the world will give this data back after a write, so
     /// that a later comparison sees no difference. `None` refuses the data.
+    ///
+    /// Asked for blocks without data too: a chest written without contents
+    /// comes back with an empty inventory.
     fn canonical(&self, _state: u16, extra: &Extra) -> Option<Extra> {
         Some(extra.clone())
+    }
+    /// The same for a display. Its UUID, position and rotation stay.
+    fn canonical_display(&self, display: &Display) -> Option<Display> {
+        Some(display.clone())
     }
 }
 
