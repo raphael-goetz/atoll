@@ -236,7 +236,9 @@ fn nearest<'a>(given: &str, valid: &[&'a str]) -> Option<&'a str> {
         .filter_map(|name| {
             let edits = edits(given, name);
             let close = edits <= 2 && edits * 3 <= name.len();
-            (close || part(name)).then_some((!close, edits, *name))
+            let part = part(name);
+            // A whole part is no typo: `node` means `node_id`, not `mode`.
+            (close || part).then_some((!part, edits, *name))
         })
         .min()
         .map(|(_, _, name)| name)

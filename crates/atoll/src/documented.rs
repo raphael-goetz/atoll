@@ -73,7 +73,7 @@ fn commands(text: &str) -> Vec<Vec<String>> {
     let mut word: Option<String> = None;
     let mut skip_target = false;
     let mut chars = text.chars().peekable();
-    let mut finish = |word: &mut Option<String>, words: &mut Vec<String>, skip: &mut bool| {
+    let finish = |word: &mut Option<String>, words: &mut Vec<String>, skip: &mut bool| {
         if let Some(done) = word.take()
             && !std::mem::take(skip)
         {
