@@ -673,3 +673,76 @@ async fn updates_keep_what_they_leave_out_and_refuse_a_masked_address() {
     assert_eq!(view["format"], "atoll");
     assert_eq!(view["url"], "http://127.0.0.1/…");
 }
+
+#[tokio::test]
+async fn updating_a_discord_destination_reveals_no_address_and_stores_none() {
+    const TOKENS: [&str; 2] = ["first-token-83ae", "second-token-c417"];
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let ctx = staff(
+        &store,
+        NetworkId::generate(),
+        &[
+            "webhooks.manage",
+            "webhooks.read",
+            "webhooks.private",
+            "plans.read",
+        ],
+    );
+    let registry = Registry::standard().unwrap();
+    let address = |token: &str| format!("http://127.0.0.1:9/api/webhooks/1/{token}");
+    let created = apply(
+        &registry,
+        &ctx,
+        "webhook.create",
+        json!({
+            "url": address(TOKENS[0]), "description": "Moderation channel",
+            "format": "discord", "events": ["case.opened"],
+            "allow_private": true, "development_http": true,
+        }),
+    )
+    .await;
+    let mut call = Call {
+        mode: Mode::Plan,
+        input: json!({
+            "id": created["id"], "url": address(TOKENS[1]),
+            "description": "Moderation channel", "events": ["case.escalated"],
+        }),
+        plan_id: None,
+    };
+    let planned = registry
+        .dispatch(&ctx.fresh(), "webhook.update", call.clone())
+        .await
+        .unwrap();
+    let plan: Plan = serde_json::from_value(planned.clone()).unwrap();
+    assert_eq!(plan.impact.changes["url"], "http://127.0.0.1/…");
+    assert_eq!(plan.impact.changes["address_or_format_changed"], true);
+    // Unlike the plan of a create, this one is stored for review.
+    let review = json!({ "plan_id": plan.plan_id });
+    let stored = read(&registry, &ctx, "plan.get", review).await;
+    assert!(stored.to_string().contains("http://127.0.0.1/…"));
+    let on_disk = || std::fs::read(dir.path().join(atoll_store::DATABASE)).unwrap();
+    let find = |bytes: &[u8], text: &str| {
+        bytes
+            .windows(text.len())
+            .any(|window| window == text.as_bytes())
+    };
+    let pending = on_disk();
+    assert!(find(&pending, "address_or_format_changed"), "plan on disk");
+
+    call.mode = Mode::Apply;
+    call.plan_id = Some(plan.plan_id);
+    let answer = registry
+        .dispatch(&ctx.fresh(), "webhook.update", call)
+        .await
+        .unwrap();
+    let applied = on_disk();
+    for token in TOKENS {
+        for surface in [&planned, &stored, &answer] {
+            assert!(!surface.to_string().contains(token), "{surface}");
+        }
+        assert!(!find(&pending, token), "in the store before apply");
+        assert!(!find(&applied, token), "in the store after apply");
+        assert!(!AUDITED.lock().unwrap().contains(token), "in the audit");
+    }
+}
