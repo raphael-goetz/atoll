@@ -912,7 +912,7 @@ async fn a_turn_and_an_apply_never_overlap() {
         json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}}),
     )
     .await;
-    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
         "/overview?network={id}"
     )));
     let mut dom = VirtualDom::new(App)
