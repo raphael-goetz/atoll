@@ -130,19 +130,35 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 | Area | Steps |
 |---|---|
 | Server distros | 28 dev, 30 benchmarks |
-| Content creation | 35 part B (items in the engine), 36 item behaviors, 37 breaking custom blocks (drops and sounds), 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | 35 part B (items in the engine), 36 item behaviors, 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | 72 content editor UI, 73 model and mob editor |
 | Maps and building | 76 build tooling |
 | Moderation and support | 83 part B (chat across proxies, chat that game servers produce themselves), 86 live staff console, 87 live support, 88 Discord and webhooks, 89 AI moderation assist, 90 remaining dashboards for players, queues and support |
-| Games | 91 game host, 92 SDK and standard library, 93 example games, 94 scaffolder |
+| Games | 93 example games, 94 scaffolder |
 | AI workflow | 96 Tern (Studio assistant) |
-| Release | 97 operations hardening, 98 packaging and docs, 99 acceptance and cost report, 100 v0.1 and organization readiness |
+| Release | 97 part B (recovery gaps, see below), 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
 
 - Moderation: staff-to-player hierarchy bindings are not modelled in the built-in roles yet.
 - Network: runtime-requested moves (NW-021) are shared by steps 51, 55 and 56 and not implemented yet.
-- Privacy: MD-051 and MD-052 are deferred; physical backup deletion belongs to step 97.
+- Privacy: MD-051 and MD-052 are deferred.
+- Operations hardening (step 97) is not finished. Backups, restore, retention, service secrets and store
+  migrations are merged. A review of the step's requirements on 22 December found these gaps by reading
+  the code; none has been reproduced in a test yet:
+  - A running persistent world is checkpointed only when its server drains, so scheduled backups hold the
+    world as of its last shutdown. Stop a survival server before you rely on a backup of it.
+  - A checkpoint published while a backup runs can produce a generation that does not restore, and
+    `backup.verify` does not notice.
+  - Retention and erasure expiry stop running while backups fail or are disabled. A repository that
+    reached its storage limit stays stopped until an owner runs `backup.prune`.
+  - Restoring a generation from before a privacy erasure brings the erased data back; nothing replays
+    the erasure yet.
+  - Service secrets can be stored, scoped and rotated, but no game server or proxy can read one yet.
+  - The `rollback` path the upgrade guide describes for store migrations is refused by the older binary.
+    No migration exists yet, so nothing is affected today.
+  - Not built: replication of backups to an S3-compatible destination (CL-042) and metrics export
+    (CL-046). The optional container and Kubernetes/Agones drivers (CL-037) were dropped from the step.
 - Animation: the opt-in reference model corpus test stays ignored until a corpus is provided.
 - Lobby: the full 200-bot comparison with the generic profile on the large map and optimized Linux
   measurements belong to step 30.

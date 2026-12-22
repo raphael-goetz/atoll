@@ -61,7 +61,7 @@ The engine exposes shutdown and save paths in `Pumpkin-MC/Pumpkin/crates/pumpkin
 | CL-034 | MUST | Enforce one active writer per persistent world by fencing old generations before restart, migration or failover. | Partition the owner, attempt takeover, resume the stale writer and verify that conflicting writes never commit. | 22, 59, 60 |
 | CL-035 | MUST | Coordinate player and chunk writes with the runtime and publish a checkpoint manifest atomically only after all referenced data is durable and verified. | Interrupt each save phase and restore the newest complete checkpoint with consistent player and world state. | 16, 22, 60, 97 |
 | CL-036 | MUST | Require a verified checkpoint and compatibility check before upgrading a persistent world and declare whether a migration allows rollback or requires restore. | Exercise compatible and irreversible schema changes, reject an incompatible start and recover using the declared path. | 60, 97 |
-| CL-037 | COULD | Offer optional drivers for containers and for Agones on Kubernetes through the same group, allocation and counter operations. | Run lifecycle conformance tests against each enabled driver and reject competing replica controllers. | 97 |
+| CL-037 | COULD | Offer optional drivers for containers and for Agones on Kubernetes through the same group, allocation and counter operations. Not planned: dropped from step 97 on 22 December 2026. | Run lifecycle conformance tests against each enabled driver and reject competing replica controllers. | not planned |
 
 ## Recovery, secrets and operator visibility
 
