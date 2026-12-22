@@ -149,7 +149,7 @@ Studio can use the authorized descriptors and OpenAPI schemas.
 | --- | --- | --- |
 | `webhook.create` | `webhooks.manage` | Supply the configuration below. Save the returned `id` and one-time `secret`. |
 | `webhook.list`, `webhook.get` | `webhooks.read` | Supply an empty object or a destination `id`, respectively. Check state, pause reason, unresolved failures, failure streak and latest failure time. |
-| `webhook.update` | `webhooks.manage` | Supply `id`, URL, description and filters. Network exceptions cannot be added or changed. |
+| `webhook.update` | `webhooks.manage` | Supply `id`, description, events and environments; these replace the stored ones, and absent environments select all. An absent `url`, `format` or `studio_url` keeps the stored one; an empty `studio_url` removes it. Network exceptions cannot be added or changed. |
 | `webhook.rotate` | `webhooks.manage` | Supply `id`. Save the replacement secret and check `overlap_until`. |
 | `webhook.test` | `webhooks.manage` | Supply `id`. Queue a signed test for just this active destination, independent of filters. |
 | `webhook.disable`, `webhook.resume` | `webhooks.manage` | Supply `id`. Disabling suspends queued work and skips new events. Resuming reactivates the queue and clears the failure streak. |
@@ -183,6 +183,10 @@ worker unseals it only to send. `webhook.get`, `webhook.list`, plans and
 previews show scheme and host, for example `https://receiver.example.invalid/…`.
 Nobody can read the full address back, so keep it where you got it.
 
+To change only the events of a destination, leave `url` and `format` out of
+`webhook.update`; both stay as they are. An address that contains `…`, as
+copied from a read, is refused: give the full address or leave it out.
+
 Two destinations on one host look the same in a list. Only the description
 tells them apart: name the receiver or the channel in it. Readers see the
 description, so keep credentials and personal data out of it.
@@ -207,7 +211,8 @@ Only allowlisted words from the first 256 response bytes enter history.
 The [worker](../../crates/atoll-ops/src/hooks/worker.rs) reads the committed
 outbox in batches of at most 64. One transaction queues each matching
 destination and advances the consumer cursor. A new endpoint starts after
-the current outbox tail. Changing the URL cancels outstanding deliveries.
+the current outbox tail. Changing the URL or the format cancels outstanding
+deliveries.
 Filters must match both at publication and at intake. Narrowing a subscription
 also cancels queued deliveries it no longer accepts. A live send must finish
 before disabling, deleting or editing its destination.

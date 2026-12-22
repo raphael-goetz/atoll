@@ -37,17 +37,20 @@ pub(super) fn shown(mut view: View) -> View {
     view
 }
 
-/// Keyed-free digest used in plan fingerprints so a plan still binds the URL.
-pub(super) fn digest(url: &str) -> String {
+/// Unkeyed digest used in plan fingerprints so a plan still binds the URL.
+fn digest(url: &str) -> String {
     blake3::hash(url.as_bytes()).to_hex().to_string()
 }
 
-/// Replace the `url` field of wire input for the plan fingerprint.
-pub(super) fn hide(value: &mut Value, url: &str) {
-    if let Some(fields) = value.as_object_mut() {
+/// Wire input for the plan fingerprint, with a given address replaced by its
+/// digest, so the plan still binds it.
+pub(super) fn hide(wire: &Value, url: Option<&str>) -> Value {
+    let mut value = wire.clone();
+    if let (Some(url), Some(fields)) = (url, value.as_object_mut()) {
         fields.insert("url".into(), json!(masked(url)));
         fields.insert("url_digest".into(), json!(digest(url)));
     }
+    value
 }
 
 /// Seal `url` on the destination. The key is created for the first sealed

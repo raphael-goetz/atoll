@@ -595,3 +595,81 @@ async fn every_format_hides_the_address_also_on_records_stored_in_full() {
     assert!(worker::deliver(&store, Arc::new(Audit), now).await.unwrap());
     assert_eq!(receiver.bodies.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn updates_keep_what_they_leave_out_and_refuse_a_masked_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let ctx = context(&store, network);
+    let registry = Registry::standard().unwrap();
+    let (discord, url) = fake_discord(0).await;
+    let created = apply(
+        &registry,
+        &ctx,
+        "webhook.create",
+        json!({
+            "url": url, "description": "Moderation channel", "format": "discord",
+            "studio_url": "https://studio.example.test", "events": ["appeal.filed"],
+            "allow_private": true, "development_http": true,
+        }),
+    )
+    .await;
+    let id = created["id"].clone();
+    let get = async || read(&registry, &ctx, "webhook.get", json!({ "id": id })).await;
+
+    // A client that edits a read and sends it back is told what to do.
+    let masked = get().await["url"].clone();
+    let refused = registry
+        .dispatch(
+            &ctx.fresh(),
+            "webhook.update",
+            Call {
+                mode: Mode::Plan,
+                input: json!({
+                    "id": id, "url": masked, "description": "Moderation channel",
+                    "events": ["case.opened"],
+                }),
+                plan_id: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidInput);
+    assert!(refused.message.contains("full address"));
+
+    // Only the events change; address, format and Studio link stay.
+    report(&store, network, PlayerRef::generate(), "Before the update");
+    let events = json!({
+        "id": id, "description": "Moderation channel",
+        "events": ["appeal.filed", "case.opened"],
+    });
+    apply(&registry, &ctx, "webhook.update", events.clone()).await;
+    let view = get().await;
+    assert_eq!(view["format"], "discord");
+    assert_eq!(view["studio_url"], "https://studio.example.test");
+    assert_eq!(view["events"], json!(["case.opened", "appeal.filed"]));
+    let case = report(&store, network, PlayerRef::generate(), "After the update").case_id;
+    assert!(worker::ingest(&store).await.unwrap());
+    let queued = history(&registry, &ctx, &id).await;
+    assert_eq!(queued.as_array().unwrap().len(), 1, "no retroactive event");
+    // Repeating the update does not cancel the waiting delivery.
+    apply(&registry, &ctx, "webhook.update", events.clone()).await;
+    assert_eq!(history(&registry, &ctx, &id).await[0]["status"], "queued");
+    let now = Timestamp::now();
+    assert!(worker::deliver(&store, Arc::new(Audit), now).await.unwrap());
+    let bodies = discord.bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1, "the stored address still works");
+    let content = bodies[0].1["content"].as_str().unwrap();
+    assert!(content.contains(&case.to_string()), "a Discord message");
+
+    // An empty text removes the Studio link, a given format replaces it.
+    let mut other = events;
+    other["studio_url"] = json!("");
+    other["format"] = json!("atoll");
+    apply(&registry, &ctx, "webhook.update", other).await;
+    let view = get().await;
+    assert_eq!(view["studio_url"], Value::Null);
+    assert_eq!(view["format"], "atoll");
+    assert_eq!(view["url"], "http://127.0.0.1/…");
+}
