@@ -4,6 +4,8 @@
 mod appeals;
 #[path = "sanctions/chat.rs"]
 mod chat;
+#[path = "sanctions/relay.rs"]
+mod relay;
 
 use std::{
     collections::BTreeMap,
@@ -319,6 +321,7 @@ impl Gateway {
         let mut settings = offline();
         settings.online_mode = online.is_some();
         settings.switch_staff.push(Profile::offline("Visitor").id);
+        settings.switch_staff.push(Profile::offline("Staffer").id);
         let listener = TcpListener::bind(settings.listen).await?;
         let addr = listener.local_addr()?;
         let directory = StaticDirectory::new(routes)?;

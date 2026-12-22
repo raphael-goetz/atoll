@@ -290,6 +290,14 @@ pub enum Outcome {
     DeliveryFailed,
     /// At least one representation was successfully dispatched.
     Delivered,
+    /// Approved and handed to the cross-proxy relay. Says nothing about
+    /// delivery on other proxies, which keep their own records.
+    Relayed,
+    /// The relay could not take the message for at least one other proxy.
+    RelayUnavailable,
+    /// Arrived from another proxy after the sender's proxy approved it.
+    /// Restrictions, filters and rate limits ran there, not here.
+    Received,
 }
 
 /// One approved display and the players to whom it was actually sent.
@@ -366,4 +374,22 @@ pub struct CaseSnapshot {
     pub evidence: Evidence,
     /// BLAKE3 of the case, preservation time and evidence tuple encoded as JSON.
     pub digest: String,
+}
+
+/// One approved message on its way from the sender's proxy to another proxy
+/// of the same network. Only the sender's proxy may create it, after
+/// sanctions, filters and rate limits approved the body.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Relayed {
+    /// Message ID shared by the records on every proxy.
+    pub id: MessageId,
+    /// Author, checked against the session owner by the relay.
+    pub sender: PlayerRef,
+    /// Display name shown to recipients.
+    pub name: String,
+    /// Final route. A reply is already resolved to a direct route.
+    pub route: Route,
+    /// Network-approved representation before recipient preferences.
+    pub display: Representation,
 }
