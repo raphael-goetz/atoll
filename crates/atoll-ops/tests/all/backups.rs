@@ -336,16 +336,16 @@ async fn a_full_repository_recovers_by_itself() {
         .collect();
     assert_eq!(times, [start + 3600, start + 2 * 3600]);
 
-    // A limit below one generation cannot be met. The newest one stays and
-    // the status names the problem.
+    // A limit below one generation cannot be met. Deleting would not help, so
+    // both stay and the status names the problem.
     host.change(&owner, "backup.configure", config(Some(1)))
         .await
         .unwrap();
     assert!(atoll_ops::backups::tick(&host.store, start + 3 * 3600).unwrap());
     assert_eq!(
-        repo.latest().unwrap().created_at,
-        start + 2 * 3600,
-        "a failed backup removed the newest generation"
+        repo.generations().unwrap().len(),
+        2,
+        "a generation was given up for nothing"
     );
     let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
     assert!(

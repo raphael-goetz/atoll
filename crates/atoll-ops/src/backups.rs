@@ -917,8 +917,25 @@ fn record(
     })
 }
 
-/// Write one generation. At the storage limit, remove what this generation
-/// replaces under the policy and try once more.
+/// The least a backup that ran out of space was short of, in bytes. A full
+/// disk does not say how much that is.
+fn missing_space(error: &BackupError) -> Option<u64> {
+    match error {
+        BackupError::LimitReached { limit, needed } => Some(needed.saturating_sub(*limit)),
+        BackupError::Io(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+            ) =>
+        {
+            Some(1)
+        }
+        _ => None,
+    }
+}
+
+/// Write one generation. At the storage limit or on a full disk, remove what
+/// this generation replaces under the policy and try once more.
 fn back_up(
     store: &Store,
     config: &BackupConfig,
@@ -932,23 +949,21 @@ fn back_up(
         max_bytes: config.retention.max_bytes,
         created_at: Some(now),
     };
-    let result = match store.backup(repo, &options) {
-        Err(BackupError::LimitReached { limit, needed }) => {
-            match repo.make_room(&config.retention, now) {
-                Ok(report) if !report.removed.is_empty() => {
-                    tracing::info!(
-                        removed = report.removed.len(),
-                        bytes_freed = report.bytes_freed,
-                        "made room for a backup"
-                    );
-                    store.backup(repo, &options)
-                }
-                Ok(_) => Err(BackupError::LimitReached { limit, needed }),
-                Err(error) => Err(error),
-            }
+    let result = store.backup(repo, &options).or_else(|error| {
+        let Some(missing) = missing_space(&error) else {
+            return Err(error);
+        };
+        let report = repo.make_room(&config.retention, now, missing)?;
+        if report.removed.is_empty() {
+            return Err(error);
         }
-        result => result,
-    };
+        tracing::info!(
+            removed = ?report.removed,
+            bytes_freed = report.bytes_freed,
+            "backup generations deleted to make room for a backup"
+        );
+        store.backup(repo, &options)
+    });
     result.map_err(|e| e.to_string())
 }
 
@@ -1039,4 +1054,24 @@ pub fn repository(store: &Store) -> Result<Option<PathBuf>, ApiError> {
     Ok(store
         .read(|tx| tx.get(CONFIG, &()))?
         .map(|row| PathBuf::from(row.value.repository)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error, ErrorKind};
+
+    use super::*;
+
+    #[test]
+    fn a_full_disk_is_treated_like_the_storage_limit() {
+        let io = |kind| BackupError::Io(Error::from(kind));
+        assert_eq!(missing_space(&io(ErrorKind::StorageFull)), Some(1));
+        assert_eq!(missing_space(&io(ErrorKind::QuotaExceeded)), Some(1));
+        assert_eq!(missing_space(&io(ErrorKind::PermissionDenied)), None);
+        let limit = BackupError::LimitReached {
+            limit: 100,
+            needed: 140,
+        };
+        assert_eq!(missing_space(&limit), Some(40));
+    }
 }

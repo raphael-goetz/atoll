@@ -154,6 +154,8 @@ pub struct VerifyReport {
 struct Listed {
     summary: GenerationSummary,
     objects: Vec<ObjectRef>,
+    /// Size of the manifest itself.
+    manifest: u64,
 }
 
 /// The generations of a repository at one moment, oldest first. Planning from
@@ -183,11 +185,20 @@ impl Inventory {
 
     /// What [`Repository::prune`] would remove and keep.
     pub fn plan(&self, policy: &Retention, expire_before: Option<u64>) -> PrunePlan {
+        self.plan_for(policy, expire_before, None)
+    }
+
+    fn plan_for(
+        &self,
+        policy: &Retention,
+        expire_before: Option<u64>,
+        incoming: Option<u64>,
+    ) -> PrunePlan {
         let pairs = self
             .generations
             .iter()
             .map(|g| (g.summary.id.as_str(), g.summary.created_at));
-        let keep = kept(pairs, policy, expire_before, None);
+        let keep = kept(pairs, policy, expire_before, incoming);
         let (kept, removed): (Vec<_>, Vec<_>) = self
             .generations
             .iter()
@@ -198,14 +209,15 @@ impl Inventory {
                 .collect()
         };
         let held = objects(&kept);
-        let bytes_freed = objects(&removed)
+        let manifests: u64 = removed.iter().map(|g| g.manifest).sum();
+        let unused: u64 = objects(&removed)
             .iter()
-            .filter(|(id, _)| !held.contains_key(*id))
+            .filter(|(id, _)| self.unreadable.is_empty() && !held.contains_key(*id))
             .map(|(_, size)| size)
             .sum();
         let summaries = |list: Vec<&Listed>| list.into_iter().map(|g| g.summary.clone()).collect();
         PrunePlan {
-            bytes_freed,
+            bytes_freed: manifests + unused,
             bytes_kept: held.values().sum(),
             removed: summaries(removed),
             kept: summaries(kept),
@@ -224,7 +236,8 @@ pub struct PrunePlan {
     /// Generations whose manifest cannot be read. They stay, and no object is
     /// deleted while there are any.
     pub unreadable: Vec<String>,
-    /// Bytes of objects only deleted generations use.
+    /// Bytes this would free: the deleted manifests and the objects only they
+    /// use.
     pub bytes_freed: u64,
     /// Bytes of the objects the remaining generations use.
     pub bytes_kept: u64,
@@ -699,15 +712,29 @@ impl Repository {
         policy: &Retention,
         expire_before: Option<u64>,
     ) -> Result<PruneReport, BackupError> {
-        self.prune_for(policy, expire_before, None)
+        self.delete(policy, |manifests| {
+            let pairs = manifests.iter().map(|m| (m.id.as_str(), m.created_at));
+            kept(pairs, policy, expire_before, None)
+        })
     }
 
-    /// Like [`Self::prune`], but as if a generation created at `incoming`
-    /// were there already. It removes what the next backup would replace, so
-    /// that a repository at its storage limit can take that backup. The
+    /// Remove what a generation created at `incoming` would replace under the
+    /// policy, so that a repository at its storage limit can take it. The
     /// newest generation stays, because the next backup may still fail.
-    pub fn make_room(&self, policy: &Retention, incoming: u64) -> Result<PruneReport, BackupError> {
-        self.prune_for(policy, None, Some(incoming))
+    /// Removes nothing when that would free less than `bytes`.
+    pub fn make_room(
+        &self,
+        policy: &Retention,
+        incoming: u64,
+        bytes: u64,
+    ) -> Result<PruneReport, BackupError> {
+        let plan = self.inventory()?.plan_for(policy, None, Some(incoming));
+        // Objects stay while a generation is unreadable, so space would too.
+        if plan.removed.is_empty() || !plan.unreadable.is_empty() || plan.bytes_freed < bytes {
+            return Ok(PruneReport::default());
+        }
+        let ids = plan.removed.into_iter().map(|g| g.id).collect();
+        self.remove(&ids, policy)
     }
 
     /// Read what is in the repository once, to plan retention from it.
@@ -716,6 +743,12 @@ impl Repository {
         let generations = manifests
             .into_iter()
             .map(|manifest| Listed {
+                manifest: fs::metadata(
+                    self.root
+                        .join("generations")
+                        .join(format!("{}.json", manifest.id)),
+                )
+                .map_or(0, |m| m.len()),
                 summary: manifest.summary(),
                 objects: manifest.objects,
             })
@@ -739,18 +772,6 @@ impl Repository {
                 .map(|m| m.id.as_str())
                 .filter(|id| !ids.contains(*id))
                 .collect()
-        })
-    }
-
-    fn prune_for(
-        &self,
-        policy: &Retention,
-        expire_before: Option<u64>,
-        incoming: Option<u64>,
-    ) -> Result<PruneReport, BackupError> {
-        self.delete(policy, |manifests| {
-            let pairs = manifests.iter().map(|m| (m.id.as_str(), m.created_at));
-            kept(pairs, policy, expire_before, incoming)
         })
     }
 
@@ -1282,7 +1303,9 @@ impl Store {
         let data = self.data_dir();
         let mut dump = tempfile::Builder::new()
             .prefix(".backup-dump-")
-            .tempfile_in(data)?;
+            .tempfile_in(data)
+            // About the data directory, not about space in the repository.
+            .map_err(|error| BackupError::Store(Box::new(error.into())))?;
         let store = self.export_snapshot(io::BufWriter::new(dump.as_file_mut()))?;
         let mut entries = vec![writer.entry(
             STORE_ENTRY.into(),
