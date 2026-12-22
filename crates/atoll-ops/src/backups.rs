@@ -22,7 +22,7 @@ use std::{
 use atoll_store::{
     ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
     backup::{
-        BackupError, BackupOptions, GenerationSummary, Inventory, PrunePlan, PruneReport,
+        BackupError, BackupOptions, Expiry, GenerationSummary, Inventory, PrunePlan, PruneReport,
         Recipient, Repository, Retention, VerifyReport,
     },
 };
@@ -392,7 +392,9 @@ impl ReadOperation for Status {
                         "The repository holds no generation, so nothing can be restored".into(),
                     );
                 }
-                if expiring.is_some_and(|cutoff| inventory.emptied_by(cutoff)) {
+                if expiring
+                    .is_some_and(|before| inventory.emptied_by(Expiry { before, now }))
+                {
                     unsatisfied.push("Every generation is from before a privacy erasure and is deleted within the next days. Without a new backup nothing can be restored".into());
                 }
             }
@@ -510,7 +512,11 @@ impl Staged {
     ) -> Result<PrunePlan, ApiError> {
         let cutoff = expire_before(state, self.now)?;
         let inventory = self.inventory.as_ref().map_err(Clone::clone)?;
-        Ok(inventory.plan(&config.retention, cutoff))
+        let expiry = cutoff.map(|before| Expiry {
+            before,
+            now: self.now,
+        });
+        Ok(inventory.plan(&config.retention, expiry))
     }
 }
 
@@ -838,7 +844,8 @@ fn clean(
     ahead: u64,
 ) -> Result<(), ApiError> {
     let cutoff = store.read(|tx| expire_within(tx, now, ahead))?;
-    let result = attempt(repo, |repo| repo.prune(&config.retention, cutoff));
+    let expiry = cutoff.map(|before| Expiry { before, now });
+    let result = attempt(repo, |repo| repo.prune(&config.retention, expiry));
     record(store, now, &result, |s| {
         s.next_cleanup = Some(
             now + if result.is_ok() {
@@ -983,9 +990,13 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
     };
     let interval = u64::from(config.interval_minutes) * 60;
     let backup_due = config.enabled
-        && (state.requested || state.last_attempt.is_none_or(|t| now >= t + interval));
+        && (state.requested
+            // A time ahead of now was written while the clock was wrong.
+            || state.last_attempt.is_none_or(|t| t > now || now >= t + interval));
     // A disabled or failing backup must not keep old generations alive.
-    let cleanup_due = state.next_cleanup.is_none_or(|at| now >= at);
+    let cleanup_due = state
+        .next_cleanup
+        .is_none_or(|at| now >= at || at > now + CLEANUP);
     if !backup_due && !cleanup_due && !state.prune_requested {
         return Ok(false);
     }
@@ -1004,7 +1015,12 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
             repo.as_ref()
                 .ok()
                 .and_then(|repo| repo.inventory().ok())
-                .is_some_and(|inventory| inventory.emptied_by(cutoff))
+                .is_some_and(|inventory| {
+                    inventory.emptied_by(Expiry {
+                        before: cutoff,
+                        now,
+                    })
+                })
         })
     };
     if cleanup_due && !last_ones {

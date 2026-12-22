@@ -151,6 +151,25 @@ pub struct VerifyReport {
     pub problems: Vec<String>,
 }
 
+/// Generations to delete whatever the policy says, in Unix seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Expiry {
+    /// Everything created before this goes.
+    pub before: u64,
+    /// The current time. A generation from after it was written while the
+    /// clock was wrong. Its real age is unknown, so it goes as well.
+    pub now: u64,
+}
+
+impl Expiry {
+    /// Clocks of one host differ by less between two runs.
+    const DRIFT: u64 = 60;
+
+    fn covers(self, created_at: u64) -> bool {
+        created_at < self.before || created_at > self.now + Self::DRIFT
+    }
+}
+
 struct Listed {
     summary: GenerationSummary,
     objects: Vec<ObjectRef>,
@@ -167,15 +186,14 @@ pub struct Inventory {
 }
 
 impl Inventory {
-    /// Whether deleting everything created before `cutoff` would delete every
-    /// generation there is.
-    pub fn emptied_by(&self, cutoff: u64) -> bool {
+    /// Whether an expiry would delete every generation there is.
+    pub fn emptied_by(&self, expiry: Expiry) -> bool {
         !self.generations.is_empty()
             && self.unreadable.is_empty()
             && self
                 .generations
                 .iter()
-                .all(|g| g.summary.created_at < cutoff)
+                .all(|g| expiry.covers(g.summary.created_at))
     }
 
     /// Whether there is no generation, not even an unreadable one.
@@ -184,21 +202,21 @@ impl Inventory {
     }
 
     /// What [`Repository::prune`] would remove and keep.
-    pub fn plan(&self, policy: &Retention, expire_before: Option<u64>) -> PrunePlan {
-        self.plan_for(policy, expire_before, None)
+    pub fn plan(&self, policy: &Retention, expiry: Option<Expiry>) -> PrunePlan {
+        self.plan_for(policy, expiry, None)
     }
 
     fn plan_for(
         &self,
         policy: &Retention,
-        expire_before: Option<u64>,
+        expiry: Option<Expiry>,
         incoming: Option<u64>,
     ) -> PrunePlan {
         let pairs = self
             .generations
             .iter()
             .map(|g| (g.summary.id.as_str(), g.summary.created_at));
-        let keep = kept(pairs, policy, expire_before, incoming);
+        let keep = kept(pairs, policy, expiry, incoming);
         let (kept, removed): (Vec<_>, Vec<_>) = self
             .generations
             .iter()
@@ -705,16 +723,16 @@ impl Repository {
 
     /// Apply a retention policy: remove generations it does not keep, then
     /// objects no surviving generation references. Generations created
-    /// before `expire_before` (Unix seconds) are removed even if the policy
-    /// would keep them; privacy erasure uses this to expire older copies.
+    /// before an `expiry` are removed even if the policy would keep them;
+    /// privacy erasure uses this to expire older copies.
     pub fn prune(
         &self,
         policy: &Retention,
-        expire_before: Option<u64>,
+        expiry: Option<Expiry>,
     ) -> Result<PruneReport, BackupError> {
         self.delete(policy, |manifests| {
             let pairs = manifests.iter().map(|m| (m.id.as_str(), m.created_at));
-            kept(pairs, policy, expire_before, None)
+            kept(pairs, policy, expiry, None)
         })
     }
 
@@ -1006,7 +1024,7 @@ impl Repository {
 fn kept<'a>(
     generations: impl Iterator<Item = (&'a str, u64)>,
     policy: &Retention,
-    expire_before: Option<u64>,
+    expiry: Option<Expiry>,
     incoming: Option<u64>,
 ) -> BTreeSet<&'a str> {
     // Generation IDs are never empty.
@@ -1017,8 +1035,8 @@ fn kept<'a>(
     let mut keep = policy.keep(&pairs);
     keep.remove(INCOMING);
     keep.extend(newest);
-    if let Some(cutoff) = expire_before {
-        keep.retain(|id| pairs.iter().any(|(g, at)| g == id && *at >= cutoff));
+    if let Some(expiry) = expiry {
+        keep.retain(|id| pairs.iter().any(|(g, at)| g == id && !expiry.covers(*at)));
     }
     keep
 }

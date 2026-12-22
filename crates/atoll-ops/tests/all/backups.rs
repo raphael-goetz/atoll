@@ -737,3 +737,35 @@ async fn expiry_takes_a_backup_before_it_deletes_the_last_generation() {
         "{status}"
     );
 }
+
+// Fails without the fix: both times were compared with `now >=` only, so
+// nothing ran for years, and the generation from the future was older than no
+// erasure.
+#[tokio::test]
+async fn a_clock_that_was_ahead_stops_neither_backups_nor_erasures() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    let config = json!({
+        "repository": path,
+        "recipient": key.recipient().to_string(),
+    });
+    host.change(&owner, "backup.configure", config)
+        .await
+        .unwrap();
+    let start = unix_now();
+    assert!(atoll_ops::backups::tick(&host.store, start + 4 * 365 * 24 * 3600).unwrap());
+    let repo = Repository::open(&path).unwrap();
+    let future = repo.latest().unwrap().id;
+    // The clock is right again.
+    assert!(atoll_ops::backups::tick(&host.store, start).unwrap());
+    assert_eq!(repo.generations().unwrap()[0].created_at, start);
+    assert!(!atoll_ops::backups::tick(&host.store, start + 60).unwrap());
+    erased(&host.store, start + 100, start + 5 * 3600);
+    assert!(atoll_ops::backups::tick(&host.store, start + 3600).unwrap());
+    let left = repo.generations().unwrap();
+    assert!(left.iter().all(|g| g.id != future));
+    assert_eq!(left.last().unwrap().created_at, start + 3600);
+}
