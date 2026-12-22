@@ -401,8 +401,9 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
   and hash of a model in the network's asset library. The prompt lists up to
   40 library files; any other reference is rejected, in the turn and again
   when the proposal is staged. Mobs need a
-  rigged model entry and menus a schema no operation installs yet, so the
-  API still accepts those kinds but Studio does not offer them.
+  rigged model entry and menus the schema that
+  `kraken.schema.install_interactions` installs, so the
+  API accepts those kinds but Studio does not offer them.
 - **Operate** plans one mutation the model proposes. Applying it ends the
   exchange; Studio continues to staging only after a Draft turn. The operation must be
   visible to the user and allowed on agent surfaces, so credential
@@ -425,9 +426,8 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
    `assistant.manage`, `assistant.use`, `content.read` and `cms.write`.
 2. Install the content schemas. `kraken.schema.install_packs` installs
    `atoll.item` and `atoll.mob` with the block, font and HUD schemas.
-   `atoll.menu` belongs to the network's binding catalog and is installed
-   with the other built-in schemas by `Kraken::register_builtins`; no
-   registry operation installs it yet.
+   `kraken.schema.install_interactions` installs `atoll.menu` and
+   `atoll.npc` with the default action catalog.
 3. Open **Tern settings** under Network, choose the provider, enter the base
    address and model (and for a remote provider the key and a cost budget
    above zero), save, review the effects and apply, then press **Test connection**.
