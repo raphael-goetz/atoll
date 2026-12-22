@@ -1191,7 +1191,8 @@ impl Writer<'_> {
     }
 
     fn world_once(&mut self, world: &source::World) -> Result<Vec<Entry>, BackupError> {
-        let Some(items) = source::world(world)? else {
+        // Held until every file is read.
+        let Some(source::Held { items, hold: _hold }) = source::world(world)? else {
             return Ok(Vec::new());
         };
         let mut manifest = None;

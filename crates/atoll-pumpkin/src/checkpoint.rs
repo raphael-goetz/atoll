@@ -499,6 +499,16 @@ fn prune(checkpoints: &Path, keep: &[&str]) -> io::Result<()> {
             && !keep.contains(&name)
             && entry.file_type()?.is_dir()
         {
+            // A backup that reads this checkpoint holds a shared lock on it
+            // (`hold` in `crates/atoll-store/src/backup/source.rs`). It goes
+            // with a later publication then.
+            #[cfg(unix)]
+            let _lease = match instance::lock_world(&entry.path(), false) {
+                Ok(lease) => lease,
+                Err(EngineError::AlreadyRunning) => continue,
+                Err(EngineError::Io(error)) => return Err(error),
+                Err(error) => return Err(io::Error::other(error)),
+            };
             fs::remove_dir_all(entry.path())?;
         }
     }
@@ -721,6 +731,34 @@ mod tests {
         );
         // The final checkpoint of a shutdown has no limit.
         assert!(matches!(writer.publish()?, SaveOutcome::Saved { .. }));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_checkpoint_a_backup_reads_stays_until_it_is_released()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let writer = Writer::acquire(root, None)?;
+        let publish = |content: &str| -> Result<PathBuf, Box<dyn std::error::Error>> {
+            fs::write(root.join("level.dat"), content)?;
+            let SaveOutcome::Saved { digest, .. } = writer.publish()? else {
+                return Err("the checkpoint was discarded".into());
+            };
+            Ok(root.join(".atoll/checkpoints").join(digest))
+        };
+        let first = publish("one")?;
+        let reader = File::open(&first)?;
+        reader.lock_shared()?;
+        let second = publish("two")?;
+        publish("three")?;
+        publish("four")?;
+        assert_eq!(fs::read(first.join("level.dat"))?, b"one");
+        assert!(!second.exists());
+        drop(reader);
+        publish("five")?;
+        assert!(!first.exists());
         Ok(())
     }
 

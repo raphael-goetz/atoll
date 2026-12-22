@@ -22,7 +22,7 @@
 //! The live files of a world without any checkpoint are kept as they are.
 
 use std::{
-    fs,
+    fs::{self, File},
     io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
@@ -205,10 +205,38 @@ fn walk(dir: &Path, prefix: &str, items: &mut Vec<Listed>) -> Result<(), BackupE
     Ok(())
 }
 
+/// The items of one world, and what keeps their checkpoint in place while they
+/// are read.
+pub(crate) struct Held {
+    pub items: Vec<Item>,
+    pub hold: Option<File>,
+}
+
+/// Take a shared lock on a checkpoint directory. A server removes a superseded
+/// checkpoint only under an exclusive one (`prune` in
+/// `crates/atoll-pumpkin/src/checkpoint.rs`). The lock ends with the process,
+/// so a backup that dies holds nothing back.
+#[cfg(unix)]
+fn hold(checkpoint: &Path) -> Result<Option<File>, BackupError> {
+    let directory = File::open(checkpoint)?;
+    match directory.lock_shared() {
+        Ok(()) => Ok(Some(directory)),
+        // Without locks on this filesystem a superseded checkpoint can still
+        // disappear, and the caller starts over.
+        Err(error) if error.kind() == ErrorKind::Unsupported => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(unix))]
+fn hold(_: &Path) -> Result<Option<File>, BackupError> {
+    Ok(None)
+}
+
 /// List a world's control files and the checkpoint its manifest names now.
 /// `None` means the world was removed since [`collect`] saw it. An error can
 /// mean that the checkpoint was superseded and pruned; the caller retries.
-pub(crate) fn world(world: &World) -> Result<Option<Vec<Item>>, BackupError> {
+pub(crate) fn world(world: &World) -> Result<Option<Held>, BackupError> {
     let (dir, prefix) = (world.path.as_path(), world.relative.as_str());
     let manifest = manifest(dir);
     let text = match fs::read_to_string(&manifest) {
@@ -226,6 +254,7 @@ pub(crate) fn world(world: &World) -> Result<Option<Vec<Item>>, BackupError> {
             "{prefix}: world checkpoint {digest} is missing"
         )));
     }
+    let hold = hold(&checkpoint)?;
     let control_prefix = join(prefix, ".atoll");
     for (relative, path, directory) in [
         (control_prefix.clone(), control.clone(), true),
@@ -264,7 +293,7 @@ pub(crate) fn world(world: &World) -> Result<Option<Vec<Item>>, BackupError> {
     });
     // A checkpoint is immutable once published, so walk all of it.
     walk_all(&checkpoint, &checkpoint_prefix, &mut items)?;
-    Ok(Some(items))
+    Ok(Some(Held { items, hold }))
 }
 
 fn walk_all(dir: &Path, prefix: &str, items: &mut Vec<Item>) -> Result<(), BackupError> {

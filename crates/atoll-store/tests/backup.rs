@@ -457,3 +457,34 @@ fn interrupted_migration_resumes_and_matches_a_clean_upgrade() -> TestResult {
     ));
     Ok(())
 }
+
+/// A server removes a superseded checkpoint only under an exclusive lock on
+/// its directory. Without the hold that lock is free while the backup reads.
+#[cfg(unix)]
+#[test]
+fn a_backup_holds_the_checkpoint_it_reads() -> TestResult {
+    let data = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = installation(data.path())?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(repo_dir.path(), &key.recipient())?;
+    let world = data.path().join("node/dev/instances/ins_survival/world");
+    let checkpoint = world
+        .join(".atoll/checkpoints")
+        .join(checkpoint_name(&world)?);
+    let mut observed = 0;
+    let mut free = 0;
+    store.backup_observed(&repo, &options(1_000), &mut |path| {
+        if path.contains("/.atoll/checkpoints/") {
+            observed += 1;
+            free += usize::from(
+                fs::File::open(&checkpoint).is_ok_and(|directory| directory.try_lock().is_ok()),
+            );
+        }
+    })?;
+    assert!(observed > 0);
+    assert_eq!(free, 0);
+    // Released afterwards.
+    fs::File::open(&checkpoint)?.try_lock()?;
+    Ok(())
+}
