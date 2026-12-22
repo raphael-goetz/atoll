@@ -5,15 +5,21 @@
 use std::{collections::BTreeMap, error::Error, sync::Arc, time::Duration};
 
 use atoll_content::{ContentId, ContentSet, Recording, SoundChannel, SoundRegistry, SoundRequest};
-use atoll_pumpkin::{RunningEngine, SoundClock, SoundContent, SoundWorld, Sounds};
+use atoll_pumpkin::{
+    Distro, Engine, MatchTemplate, RunningEngine, SoundClock, SoundContent, SoundWorld, Sounds,
+};
 use atoll_testkit::{Bot, BotEvent, BotOptions, run_scenario};
 use atoll_types::PlayerId;
 use atoll_wire::sounds::{SoundPacket, SoundPlace};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
+use crate::arena::offline_uuid;
+
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const WAIT: Duration = Duration::from_secs(20);
+/// Group of the server in every scenario.
+const GROUP: &str = "grp_00000000000000000000000001";
 /// Ten ticks, twenty ticks and one tick long.
 const BELL: usize = 1;
 const TRACK: usize = 2;
@@ -51,7 +57,10 @@ fn install(server: &RunningEngine, emitters: Vec<Value>) -> Result<Sounds> {
         );
         assets.insert(path, hash);
     }
-    for (i, data) in emitters.into_iter().enumerate() {
+    for (i, mut data) in emitters.into_iter().enumerate() {
+        if data.get("place").is_none() {
+            data["place"] = json!({"kind":"group","group":GROUP});
+        }
         entries.push(
             json!({"id":id(10 + i),"key":format!("harbor:emitter/{i}"),"schema_version":1,
             "definition":{"kind":"sound_emitter","data":data}}),
@@ -62,6 +71,7 @@ fn install(server: &RunningEngine, emitters: Vec<Value>) -> Result<Sounds> {
         registry: Arc::new(SoundRegistry::compile(&content, &recordings)?),
         release: None,
         direct_pack: true,
+        group: Some(GROUP.parse()?),
         seed: 7,
         clock: SoundClock::Manual,
     })?)
@@ -259,4 +269,54 @@ async fn overlapping_regions_share_a_track_per_viewer_on_a_manual_clock() -> Res
         Ok(())
     })
     .await
+}
+
+/// Two matches of different maps and the server's own world share a dimension
+/// name and coordinates. Each place plays its own sound only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn matches_play_the_sounds_of_their_map_and_the_group_world_its_own() -> Result {
+    let dir = tempfile::tempdir()?;
+    let mut config = Distro::Arena.settings();
+    config.data_dir = dir.path().to_owned();
+    config.port = 0;
+    config.online_mode = false;
+    config.april_fools = false;
+    config.view_distance = 2;
+    config.simulation_distance = 2;
+    let server = Engine::start(config).await?;
+    for (name, map) in [("Harbor", "harbor"), ("Quarry", "quarry")] {
+        let id = server
+            .create_match(MatchTemplate {
+                map: map.into(),
+                revision: 1,
+                snapshot: None,
+            })
+            .await?
+            .id;
+        server.place_player(offline_uuid(name), id)?;
+    }
+    let mut harbor = join(&server, "Harbor").await?;
+    let mut quarry = join(&server, "Quarry").await?;
+    let mut waiting = join(&server, "Waiting").await?;
+    let everywhere = |sound: usize, place: Value| json!({"sound":id(sound),"place":place,"area":{"kind":"everywhere"}});
+    let sounds = install(
+        &server,
+        vec![
+            everywhere(TRACK, json!({"kind":"map","map":"harbor"})),
+            everywhere(BELL, json!({"kind":"group","group":GROUP})),
+        ],
+    )?;
+    sounds.advance(1)?;
+    let own = SoundPlace::Entity(harbor.entity_id());
+    plays(&mut harbor, "harbor:track", "ambient", own).await?;
+    let own = SoundPlace::Entity(waiting.entity_id());
+    plays(&mut waiting, "harbor:bell", "ambient", own).await?;
+    for bot in [&mut harbor, &mut quarry, &mut waiting] {
+        silent(&sounds, bot).await?;
+    }
+    for bot in [harbor, quarry, waiting] {
+        bot.disconnect().await?;
+    }
+    server.shutdown().await?;
+    Ok(())
 }

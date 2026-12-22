@@ -6,7 +6,7 @@ use atoll_types::ContentId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{MIN_SOUND_INTERVAL, SoundArea, SoundEmitter};
+use super::{MIN_SOUND_INTERVAL, SoundArea, SoundEmitter, SoundPlacement};
 use crate::{AssetHash, ContentSet, Definition, Key, Severity, Sound, SoundSource};
 
 /// Attenuation distance the client uses when a variant names none.
@@ -132,13 +132,19 @@ fn short(name: &str) -> &str {
     name.strip_prefix("minecraft:").unwrap_or(name)
 }
 
+/// Emitters of one place, by dimension.
+#[derive(Clone, Debug, Default)]
+struct Site {
+    any: Index,
+    worlds: HashMap<String, Index>,
+}
+
 /// Immutable sounds and emitters of one release.
 #[derive(Clone, Debug, Default)]
 pub struct SoundRegistry {
     sounds: BTreeMap<ContentId, RegisteredSound>,
     emitters: Vec<RegisteredEmitter>,
-    any: Index,
-    worlds: HashMap<String, Index>,
+    sites: BTreeMap<SoundPlacement, Site>,
 }
 
 impl SoundRegistry {
@@ -199,12 +205,13 @@ impl SoundRegistry {
                 .get(&emitter.sound)
                 .ok_or(SoundError::Unknown)?;
             let duration = sound.ticks(emitter.pitch);
+            let site = registry.sites.entry(emitter.place.clone()).or_default();
             let index = match &emitter.world {
-                Some(world) => registry
+                Some(world) => site
                     .worlds
                     .entry(short(world.as_str()).to_owned())
                     .or_default(),
-                None => &mut registry.any,
+                None => &mut site.any,
             };
             index.insert(registry.emitters.len(), &emitter.area);
             registry.emitters.push(RegisteredEmitter {
@@ -229,7 +236,9 @@ impl SoundRegistry {
 
     /// Whether any emitter needs the biome of its listeners.
     pub fn uses_biomes(&self) -> bool {
-        !self.any.biomes.is_empty() || self.worlds.values().any(|w| !w.biomes.is_empty())
+        self.sites.values().any(|site| {
+            !site.any.biomes.is_empty() || site.worlds.values().any(|w| !w.biomes.is_empty())
+        })
     }
 
     /// Find a sound by its permanent identity.
@@ -247,18 +256,21 @@ impl SoundRegistry {
         self.emitters.iter()
     }
 
-    /// Emitters whose chunks, biome or world include this position. Only
-    /// these need an exact check, however many the release has elsewhere.
+    /// Emitters of this place whose chunks, biome or dimension include the
+    /// position. Only these need an exact check, however many the release has
+    /// elsewhere. A world without a known place has none.
     pub fn candidates<'a>(
         &'a self,
+        place: Option<&SoundPlacement>,
         world: &str,
         position: [f64; 3],
         biome: Option<&'a str>,
     ) -> impl Iterator<Item = &'a RegisteredEmitter> {
         let cell = [chunk(position[0]), chunk(position[2])];
-        let own = self.worlds.get(short(world));
-        self.any
-            .at(cell, biome)
+        let site = place.and_then(|place| self.sites.get(place));
+        let own = site.and_then(|site| site.worlds.get(short(world)));
+        site.into_iter()
+            .flat_map(move |site| site.any.at(cell, biome))
             .chain(own.into_iter().flat_map(move |index| index.at(cell, biome)))
             .filter_map(|slot| self.emitters.get(slot))
     }

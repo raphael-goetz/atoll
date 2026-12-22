@@ -10,7 +10,7 @@ use atoll_kraken::client::View;
 use atoll_ops::actors::REGISTRY_ARTIFACT;
 use atoll_pack::compiler::release_sound_registry;
 use atoll_pumpkin::{RunningEngine, SoundClock, SoundContent, Sounds};
-use atoll_types::ReleaseId;
+use atoll_types::{GroupId, ReleaseId};
 
 /// Load sounds from the release's private registry artifact and start its
 /// emitters. Viewers hear them only once the proxy reports the same release
@@ -18,6 +18,7 @@ use atoll_types::ReleaseId;
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
+    group: Option<GroupId>,
 ) -> Result<Option<Sounds>> {
     let Some((view, release)) = active else {
         return Ok(None);
@@ -29,11 +30,15 @@ pub(crate) fn install(
     if registry.is_empty() {
         return Ok(None);
     }
+    if group.is_none() {
+        tracing::warn!("Server group unknown. Sounds placed in a server group do not play");
+    }
     engine
         .install_sounds(SoundContent {
             registry: Arc::new(registry),
             release: Some(*release),
             direct_pack: false,
+            group,
             seed: RandomState::new().hash_one(release),
             clock: SoundClock::Server,
         })

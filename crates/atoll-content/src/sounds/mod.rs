@@ -1,7 +1,8 @@
 //! Placed sounds of a release and the schedule that plays them per viewer.
 //!
-//! A [`SoundEmitter`] places one [`Sound`](crate::Sound) at a point, in a
-//! region, in a biome or everywhere. [`SoundRegistry`] joins the emitters of a
+//! A [`SoundEmitter`] belongs to one map or one server group. There it places
+//! one [`Sound`](crate::Sound) at a point, in a region, in a biome or
+//! everywhere. [`SoundRegistry`] joins the emitters of a
 //! release with the measured recordings and indexes them by chunk.
 //! [`SoundDirector`] owns what each viewer hears. It has no clock of its own:
 //! the caller advances it tick by tick, and a seed decides every random choice.
@@ -9,6 +10,7 @@
 mod director;
 mod registry;
 
+use atoll_types::GroupId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +94,41 @@ impl SoundChannel {
     }
 }
 
+/// The one place of the network that a placed sound belongs to.
+#[derive(
+    Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SoundPlacement {
+    /// Match worlds created from this map, on any server.
+    Map {
+        /// Map name of the match template. A managed arena uses the BLAKE3
+        /// revision of its assigned map.
+        #[schemars(extend("pattern" = "^[a-z0-9._-]{1,64}$"))]
+        map: String,
+    },
+    /// The own worlds of every server in this group, but not its matches.
+    Group {
+        /// Server group.
+        group: GroupId,
+    },
+}
+
+impl SoundPlacement {
+    /// The rule that match templates apply to their map name.
+    fn valid(&self) -> bool {
+        match self {
+            Self::Map { map } => {
+                (1..=64).contains(&map.len())
+                    && map.bytes().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c)
+                    })
+            }
+            Self::Group { .. } => true,
+        }
+    }
+}
+
 /// Where an emitter is audible. Coordinates are absolute world blocks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -117,7 +154,7 @@ pub enum SoundArea {
         /// Biome key, such as `minecraft:plains`.
         biome: Key,
     },
-    /// Follows every viewer in the world.
+    /// Follows every viewer in the place, or in its dimension `world`.
     Everywhere {},
 }
 
@@ -147,7 +184,10 @@ pub struct SoundEmitter {
     /// plays for a viewer.
     #[serde(default)]
     pub channel: SoundChannel,
-    /// Dimension such as `minecraft:overworld`, or every world when absent.
+    /// Map or server group that the coordinates belong to.
+    pub place: SoundPlacement,
+    /// Dimension such as `minecraft:overworld`, or every dimension of the
+    /// place when absent.
     pub world: Option<Key>,
     /// Where the sound is audible.
     pub area: SoundArea,
@@ -197,6 +237,12 @@ pub(crate) fn valid_position(position: &[f64; 3]) -> bool {
 impl SoundEmitter {
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
         cx.reference("/sound", self.sound, Kind::Sound);
+        if !self.place.valid() {
+            cx.invalid(
+                "/place/map",
+                "Map names use 1 to 64 lowercase letters, digits, '.', '_' or '-'",
+            );
+        }
         match &self.area {
             SoundArea::Point { position, radius } => {
                 if !valid_position(position) {

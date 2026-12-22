@@ -199,6 +199,7 @@ impl Processes {
         self.prune(key)?;
         let launch = Launch {
             instance: a.id,
+            group: Some(a.group_id),
             generation: a.generation,
             port: a.port,
             requirements: Some((&work.manifest).into()),

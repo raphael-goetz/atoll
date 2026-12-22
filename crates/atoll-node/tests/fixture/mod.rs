@@ -16,6 +16,7 @@ use tokio::net::TcpListener;
 #[derive(Deserialize)]
 struct Launch {
     instance: atoll_types::InstanceId,
+    group: atoll_types::GroupId,
     generation: u64,
     port: u16,
     steady: atoll_control::Resources,
@@ -43,6 +44,7 @@ fn settings() -> io::Result<u16> {
     );
     for (name, value) in [
         ("ATOLL_INSTANCE_ID", launch.instance.to_string()),
+        ("ATOLL_GROUP_ID", launch.group.to_string()),
         ("ATOLL_GENERATION", launch.generation.to_string()),
         ("TOKIO_WORKER_THREADS", threads.to_string()),
         ("RAYON_NUM_THREADS", threads.to_string()),

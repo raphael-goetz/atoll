@@ -325,6 +325,14 @@ impl Arena {
             .ok_or(ArenaError::UnknownMatch)
     }
 
+    /// Map name of the match that runs in this world.
+    pub(crate) fn map_of(&self, world: Uuid) -> Option<String> {
+        lock(&self.matches)
+            .values()
+            .find(|entry| entry.world.uuid == world)
+            .map(|entry| entry.template.map.clone())
+    }
+
     fn info(&self, id: MatchId, entry: &Entry) -> MatchInfo {
         let placed = lock(&self.placements)
             .values()

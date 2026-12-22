@@ -14,8 +14,8 @@ use std::{
 use atoll_types::{ContentId, PlayerId};
 
 use super::{
-    MIN_SOUND_INTERVAL, RegisteredEmitter, SoundArea, SoundChannel, SoundError, SoundRegistry,
-    valid_pitch, valid_position, valid_volume,
+    MIN_SOUND_INTERVAL, RegisteredEmitter, SoundArea, SoundChannel, SoundError, SoundPlacement,
+    SoundRegistry, valid_pitch, valid_position, valid_volume,
 };
 use crate::Key;
 
@@ -68,6 +68,9 @@ impl SoundRequest {
 pub struct SoundListener<'a> {
     /// Viewer.
     pub viewer: PlayerId,
+    /// Map or group that the viewer's world belongs to. Without one the
+    /// viewer hears no emitter.
+    pub place: Option<&'a SoundPlacement>,
     /// Dimension name, such as `minecraft:overworld`.
     pub world: &'a str,
     /// Position of the feet in blocks.
@@ -323,10 +326,12 @@ impl SoundDirector {
 
         let mut wanted = BTreeMap::new();
         let mut music: Option<&RegisteredEmitter> = None;
-        for source in self
-            .registry
-            .candidates(listener.world, listener.position, listener.biome)
-        {
+        for source in self.registry.candidates(
+            listener.place,
+            listener.world,
+            listener.position,
+            listener.biome,
+        ) {
             self.work.candidates += 1;
             if !source.emitter.area.contains(listener.position) {
                 continue;

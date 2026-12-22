@@ -49,7 +49,7 @@ fn files(root: &Path) -> io::Result<Tree> {
     Ok(tree)
 }
 
-fn offline_uuid(name: &str) -> Uuid {
+pub(crate) fn offline_uuid(name: &str) -> Uuid {
     uuid::Builder::from_md5_bytes(md5::compute(format!("OfflinePlayer:{name}")).0).into_uuid()
 }
 

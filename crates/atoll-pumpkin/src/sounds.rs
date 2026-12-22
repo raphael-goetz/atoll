@@ -16,10 +16,10 @@ use std::{
 };
 
 use atoll_content::{
-    PlaybackId, SoundCommand, SoundDirector, SoundError, SoundListener, SoundOrigin, SoundRegistry,
-    SoundRequest, SoundWork,
+    PlaybackId, SoundCommand, SoundDirector, SoundError, SoundListener, SoundOrigin,
+    SoundPlacement, SoundRegistry, SoundRequest, SoundWork,
 };
-use atoll_types::{PlayerId, ReleaseId};
+use atoll_types::{GroupId, PlayerId, ReleaseId};
 use pumpkin_core::{
     entity::player::Player,
     plugin::{
@@ -36,6 +36,8 @@ use pumpkin_protocol::{
     java::client::play::{CEntitySoundEffect, CSoundEffect, CStopSound},
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+
+use uuid::Uuid;
 
 use crate::{EngineError, MatchId, RunningEngine, arena::Arena};
 
@@ -62,6 +64,9 @@ pub struct SoundContent {
     /// Treat connections without a proxy pack report as having the pack.
     /// Use only where every client is known to load the same release.
     pub direct_pack: bool,
+    /// Server group of this instance. Without it only the emitters of match
+    /// maps play.
+    pub group: Option<GroupId>,
     /// Decides chances and variants.
     pub seed: u64,
     /// Time source.
@@ -108,6 +113,8 @@ struct Inner {
     arena: Option<Weak<Arena>>,
     release: Option<ReleaseId>,
     direct_pack: bool,
+    /// Place of every world that is not a match.
+    own: Option<SoundPlacement>,
     registry: Arc<SoundRegistry>,
     state: Mutex<State>,
 }
@@ -116,6 +123,9 @@ struct State {
     director: SoundDirector,
     /// Everyone who could hear the release at the last tick.
     present: HashMap<PlayerId, Session>,
+    /// Match worlds by UUID. Kept until a world closes, because a reset match
+    /// has already given up its old world while players still leave it.
+    maps: HashMap<Uuid, SoundPlacement>,
 }
 
 struct Session {
@@ -212,10 +222,22 @@ impl Inner {
     }
 
     fn advance(&self, server: &Server) {
+        let arena = self.arena.as_ref().and_then(Weak::upgrade);
         let mut state = self.state();
-        let State { director, present } = &mut *state;
+        let State {
+            director,
+            present,
+            maps,
+        } = &mut *state;
+        let worlds = server.worlds.load();
+        maps.retain(|uuid, _| worlds.iter().any(|world| world.uuid == *uuid));
         let mut now = HashMap::new();
-        for world in server.worlds.load().iter() {
+        for world in worlds.iter() {
+            if !maps.contains_key(&world.uuid)
+                && let Some(map) = arena.as_ref().and_then(|arena| arena.map_of(world.uuid))
+            {
+                maps.insert(world.uuid, SoundPlacement::Map { map });
+            }
             for player in world.players.load().iter() {
                 if self.hears(player) {
                     now.insert(
@@ -247,6 +269,7 @@ impl Inner {
                 let at = session.player.position();
                 SoundListener {
                     viewer: *viewer,
+                    place: maps.get(&session.world.uuid).or(self.own.as_ref()),
                     world: session.world.dimension.minecraft_name,
                     position: [at.x, at.y, at.z],
                     // An unloaded chunk has no biome yet. The next tick asks again.
@@ -472,10 +495,12 @@ impl RunningEngine {
             arena: self.arena.as_ref().map(Arc::downgrade),
             release: content.release,
             direct_pack: content.direct_pack,
+            own: content.group.map(|group| SoundPlacement::Group { group }),
             registry: Arc::clone(&content.registry),
             state: Mutex::new(State {
                 director: SoundDirector::new(content.registry, content.seed),
                 present: HashMap::new(),
+                maps: HashMap::new(),
             }),
         });
         let hooks = Arc::new(Hooks(Arc::downgrade(&inner)));

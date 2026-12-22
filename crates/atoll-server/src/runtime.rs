@@ -259,7 +259,7 @@ async fn serve(
     crate::blocks::install(&engine, pinned.as_ref())?;
     actors.hud = crate::hud::install(&engine, pinned.as_ref())?;
     actors.menu = crate::menus::install(&engine, pinned.as_ref())?;
-    actors.sounds = crate::sounds::install(&engine, pinned.as_ref())?;
+    actors.sounds = crate::sounds::install(&engine, pinned.as_ref(), link.group())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));

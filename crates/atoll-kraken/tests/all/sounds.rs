@@ -20,7 +20,7 @@ fn waves() -> Value {
 }
 
 fn pier(sound: ContentId) -> Value {
-    json!({"sound":sound,"channel":"ambient","chance":0.5,
+    json!({"sound":sound,"place":{"kind":"map","map":"harbor"},"channel":"ambient","chance":0.5,
         "area":{"kind":"point","position":[8.5,64,8.5],"radius":24}})
 }
 
@@ -50,6 +50,16 @@ fn drafts_report_the_field_and_link_the_emitter_to_its_sound() -> TestResult {
     assert_eq!(
         (edge.id, edge.schema.as_str(), edge.path.as_str()),
         (sound.id, SOUND, "/sound")
+    );
+    // A placed sound names its place, with the map names of match templates.
+    let mut nowhere = pier(sound.id);
+    nowhere
+        .as_object_mut()
+        .ok_or("not an object")?
+        .remove("place");
+    assert!(
+        cms.update(placed.id, placed.revision, SCHEMA_VERSION, nowhere)
+            .is_err()
     );
     let mut empty = pier(sound.id);
     empty["area"] = json!({"kind":"region","min":[0,0,0],"max":[16,0,16]});

@@ -1,12 +1,17 @@
 //! Emitters on a virtual clock: membership, sharing, chance and work per tick.
 #![allow(clippy::unwrap_used)]
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, LazyLock},
+};
 
 use atoll_content::*;
 use atoll_types::PlayerId;
 use serde_json::{Value, json};
 
+/// The place of every emitter and listener that names no other.
+static HARBOR: LazyLock<SoundPlacement> = LazyLock::new(|| map("harbor"));
 const OVERWORLD: &str = "minecraft:overworld";
 /// One second and a half-second bell, as sound entries 1 and 2.
 const TRACK: usize = 1;
@@ -14,6 +19,10 @@ const BELL: usize = 2;
 
 fn id(n: usize) -> ContentId {
     format!("cnt_{n:026}").parse().unwrap()
+}
+
+fn map(name: &str) -> SoundPlacement {
+    SoundPlacement::Map { map: name.into() }
 }
 
 fn player(n: u32) -> PlayerId {
@@ -29,7 +38,12 @@ fn file(path: &str, digit: &str) -> Value {
     json!({"kind":"file","asset":{"path":path,"hash":digit.repeat(64)}})
 }
 
-fn content(emitters: Vec<Value>) -> ContentSet {
+fn content(mut emitters: Vec<Value>) -> ContentSet {
+    for emitter in &mut emitters {
+        if emitter.get("place").is_none() {
+            emitter["place"] = json!(*HARBOR);
+        }
+    }
     let mut entries = vec![
         entry(
             TRACK,
@@ -83,6 +97,7 @@ fn region(sound: usize, channel: &str, from: f64, to: f64) -> Value {
 fn at(viewer: PlayerId, x: f64) -> SoundListener<'static> {
     SoundListener {
         viewer,
+        place: Some(&HARBOR),
         world: OVERWORLD,
         position: [x, 10.0, 8.0],
         biome: Some("plains"),
@@ -343,6 +358,56 @@ fn biomes_dimensions_and_everywhere_select_their_viewers() {
         ..desert
     };
     assert_eq!(names(&director.advance(&[below])), ["+harbor:track"]);
+}
+
+#[test]
+fn a_placed_sound_plays_in_its_own_map_or_group_only() {
+    let group = |n: u32| SoundPlacement::Group {
+        group: format!("grp_{n:026}").parse().unwrap(),
+    };
+    let everywhere = |sound: usize, place: &SoundPlacement| json!({"sound":id(sound),"place":place,"area":{"kind":"everywhere"}});
+    let (harbor, quarry) = (map("harbor"), map("quarry"));
+    let (lobby, survival) = (group(1), group(2));
+    let release = vec![everywhere(TRACK, &harbor), everywhere(BELL, &lobby)];
+    let mut director = director(release, 1);
+    // The same dimension and coordinates in two matches of different maps, a
+    // lobby, a survival server and a server that does not know its group.
+    let places = [
+        Some(&harbor),
+        Some(&quarry),
+        Some(&lobby),
+        Some(&survival),
+        None,
+    ];
+    let listeners: Vec<_> = (1..)
+        .zip(places)
+        .map(|(n, place)| SoundListener {
+            place,
+            ..at(player(n), 5.0)
+        })
+        .collect();
+    let out = director.advance(&listeners);
+    assert_eq!(names(&out), ["+harbor:track", "+harbor:bell"]);
+    assert_eq!((out[0].viewer(), out[1].viewer()), (player(1), player(3)));
+}
+
+#[test]
+fn a_placed_sound_names_exactly_one_place() {
+    let mut emitter = region(TRACK, "ambient", 0.0, 20.0);
+    emitter["place"] = json!({"kind":"map","map":"Not a map"});
+    let findings = content(vec![emitter.clone()]).validate();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].path, "/entries/2/definition/data/place/map");
+    for place in [
+        json!(null),
+        json!({"kind":"network"}),
+        json!({"kind":"map","map":"harbor","group":"grp_00000000000000000000000001"}),
+    ] {
+        emitter["place"] = place;
+        assert!(serde_json::from_value::<SoundEmitter>(emitter.clone()).is_err());
+    }
+    emitter.as_object_mut().unwrap().remove("place");
+    assert!(serde_json::from_value::<SoundEmitter>(emitter).is_err());
 }
 
 #[test]

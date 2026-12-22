@@ -23,7 +23,7 @@ use std::{
 };
 
 use atoll_control::{Resources, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements};
-use atoll_types::InstanceId;
+use atoll_types::{GroupId, InstanceId};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
@@ -53,6 +53,9 @@ pub(crate) struct Launch {
     pub port: u16,
     pub generation: u64,
     pub instance: InstanceId,
+    /// Parent group. Absent only for processes launched before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupId>,
     /// Absent only for monitors launched before authenticated registration.
     pub requirements: Option<RuntimeRequirements>,
     pub startup: Resources,
@@ -299,6 +302,9 @@ impl Launch {
             .env("ATOLL_RUNTIME_LINK", "1")
             .env("TOKIO_WORKER_THREADS", &workers)
             .env("RAYON_NUM_THREADS", &workers);
+        if let Some(group) = self.group {
+            command.env("ATOLL_GROUP_ID", group.to_string());
+        }
         command
     }
 
@@ -668,6 +674,7 @@ pub(crate) mod tests {
             executable: std::env::current_exe()?,
             port: 1,
             instance: InstanceId::generate(),
+            group: Some(GroupId::generate()),
             generation: 1,
             requirements: Some(RuntimeRequirements::default()),
             startup: Resources::default(),

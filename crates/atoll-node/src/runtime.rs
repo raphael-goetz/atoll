@@ -19,7 +19,7 @@ use atoll_control::{
     ARENA_CAPABILITY, ArenaCommand, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
 use atoll_types::{
-    InstanceId,
+    GroupId, InstanceId,
     instances::{MAX_COMMAND, console_command},
 };
 use serde::{Deserialize, Serialize};
@@ -94,6 +94,7 @@ fn refused() -> io::Error {
 pub struct RuntimeLink {
     stream: Option<tokio::net::TcpStream>,
     assignment: (InstanceId, u64),
+    group: Option<GroupId>,
     requirements: RuntimeRequirements,
     draining: bool,
     console: VecDeque<String>,
@@ -122,6 +123,12 @@ impl RuntimeLink {
             port,
             key: bootstrap.key,
         };
+        // A node from before this variable does not name the group.
+        let group = match env::var("ATOLL_GROUP_ID") {
+            Ok(group) => Some(group.parse().map_err(|_| refused())?),
+            Err(env::VarError::NotPresent) => None,
+            Err(_) => return Err(refused()),
+        };
         let stream = timeout(
             TIMEOUT,
             tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, bootstrap.endpoint)),
@@ -130,6 +137,7 @@ impl RuntimeLink {
         let mut link = Self {
             stream: Some(stream),
             assignment: (registration.instance, registration.generation),
+            group,
             requirements: bootstrap.requirements,
             draining: false,
             console: VecDeque::new(),
@@ -142,6 +150,11 @@ impl RuntimeLink {
     /// Validated replica identity and generation for matching arrival grants.
     pub fn assignment(&self) -> (InstanceId, u64) {
         self.assignment
+    }
+
+    /// Server group of this replica, unless the node is too old to name it.
+    pub fn group(&self) -> Option<GroupId> {
+        self.group
     }
 
     /// The immutable requirements of this exact generation.

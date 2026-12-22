@@ -62,7 +62,7 @@ fn release(horn: &[u8]) -> (ContentSet, HashMap<BlobId, Vec<u8>>) {
             entry(2,"town:horn","sound",json!({
                 "variants":[{"source":{"kind":"file","asset":horn_asset}}]})),
             entry(3,"harbor:pier","sound_emitter",json!({
-                "sound":id(2),"area":{"kind":"point","position":[8,64,8],"radius":24}}))
+                "sound":id(2),"place":{"kind":"map","map":"harbor"},"area":{"kind":"point","position":[8,64,8],"radius":24}}))
         ]
     });
     let blobs = HashMap::from([(bell_hash, OGG.to_vec()), (horn_hash, horn.to_vec())]);
