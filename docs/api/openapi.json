@@ -4357,7 +4357,7 @@
           },
           "keep_key": {
             "default": false,
-            "description": "Keep the stored key instead of supplying a new one.",
+            "description": "Keep the stored key instead of supplying a new one. Only while the\nscheme, host and port of the endpoint stay the same.",
             "type": "boolean"
           },
           "limits": {
@@ -4390,6 +4390,11 @@
               }
             ],
             "description": "Provider to use, or none to disable the assistant."
+          },
+          "share_library": {
+            "default": false,
+            "description": "Allow draft prompts to list names, hashes and kinds of library files\nfor a remote provider. Off unless set. A local provider always gets\nthe listing.",
+            "type": "boolean"
           }
         },
         "title": "ConfigureInput",
@@ -4847,6 +4852,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "share_library": {
+            "description": "Whether draft prompts may list library files for a remote provider.",
+            "type": "boolean"
+          },
           "usage": {
             "$ref": "#/components/schemas/assistant.status.Output/$defs/Ledger",
             "description": "Cumulative usage."
@@ -4855,6 +4864,7 @@
         "required": [
           "provider",
           "key_configured",
+          "share_library",
           "pricing",
           "limits",
           "usage",
@@ -4878,6 +4888,11 @@
               {
                 "const": "ok",
                 "description": "The provider answered a chat completion.",
+                "type": "string"
+              },
+              {
+                "const": "not_usable",
+                "description": "No usable provider at a loopback or private address, or a name that\nleads to no permitted address. Deliberately says no more.",
                 "type": "string"
               },
               {
@@ -50830,6 +50845,11 @@
                 "type": "string"
               },
               {
+                "const": "provider_needs_owner",
+                "description": "The provider has a loopback or private address and was saved before\nthat needed permission. An owner of the installation must save it again;\ntriage then resumes by itself.",
+                "type": "string"
+              },
+              {
                 "const": "remote_not_approved",
                 "description": "The provider is remote and sending moderation material to it was not approved.",
                 "type": "string"
@@ -51214,6 +51234,11 @@
               {
                 "const": "no_provider",
                 "description": "The network has no model provider.",
+                "type": "string"
+              },
+              {
+                "const": "provider_needs_owner",
+                "description": "The provider has a loopback or private address and was saved before\nthat needed permission. An owner of the installation must save it again;\ntriage then resumes by itself.",
                 "type": "string"
               },
               {
@@ -78166,7 +78191,7 @@
     },
     "/v1/operations/assistant.test": {
       "post": {
-        "description": "Checks the saved provider settings and key with one small chat completion and explains the answer in plain words: working, wrong address, wrong key, unknown model or no answer in time. Spends a few tokens of the network's budget. Never returns the key or the provider's response body.",
+        "description": "Checks the saved provider settings and key with one small chat completion and explains the answer in plain words: working, wrong address, wrong key, unknown model or no answer in time. For a loopback or private address it only says whether a usable provider answered. Spends a few tokens of the network's budget. Never returns the key or the provider's response body.",
         "operationId": "assistant.test",
         "parameters": [
           {
@@ -94895,7 +94920,7 @@
     },
     "/v1/operations/moderation.assist.configure": {
       "post": {
-        "description": "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence. Turning it on clears an automatic pause after a spent budget or a provider failure.",
+        "description": "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence, which is withdrawn when the address of the provider changes. Turning it on clears an automatic pause after a spent budget or a provider failure.",
         "operationId": "moderation.assist.configure",
         "parameters": [
           {
