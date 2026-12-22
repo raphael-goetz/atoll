@@ -23,6 +23,7 @@ use atoll_types::{
     InstanceId, NetworkId, OperationId, Timestamp,
     players::{Destination, PlayerRef, Profile},
 };
+use atoll_wire::player::PlayerPacket;
 use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
@@ -1169,7 +1170,7 @@ async fn nobody_on_the_death_screen_is_observed_or_restored() -> Result {
     let server = InstanceId::generate();
     let connect = async |name: &str| {
         let options = BotOptions {
-            respawn: false,
+            auto_respawn: false,
             ..BotOptions::named(name)
         };
         Bot::connect(engine.local_addr(), options).await
@@ -1217,7 +1218,7 @@ async fn nobody_on_the_death_screen_is_observed_or_restored() -> Result {
             }
         }
     };
-    let died = |event: &BotEvent| matches!(event, BotEvent::Died);
+    let died = |event: &BotEvent| matches!(event, BotEvent::Player(PlayerPacket::Health { health, .. }) if *health <= 0.0);
 
     engine.run_console_command("kill Suspect").await?;
     target.wait_for(died, WAIT).await?;

@@ -72,9 +72,9 @@ pub struct BotOptions {
     /// Treat play packets that fail to decode as unobserved instead of
     /// closing the connection. Load runs against other servers use this.
     pub lenient: bool,
-    /// Respawn as soon as the player dies. When off, the bot stays on the
+    /// Respawn as soon as the bot dies. Without it a dead bot stays on the
     /// death screen until [`Bot::respawn`].
-    pub respawn: bool,
+    pub auto_respawn: bool,
 }
 
 impl Default for BotOptions {
@@ -86,7 +86,7 @@ impl Default for BotOptions {
             observe_chunks: false,
             pack_responses: Vec::new(),
             lenient: false,
-            respawn: true,
+            auto_respawn: true,
         }
     }
 }
@@ -204,8 +204,6 @@ pub enum BotEvent {
         /// Source position in blocks.
         position: [f64; 3],
     },
-    /// The player died.
-    Died,
     /// Initial spawn or a server-initiated position correction.
     PositionSync {
         /// Position after applying relative coordinates.
@@ -261,6 +259,10 @@ pub enum BotEvent {
     Camera(i32),
     /// An action bar, title, boss bar or sidebar packet as a stock client gets it.
     Hud(atoll_wire::hud::HudPacket),
+    /// The bot entered a world, its health changed, or the server opened the
+    /// death screen or showed text above its hotbar. That text follows as a
+    /// system message too. Health of zero or less means the bot died.
+    Player(atoll_wire::player::PlayerPacket),
     /// An inventory window opened, changed or closed.
     Window(atoll_wire::menus::WindowPacket),
     /// The server disconnected the bot or the transport failed.
@@ -495,10 +497,9 @@ impl Bot {
             .await
     }
 
-    /// Leave the death screen. Bots do this on their own unless
-    /// [`BotOptions::respawn`] is off.
+    /// Leave the death screen, see [`BotOptions::auto_respawn`].
     pub async fn respawn(&self) -> Result<(), BotError> {
-        self.send(serverbound::respawn()?, Change::None).await
+        self.send(serverbound::respawn()?, Change::Respawn).await
     }
 
     /// Close an open window, as the client does on Escape.
