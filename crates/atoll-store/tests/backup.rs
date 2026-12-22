@@ -5,7 +5,7 @@ use std::{fs, path::Path};
 use atoll_store::{
     Error, ReadTransaction, Reversibility, Storage, Store, StoreMigration, Table, WriteTransaction,
     WriteTx,
-    backup::{BackupError, BackupOptions, RecoveryKey, Repository, Retention},
+    backup::{BackupError, BackupOptions, RecoveryKey, Repository, Retention, checkpoint_digest},
 };
 use serde_json::{Value, json};
 
@@ -21,6 +21,30 @@ fn options(created_at: u64) -> BackupOptions {
     }
 }
 
+/// Publish a checkpoint as a server does: staged, renamed to its digest, then
+/// named by an atomic manifest replacement.
+fn publish(
+    world: &Path,
+    level: &[u8],
+    region: &[u8],
+) -> Result<String, Box<dyn std::error::Error>> {
+    let checkpoints = world.join(".atoll/checkpoints");
+    let staging = checkpoints.join(".tmp-fixture");
+    fs::create_dir_all(staging.join("region"))?;
+    fs::create_dir_all(staging.join("empty"))?;
+    fs::write(staging.join("level.dat"), level)?;
+    fs::write(staging.join("region/r.0.0.mca"), region)?;
+    let digest = checkpoint_digest(&staging)?;
+    fs::rename(&staging, checkpoints.join(&digest))?;
+    let manifest = world.join(".atoll/.tmp-CURRENT");
+    fs::write(
+        &manifest,
+        format!("generation = 1\ndigest = \"{digest}\"\n"),
+    )?;
+    fs::rename(manifest, world.join(".atoll/CURRENT"))?;
+    Ok(digest)
+}
+
 fn installation(data: &Path) -> Result<Store, Box<dyn std::error::Error>> {
     let store = Store::open(data)?;
     let blob = store.blobs().put(b"pack bytes")?;
@@ -32,16 +56,7 @@ fn installation(data: &Path) -> Result<Store, Box<dyn std::error::Error>> {
     })?;
     fs::write(data.join("webhooks.key"), [1; 32])?;
     let world = data.join("node/dev/instances/ins_survival/world");
-    let digest = "ab".repeat(32);
-    let checkpoint = world.join(".atoll/checkpoints").join(&digest);
-    fs::create_dir_all(checkpoint.join("region"))?;
-    fs::create_dir_all(checkpoint.join("empty"))?;
-    fs::write(checkpoint.join("level.dat"), b"saved level")?;
-    fs::write(checkpoint.join("region/r.0.0.mca"), vec![3; 9000])?;
-    fs::write(
-        world.join(".atoll/CURRENT"),
-        format!("generation = 1\ndigest = \"{digest}\"\n"),
-    )?;
+    publish(&world, b"saved level", &[3; 9000])?;
     fs::write(world.join(".atoll/generation"), "1")?;
     // Live, unsaved state must not enter the backup.
     fs::write(world.join("level.dat"), b"live level")?;
@@ -117,6 +132,89 @@ fn restore_rebuilds_records_blobs_keys_and_world_checkpoints() -> TestResult {
             .is_some_and(|e| e.to_string().contains("recovery key"))
     );
     assert!(!other.exists());
+    Ok(())
+}
+
+/// The server publishes checkpoint B after the backup listed checkpoint A,
+/// and in the second case also prunes A while A is being read.
+#[test]
+fn a_checkpoint_published_during_a_backup_never_mixes_two_worlds() -> TestResult {
+    const WORLD: &str = "node/dev/instances/ins_survival/world";
+    for (moment, prune) in [("/.atoll/CURRENT", false), ("/level.dat", true)] {
+        let data = tempfile::tempdir()?;
+        let repo_dir = tempfile::tempdir()?;
+        let store = installation(data.path())?;
+        let world = data.path().join(WORLD);
+        let first = checkpoint_name(&world)?;
+        let key = RecoveryKey::generate()?;
+        let repo = Repository::init(repo_dir.path(), &key.recipient())?;
+        let mut published = None;
+        let generation = store.backup_observed(&repo, &options(1_000), &mut |path| {
+            if published.is_none() && path.starts_with(WORLD) && path.ends_with(moment) {
+                published = publish(&world, b"level B", &[4; 7000]).ok();
+                if prune {
+                    let _ = fs::remove_dir_all(world.join(".atoll/checkpoints").join(&first));
+                }
+            }
+        })?;
+        let second = published.ok_or("the moment never came")?;
+        assert_ne!(first, second);
+        for key in [None, Some(&key)] {
+            let report = repo.verify(&generation.id, key)?;
+            assert_eq!(report.problems, Vec::<String>::new());
+            assert_eq!(report.worlds, Some(1));
+        }
+        let target = tempfile::tempdir()?;
+        let report = repo.restore(None, &key, target.path())?;
+        assert_eq!(report.worlds, 1);
+        let restored = target.path().join(WORLD);
+        // Whole checkpoint A while it exists, whole checkpoint B otherwise.
+        let (name, level, region) = if prune {
+            (second, b"level B".as_slice(), vec![4; 7000])
+        } else {
+            (first, b"saved level".as_slice(), vec![3; 9000])
+        };
+        assert_eq!(checkpoint_name(&restored)?, name);
+        assert_eq!(fs::read(restored.join("level.dat"))?, level);
+        assert_eq!(fs::read(restored.join("region/r.0.0.mca"))?, region);
+        let kept: Vec<_> = fs::read_dir(restored.join(".atoll/checkpoints"))?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(kept, [name.as_str()]);
+    }
+    Ok(())
+}
+
+fn checkpoint_name(world: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    let manifest = fs::read_to_string(world.join(".atoll/CURRENT"))?;
+    let digest = manifest
+        .split('"')
+        .nth(1)
+        .ok_or("the manifest names no checkpoint")?;
+    Ok(digest.into())
+}
+
+/// A source whose checkpoint lacks a file is refused: no generation appears
+/// and the ones before it stay intact.
+#[test]
+fn an_incomplete_checkpoint_is_never_written_as_a_generation() -> TestResult {
+    let data = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = installation(data.path())?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(repo_dir.path(), &key.recipient())?;
+    let good = store.backup(&repo, &options(1_000))?;
+    let world = data.path().join("node/dev/instances/ins_survival/world");
+    let checkpoint = world
+        .join(".atoll/checkpoints")
+        .join(checkpoint_name(&world)?);
+    fs::remove_file(checkpoint.join("region/r.0.0.mca"))?;
+    assert!(matches!(
+        store.backup(&repo, &options(2_000)),
+        Err(BackupError::DamagedSource(_))
+    ));
+    assert_eq!(repo.generations()?, [good.clone()]);
+    assert!(repo.verify(&good.id, Some(&key))?.problems.is_empty());
     Ok(())
 }
 

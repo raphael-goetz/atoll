@@ -37,6 +37,8 @@ pub use repo::{
     BackupOptions, GenerationSummary, PruneReport, Repository, RestoreReport, VerifyReport,
 };
 pub use retention::Retention;
+#[doc(hidden)]
+pub use source::checkpoint_digest;
 
 /// Failures of backup, verification, retention and restore.
 #[derive(Debug, thiserror::Error)]

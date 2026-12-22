@@ -26,6 +26,9 @@ const DUMP_FILE: &str = ".backup-store-dump";
 const CHUNK_AAD: &[u8] = b"atoll.backup.chunk.v1";
 const CHUNK_CONTEXT: &[u8] = b"atoll backup v1 chunk key\0";
 const NONCE: [u8; 12] = [0; 12];
+/// Listings of one world per generation. A retry is needed only when its
+/// server published and pruned checkpoints while the files were read.
+const WORLD_ATTEMPTS: usize = 5;
 
 #[derive(Serialize, Deserialize)]
 struct Config {
@@ -45,6 +48,10 @@ struct Manifest {
     id: String,
     created_at: u64,
     objects: Vec<ObjectRef>,
+    /// Worlds whose files were matched to the checkpoint their manifest names
+    /// before this generation was written. Absent in older generations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worlds: Option<usize>,
     key: WrappedKey,
     body: String,
 }
@@ -134,6 +141,12 @@ pub struct VerifyReport {
     pub objects: usize,
     /// Files decrypted and checked, when a recovery key was supplied.
     pub entries: Option<usize>,
+    /// Persistent worlds whose files belong to the checkpoint their manifest
+    /// names. Without the recovery key this is what the backup proved when it
+    /// wrote the generation. Absent when an older Atoll wrote it: check such a
+    /// generation offline with the recovery key.
+    #[serde(default)]
+    pub worlds: Option<usize>,
     /// Problems, each naming an object or a path. Empty when intact.
     pub problems: Vec<String>,
 }
@@ -235,6 +248,59 @@ fn blob_name(relative: &str) -> Option<String> {
     let rest = relative.strip_prefix("blobs/")?;
     let (dir, file) = rest.split_once('/')?;
     (dir.len() == 2 && !file.contains('/')).then(|| format!("{dir}{file}"))
+}
+
+/// The world directory of a `<world>/.atoll/CURRENT` entry.
+fn world_of(entry: &Entry) -> Option<&str> {
+    (entry.kind == Kind::File)
+        .then(|| entry.path.strip_suffix("/.atoll/CURRENT"))
+        .flatten()
+}
+
+/// Whether the entries of `world` are exactly the checkpoint `manifest`
+/// names. See [`source::TreeHash`].
+fn check_world(entries: &[Entry], world: &str, manifest: &str) -> Result<(), String> {
+    let digest = source::current_checkpoint(manifest)
+        .ok_or_else(|| format!("{world}/.atoll/CURRENT: invalid manifest"))?;
+    let checkpoints = format!("{world}/.atoll/checkpoints/");
+    let mut present = false;
+    let mut tree = source::TreeHash::default();
+    for entry in entries {
+        let Some(path) = entry.path.strip_prefix(&checkpoints) else {
+            continue;
+        };
+        let inner = match path.split_once('/') {
+            None if path == digest && entry.kind == Kind::Directory => {
+                present = true;
+                continue;
+            }
+            Some((name, inner)) if name == digest => inner,
+            _ => {
+                return Err(format!(
+                    "{world}: holds files of another checkpoint than {digest}, which its manifest names"
+                ));
+            }
+        };
+        let content = match entry.kind {
+            Kind::Directory => None,
+            _ => Some(
+                blake3::Hash::from_hex(&entry.digest)
+                    .map_err(|_| format!("{}: invalid content digest", entry.path))?,
+            ),
+        };
+        tree.add(inner, content);
+    }
+    if !present {
+        return Err(format!(
+            "{world}: the files of checkpoint {digest}, which its manifest names, are missing"
+        ));
+    }
+    if tree.finish() != digest {
+        return Err(format!(
+            "{world}: the files do not match checkpoint {digest}, which its manifest names"
+        ));
+    }
+    Ok(())
 }
 
 impl Repository {
@@ -432,8 +498,36 @@ impl Repository {
             .map_err(|_| format!("object {} fails authentication", object.id))
     }
 
+    /// The worlds of a generation and what is wrong with them. Only world
+    /// manifests are decrypted.
+    fn check_worlds(
+        &self,
+        objects: &BTreeMap<&str, &ObjectRef>,
+        body: &Body,
+    ) -> (usize, Vec<String>) {
+        let mut worlds = 0;
+        let mut problems = Vec::new();
+        for entry in &body.entries {
+            let Some(world) = world_of(entry) else {
+                continue;
+            };
+            worlds += 1;
+            let mut text = Vec::new();
+            let read: Result<(), String> = entry.chunks.iter().try_for_each(|chunk| {
+                text.extend_from_slice(&self.chunk_plain(objects, chunk)?);
+                Ok(())
+            });
+            let checked = read
+                .map_err(|problem| format!("{}: {problem}", entry.path))
+                .and_then(|()| check_world(&body.entries, world, &String::from_utf8_lossy(&text)));
+            problems.extend(checked.err());
+        }
+        (worlds, problems)
+    }
+
     /// Check every object of a generation by digest. With the recovery key,
-    /// also decrypt every file and compare its digest. Nothing is restored.
+    /// also decrypt every file, compare its digest and check that the files of
+    /// every world are the checkpoint its manifest names. Nothing is restored.
     pub fn verify(&self, id: &str, key: Option<&RecoveryKey>) -> Result<VerifyReport, BackupError> {
         let manifest = self.read_manifest(id)?;
         let mut problems: Vec<String> = manifest
@@ -442,6 +536,7 @@ impl Repository {
             .filter_map(|object| self.check_object(object).err())
             .collect();
         let mut entries = None;
+        let mut worlds = manifest.worlds;
         if let Some(key) = key {
             let body = self.open_body(&manifest, key)?;
             let objects = manifest
@@ -471,12 +566,16 @@ impl Repository {
                 }
             }
             entries = Some(body.entries.len());
+            let (checked, mixed) = self.check_worlds(&objects, &body);
+            worlds = Some(checked);
+            problems.extend(mixed);
         }
         problems.dedup();
         Ok(VerifyReport {
             generation: manifest.id,
             objects: manifest.objects.len(),
             entries,
+            worlds,
             problems,
         })
     }
@@ -615,7 +714,11 @@ impl Repository {
             .iter()
             .map(|o| (o.id.as_str(), o))
             .collect();
-        let mut problems = Vec::new();
+        // A generation that mixes two checkpoints fails before any write.
+        let (_, mut problems) = self.check_worlds(&objects, body);
+        if !problems.is_empty() {
+            return Err(BackupError::Damaged(problems));
+        }
         let mut report = RestoreReport {
             generation: manifest.id.clone(),
             created_at: manifest.created_at,
@@ -673,7 +776,7 @@ impl Repository {
             set_mode(&destination, entry.mode)?;
             if entry.kind == Kind::File {
                 report.files += 1;
-                if entry.path.ends_with("/.atoll/CURRENT") {
+                if world_of(entry).is_some() {
                     worlds.push(entry.path.clone());
                 }
             }
@@ -779,6 +882,8 @@ struct Writer<'a> {
     base: u64,
     added: u64,
     limit: Option<u64>,
+    /// Told each path right before its content is read.
+    observe: &'a mut dyn FnMut(&str),
 }
 
 impl Writer<'_> {
@@ -850,6 +955,76 @@ impl Writer<'_> {
             chunks,
         })
     }
+
+    /// Store one listed item. `None` means it no longer exists.
+    fn item(&mut self, item: source::Item) -> Result<Option<Entry>, BackupError> {
+        if item.directory {
+            return Ok(Some(Entry {
+                path: item.relative,
+                kind: Kind::Directory,
+                mode: item.mode,
+                size: 0,
+                digest: String::new(),
+                chunks: Vec::new(),
+            }));
+        }
+        (self.observe)(&item.relative);
+        if let Some(content) = item.content {
+            return self
+                .entry(item.relative, Kind::File, item.mode, content.as_bytes())
+                .map(Some);
+        }
+        let file = match File::open(&item.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        self.entry(item.relative, Kind::File, item.mode, BufReader::new(file))
+            .map(Some)
+    }
+
+    /// Store one world from a single checkpoint. Its server may supersede and
+    /// prune that checkpoint meanwhile; then start over with the current one.
+    fn world(&mut self, world: &source::World) -> Result<Vec<Entry>, BackupError> {
+        let referenced = self.referenced.clone();
+        let mut last = BackupError::DamagedSource("world checkpoint".into());
+        for _ in 0..WORLD_ATTEMPTS {
+            match self.world_once(world) {
+                Err(error @ BackupError::DamagedSource(_)) => last = error,
+                Err(BackupError::Io(error)) if error.kind() == ErrorKind::NotFound => {
+                    last = error.into();
+                }
+                done => return done,
+            }
+            self.referenced.clone_from(&referenced);
+        }
+        Err(last)
+    }
+
+    fn world_once(&mut self, world: &source::World) -> Result<Vec<Entry>, BackupError> {
+        let Some(items) = source::world(world)? else {
+            return Ok(Vec::new());
+        };
+        let mut manifest = None;
+        let mut entries = Vec::new();
+        for item in items {
+            let path = item.relative.clone();
+            if item.content.is_some() {
+                manifest.clone_from(&item.content);
+            }
+            entries.push(self.item(item)?.ok_or_else(|| {
+                BackupError::DamagedSource(format!("{path} disappeared while it was read"))
+            })?);
+        }
+        // Never write a generation whose world could not be restored.
+        for entry in &entries {
+            if let Some(world) = world_of(entry) {
+                check_world(&entries, world, manifest.as_deref().unwrap_or_default())
+                    .map_err(BackupError::DamagedSource)?;
+            }
+        }
+        Ok(entries)
+    }
 }
 
 impl Store {
@@ -861,6 +1036,18 @@ impl Store {
         &self,
         repo: &Repository,
         options: &BackupOptions,
+    ) -> Result<GenerationSummary, BackupError> {
+        self.backup_observed(repo, options, &mut |_| ())
+    }
+
+    /// [`Self::backup`] that reports each path right before it reads the
+    /// content. Tests change the source at an exact moment with it.
+    #[doc(hidden)]
+    pub fn backup_observed(
+        &self,
+        repo: &Repository,
+        options: &BackupOptions,
+        observe: &mut dyn FnMut(&str),
     ) -> Result<GenerationSummary, BackupError> {
         let _lock = repo.lock()?;
         let recipient = repo.recipient()?;
@@ -876,6 +1063,7 @@ impl Store {
             base: repo.usage()?,
             added: 0,
             limit: options.max_bytes,
+            observe,
         };
         let result = self
             .blobs()
@@ -913,25 +1101,21 @@ impl Store {
             BufReader::new(dump.reopen()?),
         )?];
         drop(dump);
-        for item in source::collect(data)? {
-            if item.directory {
-                entries.push(Entry {
-                    path: item.relative,
-                    kind: Kind::Directory,
-                    mode: item.mode,
-                    size: 0,
-                    digest: String::new(),
-                    chunks: Vec::new(),
-                });
-                continue;
-            }
-            let file = match File::open(&item.path) {
-                Ok(file) => file,
-                // Removed between listing and reading, such as a stopped instance.
-                Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                Err(error) => return Err(error.into()),
+        let mut worlds = 0;
+        for listed in source::collect(data)? {
+            let item = match listed {
+                source::Listed::Item(item) => item,
+                source::Listed::World(world) => {
+                    let copied = writer.world(&world)?;
+                    worlds += usize::from(!copied.is_empty());
+                    entries.extend(copied);
+                    continue;
+                }
             };
-            let entry = writer.entry(item.relative, Kind::File, item.mode, BufReader::new(file))?;
+            // Removed between listing and reading, such as a stopped instance.
+            let Some(entry) = writer.item(item)? else {
+                continue;
+            };
             if let Some(name) = blob_name(&entry.path)
                 && name != entry.digest
             {
@@ -955,6 +1139,7 @@ impl Store {
                     size: *size,
                 })
                 .collect(),
+            worlds: Some(worlds),
             key: recipient.wrap(&data_key)?,
             body: String::new(),
         };

@@ -16,7 +16,10 @@
 //!
 //! A persistent world is a directory with `.atoll/CURRENT`. Its generation
 //! counter, its manifest and the one checkpoint the manifest names are kept;
-//! restore copies that checkpoint back into the world directory.
+//! restore copies that checkpoint back into the world directory. A running
+//! server may publish the next checkpoint at any moment, so the manifest is
+//! read exactly once per attempt and its text is what the generation stores.
+//! The live files of a world without any checkpoint are kept as they are.
 
 use std::{
     fs,
@@ -32,6 +35,21 @@ pub(crate) struct Item {
     pub path: PathBuf,
     pub directory: bool,
     pub mode: Option<u32>,
+    /// Content that was read when the item was listed and must be stored
+    /// instead of what the file holds later.
+    pub content: Option<String>,
+}
+
+/// A persistent world, listed when its turn comes with [`world`].
+pub(crate) struct World {
+    relative: String,
+    path: PathBuf,
+}
+
+/// One result of [`collect`].
+pub(crate) enum Listed {
+    Item(Item),
+    World(World),
 }
 
 fn skipped_name(name: &str) -> bool {
@@ -68,6 +86,47 @@ pub(crate) fn current_checkpoint(manifest: &str) -> Option<&str> {
     })
 }
 
+/// The hash that names a checkpoint, over its sorted tree. The definition
+/// belongs to the server that writes checkpoints
+/// (`crates/atoll-pumpkin/src/checkpoint.rs`): per entry a kind byte, the
+/// length-prefixed relative path and, for a file, the hash of its content.
+#[derive(Default)]
+pub(crate) struct TreeHash(blake3::Hasher);
+
+impl TreeHash {
+    /// Add a file with its content hash, or a directory without one.
+    pub(crate) fn add(&mut self, path: &str, content: Option<blake3::Hash>) {
+        self.0.update(&[u8::from(content.is_none())]);
+        self.0.update(&(path.len() as u64).to_le_bytes());
+        self.0.update(path.as_bytes());
+        if let Some(content) = content {
+            self.0.update(content.as_bytes());
+        }
+    }
+
+    pub(crate) fn finish(&self) -> String {
+        self.0.finalize().to_hex().to_string()
+    }
+}
+
+/// Name a directory as a server would name it as a checkpoint. For tests that
+/// build world fixtures without a server.
+#[doc(hidden)]
+pub fn checkpoint_digest(directory: &Path) -> Result<String, BackupError> {
+    let mut items = Vec::new();
+    walk_all(directory, "", &mut items)?;
+    let mut tree = TreeHash::default();
+    for item in items {
+        let content = if item.directory {
+            None
+        } else {
+            Some(blake3::hash(&fs::read(&item.path)?))
+        };
+        tree.add(&item.relative, content);
+    }
+    Ok(tree.finish())
+}
+
 fn join(prefix: &str, name: &str) -> String {
     if prefix.is_empty() {
         name.into()
@@ -77,17 +136,17 @@ fn join(prefix: &str, name: &str) -> String {
 }
 
 /// List the items in a stable order: parents before children, names sorted.
-pub(crate) fn collect(root: &Path) -> Result<Vec<Item>, BackupError> {
+pub(crate) fn collect(root: &Path) -> Result<Vec<Listed>, BackupError> {
     let mut items = Vec::new();
     walk(root, "", &mut items)?;
     Ok(items)
 }
 
-fn walk(dir: &Path, prefix: &str, items: &mut Vec<Item>) -> Result<(), BackupError> {
-    let manifest = dir.join(".atoll").join("CURRENT");
-    if !prefix.is_empty() && fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
-        return world(dir, prefix, &manifest, items);
-    }
+fn manifest(world: &Path) -> PathBuf {
+    world.join(".atoll").join("CURRENT")
+}
+
+fn walk(dir: &Path, prefix: &str, items: &mut Vec<Listed>) -> Result<(), BackupError> {
     let mut entries = match fs::read_dir(dir) {
         Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
         // A directory removed while walking, such as a finished instance.
@@ -95,12 +154,27 @@ fn walk(dir: &Path, prefix: &str, items: &mut Vec<Item>) -> Result<(), BackupErr
         Err(error) => return Err(error.into()),
     };
     entries.sort_by_key(|entry| entry.file_name());
+    // Checked after the listing: a first checkpoint published in between
+    // makes this directory a world and its live files are left out.
+    if !prefix.is_empty() && fs::symlink_metadata(manifest(dir)).is_ok_and(|m| m.is_file()) {
+        items.push(Listed::World(World {
+            relative: prefix.into(),
+            path: dir.into(),
+        }));
+        return Ok(());
+    }
     for entry in entries {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
         let relative = join(prefix, &name);
-        if skipped_name(&name) || skipped_path(&relative) {
+        if skipped_name(&name)
+            || skipped_path(&relative)
+            || relative.ends_with("/.atoll/checkpoints")
+            || relative.ends_with("/.atoll/CURRENT")
+        {
+            // The last two appear only while a world without a checkpoint
+            // publishes its first one. The next generation holds it.
             continue;
         }
         let metadata = match fs::symlink_metadata(entry.path()) {
@@ -114,28 +188,35 @@ fn walk(dir: &Path, prefix: &str, items: &mut Vec<Item>) -> Result<(), BackupErr
                 path: entry.path(),
                 directory: true,
                 mode: mode(&metadata),
+                content: None,
             };
-            items.push(item);
+            items.push(Listed::Item(item));
             walk(&entry.path(), &relative, items)?;
         } else if metadata.is_file() {
-            items.push(Item {
+            items.push(Listed::Item(Item {
                 relative,
                 path: entry.path(),
                 directory: false,
                 mode: mode(&metadata),
-            });
+                content: None,
+            }));
         }
     }
     Ok(())
 }
 
-fn world(
-    dir: &Path,
-    prefix: &str,
-    manifest: &Path,
-    items: &mut Vec<Item>,
-) -> Result<(), BackupError> {
-    let text = fs::read_to_string(manifest)?;
+/// List a world's control files and the checkpoint its manifest names now.
+/// `None` means the world was removed since [`collect`] saw it. An error can
+/// mean that the checkpoint was superseded and pruned; the caller retries.
+pub(crate) fn world(world: &World) -> Result<Option<Vec<Item>>, BackupError> {
+    let (dir, prefix) = (world.path.as_path(), world.relative.as_str());
+    let manifest = manifest(dir);
+    let text = match fs::read_to_string(&manifest) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut items = Vec::new();
     let digest = current_checkpoint(&text)
         .ok_or_else(|| BackupError::DamagedSource(format!("{prefix}/.atoll/CURRENT")))?;
     let control = dir.join(".atoll");
@@ -153,11 +234,7 @@ fn world(
             control.join("checkpoints"),
             true,
         ),
-        (
-            join(&control_prefix, "CURRENT"),
-            manifest.to_path_buf(),
-            false,
-        ),
+        (join(&control_prefix, "CURRENT"), manifest.clone(), false),
         (
             join(&control_prefix, "generation"),
             control.join("generation"),
@@ -169,6 +246,7 @@ fn world(
         };
         if metadata.is_dir() == directory {
             items.push(Item {
+                content: (path == manifest).then(|| text.clone()),
                 relative,
                 path,
                 directory,
@@ -182,9 +260,11 @@ fn world(
         path: checkpoint.clone(),
         directory: true,
         mode: mode(&fs::symlink_metadata(&checkpoint)?),
+        content: None,
     });
     // A checkpoint is immutable once published, so walk all of it.
-    walk_all(&checkpoint, &checkpoint_prefix, items)
+    walk_all(&checkpoint, &checkpoint_prefix, &mut items)?;
+    Ok(Some(items))
 }
 
 fn walk_all(dir: &Path, prefix: &str, items: &mut Vec<Item>) -> Result<(), BackupError> {
@@ -202,6 +282,7 @@ fn walk_all(dir: &Path, prefix: &str, items: &mut Vec<Item>) -> Result<(), Backu
                 path: entry.path(),
                 directory: true,
                 mode: mode(&metadata),
+                content: None,
             });
             walk_all(&entry.path(), &relative, items)?;
         } else if metadata.is_file() {
@@ -210,6 +291,7 @@ fn walk_all(dir: &Path, prefix: &str, items: &mut Vec<Item>) -> Result<(), Backu
                 path: entry.path(),
                 directory: false,
                 mode: mode(&metadata),
+                content: None,
             });
         }
     }
