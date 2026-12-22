@@ -13,9 +13,24 @@ async fn social(bot: &mut Bot, command: &str) -> Result {
     notice(bot, "Social request completed.").await
 }
 
-async fn refused(bot: &mut Bot) -> Result {
-    bot.wait_for(|event| matches!(event, BotEvent::SystemMessage(_)), WAIT)
-        .await?;
+// The sender's proxy refuses the attempt with the restriction notice and
+// records the sanction as the reason.
+async fn refused(bot: &mut Bot, edge: &Gateway) -> Result {
+    notice(bot, "Chat is unavailable.").await?;
+    let (sender, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+    // Newest first.
+    let records = edge.chat.as_ref().ok_or("missing chat")?.records();
+    let last = records
+        .iter()
+        .find(|r| r.sender == sender)
+        .ok_or("missing record")?;
+    assert!(
+        last.outcomes
+            .contains(&Outcome::Rejected(Rejection::Restricted)),
+        "{:?}",
+        last.outcomes
+    );
+    assert!(!last.outcomes.contains(&Outcome::Relayed));
     Ok(())
 }
 
@@ -65,6 +80,9 @@ async fn chat_crosses_proxies_with_restrictions_at_the_origin_and_audience_at_th
     let engines = [("first", &first), ("second", &second)];
 
     // Visitor and Staffer are staff. Each proxy also has one ordinary player.
+    // The default limits allow a player 8 attempts in any rolling second. No
+    // bot sends more than 8 messages in the whole scenario, so only the
+    // duplicate check below can limit anyone, however fast the run is.
     let mut visitor = a.connect("Visitor").await?;
     let mut alpha = a.connect("Alpha").await?;
     let mut member = b.connect("Member").await?;
@@ -134,7 +152,7 @@ async fn chat_crosses_proxies_with_restrictions_at_the_origin_and_audience_at_th
     heard(&mut member, "[Global] <Alpha> alpha global").await?;
     bravo.command("/g bravo global").await?;
     heard(&mut visitor, "[Global] <Bravo> bravo global").await?;
-    visitor.command("/g marker one").await?;
+    staffer.command("/g marker one").await?;
     silent(&mut bravo, "alpha global", "marker one").await?;
     silent(&mut alpha, "bravo global", "marker one").await?;
 
@@ -168,14 +186,15 @@ async fn chat_crosses_proxies_with_restrictions_at_the_origin_and_audience_at_th
             .any(|r| r.channel == "global" && r.outcomes.contains(&Outcome::Relayed))
     );
 
-    // The duplicate quota holds wherever the recipients are.
-    alpha.command("/g same words").await?;
-    heard(&mut member, "[Global] <Alpha> same words").await?;
-    alpha.command("/g same words").await?;
-    notice(&mut alpha, "You are sending messages too quickly.").await?;
-    visitor.command("/g marker three").await?;
+    // The duplicate quota holds wherever the recipients are. The marker comes
+    // from the same sender, so it arrives after any relayed copy.
+    bravo.command("/g same words").await?;
+    heard(&mut visitor, "[Global] <Bravo> same words").await?;
+    bravo.command("/g same words").await?;
+    notice(&mut bravo, "You are sending messages too quickly.").await?;
+    bravo.command("/g marker three").await?;
     let mut copies = 0;
-    member
+    visitor
         .wait_for(
             |event| {
                 if let BotEvent::Chat { text, .. } = event {
@@ -238,10 +257,10 @@ async fn chat_crosses_proxies_with_restrictions_at_the_origin_and_audience_at_th
     a.synced(2).await?;
     b.synced(2).await?;
     alpha.command("/g muted on a").await?;
-    refused(&mut alpha).await?;
+    refused(&mut alpha, &a).await?;
     bravo.command("/g muted on b").await?;
-    refused(&mut bravo).await?;
-    visitor.command("/g marker four").await?;
+    refused(&mut bravo, &b).await?;
+    member.command("/g marker four").await?;
     silent(&mut member, "muted on", "marker four").await?;
     silent(&mut staffer, "muted on", "marker four").await?;
     silent(&mut visitor, "muted on", "marker four").await?;
