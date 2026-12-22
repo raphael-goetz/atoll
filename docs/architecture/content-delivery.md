@@ -90,12 +90,16 @@ server does not become ready.
 - **No pin:** nothing is fetched and no section is written, so the server
   runs vanilla.
 - **Same pin after a restart:** the node reopens the verified cache with
-  the recorded settings and reuses it without asking control, so a restart
-  works while control is unreachable.
+  the recorded settings and reuses it, so a restart works while control is
+  unreachable. Only when the record has no Java build does the node ask
+  control once whether there is one now.
+- **Short control failure:** the instance stays in `preparing` and the node
+  repeats the transfer until `startup_ms` has passed. Transfers run beside
+  the supervision loop, so a slow download delays neither heartbeats nor
+  other servers.
 - **Release cannot be fetched or verified:** the node reports the instance
-  `failed` with a reason in its status: `content_unavailable` (retried
-  within the restart limit), `content_forbidden`, `content_rejected` or
-  `content_staging_failed`. During a rollout the replacement never becomes
+  `failed` with a reason in its status: `content_unavailable`,
+  `content_forbidden`, `content_rejected` or `content_staging_failed`. During a rollout the replacement never becomes
   ready, the health gate rolls the group back and the previous instances
   keep serving. The controller does not retry a pin whose rollout rolled
   back until the environment moves again.

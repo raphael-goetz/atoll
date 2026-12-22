@@ -13,6 +13,7 @@ mod inventory;
 mod local;
 mod monitor;
 mod runtime;
+mod transfer;
 
 pub use runtime::{CONSOLE_CAPABILITY, RuntimeLink};
 
@@ -26,16 +27,14 @@ use std::{
 
 use atoll_client::Client;
 use atoll_control::{
-    Assignments, Enroll, FetchArtifact, Intent, MAX_RESTARTS, Node, Phase, Poll, Report,
-    RuntimeOutcome, RuntimePhase, Transition, Work,
+    Assignments, Enroll, Intent, MAX_RESTARTS, Node, Phase, Poll, Report, RuntimeOutcome,
+    RuntimePhase, Transition, Work,
 };
 use atoll_ops::{
-    control::{NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT},
+    control::{NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT},
     instances::{Exchange, NODE_ACCESS, Response, Work as Access},
 };
-use atoll_store::{BlobError, BlobId, BlobStore};
 use atoll_types::{ApiError, ErrorCode, InstanceId, NetworkId, NodeId, Scope, Timestamp};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tracing::{info, warn};
 
@@ -188,6 +187,8 @@ pub struct Agent {
     last_ready: HashMap<(InstanceId, u64), (u32, Option<u64>)>,
     orphans: HashMap<(InstanceId, u64), Survivor>,
     local_forwarding: Option<PathBuf>,
+    /// Downloads of lifetimes that have not started yet.
+    transfers: HashMap<(InstanceId, u64), transfer::Running>,
     /// Answers to relayed reads, sent with the next exchange.
     responses: Vec<Response>,
     _lease: File,
@@ -269,6 +270,7 @@ impl Agent {
             last_ready: HashMap::new(),
             orphans: HashMap::new(),
             local_forwarding,
+            transfers: HashMap::new(),
             responses: Vec::new(),
             client: base.clone().bearer(identity),
             enrollment: enrollment.map(|token| base.bearer(token)),
@@ -282,6 +284,7 @@ impl Agent {
     /// transition. This final cleanup also works if control has stopped.
     /// Dropping an agent without calling this method preserves running games.
     pub async fn shutdown(&mut self) -> Result<(), Error> {
+        self.transfers.clear();
         let grace = Duration::from_millis(self.config.supervision.grace_ms);
         let started = Instant::now();
         loop {
@@ -361,6 +364,25 @@ impl Agent {
             self.validate(&latest)?;
             latest
         };
+        // A withdrawn lifetime needs no download. Its successor writes the
+        // same data directory, so wait until the task has ended.
+        let withdrawn: Vec<_> = self
+            .transfers
+            .keys()
+            .filter(|(id, generation)| {
+                !snapshot.assignments.iter().any(|w| {
+                    w.assignment.id == *id
+                        && w.assignment.generation == *generation
+                        && w.assignment.intent == Intent::Run
+                })
+            })
+            .copied()
+            .collect();
+        for key in withdrawn {
+            if let Some(running) = self.transfers.remove(&key) {
+                running.cancel().await;
+            }
+        }
         self.processes.reap()?;
         let mut changed = self.processes.retire_absent(&snapshot.assignments)?;
         // Release confirmed exits before admitting any new starts.
@@ -703,60 +725,39 @@ impl Agent {
         if self.processes.retiring() {
             return Ok(false);
         }
-        let cache = self.processes.cache();
-        if let Err(error) = self.fetch(work, &cache).await {
-            return match error {
-                Error::Control(e) if e.code == ErrorCode::NotFound => {
-                    self.report(work, Phase::Failed, "artifact_unavailable", false, None)
-                        .await
-                }
-                Error::Control(_) => Err(error),
-                _ => {
-                    self.report(work, Phase::Failed, "artifact_corrupt", false, None)
-                        .await
-                }
-            };
-        }
-        let directory = self.processes.directory(work);
-        fs::create_dir_all(&directory)?;
+        // Transfers run beside this loop. Only a fresh one gets a moment, so
+        // that a lifetime with everything in the cache starts in this tick.
+        let key = (a.id, a.generation);
         let policy = &self.config.supervision;
-        let executable = match artifacts::prepare(
-            &cache,
-            &directory,
-            work,
-            policy.grace_ms,
-            self.local_forwarding.as_deref(),
-        ) {
-            Ok(path) => path,
-            Err(error) => {
-                return self
-                    .report(work, Phase::Failed, error.reason(), false, None)
-                    .await;
-            }
-        };
-        // Provision the pinned content release before the server can start.
-        let provisioned = match content::provision(
-            &self.client,
-            self.config.network_id,
-            work,
-            &directory,
-        )
-        .await
-        {
-            Ok(provisioned) => provisioned,
-            Err(error) => {
-                warn!(instance = %a.id, reason = error.reason(), code = ?error.code(), %error, "content release not provisioned");
-                let retry = error.transient() && a.restarts < policy.restart_limit;
-                return self
-                    .report(work, Phase::Failed, error.reason(), retry, None)
-                    .await;
-            }
-        };
-        if content::configure(&directory, provisioned.as_ref()).is_err() {
-            return self
-                .report(work, Phase::Failed, "invalid_configuration", false, None)
-                .await;
+        let mut wait = Duration::ZERO;
+        if !self.transfers.contains_key(&key) {
+            wait = Duration::from_millis(500);
+            let limit = Duration::from_millis(policy.startup_ms);
+            let transfer = transfer::Transfer {
+                control: transfer::Control::new(self.client.clone(), limit),
+                network_id: self.config.network_id,
+                node_id: self.config.node_id,
+                cache: self.processes.cache(),
+                directory: self.processes.directory(work),
+                grace_ms: policy.grace_ms,
+                forwarding: self.local_forwarding.clone(),
+            };
+            self.transfers.insert(key, transfer.spawn(work.clone()));
         }
+        let Some(result) = (match self.transfers.get_mut(&key) {
+            Some(running) => running.result(wait).await,
+            None => None,
+        }) else {
+            return Ok(false);
+        };
+        self.transfers.remove(&key);
+        let executable = match result {
+            Ok(path) => path,
+            Err(transfer::Failure::Agent(error)) => return Err(error),
+            Err(transfer::Failure::Report(reason)) => {
+                return self.report(work, Phase::Failed, reason, false, None).await;
+            }
+        };
         // A transfer can outlast the original instruction. Recheck the
         // generation, intent and pins before handing off to the monitor.
         let poll = Poll {
@@ -775,56 +776,6 @@ impl Agent {
             self.processes.start(work, executable, &self.config)?;
         }
         Ok(false)
-    }
-
-    async fn fetch(&self, work: &Work, cache: &Path) -> Result<(), Error> {
-        let objects = BlobStore::open(cache).map_err(|_| Error::Inventory)?;
-        for digest in work.manifest.retained_blobs() {
-            let objects = artifacts::for_pin(&objects, work.manifest.runtime_digest, digest);
-            match objects.verify(digest) {
-                Ok(()) => continue,
-                Err(BlobError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => return Err(Error::Assignment),
-            }
-            let request = FetchArtifact {
-                network_id: self.config.network_id,
-                node_id: self.config.node_id,
-                instance_id: work.assignment.id,
-                generation: work.assignment.generation,
-                digest,
-            };
-            let encoded = self
-                .client
-                .read::<String>(NODE_ARTIFACT, &request)
-                .await?
-                .output;
-            let bytes = STANDARD.decode(encoded).map_err(|_| Error::Assignment)?;
-            if BlobId::digest(&bytes) != digest
-                || objects.put(&bytes).map_err(|_| Error::Inventory)? != digest
-            {
-                return Err(Error::Assignment);
-            }
-        }
-        if let Some(digest) = work.manifest.map
-            && work.manifest.distro == "arena"
-        {
-            let request = FetchArtifact {
-                network_id: self.config.network_id,
-                node_id: self.config.node_id,
-                instance_id: work.assignment.id,
-                generation: work.assignment.generation,
-                digest,
-            };
-            let objects = self
-                .client
-                .read::<Vec<String>>(atoll_ops::control::NODE_MAP, &request)
-                .await?
-                .output;
-            let directory = self.processes.directory(work);
-            fs::create_dir_all(&directory)?;
-            arena_map::stage(&directory, objects)?;
-        }
-        Ok(())
     }
 
     async fn report(

@@ -1531,12 +1531,16 @@ async fn a_published_item_reaches_the_lobby_and_a_rollback_follows() -> Result<(
         .join(row["id"].as_str().context("instance")?);
     let local: Value = serde_json::from_slice(&fs::read(record.join("data/content.json"))?)?;
     let (aside, path) = lose_blob(data, &local["items"]["registry"])?;
-    let generation = row["generation"].as_u64().context("generation")?;
-    let status: Value = serde_json::from_slice(&fs::read(
-        record.join(generation.to_string()).join("status.json"),
-    )?)?;
-    let server = u32::try_from(status["pid"].as_u64().context("missing PID")?)?;
-    signal(Pid::from_u32(server), Signal::Kill)?;
+    let kill = |row: &Value| -> Result<()> {
+        let generation = row["generation"].as_u64().context("generation")?;
+        let status: Value = serde_json::from_slice(&fs::read(
+            record.join(generation.to_string()).join("status.json"),
+        )?)?;
+        let server = u32::try_from(status["pid"].as_u64().context("missing PID")?)?;
+        signal(Pid::from_u32(server), Signal::Kill)?;
+        Ok(())
+    };
+    kill(&row)?;
     let restarted = ready
         .until(&staff, "the restarted server", |next, _| {
             next["phase"] == "ready"
@@ -1547,6 +1551,24 @@ async fn a_published_item_reaches_the_lobby_and_a_rollback_follows() -> Result<(
         .await?;
     ensure!(capable(&restarted, "items"), "{restarted}");
     fs::rename(aside, path)?;
+
+    // A record from before the Java build existed gets the items later.
+    let mut early = local.clone();
+    early["items"] = Value::Null;
+    fs::write(
+        record.join("data/content.json"),
+        serde_json::to_vec(&early)?,
+    )?;
+    kill(&restarted)?;
+    let row = restarted;
+    let restarted = ready
+        .until(&staff, "the server with late items", |next, _| {
+            next["phase"] == "ready"
+                && next["runtime"]["release"] == items.as_str()
+                && next["generation"] != row["generation"]
+        })
+        .await?;
+    ensure!(capable(&restarted, "items"), "{restarted}");
 
     // Rolling back in Kraken restores the first release's content as a new
     // release of `dev`. The lobby follows it and no longer has the item.

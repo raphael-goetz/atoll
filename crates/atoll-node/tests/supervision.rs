@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -131,6 +131,10 @@ async fn acceptance() -> Result {
     let origin = format!("http://{}", listener.local_addr()?);
     let downloads = Arc::new(AtomicUsize::new(0));
     let count = downloads.clone();
+    // The first transfer meets a short control failure.
+    let fail = Arc::new(AtomicBool::new(true));
+    let hold = Arc::new(Hold::default());
+    let held = hold.clone();
     let router = Api::new(atoll_auth::registry()?, store.clone())
         .with_origin(origin.clone())
         .with_limits(Limits {
@@ -140,9 +144,18 @@ async fn acceptance() -> Result {
         .router()
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
-                let count = count.clone();
+                let (count, fail, held) = (count.clone(), fail.clone(), held.clone());
                 async move {
                     let artifact = request.uri().path() == "/v1/operations/node.artifact";
+                    if artifact && fail.swap(false, Ordering::Relaxed) {
+                        return axum::response::IntoResponse::into_response(
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        );
+                    }
+                    while artifact && held.active.load(Ordering::Relaxed) {
+                        held.waiting.store(true, Ordering::Relaxed);
+                        sleep(Duration::from_millis(50)).await;
+                    }
                     let response = next.run(request).await;
                     if artifact && response.status().is_success() {
                         count.fetch_add(1, Ordering::Relaxed);
@@ -309,6 +322,16 @@ async fn acceptance() -> Result {
     fs::remove_file(unreachable.join("defer-bind"))?;
     let ready = host.until(&mut agent, both_ready).await?;
     assert_eq!(downloads.load(Ordering::Relaxed), 2);
+    // The failed transfer was repeated without giving up a lifetime.
+    for instance in &ready {
+        assert_eq!(instance.assignment.generation, 1);
+        assert!(
+            instance
+                .transitions
+                .iter()
+                .all(|t| t.phase != Phase::Failed)
+        );
+    }
     let a = &ready[0];
     let b = &ready[1];
     let dir = host.dir(a);
@@ -464,6 +487,7 @@ async fn acceptance() -> Result {
         .ok_or("replacement missing")?;
     assert!(ports.contains(&next.assignment.port));
     assert_eq!(downloads.load(Ordering::Relaxed), 2);
+    slow_transfer(&host, &store, &mut agent, &hold, (network, &reference)).await?;
     #[cfg(unix)]
     lost_monitor(&host, &mut agent, next).await?;
     host.scale(0).await?;
@@ -583,6 +607,91 @@ async fn lost_monitor(host: &Host, agent: &mut Agent, running: &Instance) -> Res
 // Simulate the parent pipe closing while the desired assignment is still Run.
 // The test executable doubles as the integrated runtime just as it does for
 // the standalone test above, this time without a cached executable.
+/// Keep artifact responses back while active.
+#[derive(Default)]
+struct Hold {
+    active: AtomicBool,
+    waiting: AtomicBool,
+}
+
+// A download that outlasts the runtime lease must not cost the running
+// server its heartbeats, and completes afterwards.
+async fn slow_transfer(
+    running: &Host,
+    store: &Store,
+    agent: &mut Agent,
+    hold: &Hold,
+    (network, node): (NetworkId, &Value),
+) -> Result {
+    let owner = &running.owner;
+    let template = change(
+        owner,
+        "template.create",
+        json!({"network_id":network,"name":"slow"}),
+    )
+    .await?;
+    let runtime = store
+        .blobs()
+        .put_reader(fs::File::open(env::current_exe()?)?)?;
+    // Another configuration, which the node does not have yet.
+    let configuration = store
+        .blobs()
+        .put(b"[server]\n[server.workers]\ncompute = 8\n")?;
+    change(owner, "template.publish", json!({
+        "network_id":network, "template_id":template["id"],
+        "manifest":{"runtime_digest":runtime, "configuration":configuration, "protocol":779,
+            "distro":"lobby","capacity":{"players":10},
+            "resources":{"steady":{"cpu_millis":250,"memory_mib":128},"startup":{"cpu_millis":500,"memory_mib":512}}}
+    })).await?;
+    hold.active.store(true, Ordering::Relaxed);
+    let group = change(
+        owner,
+        "group.create",
+        json!({
+            "network_id":network,"name":"slow","environment":"dev","kind":"lobby",
+            "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":1}}
+        }),
+    )
+    .await?;
+    let host = Host {
+        owner: owner.clone(),
+        owner_origin: String::new(),
+        group: json!({"network_id":network,"group_id":group["id"]}),
+        root: running.root.clone(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !hold.waiting.load(Ordering::Relaxed) {
+        if Instant::now() > deadline {
+            return Err("transfer not started".into());
+        }
+        agent.tick().await?;
+        sleep(Duration::from_millis(50)).await;
+    }
+    let held = Instant::now();
+    while held.elapsed() < atoll_control::RUNTIME_LEASE + Duration::from_secs(1) {
+        agent.tick().await?;
+        let samples = owner
+            .read::<Vec<HealthSample>>("node.health", node)
+            .await?
+            .output;
+        let last = samples.last().ok_or("health not found")?;
+        let age = Timestamp::now().duration_since(last.at).unwrap_or_default();
+        assert!(age < Duration::from_secs(15), "heartbeat is {age:?} old");
+        assert!(last.heartbeat.instances.iter().any(|i| i.ready && i.live));
+        assert_eq!(host.instances().await?[0].phase, Phase::Preparing);
+        sleep(Duration::from_millis(500)).await;
+    }
+    hold.active.store(false, Ordering::Relaxed);
+    let ready = host
+        .until(agent, |items| items[0].phase == Phase::Ready)
+        .await?;
+    assert_eq!(ready[0].assignment.generation, 1);
+    host.scale(0).await?;
+    host.until(agent, |items| items[0].phase == Phase::Stopped)
+        .await?;
+    Ok(())
+}
+
 async fn local_recovery(
     previous: &Host,
     store: &Store,

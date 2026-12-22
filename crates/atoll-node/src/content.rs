@@ -19,7 +19,6 @@ use std::{
     sync::Arc,
 };
 
-use atoll_client::Client as Control;
 use atoll_control::{FetchArtifact, ProvisionContent, Work};
 use atoll_kraken::{
     builtin::BindingCatalog,
@@ -36,6 +35,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use toml::{Table, Value};
+use tracing::warn;
+
+use crate::transfer::Control;
 
 /// Record of the last release provisioned into this data directory.
 const PIN_FILE: &str = "content.json";
@@ -71,6 +73,7 @@ impl ContentError {
     pub(crate) fn reason(&self) -> &'static str {
         match self {
             Self::Unavailable(e) if e.code == ErrorCode::Forbidden => "content_forbidden",
+            Self::Unavailable(e) if e.code == ErrorCode::InvalidInput => "content_rejected",
             Self::Unavailable(_) => "content_unavailable",
             Self::Rejected(_) => "content_rejected",
             Self::Io(_) => "content_staging_failed",
@@ -83,11 +86,6 @@ impl ContentError {
             Self::Unavailable(e) => Some(e.code),
             _ => None,
         }
-    }
-
-    /// Only a transfer failure can succeed on a later attempt.
-    pub(crate) fn transient(&self) -> bool {
-        matches!(self, Self::Unavailable(e) if e.code != ErrorCode::Forbidden)
     }
 }
 
@@ -149,11 +147,7 @@ struct Fetcher<'a> {
 impl Fetcher<'_> {
     async fn get(&mut self, digest: BlobId) -> Result<Vec<u8>, ContentError> {
         self.request.digest = digest;
-        let encoded = self
-            .control
-            .read::<String>(NODE_ARTIFACT, &self.request)
-            .await?
-            .output;
+        let encoded: String = self.control.read(NODE_ARTIFACT, &self.request).await?;
         let bytes = STANDARD
             .decode(encoded)
             .map_err(|_| ContentError::Rejected("artifact is not base64".into()))?;
@@ -192,24 +186,41 @@ pub(crate) async fn provision(
     };
     let data = data_dir(directory);
     fs::create_dir_all(&data)?;
-    if let Ok(bytes) = fs::read(data.join(PIN_FILE))
-        && let Ok(local) = serde_json::from_slice::<Provisioned>(&bytes)
-        && local.release == pin
-        && local.verify(&data).await
-    {
-        return Ok(Some(local));
-    }
     let a = &work.assignment;
+    let mut fetcher = Fetcher {
+        control,
+        request: FetchArtifact {
+            network_id,
+            node_id: a.node_id,
+            instance_id: a.id,
+            generation: a.generation,
+            digest: BlobId::digest(&[]),
+        },
+    };
     let request = ProvisionContent {
         network_id,
         node_id: a.node_id,
         instance_id: a.id,
         generation: a.generation,
     };
+    if let Ok(bytes) = fs::read(data.join(PIN_FILE))
+        && let Ok(mut local) = serde_json::from_slice::<Provisioned>(&bytes)
+        && local.release == pin
+        && local.verify(&data).await
+    {
+        // The Java build can appear after the release was first provisioned.
+        // Without an answer the server starts with what it has.
+        if local.items.is_none()
+            && let Some(items) = late_items(&mut fetcher, &request, &local, &data).await
+        {
+            local.items = Some(items);
+            record(&data, &local)?;
+        }
+        return Ok(Some(local));
+    }
     let bundle = control
         .read::<Option<ContentBundle>>(NODE_CONTENT, &request)
         .await?
-        .output
         .ok_or(ContentError::Rejected(
             "assignment has no content release".into(),
         ))?;
@@ -233,16 +244,6 @@ pub(crate) async fn provision(
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
-    let mut fetcher = Fetcher {
-        control,
-        request: FetchArtifact {
-            network_id,
-            node_id: a.node_id,
-            instance_id: a.id,
-            generation: a.generation,
-            digest: provisioned.projection,
-        },
-    };
     let mut client = provisioned.open(&data).await?;
     let mut next: Option<ServerMessage> = Some(
         serde_json::from_value(bundle.snapshot)
@@ -275,24 +276,58 @@ pub(crate) async fn provision(
     }
     drop(client);
     if let Some(items) = &provisioned.items {
-        let path = data.join("items");
-        fs::create_dir_all(&path)?;
-        for (name, pin) in [
-            ("manifest.json", items.manifest),
-            ("registry.json", items.registry),
-        ] {
-            let bytes = fetcher.get(pin).await?;
-            publish(&path, name, &bytes)?;
-        }
+        store_items(&mut fetcher, &data, items).await?;
     }
-    let record = serde_json::to_vec(&provisioned)
-        .map_err(|_| ContentError::Rejected("invalid record".into()))?;
-    publish(&data, PIN_FILE, &record)?;
+    record(&data, &provisioned)?;
     Ok(Some(provisioned))
 }
 
+async fn late_items(
+    fetcher: &mut Fetcher<'_>,
+    request: &ProvisionContent,
+    local: &Provisioned,
+    data: &Path,
+) -> Option<ItemBuild> {
+    let bundle: Option<ContentBundle> = fetcher.control.ask(NODE_CONTENT, request).await.ok()?;
+    let bundle = bundle.filter(|b| b.release == local.release)?;
+    let items = bundle.items?;
+    match store_items(fetcher, data, &items).await {
+        Ok(()) => Some(items),
+        Err(error) => {
+            warn!(release = %local.release, reason = error.reason(), "item build not fetched, starting without it");
+            None
+        }
+    }
+}
+
+async fn store_items(
+    fetcher: &mut Fetcher<'_>,
+    data: &Path,
+    items: &ItemBuild,
+) -> Result<(), ContentError> {
+    let path = data.join("items");
+    fs::create_dir_all(&path)?;
+    for (name, pin) in [
+        ("manifest.json", items.manifest),
+        ("registry.json", items.registry),
+    ] {
+        let bytes = fetcher.get(pin).await?;
+        publish(&path, name, &bytes)?;
+    }
+    Ok(())
+}
+
+// Written last, so an interrupted transfer is never taken for a complete one.
+fn record(data: &Path, provisioned: &Provisioned) -> Result<(), ContentError> {
+    let bytes = serde_json::to_vec(provisioned)
+        .map_err(|_| ContentError::Rejected("invalid record".into()))?;
+    publish(data, PIN_FILE, &bytes)?;
+    Ok(())
+}
+
 /// Replace any `[content]` and `[items]` tables of the pinned configuration
-/// with the node's own: the trusted projection and the item build pin.
+/// with the node's own: the trusted projection and the item build pin. The
+/// item language is the template's choice and stays.
 pub(crate) fn configure(directory: &Path, content: Option<&Provisioned>) -> io::Result<()> {
     let Some(content) = content else {
         return Ok(());
@@ -305,13 +340,58 @@ pub(crate) fn configure(directory: &Path, content: Option<&Provisioned>) -> io::
     section.insert("environment".into(), content.environment.clone().into());
     section.insert("projection".into(), content.projection.to_string().into());
     config.insert("content".into(), Value::Table(section));
-    config.remove("items");
+    let locale = config
+        .remove("items")
+        .and_then(|items| items.get("locale").cloned());
     if let Some(items) = &content.items {
         let mut section = Table::new();
         section.insert("release".into(), content.release.to_string().into());
         section.insert("manifest".into(), items.manifest.to_string().into());
+        if let Some(locale) = locale {
+            section.insert("locale".into(), locale);
+        }
         config.insert("items".into(), Value::Table(section));
     }
     let rendered = toml::to_string(&config).map_err(|_| invalid())?;
     publish(directory, "atoll.toml", rendered.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_templates_item_language_survives_provisioning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atoll.toml");
+        let pin = BlobId::digest(b"build");
+        let mut content = Provisioned {
+            release: ReleaseId::generate(),
+            consumer: "server".into(),
+            environment: "dev".into(),
+            capabilities: BTreeSet::new(),
+            projection: BlobId::digest(b"projection"),
+            items: Some(ItemBuild {
+                manifest: pin,
+                registry: pin,
+            }),
+        };
+        let render = |content: &Provisioned| -> Table {
+            fs::write(&path, "[items]\nrelease = \"old\"\nlocale = \"de\"\n").unwrap();
+            configure(dir.path(), Some(content)).unwrap();
+            toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap()
+        };
+        let config = render(&content);
+        assert_eq!(config["items"]["locale"].as_str(), Some("de"));
+        assert_eq!(
+            config["items"]["release"].as_str(),
+            Some(content.release.to_string().as_str())
+        );
+        assert_eq!(
+            config["items"]["manifest"].as_str(),
+            Some(pin.to_string().as_str())
+        );
+        content.items = None;
+        assert!(!render(&content).contains_key("items"));
+    }
 }
