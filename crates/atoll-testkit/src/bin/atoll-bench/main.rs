@@ -15,6 +15,7 @@
 
 mod baseline;
 mod bots;
+mod prepared;
 mod procs;
 mod record;
 mod suite;
@@ -543,7 +544,8 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 .paper_dir
                 .as_deref()
                 .context("--paper-dir is required")?;
-            let server = paper(args, source, "paper", base + 22)?;
+            let home = prepared::copy(source, &dir.join("paper"))?;
+            let server = paper(args, &home, "paper", base + 22)?;
             procs::wait_port(base + 21, Duration::from_secs(240)).await?;
             Ok(Topology {
                 procs: vec![server],
@@ -564,8 +566,9 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
                 .as_deref()
                 .context("--velocity-dir is required")?;
             // The same shape as `atoll-proxy`: two servers that bots switch between.
-            let lobby = paper(args, &source.join("lobby"), "lobby", base + 24)?;
-            let arena = paper(args, &source.join("arena"), "arena", base + 26)?;
+            let home = |name: &str| prepared::copy(&source.join(name), &dir.join(name));
+            let lobby = paper(args, &home("lobby")?, "lobby", base + 24)?;
+            let arena = paper(args, &home("arena")?, "arena", base + 26)?;
             procs::wait_port(base + 23, Duration::from_secs(240)).await?;
             procs::wait_port(base + 25, Duration::from_secs(240)).await?;
             let argv: Vec<String> = [
@@ -582,7 +585,8 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
             ]
             .map(String::from)
             .to_vec();
-            let proxy = Proc::spawn("velocity", java, &argv, velocity_dir, None)?;
+            let velocity_dir = prepared::copy(velocity_dir, &dir.join("velocity"))?;
+            let proxy = Proc::spawn("velocity", java, &argv, &velocity_dir, None)?;
             procs::wait_port(base + 27, Duration::from_secs(120)).await?;
             Ok(Topology {
                 procs: vec![proxy, lobby, arena],
@@ -669,6 +673,7 @@ async fn steps(
         arena_spacing: args.arena_spacing,
         arenas: grid.div_ceil(args.arena_size),
         lenient: topology.lenient,
+        ground: suite::ground(scenario),
     });
     let mix = match profile {
         Some(profile) => parse_mix(profile.mix)?,

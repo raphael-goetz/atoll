@@ -17,7 +17,7 @@ use tokio::{
         broadcast::error::{RecvError, TryRecvError},
         watch,
     },
-    time::{Instant, MissedTickBehavior, interval, sleep, timeout},
+    time::{Instant, Interval, MissedTickBehavior, interval, sleep, timeout},
 };
 
 /// What a bot mostly does. Every role also turns, chats and switches servers
@@ -72,6 +72,9 @@ pub(crate) struct Load {
     pub(crate) arena_spacing: f64,
     pub(crate) arenas: usize,
     pub(crate) lenient: bool,
+    /// Feet height on the flat world. A bot that appears above it falls first.
+    /// `None` where the height at which it appears is all that is known.
+    pub(crate) ground: Option<f64>,
 }
 
 impl Load {
@@ -378,6 +381,26 @@ struct Motion {
 }
 
 impl Motion {
+    /// Take over a position from the server, which can be in the air.
+    fn arrive(&mut self, position: [f64; 3], role: Role, load: &Load) {
+        self.position = position;
+        self.ground = load.ground.map_or(position[1], |y| y.min(position[1]));
+        self.vertical = 0.0;
+        self.airborne = role != Role::Fly && position[1] > self.ground;
+    }
+
+    /// One tick in the air. Returns true on landing.
+    fn fall(&mut self) -> bool {
+        self.position[1] += self.vertical;
+        self.vertical = gravity(self.vertical);
+        if self.position[1] <= self.ground {
+            self.position[1] = self.ground;
+            self.vertical = 0.0;
+            self.airborne = false;
+        }
+        !self.airborne
+    }
+
     /// Whether the server reported that the builder's own block changed.
     fn edited(&mut self, states: &[([i32; 3], u16)]) -> u64 {
         let Some((at, present)) = &mut self.block else {
@@ -435,6 +458,7 @@ pub(crate) async fn play(
         block: None,
         respawning: false,
     };
+    motion.arrive(spawn, role, &load);
     // Everything up to here belongs to the login.
     let mut seen = Reception::default();
     if bot.reception().confirmed == 0 {
@@ -456,8 +480,7 @@ pub(crate) async fn play(
                 server.clone_from(target);
             }
             let here = bot.position();
-            motion.position = here;
-            motion.ground = here[1];
+            motion.arrive(here, role, &load);
             middle = center(here);
         }
         tally.register((server.clone(), arena), index, bot.entity_id());
@@ -501,9 +524,7 @@ pub(crate) async fn play(
                     return;
                 }
                 Ok(BotEvent::PositionSync { position, .. }) => {
-                    motion.position = position;
-                    motion.ground = position[1];
-                    motion.airborne = false;
+                    motion.arrive(position, role, &load);
                     if !std::mem::take(&mut motion.respawning) {
                         tally.corrections.fetch_add(1, Relaxed);
                     }
@@ -536,7 +557,7 @@ pub(crate) async fn play(
         .await
         {
             if matches!(error, BotError::MovementInterrupted) {
-                motion.position = bot.position();
+                motion.arrive(bot.position(), role, &load);
                 continue;
             }
             tally.disconnected.fetch_add(1, Relaxed);
@@ -561,12 +582,12 @@ pub(crate) async fn play(
                 let _ = bot.sprint(false).await;
             }
             previous = None;
+            land(&mut bot, &mut motion, &mut ticker).await;
             if switch(&mut bot, &target, &tally).await {
                 server = target;
                 let here = bot.position();
-                motion.position = here;
-                motion.ground = here[1];
-                motion.airborne = false;
+                motion.arrive(here, role, &load);
+                motion.respawning = false;
                 motion.waypoint = None;
                 middle = center(here);
                 if role == Role::Fight {
@@ -576,8 +597,36 @@ pub(crate) async fn play(
             ticker.reset();
         }
     }
+    land(&mut bot, &mut motion, &mut ticker).await;
     tally.connected.fetch_sub(1, Relaxed);
     let _ = timeout(Duration::from_secs(2), bot.disconnect()).await;
+}
+
+/// Finish a jump before leaving a server. It saves the position, and a player
+/// who comes back in the air and does not fall is kicked for floating.
+async fn land(bot: &mut Bot, motion: &mut Motion, ticker: &mut Interval) {
+    // A jump takes 12 ticks. The limit only ends an argument with the server.
+    for _ in 0..60 {
+        if !motion.airborne {
+            return;
+        }
+        ticker.tick().await;
+        let landed = motion.fall();
+        match bot
+            .step(motion.position, motion.yaw, motion.pitch, landed)
+            .await
+        {
+            Ok(()) => {}
+            Err(BotError::MovementInterrupted) => {
+                motion.position = bot.position();
+                motion.airborne = motion.position[1] > motion.ground;
+            }
+            Err(_) => return,
+        }
+        if bot.tick_end().await.is_err() {
+            return;
+        }
+    }
 }
 
 /// Client ticks that fell out between two ticks this far apart.
@@ -723,11 +772,7 @@ async fn act(
         }
     }
     if motion.airborne {
-        motion.position[1] += motion.vertical;
-        motion.vertical = gravity(motion.vertical);
-        if motion.position[1] <= motion.ground {
-            motion.position[1] = motion.ground;
-            motion.airborne = false;
+        if motion.fall() {
             bot.input(0).await?;
         }
         moved = true;
@@ -796,6 +841,7 @@ mod tests {
             arena_spacing: 16.0,
             arenas: 13,
             lenient: false,
+            ground: Some(-60.0),
         }
     }
 
@@ -831,10 +877,8 @@ mod tests {
         assert_eq!(many.least(), 7000.0);
     }
 
-    #[test]
-    fn only_a_reported_change_completes_an_edit() {
-        let at = [7, -60, 0];
-        let mut motion = Motion {
+    fn motion() -> Motion {
+        Motion {
             ground: -60.0,
             position: [0.0; 3],
             yaw: 0.0,
@@ -847,9 +891,38 @@ mod tests {
             sprinting: false,
             sequence: 0,
             edit_pause: 0,
-            block: Some((at, false)),
+            block: None,
             respawning: false,
+        }
+    }
+
+    #[test]
+    fn a_bot_that_appears_in_the_air_falls_to_the_floor() {
+        let (mut motion, load) = (motion(), load(&[]));
+        motion.arrive([3.0, -58.8, 1.0], Role::Jump, &load);
+        assert!(motion.airborne);
+        let ticks = (1..60).find(|_| motion.fall());
+        assert!(ticks.is_some_and(|ticks| ticks < 12), "{ticks:?}");
+        assert_eq!(motion.position, [3.0, -60.0, 1.0]);
+        assert!(!motion.airborne);
+        motion.arrive([0.0, -60.0, 0.0], Role::Walk, &load);
+        assert!(!motion.airborne);
+        // Spectators fly, and generated terrain has no known floor.
+        motion.arrive([0.0, -50.0, 0.0], Role::Fly, &load);
+        assert!(!motion.airborne);
+        let hills = Load {
+            ground: None,
+            ..load
         };
+        motion.arrive([0.0, 80.0, 0.0], Role::Idle, &hills);
+        assert!(!motion.airborne);
+    }
+
+    #[test]
+    fn only_a_reported_change_completes_an_edit() {
+        let at = [7, -60, 0];
+        let mut motion = motion();
+        motion.block = Some((at, false));
         // Refused: the server repeats the air that was there.
         assert_eq!(motion.edited(&[(at, 0)]), 0);
         assert_eq!(motion.edited(&[([8, -60, 0], 14)]), 0);

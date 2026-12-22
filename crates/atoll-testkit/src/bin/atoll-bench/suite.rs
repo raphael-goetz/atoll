@@ -14,7 +14,7 @@ use atoll_pumpkin::{Engine, EngineConfig, SaveOutcome, WorldKind};
 
 /// Raise this when a scenario's load or terrain changes. Runs of different
 /// versions are not comparable, so the committed baseline needs a new run.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 
 /// Scenarios of `--suite distros` in the order each round runs them.
 pub(crate) const DISTROS: [&str; 7] = [
@@ -62,6 +62,11 @@ pub(crate) struct Profile {
     pub(crate) operators: bool,
     /// Largest step this scenario runs. Larger requested counts are skipped.
     pub(crate) max_bots: usize,
+}
+
+/// Feet height of a scenario's world, or `None` for the generated hills.
+pub(crate) fn ground(scenario: &str) -> Option<f64> {
+    (scenario != "survival-terrain").then_some(f64::from(FEET))
 }
 
 /// The profile behind a scenario name, or `None` for the other topologies.

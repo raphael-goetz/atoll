@@ -79,6 +79,11 @@ read-only, the way they serve a real map. The flight check is unchanged.
   seconds without players. Then 20 bots join, warm up for 8 s and are measured
   for 12 s. Then 80 more join the same processes, with the same warm-up and
   window. Memory at 100 bots therefore includes what the first step allocated.
+- **Fresh worlds.** Every session starts in an empty directory. Atoll generates
+  and saves its terrain. A Paper or Velocity session starts from a new copy of the
+  prepared directory without worlds, player data and logs, so Paper generates its
+  terrain as well. Bots finish a jump before they switch or leave, and a bot that
+  appears above the known floor of the flat world falls first.
 - **Seeds.** Every bot's movement, chat and targets come from a generator seeded
   with its number. Network and scheduler timing still vary, and mobs spawn at
   random.
