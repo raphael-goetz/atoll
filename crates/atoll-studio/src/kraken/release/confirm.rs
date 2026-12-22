@@ -33,6 +33,10 @@ pub(super) enum Action {
         label: &'static str,
         gate: Gate,
     },
+    Policy {
+        version: u64,
+        review: Policy,
+    },
 }
 
 impl Action {
@@ -41,7 +45,7 @@ impl Action {
             Self::Publish { .. } => ("Publication", "Approved draft", "Publish"),
             Self::Promote { .. } => ("Promotion", "Source release", "Submit promotion"),
             Self::Restore { .. } => ("Restore", "Source release", "Submit restore"),
-            Self::Schedule { .. } | Self::Finish { .. } => return rsx! {},
+            Self::Schedule { .. } | Self::Finish { .. } | Self::Policy { .. } => return rsx! {},
         };
         rsx! {
             Stepper { label, current: if confirming { 2 } else { 1 },
@@ -56,6 +60,7 @@ impl Action {
             Self::Restore { .. } => "release.restore",
             Self::Schedule { .. } => "rollout.schedule",
             Self::Finish { .. } => "rollout.finish",
+            Self::Policy { .. } => "environment.configure",
         }
     }
 
@@ -66,6 +71,7 @@ impl Action {
             Self::Restore { .. } => format!("Submit restore for {target}"),
             Self::Schedule { .. } => format!("Schedule guard for {target}"),
             Self::Finish { label, .. } => format!("{label} for {target}"),
+            Self::Policy { .. } => format!("Change review policy of {target}"),
         }
     }
 
@@ -76,6 +82,7 @@ impl Action {
             Self::Restore { .. } => "Review restore",
             Self::Schedule { .. } => "Review guard",
             Self::Finish { .. } => "Review rollout change",
+            Self::Policy { .. } => "Review policy change",
         }
     }
 
@@ -107,6 +114,10 @@ impl Action {
             Self::Finish { generation, .. } => {
                 json!({"environment":environment,"generation":generation})
             }
+            Self::Policy { version, review } => json!({
+                "environment":environment,"expected_version":version,
+                "required_approvals":review.required_approvals,"exclude_author":review.exclude_author
+            }),
         }
     }
 
@@ -159,6 +170,9 @@ impl Action {
                     p { "All eligible groups can receive the current release." }
                 }
             },
+            Self::Policy { review, .. } => rsx! {
+                p { "New review policy: " {review.text()} }
+            },
         }
     }
 }
@@ -177,8 +191,10 @@ impl Request {
         let plan = cms.plan(self.action.operation(), input).await?;
         // Gate impacts only include generation. Check the settings shown to
         // the operator against the version captured while preparing the plan.
-        if matches!(self.action, Action::Schedule { .. } | Action::Finish { .. })
-            && Environment::load(cms, &self.target.name).await? != self.target
+        if matches!(
+            self.action,
+            Action::Schedule { .. } | Action::Finish { .. } | Action::Policy { .. }
+        ) && Environment::load(cms, &self.target.name).await? != self.target
         {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
@@ -245,6 +261,10 @@ impl Request {
                     && changes["candidate"] == *candidate
                     && changes["baseline"] == json!(self.target.active);
             }
+            Action::Policy { review, .. } => {
+                return changes["environment"] == self.target.name
+                    && changes["after"] == json!(review);
+            }
             Action::Finish { .. } => {
                 return changes["environment"] == self.target.name
                     && changes["generation"] == self.target.generation
@@ -297,6 +317,10 @@ impl Review {
     }
 
     fn confirms(&self, receipt: &Value) -> bool {
+        if let Action::Policy { review, .. } = &self.request.action {
+            return receipt["name"] == self.request.target.name
+                && receipt["settings"]["review"] == json!(review);
+        }
         if receipt["environment"] != self.request.target.name {
             return false;
         }
@@ -312,6 +336,7 @@ impl Review {
                 receipt["draft_id"].is_string() && receipt["candidate"].is_string()
             }
             Action::Schedule { .. } | Action::Finish { .. } => receipt == changes,
+            Action::Policy { .. } => false,
         }
     }
 }

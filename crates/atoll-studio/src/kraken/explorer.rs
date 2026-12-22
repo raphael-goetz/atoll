@@ -17,7 +17,7 @@ use dioxus::prelude::*;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{Cms, ENVIRONMENTS, View};
+use super::{Cms, View};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Filters {
@@ -190,7 +190,7 @@ impl Catalog {
         // A promotion reuses pins and does not create revisions of its own.
         // Attribute a pin only to an exact published edit, never to the
         // operator who promoted it or to an unpublished lookalike.
-        for source in ENVIRONMENTS.into_iter().filter(|&e| e != cms.env) {
+        for source in cms.envs.iter().copied().filter(|&e| e != cms.env) {
             if live
                 .values()
                 .all(|pin| authors.contains_key(&(pin.id.clone(), pin.revision)))
@@ -365,23 +365,17 @@ pub(super) fn Explorer() -> Element {
         })
         .icon(Glyph::Retry),
     ];
-    for (name, family, label) in [
-        (
-            "schema.install_builtins",
-            "Presentation",
-            "Install presentation schemas",
-        ),
-        ("schema.install_packs", "Pack", "Install pack schemas"),
-    ] {
-        if cms.can(name) {
-            actions.push(
-                ToolbarAction::new(label, ToolbarPriority::Tertiary, move || {
-                    install(name, family)
-                })
-                .disabled(!cms.connected() || installing().is_some())
-                .pending((installing() == Some(name)).then(|| "Installing".to_owned())),
-            );
-        }
+    let name = "schema.install_builtins";
+    if cms.can(name) {
+        actions.push(
+            ToolbarAction::new(
+                "Install built-in types",
+                ToolbarPriority::Tertiary,
+                move || install(name, "Built-in"),
+            )
+            .disabled(!cms.connected() || installing().is_some())
+            .pending((installing() == Some(name)).then(|| "Installing".to_owned())),
+        );
     }
     let value = list.read();
     rsx! {
@@ -415,7 +409,7 @@ pub(super) fn Explorer() -> Element {
                 },
                 Some(Ok(data)) if data.versions.is_empty() => rsx! {
                     EmptyState { title: "No schemas yet", kind: EmptyKind::FirstUse, illustration: true,
-                        guidance: "Design a schema or install messages, sidebars, tab lists, MOTDs and server listings for this network." }
+                        guidance: "Install the built-in types for messages, server listings, items, menus and more, or design a schema." }
                 },
                 Some(Ok(data)) => rsx! { Library { data: data.clone() } },
             }

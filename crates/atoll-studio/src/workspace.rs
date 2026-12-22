@@ -255,7 +255,7 @@ pub(super) fn Workspace(
     let mut scope = session.scope();
     if let Route::Kraken { environment, .. } = &route {
         scope.environment =
-            crate::kraken::environment_label(environment.as_deref().unwrap_or("dev")).into();
+            crate::kraken::environment_label(environment.as_deref().unwrap_or("dev"));
     }
     scope.network = networks::label(network, &networks.read());
     let connection = live.read().connection(&topics);

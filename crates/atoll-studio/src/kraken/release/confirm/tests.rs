@@ -171,6 +171,8 @@ fn guarded_release_displays_the_exact_candidate_and_automatic_recovery_scope() {
                 candidate: Some("candidate-digest".into()),
                 baseline: Some("previous".into()),
                 restored: None,
+                completes_at: None,
+                completed: None,
                 rejections: 0,
                 halted: false,
                 plan: Some(Schedule {
@@ -203,4 +205,28 @@ fn guarded_release_displays_the_exact_candidate_and_automatic_recovery_scope() {
     ] {
         assert!(html.contains(expected), "{expected} missing from {html}");
     }
+}
+
+#[test]
+fn a_policy_change_binds_the_reviewed_settings_version() {
+    let mut review = promotion();
+    let policy = Policy {
+        required_approvals: 2,
+        exclude_author: true,
+    };
+    review.request.action = Action::Policy {
+        version: 2,
+        review: policy.clone(),
+    };
+    assert_eq!(
+        review.request.action.input("production"),
+        json!({"environment":"production","expected_version":2,
+            "required_approvals":2,"exclude_author":true})
+    );
+    review.plan.impact.changes = json!({"environment":"production","after":policy});
+    assert!(review.request.matches(&review.plan));
+    let receipt = json!({"name":"production","settings":{"review":policy}});
+    assert!(review.confirms(&receipt));
+    review.plan.impact.changes["after"]["required_approvals"] = json!(0);
+    assert!(!review.request.matches(&review.plan));
 }
