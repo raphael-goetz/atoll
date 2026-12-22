@@ -7325,6 +7325,17 @@ impl Player {
         if self.world().level.static_world.is_some() {
             return false;
         }
+        self.change_gamemode(gamemode)
+    }
+
+    /// Changes the game mode for a staff observation, also in a static world (P072).
+    /// Only the embedding host's observation hook calls this. Commands, plugins and
+    /// everything else keep [`Self::set_gamemode`], which a static world refuses.
+    pub fn set_observer_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
+        self.change_gamemode(gamemode)
+    }
+
+    fn change_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
         // We could send the same gamemode without any problems. But why waste bandwidth?
         // assert_ne!(
         //    self.gamemode.load(),

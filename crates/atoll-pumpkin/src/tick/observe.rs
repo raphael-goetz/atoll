@@ -31,6 +31,12 @@ fn engine(mode: GameMode) -> Engine {
     }
 }
 
+// The engine refuses to set the current mode again, and refuses every other
+// change in a static world, such as a lobby.
+fn switch(player: &Arc<Player>, wanted: Engine) -> bool {
+    player.gamemode.load() == wanted || player.set_observer_gamemode(wanted)
+}
+
 fn world_name(player: &Player) -> String {
     player.world().dimension.minecraft_name.to_owned()
 }
@@ -112,7 +118,7 @@ impl TickContext<'_> {
         }
         let entity = &observed.living_entity.entity;
         let to = entity.pos.load();
-        if spectate && !observer.set_gamemode(Engine::Spectator) {
+        if spectate && !switch(&observer, Engine::Spectator) {
             return false;
         }
         observer.living_entity.entity.set_invisible(true);
@@ -151,8 +157,7 @@ impl TickContext<'_> {
         if snapshot.own_camera {
             player.reset_camera();
         }
-        let wanted = engine(snapshot.game_mode);
-        if player.gamemode.load() != wanted && !player.set_gamemode(wanted) {
+        if !switch(&player, engine(snapshot.game_mode)) {
             return false;
         }
         player.living_entity.entity.set_invisible(!snapshot.visible);
