@@ -753,8 +753,10 @@ impl Inner {
                 }
             }
             for id in finished {
-                state.actors.remove(&id);
-                state.targets.retain(|_, actor| *actor != id);
+                let children = state.actors.remove(&id).and_then(|actor| actor.children);
+                for (entity, _) in children.into_iter().flat_map(|c| c.entities) {
+                    state.targets.remove(&entity);
+                }
             }
             let bones = state.actors.values().map(|a| a.entities.len() as u64).sum();
             let displays = state.actors.values().map(|a| a.paired).sum();
