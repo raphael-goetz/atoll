@@ -523,3 +523,72 @@ impl positions::Host for MatchState {
         Ok(Vec3 { x, y, z })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A match in a running round with `players` handles counted from one.
+    fn state(players: u32) -> MatchState {
+        let budget = Budget {
+            calls_per_callback: u32::MAX,
+            ..Budget::default()
+        };
+        let granted = [Capability::Stats, Capability::Results].into();
+        let mut state = MatchState::new(budget, granted, 1, &Arc::default());
+        for handle in 1..=players {
+            state.data.roster.insert(
+                handle,
+                Member {
+                    uuid: Uuid::from_u128(handle.into()),
+                    name: format!("P{handle}"),
+                },
+            );
+        }
+        state.data.round_active = true;
+        state
+    }
+
+    #[test]
+    fn a_round_refuses_more_statistics_than_one_record_may_hold() {
+        let mut state = state(3);
+        let per_player = MAX_ROUND_STATS / 2;
+        for index in 0..MAX_ROUND_STATS {
+            let player = if index < per_player { 1 } else { 2 };
+            let added = stats::Host::add_stat(&mut state, player, format!("s{index}"), 1);
+            assert!(added.is_ok(), "statistic {index}");
+        }
+        for player in [1, 3] {
+            let refused = stats::Host::add_stat(&mut state, player, "extra".into(), 1);
+            assert!(matches!(refused, Err(HostError::LimitExceeded)));
+        }
+        // A statistic the round already holds still counts, and the refused
+        // one left no trace.
+        let again = stats::Host::add_stat(&mut state, 1, "s0".into(), 1);
+        assert!(matches!(again, Ok(2)));
+        let held: usize = state.data.round_stats.values().map(BTreeMap::len).sum();
+        assert_eq!(held, MAX_ROUND_STATS);
+        assert_eq!(state.data.stats.len(), MAX_ROUND_STATS);
+    }
+
+    #[test]
+    fn a_result_refuses_more_places_than_one_record_may_hold() {
+        let result = |places: usize| results::RoundResult {
+            winner: None,
+            placements: (1..)
+                .take(places)
+                .map(|player| results::Placement {
+                    player,
+                    rank: 1,
+                    score: 0,
+                })
+                .collect(),
+            summary: String::new(),
+        };
+        let mut state = state(257);
+        let refused = results::Host::commit(&mut state, result(MAX_PLACEMENTS + 1));
+        assert!(matches!(refused, Err(HostError::LimitExceeded)));
+        assert!(state.data.result.is_none());
+        assert!(results::Host::commit(&mut state, result(MAX_PLACEMENTS)).is_ok());
+    }
+}
