@@ -145,6 +145,11 @@ impl Hooks {
             clicked.offset(face.to_offset())
         };
         let expected = world.get_block_state_id(&target);
+        // Like vanilla placement, non-operators cannot build near spawn.
+        if world.is_in_spawn_protection(player, &target) {
+            Self::resync(world, &[clicked, target]);
+            return;
+        }
         let blocked = !replaceable(&target)
             || self.0.stored(&target).is_some()
             || !player.can_interact_with_block_at(&target, 1.0)
