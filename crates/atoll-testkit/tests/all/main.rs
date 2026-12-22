@@ -10,4 +10,5 @@ mod items;
 mod menus;
 mod proxy;
 mod reservations;
+mod sounds;
 mod storage;

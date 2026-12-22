@@ -65,6 +65,9 @@ pub struct BotOptions {
     /// Include decoded chunk coordinates and the original packet in the event stream.
     /// Off for load tests so idle bots do not retain terrain.
     pub observe_chunks: bool,
+    /// Report every sound packet as [`BotEvent::Heard`]. Off by default
+    /// because worlds with mobs send many.
+    pub observe_sounds: bool,
     /// One sequence of replies per resource pack push, in wire order across
     /// all phases and switches. Empty or exhausted scripts leave pushes
     /// unanswered. For a cached pack use `vec![vec![Status::Loaded]]`.
@@ -81,6 +84,7 @@ impl Default for BotOptions {
             protocol: PROTOCOL_VERSION,
             connect_timeout: Duration::from_secs(10),
             observe_chunks: false,
+            observe_sounds: false,
             pack_responses: Vec::new(),
             lenient: false,
         }
@@ -249,6 +253,8 @@ pub enum BotEvent {
     EntitiesRemoved(Vec<i32>),
     /// An action bar, title, boss bar or sidebar packet as a stock client gets it.
     Hud(atoll_wire::hud::HudPacket),
+    /// A sound started or stopped, with [`BotOptions::observe_sounds`].
+    Heard(atoll_wire::sounds::SoundPacket),
     /// An inventory window opened, changed or closed.
     Window(atoll_wire::menus::WindowPacket),
     /// The server disconnected the bot or the transport failed.

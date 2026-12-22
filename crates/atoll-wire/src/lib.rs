@@ -26,6 +26,7 @@ pub mod pack_gate;
 pub mod packs;
 mod play;
 pub mod serverbound;
+pub mod sounds;
 pub mod stats;
 mod status;
 pub mod switch;

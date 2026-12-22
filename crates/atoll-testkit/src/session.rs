@@ -148,6 +148,7 @@ pub(super) async fn connect(
     let (location, position) = watch::channel([0.0; 3]);
     let mut play = Play::new(writer, updates, location);
     play.observe_chunks = options.observe_chunks;
+    play.observe_sounds = options.observe_sounds;
     play.pack_responses = options.pack_responses.into_iter();
     play.lenient = options.lenient;
     let first_batch = play.first_batch.subscribe();
@@ -207,6 +208,7 @@ struct Play {
     pitch: f32,
     loaded: bool,
     observe_chunks: bool,
+    observe_sounds: bool,
     pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
     lenient: bool,
     first_batch: watch::Sender<Option<std::time::Instant>>,
@@ -227,6 +229,7 @@ impl Play {
             pitch: 0.0,
             loaded: false,
             observe_chunks: false,
+            observe_sounds: false,
             pack_responses: Default::default(),
             lenient: false,
             first_batch: watch::Sender::new(None),
@@ -406,6 +409,13 @@ impl Play {
             Ok(Some(hud)) => self.emit(BotEvent::Hud(hud)),
             Err(error) if !self.lenient => return Err(error),
             _ => {}
+        }
+        if self.observe_sounds {
+            match atoll_wire::sounds::decode(bytes) {
+                Ok(Some(sound)) => self.emit(BotEvent::Heard(sound)),
+                Err(error) if !self.lenient => return Err(error),
+                _ => {}
+            }
         }
         match atoll_wire::menus::decode(bytes) {
             Ok(Some(window)) => self.emit(BotEvent::Window(window)),
