@@ -13,6 +13,8 @@
 mod events;
 mod store;
 mod view;
+#[cfg(test)]
+mod writes;
 
 use std::{
     cell::RefCell,
