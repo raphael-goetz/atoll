@@ -8,7 +8,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 use atoll_ops::SystemInfoOutput;
-use atoll_types::{AccountId, ApiError, ErrorCode, OperationId};
+use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, PlanId};
 use serde_json::{Value, json};
 
 fn run(args: &[&str]) -> Output {
@@ -1140,7 +1140,7 @@ fn a_sign_in_never_guesses_the_server_when_the_file_cannot_be_trusted() {
     signed_in(home.path(), &base, &password);
     let path = home.path().join(".atoll/sessions.json");
     let login = |args: &[&str]| {
-        let args = [&["auth", "login"], args].concat();
+        let args = [&["auth", "login"][..], args].concat();
         person(home.path(), &format!("{password}\n"), &args)
     };
 
@@ -1167,4 +1167,58 @@ fn a_sign_in_never_guesses_the_server_when_the_file_cannot_be_trusted() {
     assert_eq!(result["server"], json!(base));
     let lost = result["sessions_not_kept"].as_str().unwrap();
     assert!(lost.contains("all other servers"), "{lost}");
+}
+
+#[test]
+fn the_advice_for_a_refused_variable_does_not_lead_back_to_it() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let expired = signed_in(home.path(), &base, &password);
+    // The second sign-in ends the first session.
+    signed_in(home.path(), &base, &password);
+    let with = |name: &str, value: &str, args: &[&str]| {
+        command()
+            .env("HOME", home.path())
+            .env("ATOLL_SERVER", &base)
+            .env(name, value)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let guidance = |output: &Output| {
+        let error = refused(output, 3);
+        error.details["guidance"].as_str().unwrap().to_owned()
+    };
+    for args in [
+        &["auth", "status"][..],
+        &["auth", "logout"],
+        &["ops", "list"],
+    ] {
+        let text = guidance(&with("ATOLL_SESSION", &expired, args));
+        assert!(
+            text.contains("Replace the credential in ATOLL_SESSION"),
+            "{text}"
+        );
+        assert!(text.contains("Unset it"), "{text}");
+    }
+    let id = PlanId::generate().to_string();
+    let digest = "0".repeat(64);
+    let apply = [
+        "ops",
+        "call",
+        "role.create",
+        "--input",
+        "{}",
+        "--apply",
+        &id,
+        "--approve-plan",
+        &digest,
+    ];
+    let text = guidance(&with("ATOLL_TOKEN", "unused", &apply));
+    assert!(text.starts_with("Unset ATOLL_TOKEN first"), "{text}");
+    // Following the advice works: the saved sign-in is still good.
+    printed(&person(home.path(), "", &["ops", "list"]));
 }

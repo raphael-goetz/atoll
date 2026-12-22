@@ -22,6 +22,9 @@ use crate::{bootstrap, invalid, remote};
 /// The address `atoll up` and `atoll api serve` listen on by default.
 const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
 
+/// Name of the credential that `atoll auth login` saves.
+const SAVED: &str = "saved session";
+
 /// Sessions by server origin. No Debug impl, because it holds secrets.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -403,9 +406,13 @@ fn rejected(error: ApiError, server: &str, source: &str) -> ApiError {
     if error.code != ErrorCode::Unauthorized {
         return error;
     }
-    let mut error = signed_out(server);
-    error.message = format!("{server} does not accept the {source}");
-    error
+    let mut refused = signed_out(server);
+    refused.message = format!("{server} does not accept the {source}");
+    if source == SAVED {
+        refused
+    } else {
+        refused.with_guidance(remote::replace_advice(source))
+    }
 }
 
 async fn status(matches: &ArgMatches) -> Result<Value, ApiError> {
@@ -436,12 +443,7 @@ async fn status(matches: &ArgMatches) -> Result<Value, ApiError> {
                     .sessions
                     .get(&server)
                     .ok_or_else(|| signed_out(&server))?;
-                (
-                    server,
-                    session.token.clone(),
-                    "saved session",
-                    Some(session),
-                )
+                (server, session.token.clone(), SAVED, Some(session))
             }
         };
     let client = Client::new(&server)?;

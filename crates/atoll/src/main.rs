@@ -66,7 +66,9 @@ async fn main() -> anyhow::Result<ExitCode> {
             Err(error) => Err(error),
         }
     } else if matches.subcommand_name() == Some("agent") {
-        mcp::issue(&matches).await.map_err(remote::sign_in_advice)
+        mcp::issue(&matches)
+            .await
+            .map_err(|error| remote::sign_in_advice(error, &matches))
     } else if let Some(args) = matches
         .subcommand_matches("api")
         .and_then(|api| api.subcommand_matches("serve"))
@@ -74,7 +76,7 @@ async fn main() -> anyhow::Result<ExitCode> {
         serve::run(registry, args).await
     } else {
         let call = execute(&registry, &ctx, &matches).await;
-        call.map_err(remote::sign_in_advice)
+        call.map_err(|error| remote::sign_in_advice(error, &matches))
     };
     match result {
         Ok(value) => {

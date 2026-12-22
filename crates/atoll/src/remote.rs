@@ -84,13 +84,53 @@ pub(super) fn unnamed_server(credential: &str) -> ApiError {
     ))
 }
 
-/// Tell a rejected caller how to sign in again.
-pub(super) fn sign_in_advice(error: ApiError) -> ApiError {
-    if error.code == ErrorCode::Unauthorized {
-        error.with_guidance("Sign in with atoll auth login, or replace the credential in ATOLL_SESSION or ATOLL_TOKEN.")
-    } else {
-        error
+/// Where the command takes an explicit credential from. It wins over the
+/// saved sign-in, so signing in alone does not replace it.
+fn explicit(args: &ArgMatches) -> Option<&'static str> {
+    if option(args, "token").is_some() {
+        return Some("--token");
     }
+    ["ATOLL_TOKEN", "ATOLL_SESSION"]
+        .into_iter()
+        .find(|name| env::var(name).is_ok_and(|value| !value.is_empty()))
+}
+
+/// The next step after a host refused an explicit credential.
+pub(super) fn replace_advice(source: &str) -> String {
+    let drop = if source.starts_with("--") {
+        "Leave it out"
+    } else {
+        "Unset it"
+    };
+    format!(
+        "Replace the credential in {source}. A new sign-in does not change it. {drop} to use the sign-in of atoll auth login."
+    )
+}
+
+/// The next step for a command that only a staff session may run.
+fn staff_advice(source: Option<&str>) -> String {
+    match source {
+        Some(source) if source.starts_with("--") => {
+            format!("Leave out {source}, then sign in with atoll auth login or set ATOLL_SESSION.")
+        }
+        Some(source) => {
+            format!(
+                "Unset {source} first, then sign in with atoll auth login or set ATOLL_SESSION."
+            )
+        }
+        None => "Sign in with atoll auth login, or set ATOLL_SESSION.".into(),
+    }
+}
+
+/// Tell a rejected caller how to go on with the credential they used.
+pub(super) fn sign_in_advice(error: ApiError, args: &ArgMatches) -> ApiError {
+    if error.code != ErrorCode::Unauthorized {
+        return error;
+    }
+    error.with_guidance(match explicit(args) {
+        Some(source) => replace_advice(source),
+        None => "Sign in with atoll auth login.".into(),
+    })
 }
 
 /// Whether the command uses an API token, which cannot confirm a plan.
@@ -141,6 +181,8 @@ fn at_host(server: &str, mut error: ApiError) -> ApiError {
 pub(super) struct Remote {
     server: String,
     client: Client,
+    /// Source of an explicit credential, None for the saved sign-in.
+    credential: Option<&'static str>,
     staff_session: bool,
 }
 
@@ -202,6 +244,7 @@ impl Remote {
         Ok(Some(Self {
             server,
             client,
+            credential: explicit(args),
             staff_session,
         }))
     }
@@ -265,7 +308,7 @@ impl Remote {
                     ErrorCode::Forbidden,
                     "Only a staff session can confirm a plan",
                 )
-                .with_guidance("Sign in with atoll auth login, or set ATOLL_SESSION."));
+                .with_guidance(staff_advice(self.credential)));
             }
             if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(invalid(
@@ -285,7 +328,7 @@ impl Remote {
         if !self.staff_session {
             return Err(
                 ApiError::new(ErrorCode::Forbidden, "Review requires a staff session")
-                    .with_guidance("Sign in with atoll auth login, or set ATOLL_SESSION."),
+                    .with_guidance(staff_advice(self.credential)),
             );
         }
         if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
