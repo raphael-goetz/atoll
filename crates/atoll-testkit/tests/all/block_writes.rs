@@ -19,7 +19,7 @@ use atoll_pumpkin::{
     items::{ItemActionKind, ItemEvent, ItemListener, Refusal},
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions};
-use atoll_wire::items::ItemPacket;
+use atoll_wire::items::{ItemPacket, SlotStack};
 use serde_json::json;
 use tokio::sync::mpsc;
 
@@ -336,12 +336,16 @@ struct Site<'a> {
     events: mpsc::UnboundedReceiver<ItemEvent>,
     sequence: i32,
     ground: [i32; 3],
+    /// Selected hotbar slot of the builder.
+    held: i16,
 }
 
 /// What one right click on a block caused.
 struct Clicked {
     uses: Vec<(ItemActionKind, Option<Refusal>)>,
     cooldowns: Vec<(String, i32)>,
+    /// States of the target cell and inventory slots sent to the builder.
+    corrected: (Vec<u16>, Vec<(i32, Option<SlotStack>)>),
     /// States of the target cell sent to the viewer, and whether it heard it.
     shown: (Vec<u16>, bool),
 }
@@ -362,6 +366,7 @@ impl<'a> Site<'a> {
             events,
             sequence: 0,
             ground: [x, y - 1, z],
+            held: 0,
         })
     }
 
@@ -381,20 +386,28 @@ impl<'a> Site<'a> {
             assert_eq!((event.player, event.item), (self.builder.uuid(), id(ITEM)?));
             uses.push((event.action, event.refused));
         }
+        let target = [x + dx, y + 1, z];
+        let states = shown(&mine, target).0;
+        let (mut cooldowns, mut slots) = (Vec::new(), Vec::new());
+        for event in mine {
+            match event {
+                BotEvent::Item(ItemPacket::Cooldown { group, ticks }) => {
+                    cooldowns.push((group, ticks));
+                }
+                BotEvent::Item(ItemPacket::Inventory { slot, stack }) => slots.push((slot, stack)),
+                _ => {}
+            }
+        }
         Ok(Clicked {
             uses,
-            cooldowns: mine
-                .into_iter()
-                .filter_map(|event| match event {
-                    BotEvent::Item(ItemPacket::Cooldown { group, ticks }) => Some((group, ticks)),
-                    _ => None,
-                })
-                .collect(),
-            shown: shown(&theirs, [x + dx, y + 1, z]),
+            cooldowns,
+            corrected: (states, slots),
+            shown: shown(&theirs, target),
         })
     }
 
-    /// The click was refused once and changed nothing for anybody.
+    /// The click was refused once and changed nothing for anybody. The builder
+    /// gets back the block and the stack that its client predicted away.
     async fn refused(&mut self, dx: i32, why: Refusal) -> Result<()> {
         let blocks = self.engine.placed_blocks();
         let slots = self.engine.inventory(self.builder.uuid())?;
@@ -402,6 +415,12 @@ impl<'a> Site<'a> {
         assert_eq!(clicked.uses, [(ItemActionKind::Use, Some(why))]);
         assert!(clicked.cooldowns.is_empty(), "{:?}", clicked.cooldowns);
         assert_eq!(clicked.shown, (vec![], false));
+        let held = slots.get(&usize::try_from(self.held)?).cloned();
+        ensure!(held.is_some(), "nothing in hand");
+        assert_eq!(
+            clicked.corrected,
+            (vec![0], vec![(i32::from(self.held), held)])
+        );
         assert_eq!(self.engine.placed_blocks(), blocks);
         assert_eq!(self.engine.inventory(self.builder.uuid())?, slots);
         let [x, y, z] = self.ground;
@@ -410,7 +429,7 @@ impl<'a> Site<'a> {
     }
 
     /// Hold a paper with the real identity but none of the other components.
-    async fn hold_forgery(&self, slot: i16) -> Result<()> {
+    async fn hold_forgery(&mut self, slot: i16) -> Result<()> {
         let real = id(ITEM)?;
         self.engine
             .run_console_command(&format!(
@@ -423,6 +442,7 @@ impl<'a> Site<'a> {
             "no forgery in slot {slot}: {slots:?}"
         );
         self.builder.select_hotbar(slot).await?;
+        self.held = slot;
         Ok(())
     }
 
