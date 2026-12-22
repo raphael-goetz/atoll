@@ -36,6 +36,23 @@ offer disconnects that client. In Studio choose **Refresh applications**
 to see recent outcomes for this release. The in-memory observations reset
 on restart and only cover this proxy.
 
+## Declining during play
+
+A pack can also be offered to somebody who already plays, when the release
+that their server advertises changes. What happens on a decline, a failed
+download or a timeout depends on whether the pack is required.
+
+- **Optional:** the player stays on the server and keeps the pack they had.
+  The server shows its fallbacks for the new content.
+- **Required:** the player leaves the server and is moved to the waiting
+  room, where a message asks them to reconnect. Only if no waiting room can
+  take them are they disconnected.
+
+Before play, while somebody joins or changes servers, declining a required
+pack disconnects them. The packs of Kraken releases are required. A group
+that follows an environment never changes the release of a running server:
+the rollout moves players to new servers, and they get the offer there.
+
 ## Remote clients
 
 Set `--pack-base-url https://assets.example.org` to an address players can
