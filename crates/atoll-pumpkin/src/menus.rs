@@ -375,6 +375,11 @@ impl ScreenHandler for MenuHandler {
         &mut self.behaviour
     }
 
+    /// Games offer menus to eliminated players.
+    fn serves_spectators(&self) -> bool {
+        true
+    }
+
     fn quick_move(&mut self, _: &dyn InventoryPlayer, _: i32) -> ItemStack {
         ItemStack::EMPTY.clone()
     }

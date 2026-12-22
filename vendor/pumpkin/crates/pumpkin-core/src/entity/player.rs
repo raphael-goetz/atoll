@@ -8785,11 +8785,13 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            screen_handler_arc
+            let mut screen_handler = screen_handler_arc
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .sync_state();
-            return;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !screen_handler.serves_spectators() {
+                screen_handler.sync_state();
+                return;
+            }
         }
 
         if !can_use {

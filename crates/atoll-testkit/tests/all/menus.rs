@@ -529,3 +529,38 @@ async fn a_click_sent_during_a_refresh_counts_once() -> Result {
     engine.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spectators_click_in_menus_and_nowhere_else() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = operated(dir.path().to_owned(), "Shopper").await?;
+    let (menus, mut events) = engine.install_menus();
+    let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Shopper")).await?;
+    let viewer = PlayerId(bot.uuid());
+    online(&engine, 1).await;
+    command(&mut bot, "give Shopper diamond 5", "Gave 5").await?;
+    let before = engine.inventory(viewer.0)?;
+    command(&mut bot, "gamemode spectator", "game mode").await?;
+    assert!(menus.viewer(viewer)?.spectator);
+
+    menus.open(viewer, &page("Shop", "Gold", 5))?;
+    let shop = opened(&mut bot, "Shop").await?;
+    bot.click_window(shop.id, shop.state, 0, 0, ClickMode::Pickup)
+        .await?;
+    assert_eq!(event(&mut events).await?.kind, MenuEventKind::Action(BUY));
+    let shop = contents(&mut bot, shop.id).await?;
+    bot.click_window(shop.id, shop.state, 36, 0, ClickMode::Throw)
+        .await?;
+    assert_eq!(event(&mut events).await?.kind, MenuEventKind::Refused);
+    bot.close_window(shop.id).await?;
+    assert_eq!(event(&mut events).await?.kind, MenuEventKind::Closed);
+
+    // The player's own inventory only answers with its contents.
+    while bot.events().try_recv().is_ok() {}
+    bot.click_window(0, 0, 36, 0, ClickMode::Throw).await?;
+    contents(&mut bot, 0).await?;
+    assert_eq!(engine.inventory(viewer.0)?, before);
+    bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}

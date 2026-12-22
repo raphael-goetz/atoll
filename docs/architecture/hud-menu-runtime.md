@@ -144,6 +144,12 @@ Only an allowed use opens the menu, in the client's language. If two menus of a
 release list the same item, the one with the lower content ID opens and the
 server logs a warning.
 
+### Spectators
+
+Menus work in spectator mode, for example for eliminated players. All other
+windows stay read-only for spectators. A spectator cannot use items, so open
+their menu with `menu.open`.
+
 ### Actions
 
 Each allowed click is handled once, in the order of the player's clicks.
