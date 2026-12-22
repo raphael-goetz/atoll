@@ -1,9 +1,30 @@
 # Project status
 
-_Last updated 22 December 2026, late evening. It describes `main`; work on open branches is not included._
+_Last updated 23 December 2026, after midnight. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
+
+## Landed on 23 December
+
+- **Tern, second part (96)**. Admins and owners set the provider up on the
+  [Tern settings](architecture/ai.md#the-provider-form-in-studio) page and test the connection there. A
+  saved key never moves to another address. Only an owner of the whole installation can save a loopback
+  or private address, and every local model has one; a local provider that was saved earlier must be
+  [saved again](guide/upgrades.md) after the update. An item may now have no model of its own and
+  then looks like its material. On a network started with `atoll up`, against a scripted local endpoint,
+  Tern answered a question, proposed one change that was applied after its review, and drafted an item
+  that opened in the item editor. Studio offers only the Item kind. A menu draft worked through the API
+  once `kraken.schema.install_interactions` had run; a mob draft needs a rigged model entry. No test
+  used a real provider or a real key.
+- **Discord links and webhook addresses (88 part)**. Only an API token of the Discord integration may
+  [confirm a link](architecture/moderation-integrations.md#who-may-confirm-a-link); the supporter and
+  moderator roles lost that grant. Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
+  and shown as scheme and host only, and `webhook.update` keeps what it leaves out. Both changes need a
+  step [before the upgrade](guide/upgrades.md).
+- **Test bots**. `atoll-bots` puts players on a network started with `atoll up --offline-dev` and
+  steers them [from a file](guide/test-bots.md): they chat, walk, use items and run commands. The staff
+  console was checked with it, without a Java client.
 
 ## Landed on 22 December
 
@@ -43,8 +64,7 @@ an unmodified Java client, and several do not reach a network started with `atol
   drafts an item, mob or menu, or proposes one change, using a provider with your own key or a local
   model. It acts with the rights of the signed-in user, and nothing applies before that user confirms
   the plan. Token and cost limits stop it. The built-in builder, developer, admin and owner roles may
-  use it; admins and owners configure it. Studio has no settings page for it, so call
-  `assistant.configure` from the operations console. The document lists
+  use it; admins and owners configure it. The document lists
   [what is not built](architecture/ai.md#not-built-yet).
 - **Discord notifications and AI moderation assist (88 part, 89 part, 90 part)**. A
   [webhook destination](architecture/moderation-integrations.md) can post new and escalated cases and
@@ -66,8 +86,8 @@ an unmodified Java client, and several do not reach a network started with `atol
   `/link confirm`, then spectate a player or teleport next to them as a hidden spectator. The
   character returns to where it stood when they stop or when the player leaves. The
   [document](architecture/staff-console.md) has the steps and the limits. All of this was seen on a
-  network started with `atoll up`, with protocol bots as players. An observation can still start on a
-  player who is on the death screen. A fix is written and not merged yet.
+  network started with `atoll up`, with protocol bots as players. Nobody on the death screen is
+  observed.
 - **Example games (93)**. Capture with two teams, an elimination ring and a lobby parkour with best
   times are built only on the [SDK](../crates/atoll-game-sdk/README.md). The control plane
   [keeps finished rounds](architecture/game-host.md#delivery-and-durable-results), so a best time
@@ -206,7 +226,7 @@ an unmodified Java client, and several do not reach a network started with `atol
 
 ## Open roadmap work by area
 
-"In progress" and "not started" follow the [roadmap](ROADMAP.md). Steps 36, 72, 73, 88, 89 and 96 count
+"In progress" and "not started" follow the [roadmap](ROADMAP.md). Steps 36, 72, 73, 88 and 89 count
 as not started there, but a large part of their code is on main (see
 [22 December](#landed-on-22-december)). Read it before you begin one of them.
 
@@ -218,7 +238,7 @@ as not started there, but a large part of their code is on main (see
 | Maps and building | | 76 build tooling |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main), 89 AI moderation assist (code on main) |
 | Games | | 94 scaffolder |
-| AI workflow | | 96 Tern (first part on main) |
+| AI workflow | 96 Tern (Studio drafts items only) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
@@ -229,24 +249,14 @@ the problem.
 
 ### Access and privacy
 
-- **Staff can link any Discord account to a player.** The built-in supporter and moderator roles may
-  confirm a link and type the Discord account ID themselves; nothing proves that the player owns that
-  account. They need the player's code, and no installation can issue one yet, so nobody can use this
-  today. Do not treat a link as proof of identity. A fix is written and not merged yet.
-- **Webhook addresses are shown in full.** `webhook.get`, `webhook.list` and the plans show the whole
-  address of a destination in the default format to everyone who may read webhooks, including an agent
-  with that grant. A `webhook.update` of a Discord destination that leaves out `format` switches it to
-  the default format, which stores and shows its token in plain text. Always send `format` and the full
-  address in an update, and give `webhooks.read` to nobody who may not know the addresses. A fix is
-  written and not merged yet.
+- **A Discord link does not prove who owns the Discord account.** `discord.link.confirm` takes the
+  account ID as given. Staff sessions can no longer call it; only an API token of the integration can.
+  Whoever holds such a token and learns a player's code can still bind any Discord account to that
+  player. No installation can issue a code yet, so nobody can use this today. Do not treat a link as
+  proof of identity.
 - **AI summaries can reveal preserved chat.** `moderation.assist.get` asks only for `moderation.assist`,
   although a summary can be made from chat that needs `moderation.evidence`. The built-in roles always
   grant both. Do the same in custom roles.
-- **Tern sends a saved key to a changed address.** `assistant.configure` accepts `keep_key` together with
-  a new provider address, so an admin can have the key sent to a server of their choice. Give
-  `assistant.manage` only to people who may know the key. A fix is written and not merged yet.
-- **Tern's local provider can point into the internal network.** Whoever holds `assistant.manage` can
-  make the host send requests to any private or link-local address. A fix is written and not merged yet.
 - **A configured HTTP proxy sees local requests.** With `HTTP_PROXY` set, the command line sends plain
   HTTP requests for the local host, session token included, through that proxy. Set
   `NO_PROXY=127.0.0.1,localhost`. A fix is written and not merged yet.
