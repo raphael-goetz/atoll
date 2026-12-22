@@ -1003,11 +1003,14 @@ fn draftable(
     }
     let (schema, version) = draft_schema(kind);
     let stored = cms.schema(schema, version)?;
-    let message = match (stored, atoll_kraken::builtin::pack_schema(schema)) {
+    let message = match (stored, kind) {
+        (None, DraftKind::Menu) => {
+            "The content schema for menus is not installed. A staff reviewer installs it with the operation kraken.schema.install_interactions"
+        }
         (None, _) => {
             "The content schema for this kind is not installed. Open Kraken CMS and choose Install pack schemas"
         }
-        (Some(stored), Some(current)) if stored != current => {
+        (Some(stored), _) if !atoll_kraken::builtin::is_current(&stored) => {
             "This network has an older content schema for this kind, which cannot store what Tern drafts. Atoll cannot upgrade an installed schema yet, so drafts of this kind are not available here"
         }
         _ => return Ok(()),
