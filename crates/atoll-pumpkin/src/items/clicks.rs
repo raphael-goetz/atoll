@@ -108,12 +108,18 @@ impl Clicks {
         });
     }
 
+    /// Remember that the packet being handled is a "use", with any item.
+    pub(super) fn seen_use(&self, player: &Player) {
+        if let Some(sequence) = sequence(player) {
+            self.lock().entry(player.gameprofile.id).or_default().used = Some((sequence, WAIT));
+        }
+    }
+
     /// The decision that a "use" packet inherits, at most once per click.
     pub(super) fn on_use(&self, player: &Player, hand: Hand, item: ContentId) -> Option<Outcome> {
         let sequence = sequence(player)?;
         let mut all = self.lock();
-        let recent = all.entry(player.gameprofile.id).or_default();
-        recent.used = Some((sequence, WAIT));
+        let recent = all.get_mut(&player.gameprofile.id)?;
         let click = recent.click.take()?;
         if click.hand != hand
             || click.item != item

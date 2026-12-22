@@ -623,6 +623,11 @@ impl ItemRuntime {
             ItemAction::Consume(_) => ItemActionKind::Consume,
             ItemAction::Equip(_) => ItemActionKind::Equip,
         };
+        // Vanilla items too: the interact event of a use may name a custom
+        // block, which must not swallow the throw of an ordinary pearl.
+        if matches!(action, ItemAction::Use(_)) {
+            self.clicks.seen_use(player);
+        }
         let (identity, inert) = match classify(stack) {
             Classified::Vanilla => return !self.reserved_model(stack),
             // An Atoll marker without a valid identity never gets behavior.

@@ -260,14 +260,14 @@ impl Hooks {
         if !self.0.is_world(&world) || player.gamemode.load() == GameMode::Spectator {
             return;
         }
-        let held = player.inventory().get_stack_in_hand(event.hand);
-        let identity = identity(&held);
         // The engine also names the block in view for a use without a target.
-        // The item policy has already accepted that use as a whole.
-        if identity.is_some() && self.0.items.is_untargeted_use(&player) {
+        // The item policy has already accepted that use as a whole, and a
+        // click on the block itself arrived in a packet of its own.
+        if self.0.items.is_untargeted_use(&player) {
             return;
         }
-        if let Some(identity) = identity
+        let held = player.inventory().get_stack_in_hand(event.hand);
+        if let Some(identity) = identity(&held)
             && let Some(block) = self.0.registry().placed_by(identity.id)
         {
             event.cancelled = true;

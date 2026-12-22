@@ -27,6 +27,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 const ITEM: usize = 1;
 const LAMP: usize = 2;
 const CLICK: usize = 3;
+const PEARL: usize = 4;
 const NODE: &str = "port:item.lamp";
 /// Protocol state of `minecraft:stone`.
 const STONE: u16 = 1;
@@ -37,7 +38,8 @@ fn id(n: usize) -> Result<ContentId> {
     Ok(format!("cnt_{n:026}").parse()?)
 }
 
-/// A lamp on a note block carrier, the item that places it and its sound.
+/// A lamp on a note block carrier, the item that places it and its sound. An
+/// ender pearl is there to be thrown at it.
 /// With `policy` the item has a permission and a long cooldown.
 fn content(policy: bool) -> Result<BlockContent> {
     let hash = "a".repeat(64);
@@ -55,6 +57,12 @@ fn content(policy: bool) -> Result<BlockContent> {
         "entries": [
             {"id": id(ITEM)?, "key": "port:lamp_item", "schema_version": 1,
                 "definition": {"kind": "item", "data": item}},
+            {"id": id(PEARL)?, "key": "port:pearl", "schema_version": 1,
+                "definition": {"kind": "item", "data": {
+                    "display_name": [{"text": "Pearl"}], "model": model,
+                    "material": "minecraft:ender_pearl",
+                    "components": {"max_stack_size": 16, "use_cooldown": {"seconds": 60.0}}
+                }}},
             {"id": id(CLICK)?, "key": "port:click", "schema_version": 1,
                 "definition": {"kind": "sound", "data": {"variants": [
                     {"source": {"kind": "file",
@@ -65,7 +73,8 @@ fn content(policy: bool) -> Result<BlockContent> {
                     "model": model, "carrier": "note_block", "collision": "full",
                     "hardness": 0.8, "fallback": "minecraft:stone", "item": id(ITEM)?,
                     "drops": [{"item": id(ITEM)?, "min": 1, "max": 1, "chance": 1.0}],
-                    "sounds": {"place": id(CLICK)?, "break_sound": id(CLICK)?}
+                    "sounds": {"place": id(CLICK)?, "break_sound": id(CLICK)?,
+                        "interact": id(CLICK)?}
                 }}},
         ]
     }))?;
@@ -75,7 +84,10 @@ fn content(policy: bool) -> Result<BlockContent> {
         .map_err(|errors| anyhow!("{errors:?}"))?;
     let registry =
         BlockRegistry::compile(&set, &pools, &plan).map_err(|error| anyhow!("{error:?}"))?;
-    let selectors = BTreeMap::from([(id(ITEM)?, "port:lamp_item".parse::<Key>()?)]);
+    let selectors = BTreeMap::from([
+        (id(ITEM)?, "port:lamp_item".parse::<Key>()?),
+        (id(PEARL)?, "port:pearl".parse::<Key>()?),
+    ]);
     let items = ItemRegistry::compile(&set, &selectors).map_err(|error| anyhow!("{error:?}"))?;
     Ok(BlockContent {
         registry: Arc::new(registry),
@@ -484,6 +496,76 @@ async fn a_forged_stack_places_no_block() -> Result<()> {
         assert_eq!(engine.placed_blocks().len(), blocks);
     }
     assert!(engine.inventory(site.builder.uuid())?.is_empty());
+    site.finish().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+/// How often the lamp was heard.
+fn lamp_sounds(events: &[BotEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| matches!(event, BotEvent::Sound { name, .. } if name == "port:click"))
+        .count()
+}
+
+/// A use without a target looks through a custom block: the block neither
+/// swallows the throw nor answers it. Only a click on the block is one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_pearl_is_thrown_while_looking_at_a_custom_block() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let content = content(false)?;
+    let items = Arc::clone(&content.items);
+    let engine = start(dir.path(), content).await?;
+    engine.install_items(items, "en").await?;
+    let mut site = Site::new(&engine).await?;
+    engine.give_item(site.builder.uuid(), id(PEARL)?, 2).await?;
+    engine
+        .run_console_command("give Viewer minecraft:ender_pearl 2")
+        .await?;
+    engine
+        .run_console_command("give Viewer minecraft:stick 1")
+        .await?;
+
+    // One lamp for each player, at eye height in the direction every bot
+    // looks. A pearl takes its thrower along, so each player throws once.
+    let ahead = |bot: &Bot| {
+        let [x, y, z] = bot.position().map(|v| v.floor() as i32);
+        [x, y + 1, z + 3]
+    };
+    let lamps = [ahead(&site.builder), ahead(&site.viewer)];
+    engine
+        .set_custom_blocks(vec![(lamps[0], Some(lamp()?)), (lamps[1], Some(lamp()?))])
+        .await?;
+    assert_eq!(engine.placed_blocks().len(), 2);
+
+    // A click on the block with an ordinary item: two packets, one sound.
+    site.viewer.select_hotbar(1).await?;
+    site.viewer.use_item_on(lamps[1], 1).await?;
+    site.viewer.use_item(0, 2).await?;
+    let heard = answered(&mut site.viewer, 2).await?;
+    assert_eq!(lamp_sounds(&heard), 1);
+    // The builder heard it as well. This marker is far out of reach.
+    let [x, _, z] = lamps[0];
+    site.builder.use_item_on([x, 300, z], 1).await?;
+    answered(&mut site.builder, 1).await?;
+
+    // The ordinary pearl, then the custom one.
+    site.viewer.select_hotbar(0).await?;
+    for (bot, sequence) in [(&mut site.viewer, 3), (&mut site.builder, 2)] {
+        bot.use_item(0, sequence).await?;
+        let heard = answered(bot, sequence).await?;
+        assert_eq!(lamp_sounds(&heard), 0);
+        let slots = engine.inventory(bot.uuid())?;
+        assert_eq!(slots.get(&0).map(|stack| stack.count), Some(1));
+    }
+    let used = site.events.try_recv()?;
+    assert_eq!(
+        (used.item, used.action, used.refused),
+        (id(PEARL)?, ItemActionKind::Use, None)
+    );
+    ensure!(site.events.try_recv().is_err(), "one throw is one use");
+    assert_eq!(engine.placed_blocks().len(), 2);
     site.finish().await?;
     engine.shutdown().await?;
     Ok(())
