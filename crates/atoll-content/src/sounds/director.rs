@@ -551,11 +551,12 @@ impl Clock {
             })
             .map(|(owner, _)| *owner)
             .collect();
-        // Running instances of sounds that follow the viewer. One pass here
-        // replaces a search through all uses for every due sound.
+        // Running instances of sounds that follow the viewer, including those
+        // that ring on after their use ended. One pass here replaces a search
+        // through all of them for every due sound.
         let mut running: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         if follow && !due.is_empty() {
-            for (owner, u) in &state.uses {
+            for (owner, u) in state.uses.iter().chain(&state.orphans) {
                 if u.follows() && u.until > self.tick {
                     running
                         .entry((u.event.clone(), u.channel))

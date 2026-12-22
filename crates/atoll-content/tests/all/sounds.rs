@@ -661,3 +661,39 @@ fn crossing_the_edge_of_an_emitter_does_not_stack_copies() {
     // One stop silences both.
     assert_eq!(names(&director.advance(&[at(a, 500.0)])), ["-harbor:track"]);
 }
+
+#[test]
+fn another_region_joins_an_instance_that_rings_on() {
+    let pier = json!({"sound":id(TRACK),
+        "area":{"kind":"point","position":[50,10,8],"radius":60}});
+    let regions = [(0.0, 20.0), (40.0, 60.0)].map(|(from, to)| region(TRACK, "ambient", from, to));
+    let mut director = director([vec![pier], regions.to_vec()].concat(), 1);
+    let a = player(1);
+    let started = director.advance(&[at(a, 10.0)]);
+    assert_eq!(names(&started), ["+harbor:track", "+harbor:track"]);
+    // Between the regions the point keeps the first region's copy ringing. The
+    // second region takes it over instead of adding a third.
+    assert!(director.advance(&[at(a, 30.0)]).is_empty());
+    for tick in 3..=20 {
+        assert!(director.advance(&[at(a, 50.0)]).is_empty(), "{tick}");
+    }
+    // Both copies end after 20 ticks. The point and the second region go on.
+    let again = director.advance(&[at(a, 50.0)]);
+    assert_eq!(names(&again), ["+harbor:track", "+harbor:track"]);
+    let follows = |commands: &[SoundCommand]| {
+        commands
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    SoundCommand::Play {
+                        origin: SoundOrigin::Follow,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!((follows(&started), follows(&again)), (1, 1));
+    assert_eq!(names(&director.advance(&[at(a, 500.0)])), ["-harbor:track"]);
+}
