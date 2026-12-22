@@ -100,7 +100,7 @@ impl Args {
                     }
                 }
                 "--stay" => {
-                    let seconds = value.parse().context("--stay takes seconds")?;
+                    let seconds = value.parse::<f64>().context("--stay takes seconds")?;
                     stay =
                         Some(Duration::try_from_secs_f64(seconds).context("--stay takes seconds")?);
                 }
