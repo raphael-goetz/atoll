@@ -953,24 +953,49 @@ async fn a_forged_stack_never_enters_the_crafting_grid() -> Result<()> {
     run_scenario(async |engine: &RunningEngine| {
         let mut stage = Stage::new(engine).await?;
         let real = id(FANG)?.to_string();
+        let identity =
+            format!("minecraft:custom_data={{\"atoll:id\":\"{real}\",\"atoll:schema_version\":1}}");
+        // Everything the server writes on a real fang.
+        let complete = format!(
+            "{identity},minecraft:item_model=\"port:fang\",minecraft:max_stack_size=64,\
+             minecraft:custom_name={{text:\"\",extra:[{{text:\"fang\",bold:false,italic:false}}]}}"
+        );
         let forgeries = [
             // The real identity without its name and model.
-            format!("minecraft:custom_data={{\"atoll:id\":\"{real}\",\"atoll:schema_version\":1}}"),
+            identity,
             // The real model without an identity.
             "minecraft:item_model=\"port:fang\"".to_owned(),
             // An identity nobody can read.
             "minecraft:custom_data={\"atoll:id\":\"nobody\"}".to_owned(),
+            // The real item, made edible.
+            format!(
+                "{complete},minecraft:food={{nutrition:20,saturation:20.0f,can_always_eat:true}}"
+            ),
         ];
         for components in &forgeries {
             stage
                 .give_vanilla(&format!("minecraft:bone[{components}]"), 1)
                 .await?;
         }
+        // The real item, but more than a stack holds. "give" would split it.
+        engine
+            .run_console_command(&format!(
+                "item replace entity Actor container.4 with minecraft:bone[{complete}] 65"
+            ))
+            .await?;
         let forged = stage.step().await?.slots;
-        assert_eq!(forged.len(), forgeries.len(), "{forged:?}");
+        assert_eq!(forged.len(), forgeries.len() + 1, "{forged:?}");
+        // The last two differ from the real item in nothing else.
+        let real = engine.describe_item(id(FANG)?, 1)?;
+        let mut edible = forged[&3].clone();
+        ensure!(edible.components.remove("minecraft:food").is_some());
+        assert_eq!(edible, real);
+        let mut many = forged[&4].clone();
+        assert_eq!(std::mem::replace(&mut many.count, 1), 65);
+        assert_eq!(many, real);
 
         let client = &mut stage.actor;
-        for index in 0..3i16 {
+        for index in 0..5i16 {
             // By cursor, by shift-click and by number key into the grid.
             let clicks = [
                 (36 + index, 0, Click::Pickup),
