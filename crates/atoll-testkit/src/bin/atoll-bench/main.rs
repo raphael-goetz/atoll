@@ -163,14 +163,16 @@ impl Args {
             paper_heap: "2G".into(),
             rcon_password: String::new(),
         };
-        let mut input = input.peekable();
-        if input.peek().is_some_and(|flag| flag == "--suite") {
-            input.next();
-            match input.next().as_deref() {
+        let mut words: Vec<String> = input.collect();
+        // The suite sets defaults, so it applies first wherever it stands.
+        if let Some(at) = words.iter().position(|word| word == "--suite") {
+            match words.get(at + 1).map(String::as_str) {
                 Some("distros") => args.distros(),
                 other => bail!("unknown suite {}, use distros", other.unwrap_or("")),
             }
+            words.drain(at..at + 2);
         }
+        let mut input = words.into_iter();
         while let Some(flag) = input.next() {
             if flag == "--profile" {
                 args.profile = true;
@@ -188,7 +190,7 @@ impl Args {
                 .next()
                 .with_context(|| format!("{flag} needs a value"))?;
             match flag.as_str() {
-                "--suite" => bail!("--suite comes first, the other options override it"),
+                "--suite" => bail!("name one suite"),
                 "--rounds" => {
                     let (first, last) = value.split_once('-').unwrap_or((&value, &value));
                     args.rounds = Some((first.parse()?, last.parse()?));
@@ -1162,12 +1164,25 @@ mod tests {
     }
 
     #[test]
+    fn a_suite_applies_wherever_it_stands() -> Result<()> {
+        // `cargo xtask bench` puts its own option in front of the user's.
+        let args = parse("--bin-dir /release --suite distros --bots 20")?;
+        assert_eq!(args.bin_dir, Path::new("/release"));
+        assert_eq!(args.scenarios, suite::DISTROS);
+        assert_eq!(args.sessions("lobby"), [vec![20]]);
+        let last = parse("--bots 20 --warmup 30 --suite distros")?;
+        assert_eq!((last.bots.as_slice(), last.warmup), (&[20][..], 30));
+        assert!(last.suite && last.steps);
+        Ok(())
+    }
+
+    #[test]
     fn single_scenarios_start_new_processes_per_count() -> Result<()> {
         assert_eq!(parse("")?.sessions("atoll"), [vec![20], vec![100]]);
         assert_eq!(parse("--steps")?.sessions("paper"), [vec![20, 100]]);
         for wrong in [
             "--suite nightly",
-            "--bots 20 --suite distros",
+            "--suite distros --suite distros",
             "--bots 100,20",
             "--gate speed",
             "--duration",
