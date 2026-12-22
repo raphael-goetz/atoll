@@ -114,9 +114,19 @@ score and statistics, without other players. Erasure removes the player's
 place and statistics from every round of the network, and the round's winner
 and summary, because games write those texts and can name the player. The rest
 of the round stays. Its key stays too, so a repeated report restores nothing.
-A round that is still on a node at the time of the erasure arrives later with
-the player in it. Results have no retention period yet: they stay until
-erased.
+
+Known gaps:
+
+- Places and statistics carry the player's ID, but the winner is only a text.
+  A round that names a player as its winner and gives them no place or
+  statistic is therefore found by the player's current and retained names. A
+  win under a name that retention has already pruned is missing from an export
+  and keeps that name after an erasure. A reused name also matches the other
+  player's win: an export lists that round, and an erasure clears its winner
+  and summary. Sealing the winner's ID with the result would close this.
+- A round that is still on a node at the time of the erasure arrives later with
+  the player in it.
+- Results have no retention period: they stay until erased.
 
 ## Sanctions and enforcement
 

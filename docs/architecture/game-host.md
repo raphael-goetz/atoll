@@ -195,7 +195,9 @@ best round total of one statistic of a game over every stored round that
 finished (never an aborted one), lowest first by default or highest with `order = highest`; the parkour example
 records its run times this way (`best_ticks`). Both need `players.read`,
 because they return player IDs with places and statistics. Like every player
-grant it counts only in the exact network scope, not installation-wide. Because the records
+grant it counts only in the exact network scope, not installation-wide.
+Delegated tokens, agent tokens among them, cannot read results at all, because
+player grants are removed from every delegated credential. Because the records
 live in control, a best time survives restarts of the arena that played it.
 
 The lobby parkour runs as a game on an arena match, not on the lobby: the
@@ -257,3 +259,7 @@ starts the match and the next round of its game.
   published Kraken game definition (typed settings, kit, map and locale
   references) into those settings yet.
 - Live state migration between builds (GM-009).
+- Results have no retention period, and a round still on a node while a player
+  is erased arrives later with the player in it. See
+  [player privacy](privacy.md#game-results), which also covers winners known
+  only by name.
