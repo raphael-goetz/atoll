@@ -191,8 +191,8 @@ async fn serve(
         return Ok(());
     }
     let grace = Duration::from_secs(u64::from(server.drain_grace_seconds));
-    // Game builds staged next to the instance data. Delivery of a template's
-    // pinned component by the node agent is not wired yet. Only an arena with
+    // Game builds and manifests the node agent staged from the template's pins.
+    // Only an arena with
     // at least one valid staged build starts the game host and its driver:
     // without one no assignment can resolve, and other servers pay nothing.
     let staged = server.data_dir.join("games");

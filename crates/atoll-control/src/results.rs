@@ -293,3 +293,96 @@ impl Query for ListGameResults {
         Ok(rows)
     }
 }
+
+/// Which end of a statistic is best.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BestOrder {
+    /// The lowest round total is best, for example a run time.
+    #[default]
+    Lowest,
+    /// The highest round total is best, for example a score.
+    Highest,
+}
+
+/// Each player's best round total of one statistic of a game, over all stored
+/// rounds, ordered best first (at most 256 players).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListGameBests {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Game identifier.
+    pub game: String,
+    /// Statistic name.
+    pub stat: String,
+    /// Lowest (default) or highest total is best.
+    #[serde(default)]
+    pub order: BestOrder,
+}
+
+/// A player's best round total of a statistic.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GameBest {
+    /// Player UUID, hyphenated.
+    pub player: String,
+    /// The player's total of the statistic in that round.
+    pub value: i64,
+    /// Key of the round record that holds it; the earliest on a tie.
+    pub key: String,
+    /// When control accepted that record.
+    pub recorded_at: Timestamp,
+}
+
+impl Query for ListGameBests {
+    type Output = Vec<GameBest>;
+
+    fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
+        scope.network(self.network_id)?;
+        let better = |value: i64, than: i64| match self.order {
+            BestOrder::Lowest => value < than,
+            BestOrder::Highest => value > than,
+        };
+        let mut best = std::collections::BTreeMap::<String, GameBest>::new();
+        tx.visit(RESULTS, |(network, _), row| {
+            let row = row.value;
+            if network != self.network_id || row.record.game != self.game {
+                return Ok(());
+            }
+            let mut totals = std::collections::BTreeMap::<&str, i64>::new();
+            for stat in row.record.stats.iter().filter(|s| s.stat == self.stat) {
+                let total = totals.entry(&stat.player).or_default();
+                *total = total.saturating_add(stat.delta);
+            }
+            for (player, value) in totals {
+                let candidate = GameBest {
+                    player: player.to_owned(),
+                    value,
+                    key: row.record.key.clone(),
+                    recorded_at: row.recorded_at,
+                };
+                match best.get(player) {
+                    Some(held)
+                        if !better(value, held.value)
+                            && !(value == held.value && row.recorded_at < held.recorded_at) => {}
+                    _ => {
+                        best.insert(player.to_owned(), candidate);
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        let mut rows: Vec<GameBest> = best.into_values().collect();
+        rows.sort_by(|a, b| {
+            let order = a.value.cmp(&b.value);
+            match self.order {
+                BestOrder::Lowest => order,
+                BestOrder::Highest => order.reverse(),
+            }
+            .then_with(|| a.recorded_at.cmp(&b.recorded_at))
+            .then_with(|| a.player.cmp(&b.player))
+        });
+        rows.truncate(LISTED);
+        Ok(rows)
+    }
+}

@@ -64,6 +64,20 @@ CMS can change them without a new build.
   `crates/atoll-server/tests/managed_games.rs` plays a full round on a
   managed arena launched by the node agent and reads the durable result back
   from control.
+- `examples/ring.rs`: team elimination, best of three. After a countdown a
+  player who leaves the ring zone or drops below the floor is out; the last
+  team standing wins the round, the first team to a majority of rounds wins
+  the match, which is the committed result. Ring, floor, bases, spectator
+  spot, kits, round count, timings and texts come from settings.
+- `examples/parkour.rs`: the lobby parkour course, played as a game in an
+  arena match with per-player runs. Leaving the start zone starts a run timed
+  in match ticks; checkpoint zones count in order; dropping below the fall
+  height returns the player to the last checkpoint; the finish ends the run.
+  The round result ranks players by their best time and records it as the
+  statistic `best_ticks`, which `game.results.best` reads across rounds and
+  restarts. Both games are played by bots on a managed arena in
+  `crates/atoll-server/tests/managed_games.rs` (scenarios `ring` and
+  `parkour`).
 - `examples/skirmish.rs`: two balanced teams with kits, a warm-up timer, hits
   under a cooldown, a team target or a time limit, statistics and a committed
   result. `crates/atoll-game-host/tests/stdlib.rs` plays it through the host.

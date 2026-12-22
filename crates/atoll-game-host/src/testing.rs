@@ -22,6 +22,10 @@ pub struct Fixtures {
     pub skirmish: PathBuf,
     /// The capture reference minigame (`examples/capture.rs`).
     pub capture: PathBuf,
+    /// The ring elimination minigame (`examples/ring.rs`).
+    pub ring: PathBuf,
+    /// The lobby parkour course (`examples/parkour.rs`).
+    pub parkour: PathBuf,
 }
 
 static BUILT: Mutex<Option<Fixtures>> = Mutex::new(None);
@@ -59,6 +63,8 @@ pub fn fixtures(target_tmpdir: &Path) -> Result<Fixtures, String> {
         next: examples.join("test_game_next.wasm"),
         skirmish: examples.join("skirmish.wasm"),
         capture: examples.join("capture.wasm"),
+        ring: examples.join("ring.wasm"),
+        parkour: examples.join("parkour.wasm"),
     };
     *built = Some(fixtures.clone());
     Ok(fixtures)

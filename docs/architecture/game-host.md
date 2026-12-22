@@ -174,6 +174,16 @@ each file once control answered. Control stores every record once under its
 key (`control.game_results`), so a resubmission after a lost response or a
 crash stores nothing new. `game.results.list` (`network.read`) returns them
 newest first with group, instance and generation, filtered by group or game.
+`game.results.best` (`network.read`) reads each player's best round total of
+one statistic of a game over every stored round, lowest first by default or
+highest with `order = highest`; the parkour example records its run times
+this way (`best_ticks`). Because the records live in control, a best time
+survives restarts of the arena that played it.
+
+The lobby parkour runs as a game on an arena match, not on the lobby: the
+game host and its driver start only on arena servers, which own matches,
+rosters and per-match worlds; a lobby has none of these. A parkour arena
+match holds any number of players, each on their own timed run.
 
 Operator console lines (`instance.console.send`) control matches of a
 managed arena that has no proxy in front: `game place <match> <uuid>...`
@@ -184,5 +194,10 @@ starts the match and the next round of its game.
 - Synchronous decisions for cancellable actions (GM-005), engine events from
   items and rigs, and scoreboard rendering.
 - Placement into matches and round starts in a managed arena without the
-  proxy and queues use console lines (`game place`, `game start`).
+  proxy and queues use console lines (`game place`, `game start`). The queue
+  path creates, fills and starts matches but never sends `ArenaAction::Game`,
+  so a queued match runs no game yet.
+- Game settings come from the staged JSON manifest only. Nothing turns a
+  published Kraken game definition (typed settings, kit, map and locale
+  references) into those settings yet.
 - Live state migration between builds (GM-009).

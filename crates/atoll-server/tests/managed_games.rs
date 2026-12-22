@@ -1,7 +1,15 @@
-//! A reference minigame on a real managed arena: the control plane pins the
+//! The reference games on a real managed arena: the control plane pins the
 //! game component and its manifest, the enrolled node stages both, the server
-//! process loads the build, test bots play a full round, and the sealed round
-//! result reaches durable storage and is read back with `game.results.list`.
+//! process loads the build, test bots play, and the sealed round results reach
+//! durable storage and are read back through operations.
+//!
+//! Scenarios: `capture` (hold the hill), `ring` (team elimination, best of
+//! three) and `parkour` (timed runs, best time across a server restart).
+//! Pass a scenario name to run only that one; all run by default.
+//!
+//! Every wait is bounded by an event the game produces. The bounds are far
+//! below the game's own time limits, so a slow machine can fail a wait but
+//! never lets a round end by its clock instead of the rule under test.
 
 use std::{
     env, fs,
@@ -14,11 +22,11 @@ use anyhow::{Context, Result, bail, ensure};
 use atoll_api::{Api, Limits};
 use atoll_auth::Authenticator;
 use atoll_client::Client;
-use atoll_control::{Instance, Phase, StoredResult};
+use atoll_control::{Assignment, GameBest, Instance, Phase, StoredResult};
 use atoll_game_host::{Capability, GameManifest, testing};
 use atoll_node::Agent;
-use atoll_store::{Storage, Store};
-use atoll_testkit::{Bot, BotEvent, BotOptions, PROTOCOL_VERSION};
+use atoll_store::{BlobId, Storage, Store};
+use atoll_testkit::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION};
 use atoll_types::{NetworkId, OperationId, Scope, Timestamp};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -33,8 +41,26 @@ async fn main() -> Result<()> {
         atoll_node::supervise(Path::new(&args[4]))?;
         return Ok(());
     }
-    timeout(Duration::from_secs(240), capture_round()).await??;
-    println!("managed game acceptance passed");
+    let only: Vec<String> = args
+        .iter()
+        .skip(1)
+        .filter_map(|a| a.to_str())
+        .filter(|a| !a.starts_with('-'))
+        .map(str::to_owned)
+        .collect();
+    let wanted = |name: &str| only.is_empty() || only.iter().any(|o| name.contains(o.as_str()));
+    if wanted("capture") {
+        timeout(Duration::from_secs(240), capture_round()).await??;
+        println!("capture: managed game acceptance passed");
+    }
+    if wanted("ring") {
+        timeout(Duration::from_secs(300), ring_match()).await??;
+        println!("ring: managed elimination match passed");
+    }
+    if wanted("parkour") {
+        timeout(Duration::from_secs(300), parkour_runs()).await??;
+        println!("parkour: best time survived a restart");
+    }
     Ok(())
 }
 
@@ -44,6 +70,26 @@ async fn apply(client: &Client, name: &str, input: Value) -> Result<Value> {
         .clone()
         .confirm(&plan.digest)
         .apply::<Value>(name, &input, plan.plan_id, None)
+        .await?
+        .output)
+}
+
+/// Walk to a point. A server teleport on the way, which the games send when a
+/// player crosses a line, ends the walk early.
+async fn walk(bot: &mut Bot, x: f64, y: f64, z: f64) -> Result<()> {
+    match bot.move_to(x, y, z).await {
+        Ok(()) | Err(BotError::MovementInterrupted) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn bests(host: &Host, game: &str, stat: &str) -> Result<Vec<GameBest>> {
+    Ok(host
+        .owner
+        .read(
+            "game.results.best",
+            &json!({"network_id":host.network, "game":game, "stat":stat}),
+        )
         .await?
         .output)
 }
@@ -77,37 +123,72 @@ struct Host {
     owner: Client,
     agent: Agent,
     group: Value,
+    network: NetworkId,
+    data: tempfile::TempDir,
+    game: BlobId,
+    service: tokio::task::JoinHandle<std::io::Result<()>>,
+    attempts: Vec<Attempt>,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.attempts.clear();
+        self.service.abort();
+    }
 }
 
 impl Host {
-    async fn instance(&self) -> Result<Instance> {
-        let mut instances = self
+    async fn instances(&self) -> Result<Vec<Instance>> {
+        Ok(self
             .owner
             .read::<Vec<Instance>>("instance.list", &self.group)
             .await?
-            .output;
+            .output)
+    }
+
+    async fn instance(&self) -> Result<Instance> {
+        let mut instances = self.instances().await?;
         ensure!(instances.len() == 1);
         instances.pop().context("missing assignment")
     }
 
-    async fn until(&mut self, phase: Phase) -> Result<Instance> {
+    fn instance_root(&self, assignment: &Assignment) -> PathBuf {
+        self.data
+            .path()
+            .join("dev/instances")
+            .join(assignment.id.to_string())
+    }
+
+    /// Guard the generation's process and wait until it is ready with both
+    /// pins staged.
+    async fn ready(&mut self, assignment: &Assignment) -> Result<()> {
+        let root = self.instance_root(assignment);
+        self.attempts
+            .push(Attempt(root.join(assignment.generation.to_string())));
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             self.agent.tick().await?;
-            let instance = self.instance().await?;
-            if instance.phase == phase {
-                return Ok(instance);
-            }
-            if matches!(instance.phase, Phase::Failed | Phase::Stopped) || Instant::now() > deadline
-            {
-                bail!(
-                    "waiting for {phase:?}, saw {:?} ({:?})",
-                    instance.phase,
-                    instance.transitions.last().map(|t| &t.reason)
-                );
+            let ready = self.instances().await?.into_iter().find(|i| {
+                i.assignment.id == assignment.id && i.assignment.generation == assignment.generation
+            });
+            match ready.map(|i| i.phase) {
+                Some(Phase::Ready) => break,
+                Some(Phase::Failed) => bail!("generation failed"),
+                _ => ensure!(Instant::now() < deadline, "generation not ready"),
             }
             sleep(Duration::from_millis(75)).await;
         }
+        let staged = root.join("data/games");
+        ensure!(staged.join(format!("{}.wasm", self.game)).is_file());
+        ensure!(staged.join(format!("{}.json", self.game)).is_file());
+        Ok(())
+    }
+
+    fn target(&self, assignment: &Assignment) -> Value {
+        let mut target = self.group.clone();
+        target["instance_id"] = json!(assignment.id);
+        target["generation"] = json!(assignment.generation);
+        target
     }
 
     /// Apply an arena command and wait for the server's acknowledgement.
@@ -139,68 +220,158 @@ impl Host {
         Ok(())
     }
 
-    /// Keep the node agent working while `bot` waits for a system message.
-    async fn message(&mut self, bot: &mut Bot, text: &str) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(30);
+    /// Keep the node agent working for a while.
+    async fn settle(&mut self) -> Result<()> {
+        for _ in 0..20 {
+            self.agent.tick().await?;
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+
+    /// Keep the node agent working while `bot` waits for a system message
+    /// that `accept` takes. Returns the message.
+    async fn message_where(
+        &mut self,
+        bot: &mut Bot,
+        what: &str,
+        mut accept: impl FnMut(&str) -> bool,
+    ) -> Result<String> {
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             self.agent.tick().await?;
-            if let Ok(Ok(_)) = timeout(
+            if let Ok(Ok(BotEvent::SystemMessage(body))) = timeout(
                 Duration::from_millis(250),
                 bot.wait_for(
-                    |event| matches!(event, BotEvent::SystemMessage(body) if body.contains(text)),
+                    |event| matches!(event, BotEvent::SystemMessage(body) if accept(body)),
                     Duration::from_millis(250),
                 ),
             )
             .await
             {
-                return Ok(());
+                return Ok(body);
             }
             ensure!(
                 Instant::now() < deadline,
-                "{} did not see {text:?}",
+                "{} did not see {what}",
                 bot.uuid()
             );
         }
     }
+
+    async fn message(&mut self, bot: &mut Bot, text: &str) -> Result<String> {
+        self.message_where(bot, &format!("{text:?}"), |body| body.contains(text))
+            .await
+    }
+
+    /// Wait until the server moved `bot` to `at` (horizontal position and height).
+    async fn moved_to(&mut self, bot: &mut Bot, at: [f64; 3]) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while (0..3).any(|i| (bot.position()[i] - at[i]).abs() > 0.1) {
+            self.agent.tick().await?;
+            let _ = timeout(Duration::from_millis(200), bot.events().recv()).await;
+            ensure!(
+                Instant::now() < deadline,
+                "{} not moved to {at:?}, at {:?}",
+                bot.uuid(),
+                bot.position()
+            );
+        }
+        Ok(())
+    }
+
+    /// Wait for the first stored result of `game` and check its provenance.
+    async fn result(&mut self, game: &str, assignment: &Assignment) -> Result<StoredResult> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let outbox = self.instance_root(assignment).join("data/results");
+        let stored = loop {
+            self.agent.tick().await?;
+            let results: Vec<StoredResult> = self
+                .owner
+                .read(
+                    "game.results.list",
+                    &json!({"network_id":self.network, "game":game}),
+                )
+                .await?
+                .output;
+            if let Some(stored) = results.into_iter().next() {
+                break stored;
+            }
+            // Surface a refused submission instead of only logging it.
+            self.agent.results().await?;
+            ensure!(
+                Instant::now() < deadline,
+                "no durable result; outbox: {:?}",
+                fs::read_dir(&outbox).map(|dir| dir
+                    .filter_map(|e| Some(e.ok()?.file_name()))
+                    .collect::<Vec<_>>())
+            );
+            sleep(Duration::from_millis(100)).await;
+        };
+        ensure!(stored.instance_id == assignment.id);
+        ensure!(stored.record.digest == self.game.to_string());
+        // The outbox is empty once control stored the record.
+        ensure!(
+            fs::read_dir(&outbox)?.next().is_none(),
+            "submitted results stay in the outbox"
+        );
+        Ok(stored)
+    }
+
+    /// Open a match, run the game in it, place the named players, connect a
+    /// bot for each and start the round.
+    async fn play(&mut self, assignment: &Assignment, names: &[&str]) -> Result<Vec<Bot>> {
+        let target = self.target(assignment);
+        let id = self.arena("arena.match.create", target.clone()).await?;
+        let mut in_match = target.clone();
+        in_match["match_id"] = json!(id);
+        in_match["build"] = json!(self.game);
+        self.arena("arena.match.game", in_match).await?;
+        let uuids: Vec<String> = names.iter().map(|n| offline_uuid(n).to_string()).collect();
+        self.console(&target, &format!("game place {id} {}", uuids.join(" ")))
+            .await?;
+        // The placement reaches the server with a later report; give it a moment.
+        self.settle().await?;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, assignment.port));
+        let mut bots = Vec::new();
+        for name in names {
+            bots.push(Bot::connect(address, BotOptions::named(*name)).await?);
+        }
+        self.settle().await?;
+        self.console(&target, &format!("game start {id}")).await?;
+        Ok(bots)
+    }
+
+    /// Disconnect the bots, drain the generation and wait until it stopped.
+    async fn finish(mut self, bots: Vec<Bot>, assignment: &Assignment) -> Result<()> {
+        for bot in bots {
+            bot.disconnect().await?;
+        }
+        apply(&self.owner, "instance.drain", self.target(assignment)).await?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.agent.tick().await?;
+            let phase = self
+                .instances()
+                .await?
+                .into_iter()
+                .find(|i| {
+                    (i.assignment.id, i.assignment.generation)
+                        == (assignment.id, assignment.generation)
+                })
+                .map(|i| i.phase);
+            if phase.is_none_or(|phase| phase == Phase::Stopped) {
+                return Ok(());
+            }
+            ensure!(Instant::now() < deadline, "drain did not stop: {phase:?}");
+            sleep(Duration::from_millis(75)).await;
+        }
+    }
 }
 
-fn game_manifest() -> GameManifest {
-    [
-        Capability::Messages,
-        Capability::Teleport,
-        Capability::Scores,
-        Capability::Kits,
-        Capability::Stats,
-        Capability::Results,
-        Capability::Positions,
-    ]
-    .into_iter()
-    .fold(
-        GameManifest::new("capture", "1"),
-        GameManifest::with_capability,
-    )
-    .with_setting("zone", "5 140 -3 8 160 4")
-    .with_setting("base.red", "0.5 150 0.5")
-    .with_setting("base.blue", "12.5 150 8.5")
-    .with_setting("target", "3")
-    .with_setting("interval", "10")
-    .with_setting(
-        "kit.red",
-        "sword=minecraft:iron_sword@0, food=minecraft:bread*4@8",
-    )
-    .with_setting("kit.blue", "bow=minecraft:bow@0, arrows=minecraft:arrow*16")
-    .with_setting("text.team", "You are on team {team}")
-    .with_setting("text.point", "{team} holds the hill: {points}")
-    .with_setting("text.win", "{team} captured the hill")
-}
-
+/// Control, a node and one arena replica running `component` with `manifest`.
 #[allow(clippy::too_many_lines)]
-async fn capture_round() -> Result<()> {
-    let component = fs::read(
-        testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))
-            .map_err(anyhow::Error::msg)?
-            .capture,
-    )?;
+async fn launch(component: &[u8], manifest: &GameManifest) -> Result<(Host, Assignment)> {
     let root = tempfile::tempdir()?;
     let data = root.path();
     #[cfg(unix)]
@@ -254,15 +425,25 @@ async fn capture_round() -> Result<()> {
         }),
     )
     .await?;
-    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let port = socket.local_addr()?.port();
-    drop(socket);
+    // Two ports: a restarted generation may bind while the old one drains.
+    let sockets = [
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
+    ];
+    let ports: Vec<Value> = sockets
+        .iter()
+        .map(|socket| {
+            let port = socket.local_addr()?.port();
+            Ok(json!({"first":port, "last":port}))
+        })
+        .collect::<Result<_>>()?;
+    drop(sockets);
     let node = apply(
         &owner,
         "node.register",
         json!({
             "network_id":network, "environment":"dev", "name":"local", "capacity":budget,
-            "ports":[{"first":port, "last":port}], "credential_id":identity["id"]
+            "ports":ports, "credential_id":identity["id"]
         }),
     )
     .await?;
@@ -298,8 +479,8 @@ async fn capture_round() -> Result<()> {
     )?;
 
     // The build and its manifest are ordinary content-addressed pins.
-    let game = store.blobs().put(&component)?;
-    let manifest = store.blobs().put(&serde_json::to_vec(&game_manifest())?)?;
+    let game = store.blobs().put(component)?;
+    let pinned = store.blobs().put(&serde_json::to_vec(manifest)?)?;
     let config = store.blobs().put(
         br#"
         [server]
@@ -316,13 +497,13 @@ async fn capture_round() -> Result<()> {
     let template = apply(
         &owner,
         "template.create",
-        json!({"network_id":network, "name":"capture"}),
+        json!({"network_id":network, "name":"games"}),
     )
     .await?;
     apply(&owner, "template.publish", json!({
         "network_id":network, "template_id":template["id"],
         "manifest":{"runtime_digest":runtime, "configuration":config, "protocol":PROTOCOL_VERSION,
-            "distro":"arena", "game":game, "game_manifest":manifest,
+            "distro":"arena", "game":game, "game_manifest":pinned,
             "capacity":{"players":8,"matches":1},
             "resources":{"steady":budget, "startup":budget}}
     }))
@@ -331,7 +512,7 @@ async fn capture_round() -> Result<()> {
         &owner,
         "group.create",
         json!({
-            "network_id":network, "name":"capture", "environment":"dev", "kind":"arena",
+            "network_id":network, "name":"games", "environment":"dev", "kind":"arena",
             "template_id":template["id"], "revision":1, "policy":{"fixed":{"replicas":1}}
         }),
     )
@@ -340,78 +521,85 @@ async fn capture_round() -> Result<()> {
         owner,
         agent,
         group: json!({"network_id":network, "group_id":group["id"]}),
+        network,
+        data: root,
+        game,
+        service,
+        attempts: Vec::new(),
     };
     let assignment = host.instance().await?.assignment;
-    let instance_root = data.join("dev/instances").join(assignment.id.to_string());
-    let _attempt = Attempt(instance_root.join(assignment.generation.to_string()));
-    host.until(Phase::Ready).await?;
-    let staged = instance_root.join("data/games");
-    ensure!(staged.join(format!("{game}.wasm")).is_file());
-    ensure!(staged.join(format!("{game}.json")).is_file());
+    host.ready(&assignment).await?;
+    Ok((host, assignment))
+}
 
-    let mut target = host.group.clone();
-    target["instance_id"] = json!(assignment.id);
-    target["generation"] = json!(assignment.generation);
-    let id = host.arena("arena.match.create", target.clone()).await?;
-    let mut in_match = target.clone();
-    in_match["match_id"] = json!(id);
-    in_match["build"] = json!(game);
-    host.arena("arena.match.game", in_match).await?;
+fn manifest(name: &str, capabilities: &[Capability], settings: &[(&str, &str)]) -> GameManifest {
+    let manifest = capabilities
+        .iter()
+        .copied()
+        .fold(GameManifest::new(name, "1"), GameManifest::with_capability);
+    settings.iter().fold(manifest, |manifest, (key, value)| {
+        manifest.with_setting(*key, *value)
+    })
+}
 
-    let names = ["Red1", "Red2", "Blue1", "Blue2"];
-    let uuids: Vec<String> = names.iter().map(|n| offline_uuid(n).to_string()).collect();
-    host.console(&target, &format!("game place {id} {}", uuids.join(" ")))
-        .await?;
-    // The placement reaches the server with a later report; give it a moment.
-    for _ in 0..20 {
-        host.agent.tick().await?;
-        sleep(Duration::from_millis(100)).await;
-    }
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, assignment.port));
-    let mut bots = Vec::new();
-    for name in names {
-        bots.push(Bot::connect(address, BotOptions::named(name)).await?);
-    }
-    for _ in 0..20 {
-        host.agent.tick().await?;
-        sleep(Duration::from_millis(100)).await;
-    }
-    host.console(&target, &format!("game start {id}")).await?;
+fn fixtures() -> Result<testing::Fixtures> {
+    testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR"))).map_err(anyhow::Error::msg)
+}
 
-    // Teams are formed and announced; each bot learns its team.
-    let mut red = Vec::new();
-    for bot in &mut bots {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let team = loop {
-            host.agent.tick().await?;
-            let seen = timeout(
-                Duration::from_millis(250),
-                bot.wait_for(
-                    |e| matches!(e, BotEvent::SystemMessage(b) if b.starts_with("You are on team")),
-                    Duration::from_millis(250),
-                ),
-            )
-            .await;
-            if let Ok(Ok(BotEvent::SystemMessage(text))) = seen {
-                break text;
-            }
-            ensure!(Instant::now() < deadline, "no team for {}", bot.uuid());
-        };
-        if team.ends_with("red") {
-            red.push(bot.uuid());
+/// Each bot learns its team; returns the bots of the first team named.
+async fn teams(host: &mut Host, bots: &mut [Bot], team: &str) -> Result<Vec<Uuid>> {
+    let mut members = Vec::new();
+    for bot in bots.iter_mut() {
+        let text = host
+            .message_where(bot, "a team", |body| body.starts_with("You are on team"))
+            .await?;
+        if text.ends_with(team) {
+            members.push(bot.uuid());
         }
     }
+    Ok(members)
+}
+
+async fn capture_round() -> Result<()> {
+    let component = fs::read(fixtures()?.capture)?;
+    let manifest = manifest(
+        "capture",
+        &[
+            Capability::Messages,
+            Capability::Teleport,
+            Capability::Scores,
+            Capability::Kits,
+            Capability::Stats,
+            Capability::Results,
+            Capability::Positions,
+        ],
+        &[
+            ("zone", "5 140 -3 8 160 4"),
+            ("base.red", "0.5 150 0.5"),
+            ("base.blue", "12.5 150 8.5"),
+            ("target", "3"),
+            ("interval", "10"),
+            (
+                "kit.red",
+                "sword=minecraft:iron_sword@0, food=minecraft:bread*4@8",
+            ),
+            ("kit.blue", "bow=minecraft:bow@0, arrows=minecraft:arrow*16"),
+            ("text.team", "You are on team {team}"),
+            ("text.point", "{team} holds the hill: {points}"),
+            ("text.win", "{team} captured the hill"),
+        ],
+    );
+    let (mut host, assignment) = launch(&component, &manifest).await?;
+    let mut bots = host
+        .play(&assignment, &["Red1", "Red2", "Blue1", "Blue2"])
+        .await?;
+    let red = teams(&mut host, &mut bots, "red").await?;
     ensure!(red.len() == 2, "two players per team, red: {red:?}");
 
     // The red players walk from their base onto the hill and hold it.
     for bot in bots.iter_mut().filter(|bot| red.contains(&bot.uuid())) {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while (bot.position()[0] - 0.5).abs() > 0.1 || (bot.position()[1] - 150.0).abs() > 0.1 {
-            host.agent.tick().await?;
-            let _ = timeout(Duration::from_millis(200), bot.events().recv()).await;
-            ensure!(Instant::now() < deadline, "red base teleport not seen");
-        }
-        bot.move_to(6.5, 150.0, 0.5).await?;
+        host.moved_to(bot, [0.5, 150.0, 0.5]).await?;
+        walk(bot, 6.5, 150.0, 0.5).await?;
     }
     let watcher = bots
         .iter_mut()
@@ -420,35 +608,10 @@ async fn capture_round() -> Result<()> {
     host.message(watcher, "red captured the hill").await?;
 
     // The sealed round reaches control through the node and is read back.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let stored = loop {
-        host.agent.tick().await?;
-        let results: Vec<StoredResult> = host
-            .owner
-            .read(
-                "game.results.list",
-                &json!({"network_id":network, "game":"capture"}),
-            )
-            .await?
-            .output;
-        if let Some(stored) = results.into_iter().next() {
-            break stored;
-        }
-        // Surface a refused submission instead of only logging it.
-        host.agent.results().await?;
-        ensure!(
-            Instant::now() < deadline,
-            "no durable result; outbox: {:?}",
-            fs::read_dir(instance_root.join("data/results")).map(|dir| dir
-                .filter_map(|e| Some(e.ok()?.file_name()))
-                .collect::<Vec<_>>())
-        );
-        sleep(Duration::from_millis(100)).await;
-    };
+    let stored = host.result("capture", &assignment).await?;
     let record = &stored.record;
-    ensure!(stored.instance_id == assignment.id);
     ensure!(record.winner.as_deref() == Some("red"), "{record:?}");
-    ensure!(record.digest == game.to_string() && record.round == 1);
+    ensure!(record.round == 1);
     let red: Vec<String> = red.iter().map(Uuid::to_string).collect();
     ensure!(
         !record.placements.is_empty() && record.placements.iter().all(|p| red.contains(&p.player)),
@@ -464,21 +627,231 @@ async fn capture_round() -> Result<()> {
         captures == 3,
         "three captures reached the target: {record:?}"
     );
-    // The outbox is empty once control stored the record.
-    let outbox = instance_root.join("data/results");
+    host.finish(bots, &assignment).await
+}
+
+const RED_BASE: [f64; 3] = [0.5, 150.0, 0.5];
+const BLUE_BASE: [f64; 3] = [8.5, 150.0, 8.5];
+
+/// Two rounds of the elimination match: in each, both blue players leave
+/// the ring (round 1 sideways, round 2 below the floor) and red wins 2-0.
+#[allow(clippy::too_many_lines)]
+async fn ring_match() -> Result<()> {
+    let component = fs::read(fixtures()?.ring)?;
+    let manifest = manifest(
+        "ring",
+        &[
+            Capability::Messages,
+            Capability::Teleport,
+            Capability::Kits,
+            Capability::Stats,
+            Capability::Results,
+            Capability::Positions,
+        ],
+        &[
+            ("ring", "-4 145 -4 12 160 12"),
+            ("floor", "147"),
+            ("base.red", "0.5 150 0.5"),
+            ("base.blue", "8.5 150 8.5"),
+            ("spectate", "4.5 170 4.5"),
+            ("rounds", "3"),
+            ("countdown", "40"),
+            ("time_limit", "6000"),
+            ("kit.red", "sword=minecraft:stone_sword@0"),
+            ("kit.blue", "sword=minecraft:stone_sword@0"),
+            ("text.team", "You are on team {team}"),
+            ("text.ready", "Round {round} starts soon"),
+            ("text.go", "Round {round}: go"),
+            ("text.out", "{player} is out"),
+            ("text.round", "{team} wins round {round}"),
+            ("text.win", "{team} wins the match"),
+        ],
+    );
+    let (mut host, assignment) = launch(&component, &manifest).await?;
+    let names = ["Ring1", "Ring2", "Ring3", "Ring4"];
+    let mut bots = host.play(&assignment, &names).await?;
+    let red = teams(&mut host, &mut bots, "red").await?;
+    ensure!(red.len() == 2, "two players per team, red: {red:?}");
+    let (mut reds, mut blues): (Vec<Bot>, Vec<Bot>) =
+        bots.into_iter().partition(|bot| red.contains(&bot.uuid()));
+
+    for round in 1..=2 {
+        // The rule goes live after the countdown; everyone is at their base.
+        for bot in &mut blues {
+            host.message(bot, &format!("Round {round}: go")).await?;
+            host.moved_to(bot, BLUE_BASE).await?;
+        }
+        for bot in &mut reds {
+            host.moved_to(bot, RED_BASE).await?;
+        }
+        for bot in &mut blues {
+            let name = names
+                .iter()
+                .find(|name| offline_uuid(name) == bot.uuid())
+                .context("unknown bot")?;
+            if round == 1 {
+                walk(bot, 8.5, 150.0, 14.5).await?;
+            } else {
+                walk(bot, 8.5, 145.5, 8.5).await?;
+            }
+            host.message(bot, &format!("{name} is out")).await?;
+        }
+        let watcher = reds.first_mut().context("no red bot")?;
+        host.message(watcher, &format!("red wins round {round}"))
+            .await?;
+    }
+    let watcher = blues.first_mut().context("no blue bot")?;
+    host.message(watcher, "red wins the match").await?;
+
+    let stored = host.result("ring", &assignment).await?;
+    let record = &stored.record;
+    ensure!(record.winner.as_deref() == Some("red"), "{record:?}");
+    ensure!(record.summary == "red won 2-0", "{record:?}");
+    let red: Vec<String> = red.iter().map(Uuid::to_string).collect();
+    for placement in &record.placements {
+        let expected = if red.contains(&placement.player) {
+            (1, 2)
+        } else {
+            (2, 0)
+        };
+        ensure!((placement.rank, placement.score) == expected, "{record:?}");
+    }
+    ensure!(record.placements.len() == 4, "{record:?}");
+    let total = |stat: &str, team: bool| -> i64 {
+        record
+            .stats
+            .iter()
+            .filter(|s| s.stat == stat && red.contains(&s.player) == team)
+            .map(|s| s.delta)
+            .sum()
+    };
     ensure!(
-        fs::read_dir(&outbox)?.next().is_none(),
-        "submitted results stay in the outbox"
+        total("outs", false) == 4 && total("outs", true) == 0,
+        "{record:?}"
+    );
+    ensure!(total("rounds_won", true) == 4, "{record:?}");
+    host.finish(reds.into_iter().chain(blues).collect(), &assignment)
+        .await
+}
+
+const SPAWN: [f64; 3] = [0.5, 150.0, 0.5];
+/// Ticks the first run waits at checkpoint 1, read from the game's timer.
+const SLOW_RUN: u64 = 200;
+
+fn ticks_in(text: &str) -> Result<u64> {
+    text.split_whitespace()
+        .find_map(|word| word.parse().ok())
+        .with_context(|| format!("no tick count in {text:?}"))
+}
+
+/// Two runs on the course: the first falls once and waits on checkpoint 1
+/// until the game's own run timer passed [`SLOW_RUN`] ticks; the second runs
+/// straight. The best time is the second run's and is still readable after
+/// the arena restarts.
+#[allow(clippy::too_many_lines)]
+async fn parkour_runs() -> Result<()> {
+    let component = fs::read(fixtures()?.parkour)?;
+    let manifest = manifest(
+        "parkour",
+        &[
+            Capability::Messages,
+            Capability::Teleport,
+            Capability::Stats,
+            Capability::Results,
+            Capability::Positions,
+        ],
+        &[
+            ("spawn", "0.5 150 0.5"),
+            ("start", "-1 148 -1 2 160 2"),
+            ("checkpoint.1", "4 148 -1 6 160 2"),
+            ("finish", "9 148 -1 11 160 2"),
+            ("fall_y", "147"),
+            ("runs", "2"),
+            ("progress", "20"),
+            ("time_limit", "12000"),
+            ("text.ready", "Go when ready"),
+            ("text.checkpoint", "Checkpoint {n} at {ticks} ticks"),
+            ("text.fall", "Back to checkpoint {n}"),
+            ("text.timer", "Run time {ticks} ticks"),
+            ("text.finish", "{player} finished in {ticks} ticks"),
+            ("text.best", "New best: {ticks} ticks"),
+        ],
+    );
+    let (mut host, assignment) = launch(&component, &manifest).await?;
+    let mut bots = host.play(&assignment, &["Runner"]).await?;
+    let bot = bots.first_mut().context("no bot")?;
+    host.message(bot, "Go when ready").await?;
+    host.moved_to(bot, SPAWN).await?;
+
+    // Run 1: checkpoint, a fall back to it, a wait, then the finish.
+    walk(bot, 5.0, 150.0, 0.5).await?;
+    host.message(bot, "Checkpoint 1 at").await?;
+    walk(bot, 5.0, 146.5, 0.5).await?;
+    host.message(bot, "Back to checkpoint 1").await?;
+    host.moved_to(bot, [5.0, 154.0, 0.5]).await?;
+    host.message_where(bot, "a slow run timer", |body| {
+        body.starts_with("Run time ") && ticks_in(body).is_ok_and(|ticks| ticks >= SLOW_RUN)
+    })
+    .await?;
+    walk(bot, 10.0, 154.0, 0.5).await?;
+    let first = ticks_in(&host.message(bot, "Runner finished in").await?)?;
+    ensure!(first > SLOW_RUN, "first run took {first} ticks");
+
+    // Run 2: back on the spawn, straight through.
+    host.moved_to(bot, SPAWN).await?;
+    walk(bot, 5.0, 150.0, 0.5).await?;
+    host.message(bot, "Checkpoint 1 at").await?;
+    walk(bot, 10.0, 150.0, 0.5).await?;
+    let second = ticks_in(&host.message(bot, "Runner finished in").await?)?;
+    host.message(bot, &format!("New best: {second} ticks"))
+        .await?;
+    ensure!(
+        second < first,
+        "second run {second} not faster than {first}"
     );
 
+    let stored = host.result("parkour", &assignment).await?;
+    ensure!(
+        stored.record.winner.as_deref() == Some("Runner"),
+        "{:?}",
+        stored.record
+    );
+    let runner = offline_uuid("Runner").to_string();
+    let before = bests(&host, "parkour", "best_ticks").await?;
+    ensure!(
+        before.len() == 1
+            && before[0].player == runner
+            && before[0].value == i64::try_from(second)?,
+        "{before:?}"
+    );
     for bot in bots {
         bot.disconnect().await?;
     }
-    let mut stop = host.group.clone();
-    stop["instance_id"] = json!(assignment.id);
-    stop["generation"] = json!(assignment.generation);
-    apply(&host.owner, "instance.drain", stop).await?;
-    host.until(Phase::Stopped).await?;
-    service.abort();
-    Ok(())
+
+    // Restart the arena: once the stopped generation exited, reconciling the
+    // group (one fixed replica) starts a new generation, which stages the
+    // game again.
+    apply(&host.owner, "instance.stop", host.target(&assignment)).await?;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let next = loop {
+        host.agent.tick().await?;
+        let instances = host.instances().await?;
+        if let Some(next) = instances.iter().find(|i| {
+            (i.assignment.id, i.assignment.generation) != (assignment.id, assignment.generation)
+        }) {
+            break next.assignment.clone();
+        }
+        let stopped = instances
+            .iter()
+            .all(|i| matches!(i.phase, Phase::Stopped | Phase::Failed));
+        if stopped {
+            apply(&host.owner, "group.reconcile", host.group.clone()).await?;
+        }
+        ensure!(Instant::now() < deadline, "no replacement generation");
+        sleep(Duration::from_millis(100)).await;
+    };
+    host.ready(&next).await?;
+    let after = bests(&host, "parkour", "best_ticks").await?;
+    ensure!(after == before, "best time changed by a restart: {after:?}");
+    host.finish(Vec::new(), &next).await
 }
