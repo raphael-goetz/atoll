@@ -718,3 +718,54 @@ async fn removing_a_directory_entry_releases_the_claims_of_that_account() {
     assert_eq!(kept["assignee"], json!(second.principal.id));
     team.claim(&second, &owner, theirs).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_sanction_planned_under_an_open_case_is_refused_once_it_is_resolved() {
+    let (team, _) = Team::new();
+    let network = NetworkId::generate();
+    let first = team.moderator(network, "first").await;
+    let subject = team.player(network);
+    let case = team.open_case(&first, subject).await;
+    let input = ban(subject, case, 0, 3600);
+    let call = Call {
+        mode: Mode::Plan,
+        input: input.clone(),
+        plan_id: None,
+    };
+    let plan = team
+        .registry
+        .dispatch(&first.fresh(), "sanction.issue", call)
+        .await
+        .unwrap();
+    let plan: Plan = serde_json::from_value(plan).unwrap();
+
+    team.claim(&first, &first, case).await.unwrap();
+    let revision = team.case(&first, case).await["revision"].clone();
+    let resolve = json!({"id":case, "expected_revision":revision,
+        "change":{"resolve":{"resolution":"no_action", "note":"Mistaken report"}}});
+    confirmed(&team.registry, &first, "moderation.case.resolve", resolve)
+        .await
+        .unwrap();
+
+    let approved = first.fresh().with_approval(&plan, &first.principal);
+    let call = Call {
+        mode: Mode::Apply,
+        input: input.clone(),
+        plan_id: Some(plan.plan_id),
+    };
+    let late = team
+        .registry
+        .dispatch(&approved, "sanction.issue", call)
+        .await
+        .unwrap_err();
+    let fresh = confirmed(&team.registry, &first, "sanction.issue", input)
+        .await
+        .unwrap_err();
+    for error in [late, fresh] {
+        refused(&error, ErrorCode::Conflict, &case.to_string());
+        refused(&error, ErrorCode::Conflict, "moderation.case.open");
+    }
+    let query = json!({"subject":subject});
+    let listed = read(&team.registry, &first, "sanction.list", query).await;
+    assert_eq!(listed.unwrap()["items"], json!([]));
+}

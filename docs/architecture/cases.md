@@ -57,7 +57,7 @@ is what `sanction.issue` needs.
 
 `sanction.issue` refuses, with the field named in the message, a `case_id`
 that does not exist in the authenticated network (a case of another network
-is unknown here), a case about another player, and a `subject` that never
+is unknown here), a case about another player, a resolved case, and a `subject` that never
 joined the network.
 
 ## Staff directory
