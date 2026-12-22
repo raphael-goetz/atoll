@@ -19,7 +19,7 @@ use axum::{
     routing::post,
 };
 use serde_json::{Value, json};
-use tokio::net::{TcpListener, TcpSocket};
+use tokio::net::TcpListener;
 
 use super::*;
 use crate::{
@@ -469,14 +469,10 @@ async fn transport_failures_never_reveal_the_address_of_a_discord_webhook() {
     let network = NetworkId::generate();
     let ctx = context(&store, network);
     let registry = Registry::standard().unwrap();
-    // Bound but never listening: connections are refused and no other test
-    // can take the port meanwhile.
-    let closed = TcpSocket::new_v4().unwrap();
-    closed.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
-    let url = format!(
-        "http://{}/api/webhooks/1/{TOKEN}",
-        closed.local_addr().unwrap()
-    );
+    // Port 1 is reserved and has no listener, so the connection is refused at
+    // once. A bound socket that never listens would do so on Linux only: macOS
+    // drops the packets and the attempt ends as a timeout.
+    let url = format!("http://127.0.0.1:1/api/webhooks/1/{TOKEN}");
     let input = json!({
         "url": url, "description": "Moderation channel", "format": "discord",
         "events": ["case.opened"], "allow_private": true, "development_http": true,
