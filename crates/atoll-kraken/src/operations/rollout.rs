@@ -1,9 +1,9 @@
 use super::*;
 use crate::{
     Environment,
-    distribution::{Rollout, rollout::Policy},
+    distribution::{Rollout, SettleReason, Settled, rollout::Policy, settle},
 };
-use atoll_types::ReleaseId;
+use atoll_types::{ReleaseId, Timestamp};
 
 /// Inspect rollout progress without disclosing consumer identities or messages.
 #[derive(Deserialize, JsonSchema)]
@@ -23,6 +23,13 @@ pub struct RolloutState {
     rejections: usize,
     halted: bool,
     restored: Option<ReleaseId>,
+    /// When the open gate ends without a decision. Absent without an open
+    /// gate and in the preview of a change.
+    completes_at: Option<Timestamp>,
+    /// What happens at `completes_at`, or why the latest gate ended by itself.
+    completion: Option<SettleReason>,
+    /// The latest gate that ended by itself, until another is scheduled.
+    completed: Option<Settled>,
 }
 
 impl RolloutState {
@@ -38,6 +45,9 @@ impl RolloutState {
             rejections: gate.map_or(0, |g| g.rejected.len()),
             halted: gate.is_some_and(|g| g.halted()),
             restored: recovery.and_then(|r| r.restored),
+            completes_at: None,
+            completion: policy.settled.map(|s| s.reason),
+            completed: policy.settled,
         }
     }
 }
@@ -53,8 +63,14 @@ impl Query for GetRollout {
     ) -> Result<RolloutState> {
         authoring(grant)?;
         let env = release::environment(tx, cms.network, &self.environment)?;
-        let policy = Policy::load(tx, &(cms.network, env.name.clone()))?;
-        Ok(RolloutState::new(&env, &policy))
+        let scope = (cms.network, env.name.clone());
+        let policy = Policy::load(tx, &scope)?;
+        let mut state = RolloutState::new(&env, &policy);
+        if let Some((at, reason)) = settle::deadline(tx, &scope, &policy)? {
+            state.completes_at = Some(at);
+            state.completion = Some(reason);
+        }
+        Ok(state)
     }
 }
 
@@ -131,7 +147,7 @@ fn prepare(
     } else {
         vec!["Review a forward restore if the expanded deployment fails.".into()]
     };
-    if env.name == "production" {
+    if env.protected() {
         impact.approvals.push("ops.production".into());
     }
     let resource = super::history::Resource::Rollout(env.name.clone());

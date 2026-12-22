@@ -90,6 +90,9 @@ pub struct ConsumerStatus {
 pub(crate) struct Policy {
     floor: u64,
     pub(crate) rollout: Option<RolloutStatus>,
+    /// Evidence of the latest gate that ended by itself.
+    #[serde(default)]
+    pub(crate) settled: Option<super::Settled>,
 }
 
 pub(crate) type Scope = (NetworkId, String);
@@ -133,6 +136,7 @@ impl Policy {
                 "provide up to 100 rollout groups of at most 128 bytes",
             ));
         }
+        self.settled = None;
         self.rollout = Some(RolloutStatus {
             plan,
             rejected: BTreeSet::new(),
@@ -208,6 +212,7 @@ pub(crate) fn check_rollout(
 ) -> Result<()> {
     let scope = (network, proposal.manifest.environment.clone());
     let mut policy = Policy::load(tx, &scope)?;
+    super::settle::settle(tx, &scope, &mut policy, Timestamp::now())?;
     if let Some(gate) = &policy.rollout
         && let Some(recovery) = &gate.recovery
     {
@@ -216,7 +221,7 @@ pub(crate) fn check_rollout(
             policy.save(tx, &scope)?;
         } else if !gate.halted() && recovery.candidate != proposal.digest {
             return Err(conflict(
-                "finish the guarded rollout before publishing another candidate",
+                "a guarded rollout is open. Finish it with kraken.rollout.finish, or publish after kraken.rollout.get shows completes_at has passed",
             ));
         }
     }
@@ -228,12 +233,18 @@ pub(crate) fn check_settings(
     network: NetworkId,
     name: &str,
 ) -> Result<()> {
-    if Policy::load(tx, &(network, name.to_owned()))?
-        .rollout
-        .is_some_and(|gate| gate.recovery.is_some() && !gate.halted())
-    {
+    let scope = (network, name.to_owned());
+    let policy = Policy::load(tx, &scope)?;
+    let open = match policy.rollout {
+        Some(ref gate) if gate.recovery.is_some() && !gate.halted() => {
+            super::settle::deadline(tx, &scope, &policy)?
+                .is_none_or(|(at, _)| at > Timestamp::now())
+        }
+        _ => false,
+    };
+    if open {
         return Err(conflict(
-            "finish the guarded rollout before changing settings",
+            "finish the guarded rollout with kraken.rollout.finish before changing settings",
         ));
     }
     Ok(())

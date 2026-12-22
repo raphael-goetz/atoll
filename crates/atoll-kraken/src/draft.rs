@@ -304,7 +304,7 @@ pub(crate) fn open(
             release(tx, network, source)?;
             let audit = tx
                 .get(AUDIT, &(network, source))?
-                .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown Kraken release audit"))?
+                .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown content release audit"))?
                 .value;
             match kind {
                 ReleaseKind::Promotion(_) if audit.environment == target => {

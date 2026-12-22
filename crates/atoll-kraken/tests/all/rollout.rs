@@ -7,13 +7,13 @@ use atoll_kraken::{
     Candidate, DraftEdit, Kraken, ReleaseKind, Schema,
     distribution::{
         Acknowledgement, ClientMessage, ConsumerKind, Grant, Hub, Phase, ResetReason, Rollout,
-        ServerMessage, Snapshot, Subscription,
+        ServerMessage, SettleReason, Snapshot, Subscription, settle_rollouts,
     },
     history::{Attribution, Reason, Subject},
     operations::{Actor, Change, GetRelease, GetRollout, Query, ScheduleRollout},
 };
 use atoll_store::{Storage, Store};
-use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, Timestamp};
 use serde_json::json;
 use tokio::time::timeout;
 
@@ -274,5 +274,68 @@ async fn damaged_baseline_halts_delivery_without_committing_unverified_bytes() -
             .iter()
             .any(|entry| entry.action == "kraken.rollout.recovery_blocked")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_gate_that_nobody_decides_about_ends_and_never_blocks_the_next_release() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let cms = Kraken::new(store.clone(), NetworkId::generate());
+    cms.register_schema(Schema::new("message", 1, json!({"type":"string"})))?;
+    let actor = AccountId::generate();
+    let publish = |value: &str| -> TestResult {
+        let next = submit(&cms, actor, value)?;
+        cms.publish(next.draft, next.digest, actor)?;
+        Ok(())
+    };
+    let after = |seconds: u64| Timestamp::now().checked_add(Duration::from_secs(seconds));
+    let hub = Hub::new(cms.clone(), "dev", 8)?;
+    publish("first")?;
+
+    // Nobody has ever followed this environment.
+    let next = submit(&cms, actor, "second")?;
+    hub.schedule_guarded(plan(), next.digest, actor)?;
+    cms.publish(next.draft, next.digest, actor)?;
+    let blocked = submit(&cms, actor, "third")?;
+    let error = cms
+        .publish(blocked.draft, blocked.digest, actor)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(settle_rollouts(&store, Timestamp::now())?.is_empty());
+    let ended = settle_rollouts(&store, after(31).unwrap())?;
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].1, "dev");
+    assert_eq!(ended[0].2.reason, SettleReason::NoConsumer);
+    assert_eq!(ended[0].2.generation, 2);
+    assert!(hub.rollout()?.is_none());
+    cms.publish(blocked.draft, blocked.digest, actor)?;
+
+    // A consumer that stays silent gets a longer time, but not forever.
+    let (_session, _) = connect(&hub, grant("canary").group("canary")).await?;
+    let next = submit(&cms, actor, "fourth")?;
+    let gate = |generation| Rollout {
+        generation,
+        ..plan()
+    };
+    hub.schedule_guarded(gate(4), next.digest, actor)?;
+    cms.publish(next.draft, next.digest, actor)?;
+    assert!(settle_rollouts(&store, after(31).unwrap())?.is_empty());
+    let ended = settle_rollouts(&store, after(31 * 60).unwrap())?;
+    assert_eq!(ended[0].2.reason, SettleReason::TimedOut);
+
+    // An approved candidate that nobody publishes releases the environment.
+    let next = submit(&cms, actor, "fifth")?;
+    hub.schedule_guarded(gate(5), next.digest, actor)?;
+    assert!(settle_rollouts(&store, after(31 * 60).unwrap())?.is_empty());
+    let ended = settle_rollouts(&store, after(25 * 60 * 60).unwrap())?;
+    assert_eq!(ended[0].2.reason, SettleReason::NotPublished);
+    publish("sixth")?;
+    let evidence = cms.mutation_history(100, None)?;
+    let settled = evidence
+        .items
+        .iter()
+        .filter(|row| row.action == "kraken.rollout.settle" && row.actor == Subject::System);
+    assert_eq!(settled.count(), 3);
     Ok(())
 }

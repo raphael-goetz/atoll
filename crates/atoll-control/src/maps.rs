@@ -27,7 +27,7 @@ struct Binding {
     scope: String,
     sources: Vec<MapSource>,
     roster: Roster,
-    // Frozen by the template's Kraken release. Avoid scanning all of its
+    // Frozen by the template's content release. Avoid scanning all of its
     // artifacts each time a map channel is previewed.
     registry: Option<BlobId>,
 }

@@ -50,6 +50,7 @@ pub struct Compiler {
     definitions: HashMap<String, HashMap<u32, Arc<Definition>>>,
     required: BTreeMap<ContentId, String>,
     packs: BTreeMap<Uuid, String>,
+    any_build: bool,
     pub(crate) gameplay_schemas: BTreeMap<String, crate::Schema>,
 }
 
@@ -75,8 +76,18 @@ impl Compiler {
             definitions: HashMap::new(),
             required: BTreeMap::new(),
             packs: BTreeMap::new(),
+            any_build: false,
             gameplay_schemas: BTreeMap::new(),
         }
+    }
+
+    /// Accept releases of every target, compiler and capability profile. Only
+    /// for a consumer that reads authored definitions and no build output,
+    /// such as a proxy. Its view of the content does not depend on the build.
+    #[must_use]
+    pub fn any_build(mut self) -> Self {
+        self.any_build = true;
+        self
     }
 
     /// Decode this version into a typed immutable runtime value.
@@ -231,9 +242,10 @@ impl Compiler {
         previous: Option<&View>,
     ) -> Result<Prepared> {
         let profile = &snapshot.compatibility;
-        if profile.target != self.target
-            || profile.compiler != self.compiler
-            || !profile.required_capabilities.is_subset(capabilities)
+        if !self.any_build
+            && (profile.target != self.target
+                || profile.compiler != self.compiler
+                || !profile.required_capabilities.is_subset(capabilities))
         {
             return Err(invalid(
                 "incompatible runtime target, compiler or capability",
@@ -335,7 +347,11 @@ impl Compiler {
             required,
             asset_gate,
             reached: Gates::default(),
-            capabilities: profile.required_capabilities.clone(),
+            capabilities: if self.any_build {
+                BTreeSet::new()
+            } else {
+                profile.required_capabilities.clone()
+            },
             before,
             after: Arc::new(Assets {
                 cursor: snapshot.cursor,

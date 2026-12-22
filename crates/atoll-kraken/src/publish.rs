@@ -456,9 +456,12 @@ pub(crate) fn deploy(
     automatic_rejections: Option<usize>,
 ) -> Result<()> {
     let mut all = environments(tx, network)?;
+    if !all.contains_key(&item.environment) {
+        return Err(unknown_environment(&all).into());
+    }
     let env = all
         .get_mut(&item.environment)
-        .ok_or_else(unknown_environment)?;
+        .ok_or_else(|| conflict("environment changed"))?;
     check_target(proposal, env)?;
     let manifest = &proposal.manifest;
     let release = manifest.release;

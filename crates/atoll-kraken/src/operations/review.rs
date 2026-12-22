@@ -172,7 +172,7 @@ pub(super) fn prepare_submission(
             "entries": effects(tx, n, &proposal)?,
         }),
     );
-    if promotion && env.name == "production" {
+    if promotion && env.protected() {
         impact.approvals.push("ops.production".into());
     }
     let id = item.id;
@@ -297,7 +297,7 @@ impl Change for Publish {
             .warnings
             .push("Consumers activate this generation at their next safe boundary.".into());
         impact.recovery = vec!["Review a forward restore and publish a new generation.".into()];
-        if item.environment == "production" || !retirements.is_empty() {
+        if release::environment(tx, n, &item.environment)?.protected() || !retirements.is_empty() {
             impact.approvals.push("ops.production".into());
         }
         let name = item.environment.clone();

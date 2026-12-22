@@ -316,7 +316,8 @@ impl Operation for Check {
     type Input = CheckInput;
     type Output = CheckResult;
     const NAME: &'static str = "pack.check";
-    const SUMMARY: &'static str = "Compile a saved Kraken draft or inspect a pinned release pack";
+    const SUMMARY: &'static str =
+        "Compile the pack of a saved draft or inspect the pack of a content release";
     const DESCRIPTION: &'static str = "Inspect the target, validation findings, ZIP and file changes without publishing or staging a build. Requires full network content access.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Read;
@@ -366,8 +367,8 @@ impl Operation for Stage {
     type Input = Selection;
     type Output = HostedRelease;
     const NAME: &'static str = "pack.build";
-    const SUMMARY: &'static str = "Compile and privately pin an immutable Kraken release";
-    const DESCRIPTION: &'static str = "Verify the frozen release, target and predecessor allocations. Publication of downloadable ZIPs is a separate action.";
+    const SUMMARY: &'static str = "Build the pack of a content release and keep it private";
+    const DESCRIPTION: &'static str = "Verify the content release, target and predecessor allocations. Players get nothing until pack.publish makes the pack downloadable.";
     const CAPABILITY: &'static str = "content.publish";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;

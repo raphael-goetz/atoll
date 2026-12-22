@@ -197,6 +197,7 @@ pub(super) enum Resource {
     Environment(String),
     Catalog,
     Rollout(String),
+    Settings(String),
 }
 
 impl Resource {
@@ -215,6 +216,7 @@ impl Resource {
                         .transpose()?
                 )
             }
+            Self::Settings(name) => json!(release::environment(tx, n, name)?),
             Self::Catalog => json!(tx.get(CATALOG, &n)?.map(|r| r.value)),
             Self::Rollout(name) => json!(crate::distribution::rollout::Policy::load(
                 tx,
@@ -226,7 +228,7 @@ impl Resource {
     fn target(&self, n: NetworkId) -> String {
         match self {
             Self::Draft(id) => id.to_string(),
-            Self::Environment(name) | Self::Rollout(name) => name.clone(),
+            Self::Environment(name) | Self::Rollout(name) | Self::Settings(name) => name.clone(),
             Self::Catalog => n.to_string(),
         }
     }

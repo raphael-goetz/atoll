@@ -75,7 +75,7 @@ impl Operation for List {
     type Input = ListInput;
     type Output = Vec<ItemSummary>;
     const NAME: &'static str = "item.list";
-    const SUMMARY: &'static str = "List custom items in a published release";
+    const SUMMARY: &'static str = "List custom items in the published pack of a content release";
     const DESCRIPTION: &'static str =
         "Return active IDs, editable keys, materials and model selectors in permanent ID order.";
     const CAPABILITY: &'static str = "content.read";

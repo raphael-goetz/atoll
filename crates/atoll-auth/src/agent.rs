@@ -29,7 +29,7 @@ pub(super) fn delegable(grant: &str) -> bool {
         || grant.starts_with("players.")
         || matches!(
             grant,
-            "ops.production" | "plans.approve" | "webhooks.private"
+            "cms.audit" | "ops.production" | "plans.approve" | "webhooks.private"
         ))
 }
 

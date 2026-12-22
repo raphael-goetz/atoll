@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Game, PlayerBounds, Problem, escape};
 
-/// Projection of a reviewed world revision for the Kraken release graph.
+/// Projection of a reviewed world revision for the content release graph.
 pub const MAP: &str = "atoll.map";
 
 /// Contract for one mandatory named spawn.

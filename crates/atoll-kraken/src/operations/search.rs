@@ -349,7 +349,8 @@ impl Query for History {
     }
 }
 
-/// Install the default presentation catalog on a fresh network.
+/// Install every built-in content type. Safe to repeat. `atoll up` does this
+/// for its network. The other installers add a part of the same set.
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InstallBuiltins {}
@@ -369,14 +370,7 @@ impl Change for InstallBuiltins {
         cms: &Kraken,
         actor: Actor,
     ) -> Result<Prepared<Installed>> {
-        install_catalog(
-            tx,
-            cms,
-            actor,
-            builtin::BindingCatalog::default()
-                .presentation_schemas()
-                .into(),
-        )
+        install_catalog(tx, cms, actor, builtin::BindingCatalog::default().schemas())
     }
 }
 

@@ -19,6 +19,7 @@ mod chat;
 mod context;
 pub mod control;
 pub mod discord;
+pub mod environments;
 mod hooks;
 mod hud;
 pub mod hud_live;

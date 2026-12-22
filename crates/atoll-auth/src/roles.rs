@@ -117,6 +117,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "content.publish",
             "cms.write",
             "cms.review",
+            "cms.audit",
             "assistant.use",
             "assistant.manage",
             "maps.read",

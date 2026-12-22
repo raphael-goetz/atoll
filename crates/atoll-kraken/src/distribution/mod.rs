@@ -11,6 +11,7 @@
 mod grant;
 mod protocol;
 pub(crate) mod rollout;
+pub(crate) mod settle;
 mod transport;
 
 use std::{future::pending, sync::Arc};
@@ -25,6 +26,9 @@ pub use rollout::{ConsumerStatus, Recovery, Rollout, RolloutStatus};
 pub(crate) use rollout::{
     check_backup, check_rollout, check_settings, projected_release, raise_floor,
     retained_generations,
+};
+pub use settle::{
+    DECISION_TIME, NO_CONSUMER_GRACE, PUBLICATION_TIME, SettleReason, Settled, settle_rollouts,
 };
 pub use transport::*;
 

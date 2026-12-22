@@ -231,12 +231,17 @@ where
         Ok(preview)
     }
 
-    fn apply(&self, ctx: &Context, _: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
-        ctx.service::<Decision<I::Output>>()?
+    fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
+        let output = ctx
+            .service::<Decision<I::Output>>()?
             .0
             .get()
             .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Missing control decision"))?
-            .commit(tx)
+            .commit(tx)?;
+        if Self::NAME == crate::environments::CREATE {
+            crate::environments::created(tx, crate::encode(input)?)?;
+        }
+        Ok(output)
     }
 }
 

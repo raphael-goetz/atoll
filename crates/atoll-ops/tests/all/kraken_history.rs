@@ -59,7 +59,7 @@ impl Fixture {
                 "content.read",
                 "content.publish",
                 "ops.production",
-                "audit.read",
+                "cms.audit",
                 "cms.write",
             ],
         )

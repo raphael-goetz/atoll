@@ -1,0 +1,99 @@
+//! Keeps the content side of a network in step with its deployment side. Both
+//! use the same environments, so a name from `environment.create` is also a
+//! Kraken environment. Hosts call the startup and controller steps here.
+
+use atoll_control::{Boundary, ListEnvironments, ListNetworks, Query as _};
+use atoll_kraken::{Kraken, builtin::BindingCatalog, distribution::Settled};
+use atoll_store::{Storage, Store, WriteTransaction};
+use atoll_types::{ApiError, ErrorCode, NetworkId, Timestamp};
+use serde::Deserialize;
+
+use crate::{Context, WriteServices};
+
+/// Deployment operation that also opens the content environment.
+pub(crate) const CREATE: &str = "environment.create";
+
+#[derive(Deserialize)]
+struct Created {
+    network_id: NetworkId,
+    name: String,
+    #[serde(default)]
+    production: bool,
+}
+
+/// Open the content environment in the transaction that creates the
+/// deployment environment.
+pub(crate) fn created(
+    tx: &mut impl WriteTransaction,
+    input: serde_json::Value,
+) -> Result<(), ApiError> {
+    let new: Created = serde_json::from_value(input)
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid environment decision"))?;
+    adopt(tx, new.network_id, &new.name, new.production)
+}
+
+fn adopt(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    name: &str,
+    production: bool,
+) -> Result<(), ApiError> {
+    let live = production || matches!(name, "prod" | "production");
+    atoll_kraken::adopt_environment(tx, network, name, live).map(drop)
+}
+
+async fn blocking<T: Send + 'static>(
+    ctx: &Context,
+    work: impl FnOnce(Store) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let store = ctx.service::<WriteServices>()?.store.clone();
+    tokio::task::spawn_blocking(move || work(store))
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Content worker stopped"))?
+}
+
+/// Open the content environment of every deployment environment from before
+/// both were created together. Safe to repeat on each start.
+pub async fn sync(ctx: &Context) -> Result<(), ApiError> {
+    blocking(ctx, |store| {
+        let missing = store.read(|tx| {
+            let scope = Boundary::Installation;
+            let mut found = Vec::new();
+            for network in (ListNetworks {}).query(tx, scope)? {
+                let network_id = network.id;
+                for env in (ListEnvironments { network_id }).query(tx, scope)? {
+                    found.push((network_id, env));
+                }
+            }
+            Ok(found)
+        })?;
+        for (network, env) in missing {
+            let known = Kraken::new(store.clone(), network)
+                .environments()?
+                .iter()
+                .any(|known| known.name == env.name && (!env.production || known.protected()));
+            if !known {
+                store.write(|tx| Ok(adopt(tx, network, &env.name, env.production)?))?;
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Install the built-in content types that this network does not have yet and
+/// return their IDs. Installed versions stay as they are.
+pub async fn install_types(ctx: &Context, network: NetworkId) -> Result<Vec<String>, ApiError> {
+    blocking(ctx, move |store| {
+        Kraken::new(store, network).install_missing_builtins(&BindingCatalog::default())
+    })
+    .await
+}
+
+/// End content gates that nobody decided about.
+pub async fn settle_rollouts(ctx: &Context) -> Result<Vec<(NetworkId, String, Settled)>, ApiError> {
+    blocking(ctx, |store| {
+        atoll_kraken::distribution::settle_rollouts(&store, Timestamp::now())
+    })
+    .await
+}

@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use atoll_content::rich_text::{Diagnostic, valid_placeholder};
 #[cfg(not(target_arch = "wasm32"))]
-use atoll_store::Storage;
+use atoll_store::{ReadTransaction, Storage};
 #[cfg(not(target_arch = "wasm32"))]
 use atoll_types::{ApiError, ContentId, ErrorCode};
 use schemars::schema_for;
@@ -301,6 +301,26 @@ impl<S: Storage> Kraken<S> {
     /// identical schemas. A conflicting schema or binding catalog is an error.
     pub fn register_builtins(&self, catalog: &BindingCatalog) -> crate::Result<()> {
         self.install_schemas(&catalog.schemas(), true)
+    }
+
+    /// Install the families of this catalog that the network does not have,
+    /// and return their IDs. Installed definitions are never compared, so an
+    /// installation from an earlier build still gets the new families.
+    pub fn install_missing_builtins(&self, catalog: &BindingCatalog) -> crate::Result<Vec<String>> {
+        let missing = self.store.read(|tx| {
+            let mut missing = Vec::new();
+            for schema in catalog.schemas() {
+                let key = (self.network, schema.id.clone(), schema.version);
+                if tx.get(crate::storage::SCHEMAS, &key)?.is_none() {
+                    missing.push(schema);
+                }
+            }
+            Ok(missing)
+        })?;
+        if !missing.is_empty() {
+            self.install_schemas(&missing, true)?;
+        }
+        Ok(missing.into_iter().map(|schema| schema.id).collect())
     }
 }
 

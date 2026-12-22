@@ -55,7 +55,7 @@ impl Operation for List {
     type Input = ListInput;
     type Output = Vec<BlockSummary>;
     const NAME: &'static str = "block.list";
-    const SUMMARY: &'static str = "List custom blocks in a published release";
+    const SUMMARY: &'static str = "List custom blocks in the published pack of a content release";
     const DESCRIPTION: &'static str =
         "Return editable keys, carrier families and collision classes in permanent ID order.";
     const CAPABILITY: &'static str = "content.read";
@@ -246,7 +246,8 @@ impl Operation for Allocations {
     type Input = AllocationsInput;
     type Output = BlockAllocations;
     const NAME: &'static str = "block.allocations";
-    const SUMMARY: &'static str = "Inspect block allocations of a published release";
+    const SUMMARY: &'static str =
+        "Inspect block allocations in the published pack of a content release";
     const DESCRIPTION: &'static str = "Return every active custom block appearance with its \
         carrier slot, the Java block state servers substitute and pool capacity.";
     const CAPABILITY: &'static str = "content.read";
