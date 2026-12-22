@@ -127,7 +127,8 @@ account loses `moderation.observe` or its link.
 A restore always ends. A character in another world of the same server is
 moved to the recorded world first. If the recorded server no longer exists,
 or does not take the character within 60 seconds for any reason, a full
-server included, the way home is given up. The character stays on its
+server included, the way home is given up. The time counts from the end of
+the observation, or from a later reconnect. The character stays on its
 current server and the observation closes as not restored. It goes to its own
 place there, in its own game mode, or to the spawn in the server's default
 mode if it has no place there. It stays a hidden spectator until it has

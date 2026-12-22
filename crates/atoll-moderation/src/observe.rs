@@ -358,7 +358,8 @@ pub struct Observation {
     pub started: Timestamp,
     /// The staff character's server changed during the handoff.
     pub moved: bool,
-    /// When restoring began. A repeated restore does not move it.
+    /// When restoring could begin: the end of the observation, or a later
+    /// reconnect. A repeated restore does not move it.
     #[serde(default)]
     pub ended: Option<Timestamp>,
 }
@@ -493,10 +494,13 @@ impl Observation {
                     vec![Effect::Notify(Notice::HomeLost)]
                 }
                 // A reconnect or a lost restore repeats it from the snapshot.
-                Signal::Reconnected { .. } => self
-                    .snapshot
-                    .clone()
-                    .map_or_else(Vec::new, |snapshot| vec![Effect::Restore(snapshot)]),
+                // While the character was offline nothing could be tried.
+                Signal::Reconnected { .. } => {
+                    self.ended = Some(now);
+                    self.snapshot
+                        .clone()
+                        .map_or_else(Vec::new, |snapshot| vec![Effect::Restore(snapshot)])
+                }
                 Signal::Tick if self.expired(now) => {
                     self.since = now;
                     self.snapshot
@@ -872,6 +876,31 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Effect::Apply { .. }))
         );
+    }
+
+    #[test]
+    fn the_way_home_gets_its_full_time_after_a_long_absence() {
+        let mut run = Run::new(true);
+        run.send(Signal::Snapshot(snapshot(run.origin)), 1);
+        run.send(Signal::Disconnected, 10);
+        run.send(
+            Signal::Reconnected {
+                server: run.destination,
+            },
+            310,
+        );
+        assert!(!run.observation.stranded(at(311)));
+        // A repeated restore does not extend it.
+        run.send(Signal::Tick, 340);
+        assert!(!run.observation.stranded(at(369)));
+        assert!(run.observation.stranded(at(370)));
+
+        // Without an absence it counts from the end.
+        let mut run = Run::new(true);
+        run.send(Signal::Snapshot(snapshot(run.origin)), 1);
+        run.send(Signal::Stop, 10);
+        assert!(!run.observation.stranded(at(69)));
+        assert!(run.observation.stranded(at(70)));
     }
 
     #[test]

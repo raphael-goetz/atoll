@@ -154,6 +154,9 @@ async fn restore(way: &impl Way, work: &Work, snapshot: Snapshot) -> Result<Sign
         match way.transfer(work, home).await {
             // The next pass restores there, once the session arrived.
             Ok(()) => return Err(Duration::ZERO),
+            // Says nothing about the server at home: another move is queued,
+            // or the connection just closed. Never a reason to give up.
+            Err(SwitchError::Busy | SwitchError::Offline) => return Err(RETRY),
             // Full, restarting or draining. Give it time.
             Err(_) if !work.stranded => return Err(HOME_RETRY),
             Err(_) => {}
@@ -385,6 +388,21 @@ mod tests {
             assert!(matches!(
                 network.asked.lock().unwrap().last(),
                 Some(HostCommand::Restore { place: false, .. })
+            ));
+        }
+        // A queued move or a closing connection is no refusal by the server.
+        for reason in [SwitchError::Busy, SwitchError::Offline] {
+            let network = Fake {
+                known: true,
+                transfer: Err(reason),
+                place: false,
+                asked: Mutex::default(),
+            };
+            let found = restore(&network, &work(here, true), snapshot(home)).await;
+            assert_eq!(found, Err(RETRY));
+            assert!(matches!(
+                network.asked.lock().unwrap()[..],
+                [HostCommand::Release { .. }]
             ));
         }
         // A long absence does not matter when the server takes the character.
