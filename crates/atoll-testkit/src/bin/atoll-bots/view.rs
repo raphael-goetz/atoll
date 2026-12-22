@@ -12,11 +12,11 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// Event kind and its data.
-pub type Line = (&'static str, Value);
+pub(crate) type Line = (&'static str, Value);
 
 /// Why no more events follow on this connection.
 #[derive(Debug, PartialEq)]
-pub enum End {
+pub(crate) enum End {
     /// The server or the transport ended it.
     Gone,
     /// The server asked for a new connection to this address.
@@ -25,12 +25,12 @@ pub enum End {
 
 /// Client state that commands and later events need.
 #[derive(Default)]
-pub struct View {
+pub(crate) struct View {
     /// View angles in degrees.
-    pub yaw: f32,
-    pub pitch: f32,
+    pub(crate) yaw: f32,
+    pub(crate) pitch: f32,
     /// Open window, not the inventory.
-    pub window: Option<i32>,
+    pub(crate) window: Option<i32>,
     /// Names of the bots of this run by profile ID.
     names: HashMap<Uuid, String>,
     /// How resource packs are answered.
@@ -50,7 +50,7 @@ pub struct View {
     bars: HashMap<Uuid, String>,
     players: HashMap<i32, Uuid>,
     /// On the death screen.
-    pub dead: bool,
+    pub(crate) dead: bool,
 }
 
 #[derive(Default)]
@@ -88,7 +88,7 @@ fn round(position: [f64; 3]) -> [f64; 3] {
 }
 
 impl View {
-    pub fn new(names: HashMap<Uuid, String>, packs: &'static str) -> Self {
+    pub(crate) fn new(names: HashMap<Uuid, String>, packs: &'static str) -> Self {
         Self {
             names,
             packs,
@@ -97,12 +97,12 @@ impl View {
     }
 
     /// State ID to name in a click on this window.
-    pub fn state(&self, window: i32) -> i32 {
+    pub(crate) fn state(&self, window: i32) -> i32 {
         self.windows.get(&window).map_or(0, |window| window.state)
     }
 
     /// Forget a window the bot closed.
-    pub fn close(&mut self) -> Option<i32> {
+    pub(crate) fn close(&mut self) -> Option<i32> {
         let window = self.window.take()?;
         self.windows.remove(&window);
         Some(window)
@@ -122,7 +122,7 @@ impl View {
     }
 
     /// Take one observation and return the lines to print for it.
-    pub fn observe(&mut self, event: BotEvent) -> (Vec<Line>, Option<End>) {
+    pub(crate) fn observe(&mut self, event: BotEvent) -> (Vec<Line>, Option<End>) {
         let mut lines = Vec::new();
         match event {
             BotEvent::Player(packet) => self.player(packet, &mut lines),

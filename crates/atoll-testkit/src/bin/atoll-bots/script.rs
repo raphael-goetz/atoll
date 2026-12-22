@@ -17,7 +17,7 @@ const CHUNK: u64 = 1 << 20;
 const MAX_WALK: f64 = 256.0;
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Action {
+pub(crate) enum Action {
     Say(String),
     Command(String),
     Look(f32, f32),
@@ -34,7 +34,7 @@ pub enum Action {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Line {
+pub(crate) enum Line {
     /// An action of one bot, or of all without a name.
     Bot(Option<String>, Action),
     Wait(Duration),
@@ -55,7 +55,7 @@ fn finite(text: Option<&str>, what: &str) -> Result<f64, String> {
 }
 
 /// Read one line. Blank lines and lines that start with `#` give none.
-pub fn parse(line: &str) -> Result<Option<Line>, String> {
+pub(crate) fn parse(line: &str) -> Result<Option<Line>, String> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
         return Ok(None);
@@ -138,7 +138,7 @@ pub fn parse(line: &str) -> Result<Option<Line>, String> {
 }
 
 /// Follows a file and hands out its complete lines in order.
-pub struct Tail {
+pub(crate) struct Tail {
     path: PathBuf,
     offset: u64,
     partial: Vec<u8>,
@@ -146,7 +146,7 @@ pub struct Tail {
 }
 
 impl Tail {
-    pub fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf) -> Self {
         Self {
             path,
             offset: 0,
@@ -157,7 +157,7 @@ impl Tail {
 
     /// The next complete line. A missing file has none yet. A file that got
     /// shorter was written anew and is read from its start.
-    pub fn line(&mut self) -> io::Result<Option<String>> {
+    pub(crate) fn line(&mut self) -> io::Result<Option<String>> {
         if self.lines.is_empty() {
             self.read()?;
         }
