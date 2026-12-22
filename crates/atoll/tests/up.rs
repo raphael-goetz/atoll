@@ -17,8 +17,8 @@ use anyhow::{Context, Result, ensure};
 use atoll_client::Client;
 use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
 use atoll_types::{
-    CaseId, ErrorCode, GroupId, NetworkId, OperationId, Scope, Timestamp, moderation::Explanation,
-    players::PlayerRef,
+    ApiError, CaseId, ErrorCode, GroupId, NetworkId, OperationId, Scope, Timestamp,
+    moderation::Explanation, players::PlayerRef,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -394,6 +394,21 @@ async fn change(owner: &Client, name: &str, input: Value) -> Result<Value> {
         .apply::<Value>(name, &input, plan.plan_id, None)
         .await?
         .output)
+}
+
+/// Like [`change`] while instances still change phase. Each such report makes
+/// an open plan stale, and a client then plans again.
+async fn replanned(owner: &Client, name: &str, input: Value) -> Result<Value> {
+    for _ in 0..5 {
+        match change(owner, name, input.clone()).await {
+            Err(error)
+                if error
+                    .downcast_ref::<ApiError>()
+                    .is_some_and(|e| e.code == ErrorCode::Conflict) => {}
+            result => return result,
+        }
+    }
+    change(owner, name, input).await
 }
 
 #[tokio::test]
@@ -1554,6 +1569,7 @@ async fn register(staff: &Client, path: &str, used_as: &str, bytes: Vec<u8>) -> 
 #[tokio::test]
 #[ignore = "watches the lobby for three minutes"]
 async fn an_idle_player_is_safe_and_an_uploaded_item_reaches_the_lobby() -> Result<()> {
+    use atoll_wire::player::PlayerPacket;
     const IDLE: Duration = Duration::from_secs(180);
     let dir = tempfile::tempdir()?;
     let password = bootstrap(dir.path(), true).await?;
@@ -1577,6 +1593,9 @@ async fn an_idle_player_is_safe_and_an_uploaded_item_reaches_the_lobby() -> Resu
         seen += 1;
         match event? {
             BotEvent::OtherSpawned { kind, .. } => anyhow::bail!("a {kind} appeared"),
+            BotEvent::Player(PlayerPacket::Health { health, .. }) if health <= 0.0 => {
+                anyhow::bail!("the player died")
+            }
             BotEvent::Disconnect { reason } => anyhow::bail!("disconnected: {reason}"),
             _ => {}
         }
@@ -2089,19 +2108,19 @@ async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() 
     manifest["distro"] = json!("arena");
     manifest["capacity"] = json!({"players": 8, "matches": 1});
     let network_id = &id["network_id"];
-    let template = change(
+    let template = replanned(
         &staff,
         "template.create",
         json!({"network_id": network_id, "name": "duels"}),
     )
     .await?;
-    change(
+    replanned(
         &staff,
         "template.publish",
         json!({"network_id": network_id, "template_id": template["id"], "manifest": manifest}),
     )
     .await?;
-    let group = change(
+    let group = replanned(
         &staff,
         "group.create",
         json!({
@@ -2123,7 +2142,7 @@ async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() 
     let mut input = arena.group();
     input["instance_id"] = row["id"].clone();
     input["generation"] = row["generation"].clone();
-    change(&staff, "arena.match.create", input)
+    replanned(&staff, "arena.match.create", input)
         .await
         .context("opening a match on the arena")?;
     arena

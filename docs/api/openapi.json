@@ -12061,6 +12061,1101 @@
         "title": "Array_of_StoredResult",
         "type": "array"
       },
+      "group.content.set.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Set or clear the content release policy of one group.",
+        "properties": {
+          "accept_replacement": {
+            "default": false,
+            "description": "Required to follow with a group whose worlds are writable: every\npublication then stops its servers and starts them again in place.",
+            "type": "boolean"
+          },
+          "follow": {
+            "default": null,
+            "description": "Kraken environment to follow. Omit to keep the revision's own pin.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/group.content.set.Input/$defs/GroupId",
+            "description": "Existing group."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/group.content.set.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id"
+        ],
+        "title": "SetContentPolicy",
+        "type": "object"
+      },
+      "group.content.set.Output": {
+        "$defs": {
+          "Canary": {
+            "description": "One pending deployment. The group revision stays on the serving lobby.",
+            "properties": {
+              "candidate": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/InstanceId",
+                "description": "Isolated replica."
+              },
+              "generation": {
+                "description": "Exact isolated lifetime to promote or cancel.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "halted": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/CanaryFailure"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A regression requires cancellation and a new trial."
+              },
+              "limits": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/CanaryLimits",
+                "description": "Immutable gates supplied when this trial began."
+              },
+              "revision": {
+                "description": "Candidate revision of the same template.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "serving": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/InstanceId",
+                "description": "Serving replica at the start of this trial."
+              },
+              "serving_generation": {
+                "description": "Exact serving lifetime that can be retired.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "serving",
+              "serving_generation",
+              "candidate",
+              "generation",
+              "revision",
+              "limits",
+              "halted"
+            ],
+            "type": "object"
+          },
+          "CanaryFailure": {
+            "description": "First sampled regression, retained even if a later heartbeat is healthy.",
+            "oneOf": [
+              {
+                "const": "tick",
+                "description": "A tick exceeded its budget.",
+                "type": "string"
+              },
+              {
+                "const": "memory",
+                "description": "Resident memory exceeded its budget.",
+                "type": "string"
+              },
+              {
+                "const": "rate",
+                "description": "Tick rate dropped below the floor.",
+                "type": "string"
+              }
+            ]
+          },
+          "CanaryLimits": {
+            "additionalProperties": false,
+            "description": "Absolute gates for the isolated process. Zero measurements cannot pass.",
+            "properties": {
+              "max_rss_bytes": {
+                "description": "Maximum resident memory in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_startup_seconds": {
+                "description": "Maximum time from assignment to the first Ready transition, in seconds.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_tick_ns": {
+                "description": "Maximum observed whole tick in nanoseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "min_tps_milli": {
+                "description": "Required tick rate in thousandths per second.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "max_startup_seconds",
+              "max_tick_ns",
+              "max_rss_bytes",
+              "min_tps_milli"
+            ],
+            "type": "object"
+          },
+          "Capacity": {
+            "additionalProperties": false,
+            "description": "Authoritative per-replica limits. An omitted counter contributes no capacity.",
+            "properties": {
+              "custom": {
+                "additionalProperties": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "description": "Additional units, keyed by stable lower-case names. The role limits\n`participants` and `spectators` can be zero to disable that role.",
+                "type": "object"
+              },
+              "exclusive_rounds": {
+                "default": 0,
+                "description": "Rounds that reserve the whole process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "matches": {
+                "default": 0,
+                "description": "Simultaneous matches in a shared process.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "players": {
+                "default": 0,
+                "description": "Player seats.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "players",
+              "matches",
+              "exclusive_rounds",
+              "custom"
+            ],
+            "type": "object"
+          },
+          "Checkpoint": {
+            "description": "Final checkpoint of an old writer generation.",
+            "properties": {
+              "digest": {
+                "description": "BLAKE3 digest of the checkpoint manifest.",
+                "type": "string"
+              },
+              "generation": {
+                "description": "World writer generation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "generation",
+              "digest"
+            ],
+            "type": "object"
+          },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
+          "CounterPolicy": {
+            "additionalProperties": false,
+            "description": "Optional demand rules on the group's single ready-buffer policy.",
+            "properties": {
+              "burst": {
+                "default": 0,
+                "description": "Additional group units to accommodate sudden arrivals.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "idle_seconds": {
+                "default": 300,
+                "description": "Seconds of continuously healthy, empty observations before draining.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minimum": {
+                "default": 0,
+                "description": "Lower bound outside scheduled windows.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "schedule": {
+                "default": [],
+                "description": "Sorted, non-overlapping intervals, at most 64.",
+                "items": {
+                  "$ref": "#/components/schemas/group.content.set.Output/$defs/Window"
+                },
+                "type": "array"
+              },
+              "unit": {
+                "description": "One manifest capacity key, e.g. players, matches or exclusive_rounds.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "unit",
+              "minimum",
+              "burst",
+              "schedule",
+              "idle_seconds"
+            ],
+            "type": "object"
+          },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
+          "GateFailure": {
+            "description": "Reason for a rollback.",
+            "oneOf": [
+              {
+                "const": "tick",
+                "description": "A tick exceeded its budget.",
+                "type": "string"
+              },
+              {
+                "const": "memory",
+                "description": "Resident memory exceeded its budget.",
+                "type": "string"
+              },
+              {
+                "const": "rate",
+                "description": "The tick rate dropped below the floor.",
+                "type": "string"
+              },
+              {
+                "const": "disconnects",
+                "description": "Too many confirmed sessions lost their socket on this replacement.",
+                "type": "string"
+              },
+              {
+                "const": "startup",
+                "description": "The first Ready report missed the startup deadline.",
+                "type": "string"
+              },
+              {
+                "const": "exited",
+                "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
+                "type": "string"
+              },
+              {
+                "const": "checkpoint",
+                "description": "The old writer stopped without a verified checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "requested",
+                "description": "An operator requested the rollback.",
+                "type": "string"
+              }
+            ]
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupKind": {
+            "description": "Role of all processes managed by a group.",
+            "oneOf": [
+              {
+                "const": "proxy",
+                "description": "Java network edge.",
+                "type": "string"
+              },
+              {
+                "const": "limbo",
+                "description": "Proxy waiting room.",
+                "type": "string"
+              },
+              {
+                "const": "lobby",
+                "description": "Read-only hub.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Minigame servers.",
+                "type": "string"
+              },
+              {
+                "const": "arena",
+                "description": "Shared match host.",
+                "type": "string"
+              },
+              {
+                "const": "build",
+                "description": "Persistent building sessions.",
+                "type": "string"
+              },
+              {
+                "const": "survival",
+                "description": "Persistent survival simulation.",
+                "type": "string"
+              },
+              {
+                "const": "dev",
+                "description": "Development and hot reload.",
+                "type": "string"
+              }
+            ]
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Lifetime": {
+            "description": "One exact process lifetime.",
+            "properties": {
+              "generation": {
+                "description": "Process generation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instance": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/InstanceId",
+                "description": "Logical replica."
+              }
+            },
+            "required": [
+              "instance",
+              "generation"
+            ],
+            "type": "object"
+          },
+          "Migration": {
+            "description": "How a writable world's data relates to the previous revision.",
+            "oneOf": [
+              {
+                "const": "reversible",
+                "description": "The previous revision can open data written by the new one.",
+                "type": "string"
+              },
+              {
+                "const": "restore_required",
+                "description": "Returning to the previous revision requires restoring the checkpoint\ntaken before the upgrade.",
+                "type": "string"
+              }
+            ]
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Override": {
+            "additionalProperties": false,
+            "description": "Temporary precedence over a group's ordinary policy.",
+            "properties": {
+              "expires_at": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/Timestamp",
+                "description": "Exclusive end of manual control."
+              },
+              "replicas": {
+                "description": "Desired replica count.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "replicas",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          "PlacementPolicy": {
+            "additionalProperties": false,
+            "description": "Hard requirements for every replica. An explicit policy requires fresh\nnode inventory, even when every field uses its default.",
+            "properties": {
+              "architecture": {
+                "default": null,
+                "description": "Exact host architecture, for example aarch64.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "distinct_domain": {
+                "default": null,
+                "description": "Require one distinct key=value label value per replica, for example rack.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "min_disk_bytes": {
+                "default": null,
+                "description": "Minimum free bytes on the agent data volume at placement time.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_network_mbps": {
+                "default": null,
+                "description": "Minimum declared link capacity in megabits per second.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "required_labels": {
+                "default": [],
+                "description": "Up to 32 exact host labels, including any needed storage or network access.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "required_labels",
+              "architecture",
+              "min_disk_bytes",
+              "min_network_mbps",
+              "distinct_domain"
+            ],
+            "type": "object"
+          },
+          "Policy": {
+            "description": "A group has exactly one policy. Starting assignments already fill its buffer.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Maintain an exact count.",
+                "properties": {
+                  "fixed": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "replicas": {
+                        "description": "Desired replicas, including zero.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "replicas"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "fixed"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Keep a bounded number of free replicas above allocated demand.",
+                "properties": {
+                  "ready_buffer": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "max": {
+                        "description": "Hard replica ceiling including allocated processes.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "ready": {
+                        "description": "Number of idle ready processes to keep warm.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "ready",
+                      "max"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "ready_buffer"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Rollout": {
+            "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
+            "properties": {
+              "batch": {
+                "description": "Index of the active batch.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "batches": {
+                "description": "Slot indexes per batch, canary first. Batches alternate between hosts.",
+                "items": {
+                  "items": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "failure": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/RolloutFailure"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Cause of a rollback or halt."
+              },
+              "from": {
+                "description": "Serving revision at the start, restored by a rollback.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "settings": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/RolloutSettings",
+                "description": "Settings supplied at the start."
+              },
+              "slots": {
+                "description": "Replicas present at the start.",
+                "items": {
+                  "$ref": "#/components/schemas/group.content.set.Output/$defs/Slot"
+                },
+                "type": "array"
+              },
+              "status": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/RolloutStatus",
+                "description": "Overall result."
+              },
+              "strategy": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/Strategy",
+                "description": "Replacement method."
+              },
+              "to": {
+                "description": "Target revision.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "from",
+              "to",
+              "strategy",
+              "settings",
+              "batches",
+              "slots",
+              "batch",
+              "status"
+            ],
+            "type": "object"
+          },
+          "RolloutFailure": {
+            "description": "First failure, retained after the rollback.",
+            "properties": {
+              "gate": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/GateFailure",
+                "description": "Gate that failed."
+              },
+              "lifetime": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Lifetime that failed the gate, if any."
+              }
+            },
+            "required": [
+              "gate"
+            ],
+            "type": "object"
+          },
+          "RolloutSettings": {
+            "additionalProperties": false,
+            "description": "Settings fixed when the rollout begins.",
+            "properties": {
+              "batch": {
+                "description": "Replicas upgraded together in each later batch. At least one.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "canary": {
+                "description": "Replicas upgraded first, before any other batch. At least one.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "limits": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/CanaryLimits",
+                "description": "Health gates for every new lifetime."
+              },
+              "max_disconnects": {
+                "description": "Maximum confirmed socket losses per replacement during this rollout.\nOmit to disable the gate. Planned seat transfers do not count.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "migration": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/Migration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Required for writable worlds. Declares the rollback path."
+              }
+            },
+            "required": [
+              "canary",
+              "batch",
+              "limits"
+            ],
+            "type": "object"
+          },
+          "RolloutStatus": {
+            "description": "Overall result.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "Batches are in progress. Scaling is paused.",
+                "type": "string"
+              },
+              {
+                "const": "rolling_back",
+                "description": "Rebuild previous capacity and retire upgraded replicas safely.",
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "Every replica runs the target revision.",
+                "type": "string"
+              },
+              {
+                "const": "rolled_back",
+                "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "halted",
+                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "type": "string"
+              }
+            ]
+          },
+          "Slot": {
+            "description": "One replica of the group at the start of the rollout.",
+            "properties": {
+              "checkpoint": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/Checkpoint"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Verified final checkpoint of the old writer. In place only."
+              },
+              "new": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.content.set.Output/$defs/Lifetime"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Lifetime on the target revision."
+              },
+              "node_id": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/NodeId",
+                "description": "Host of the replaced lifetime."
+              },
+              "old": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/Lifetime",
+                "description": "Replaced lifetime. Follows automatic restarts on the old revision."
+              },
+              "state": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/SlotState",
+                "description": "Current step."
+              }
+            },
+            "required": [
+              "old",
+              "node_id",
+              "state"
+            ],
+            "type": "object"
+          },
+          "SlotState": {
+            "description": "Progress of one replaced replica.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waiting for its batch.",
+                "type": "string"
+              },
+              {
+                "const": "replacing",
+                "description": "Surge: the replacement is starting. In place: the old writer is\ndraining and writing its final checkpoint.",
+                "type": "string"
+              },
+              {
+                "const": "retiring",
+                "description": "The replacement passed its gates. The old replica admits nobody and\nkeeps its active match on the original revision until it ends.",
+                "type": "string"
+              },
+              {
+                "const": "draining",
+                "description": "The old replica is draining. The proxy moves lobby players away.",
+                "type": "string"
+              },
+              {
+                "const": "restarting",
+                "description": "In place: the next writer generation is starting after a verified\ncheckpoint.",
+                "type": "string"
+              },
+              {
+                "const": "done",
+                "description": "Upgraded.",
+                "type": "string"
+              }
+            ]
+          },
+          "Strategy": {
+            "description": "Replacement method, derived from the world policy.",
+            "oneOf": [
+              {
+                "const": "surge",
+                "description": "Start a replacement beside each old replica, then drain the old one.",
+                "type": "string"
+              },
+              {
+                "const": "in_place",
+                "description": "Checkpoint and stop the single writer, then restart it on the new\nrevision on the same host.",
+                "type": "string"
+              }
+            ]
+          },
+          "TemplateId": {
+            "pattern": "^tpl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Window": {
+            "additionalProperties": false,
+            "description": "A half-open UTC interval with a higher minimum replica count.",
+            "properties": {
+              "end": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/Timestamp",
+                "description": "Exclusive end."
+              },
+              "minimum": {
+                "description": "Minimum replicas during this interval.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/Timestamp",
+                "description": "Inclusive start. Include any desired pre-warming lead time."
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "minimum"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Desired set of replicas of a published revision.",
+        "properties": {
+          "canary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/Canary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Candidate lifetime isolated from admissions until promotion."
+          },
+          "capacity": {
+            "$ref": "#/components/schemas/group.content.set.Output/$defs/Capacity",
+            "description": "The published limits for one process."
+          },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
+          },
+          "counter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/CounterPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Counter and schedule settings for the group ready buffer."
+          },
+          "environment": {
+            "description": "Deployment boundary.",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/group.content.set.Output/$defs/GroupId",
+            "description": "Stable across moves, scaling and controller restarts."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/group.content.set.Output/$defs/GroupKind",
+            "description": "Workload role."
+          },
+          "manual": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/Override"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional time-bounded manual target."
+          },
+          "name": {
+            "description": "Network-local name.",
+            "type": "string"
+          },
+          "placement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/PlacementPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional host requirements for every replica."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/group.content.set.Output/$defs/Policy",
+            "description": "Sole source of steady-state demand."
+          },
+          "revision": {
+            "description": "Pinned revision, never an implicit latest revision.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rollout": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.content.set.Output/$defs/Rollout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest rolling upgrade. Running and halted rollouts pause scaling."
+          },
+          "template_id": {
+            "$ref": "#/components/schemas/group.content.set.Output/$defs/TemplateId",
+            "description": "Published template."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "environment",
+          "kind",
+          "template_id",
+          "revision",
+          "capacity",
+          "policy",
+          "manual"
+        ],
+        "title": "Group",
+        "type": "object"
+      },
       "group.create.Input": {
         "$defs": {
           "Capacity": {
@@ -12286,6 +13381,13 @@
           "environment": {
             "description": "Existing deployment environment.",
             "type": "string"
+          },
+          "follow": {
+            "description": "Kraken environment to follow from the start, like\n`group.content.set`. Not for templates with writable worlds.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "kind": {
             "$ref": "#/components/schemas/group.create.Input/$defs/GroupKind",
@@ -12523,6 +13625,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.create.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -12570,6 +13705,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.create.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.create.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -12601,6 +13815,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -12848,6 +14067,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -13174,6 +14397,17 @@
           "capacity": {
             "$ref": "#/components/schemas/group.create.Output/$defs/Capacity",
             "description": "The published limits for one process."
+          },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.create.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
           },
           "counter": {
             "anyOf": [
@@ -13529,6 +14763,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -13576,6 +14843,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -13607,6 +14953,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -13854,6 +15205,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -14181,6 +15536,17 @@
             "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/Capacity",
             "description": "The published limits for one process."
           },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.deploy.begin.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
+          },
           "counter": {
             "anyOf": [
               {
@@ -14495,6 +15861,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -14542,6 +15941,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -14573,6 +16051,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -14820,6 +16303,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -15147,6 +16634,17 @@
             "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/Capacity",
             "description": "The published limits for one process."
           },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.deploy.cancel.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
+          },
           "counter": {
             "anyOf": [
               {
@@ -15461,6 +16959,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -15508,6 +17039,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -15539,6 +17149,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -15786,6 +17401,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -16113,6 +17732,17 @@
             "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/Capacity",
             "description": "The published limits for one process."
           },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.deploy.promote.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
+          },
           "counter": {
             "anyOf": [
               {
@@ -16411,6 +18041,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.get.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -16458,6 +18121,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.get.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.get.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -16489,6 +18231,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -16736,6 +18483,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -17063,6 +18814,17 @@
             "$ref": "#/components/schemas/group.get.Output/$defs/Capacity",
             "description": "The published limits for one process."
           },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.get.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
+          },
           "counter": {
             "anyOf": [
               {
@@ -17352,6 +19114,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -17399,6 +19194,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.list.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -17430,6 +19304,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -17534,6 +19413,17 @@
               "capacity": {
                 "$ref": "#/components/schemas/group.list.Output/$defs/Capacity",
                 "description": "The published limits for one process."
+              },
+              "content": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.list.Output/$defs/ContentPolicy"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
               },
               "counter": {
                 "anyOf": [
@@ -17790,6 +19680,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -18315,6 +20209,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.reconcile.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -18362,6 +20289,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.reconcile.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.reconcile.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -18393,6 +20399,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -18640,6 +20651,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -18967,6 +20982,17 @@
             "$ref": "#/components/schemas/group.reconcile.Output/$defs/Capacity",
             "description": "The published limits for one process."
           },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.reconcile.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
+          },
           "counter": {
             "anyOf": [
               {
@@ -19265,6 +21291,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -19312,6 +21371,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -19343,6 +21481,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -19590,6 +21733,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -19917,6 +22064,17 @@
             "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/Capacity",
             "description": "The published limits for one process."
           },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.rollout.advance.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
+          },
           "counter": {
             "anyOf": [
               {
@@ -20126,6 +22284,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "following": {
+            "description": "The Kraken environment whose release this rollout brings, so that the\ngroup keeps following it. Set by the installation's controller, and\nrefused when the group no longer follows that environment. A manual\nrollout to another content release stops the group from following, or\nthe controller would undo it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "group_id": {
             "$ref": "#/components/schemas/group.rollout.begin.Input/$defs/GroupId",
             "description": "Group to upgrade."
@@ -20334,6 +22499,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -20381,6 +22579,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -20412,6 +22689,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -20659,6 +22941,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -20986,6 +23272,17 @@
             "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/Capacity",
             "description": "The published limits for one process."
           },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.rollout.begin.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
+          },
           "counter": {
             "anyOf": [
               {
@@ -21284,6 +23581,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -21331,6 +23661,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -21362,6 +23771,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -21609,6 +24023,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -21936,6 +24354,17 @@
             "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/Capacity",
             "description": "The published limits for one process."
           },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.rollout.rollback.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
+          },
           "counter": {
             "anyOf": [
               {
@@ -22257,6 +24686,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scale.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -22304,6 +24766,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.scale.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scale.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -22335,6 +24876,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -22582,6 +25128,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -22908,6 +25458,17 @@
           "capacity": {
             "$ref": "#/components/schemas/group.scale.Output/$defs/Capacity",
             "description": "The published limits for one process."
+          },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.scale.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
           },
           "counter": {
             "anyOf": [
@@ -23983,6 +26544,39 @@
             ],
             "type": "object"
           },
+          "ContentPolicy": {
+            "additionalProperties": false,
+            "description": "Follow the current release of one Kraken environment.",
+            "properties": {
+              "accept_replacement": {
+                "description": "The operator accepted that each publication restarts the servers of a\ngroup with writable worlds in place.",
+                "type": "boolean"
+              },
+              "blocked": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scaling.set.Output/$defs/FollowBlock"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the environment's current release has not reached the group.\nAbsent once the group follows it, or while a rollout is under way."
+              },
+              "follow": {
+                "description": "Kraken environment, such as `dev` or `production`.",
+                "type": "string"
+              },
+              "retry": {
+                "description": "Begin once more although the last rollout of the release rolled back.\nSet by `group.content.set`, cleared when that rollout begins.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "follow"
+            ],
+            "type": "object"
+          },
           "CounterPolicy": {
             "additionalProperties": false,
             "description": "Optional demand rules on the group's single ready-buffer policy.",
@@ -24030,6 +26624,85 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "FollowBlock": {
+            "description": "A followed release the controller could not pin.",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/group.scaling.set.Output/$defs/ErrorCode",
+                "description": "Stable error category."
+              },
+              "message": {
+                "description": "What an operator has to correct.",
+                "type": "string"
+              },
+              "release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/group.scaling.set.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release the group should run. Absent if the environment itself could\nnot be read."
+              },
+              "retrying": {
+                "description": "The controller tries again on its own. Otherwise it waits for another\nrelease or for `group.content.set`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retrying"
+            ],
+            "type": "object"
+          },
           "GateFailure": {
             "description": "Reason for a rollback.",
             "oneOf": [
@@ -24061,6 +26734,11 @@
               {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The new lifetime was drained or stopped on request, such as by a\nshutdown of its host. This says nothing about the revision.",
                 "type": "string"
               },
               {
@@ -24308,6 +26986,10 @@
                 "type": "object"
               }
             ]
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Rollout": {
             "description": "A rollout of one group from its serving revision to another retained\nrevision of the same template.",
@@ -24634,6 +27316,17 @@
           "capacity": {
             "$ref": "#/components/schemas/group.scaling.set.Output/$defs/Capacity",
             "description": "The published limits for one process."
+          },
+          "content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/group.scaling.set.Output/$defs/ContentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kraken environment whose current release the group follows. Absent\nmeans the template revision's own content pin, which may be none."
           },
           "counter": {
             "anyOf": [
@@ -26410,6 +29103,17 @@
                 "default": false,
                 "description": "Running a lobby candidate that cannot receive admissions.",
                 "type": "boolean"
+              },
+              "content_release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/instance.list.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Content release pinned for this lifetime. A running server reports the\nrelease it verified as `runtime.release`."
               },
               "generation": {
                 "description": "One-based process lifetime.",
@@ -38342,7 +41046,7 @@
           },
           "RetentionPolicy": {
             "additionalProperties": false,
-            "description": "Keep the latest releases per environment and latest saves per identity.\nZero still keeps all heads, tombstones, open work, consumers and rollout\nbaselines. Explicit pins must identify retained releases of this network.",
+            "description": "Keep the latest releases per environment and latest saves per identity.\nZero still keeps all heads, tombstones, open work, consumers, rollout\nbaselines and the releases of deployed servers. Explicit pins must identify retained releases of this network.",
             "properties": {
               "keep_releases": {
                 "description": "Number of recent deployments in each environment.",
@@ -38441,7 +41145,7 @@
           },
           "RetentionPolicy": {
             "additionalProperties": false,
-            "description": "Keep the latest releases per environment and latest saves per identity.\nZero still keeps all heads, tombstones, open work, consumers and rollout\nbaselines. Explicit pins must identify retained releases of this network.",
+            "description": "Keep the latest releases per environment and latest saves per identity.\nZero still keeps all heads, tombstones, open work, consumers, rollout\nbaselines and the releases of deployed servers. Explicit pins must identify retained releases of this network.",
             "properties": {
               "keep_releases": {
                 "description": "Number of recent deployments in each environment.",
@@ -59221,6 +61925,140 @@
         "title": "Assignments",
         "type": "object"
       },
+      "node.content.Input": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "The exact content release of one running lifetime, requested by its node.",
+        "properties": {
+          "generation": {
+            "description": "Reject retired, stopped or reassigned generations.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/node.content.Input/$defs/InstanceId",
+            "description": "Exact instance being prepared."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.content.Input/$defs/NetworkId",
+            "description": "Network containing the deployment."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.content.Input/$defs/NodeId",
+            "description": "Registered node requesting the release."
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "instance_id",
+          "generation"
+        ],
+        "title": "ProvisionContent",
+        "type": "object"
+      },
+      "node.content.Output": {
+        "$defs": {
+          "ContentBundle": {
+            "description": "Everything a node needs to provision one server consumer's cache.",
+            "properties": {
+              "capabilities": {
+                "description": "Capabilities the release requires and the grant negotiates.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "consumer": {
+                "description": "Consumer name the server presents.",
+                "type": "string"
+              },
+              "environment": {
+                "description": "Kraken environment the release was published to.",
+                "type": "string"
+              },
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.content.Output/$defs/ItemBuild"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Java item build, absent until `pack.build` staged one."
+              },
+              "projection": {
+                "description": "Trusted projection fingerprint for the server's content section.",
+                "type": "string"
+              },
+              "release": {
+                "$ref": "#/components/schemas/node.content.Output/$defs/ReleaseId",
+                "description": "Exact release of the assignment."
+              },
+              "snapshot": {
+                "description": "Sealed `ServerMessage::Snapshot` frame of the Kraken protocol."
+              }
+            },
+            "required": [
+              "release",
+              "environment",
+              "consumer",
+              "capabilities",
+              "projection",
+              "snapshot",
+              "items"
+            ],
+            "type": "object"
+          },
+          "ItemBuild": {
+            "description": "Pins of a staged Java item build of the release.",
+            "properties": {
+              "manifest": {
+                "description": "Digest of the canonical build manifest, the server's trusted pin.",
+                "type": "string"
+              },
+              "registry": {
+                "description": "Digest of the server-only item registry.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "manifest",
+              "registry"
+            ],
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/node.content.Output/$defs/ContentBundle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Nullable_ContentBundle"
+      },
       "node.cordon.Input": {
         "$defs": {
           "NetworkId": {
@@ -61188,6 +64026,206 @@
         },
         "title": "Array_of_string",
         "type": "array"
+      },
+      "node.ports.set.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PortRange": {
+            "additionalProperties": false,
+            "description": "Inclusive process port interval.",
+            "properties": {
+              "first": {
+                "description": "First usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "last": {
+                "description": "Last usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "first",
+              "last"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Replace the port ranges a node may assign to game servers.",
+        "properties": {
+          "network_id": {
+            "$ref": "#/components/schemas/node.ports.set.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.ports.set.Input/$defs/NodeId",
+            "description": "Target host."
+          },
+          "ports": {
+            "description": "Inclusive, non-overlapping process port intervals.",
+            "items": {
+              "$ref": "#/components/schemas/node.ports.set.Input/$defs/PortRange"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "ports"
+        ],
+        "title": "SetNodePorts",
+        "type": "object"
+      },
+      "node.ports.set.Output": {
+        "$defs": {
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PortRange": {
+            "additionalProperties": false,
+            "description": "Inclusive process port interval.",
+            "properties": {
+              "first": {
+                "description": "First usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "last": {
+                "description": "Last usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "first",
+              "last"
+            ],
+            "type": "object"
+          },
+          "Resources": {
+            "additionalProperties": false,
+            "description": "Process budget in thousandths of a CPU and binary mebibytes.",
+            "properties": {
+              "cpu_millis": {
+                "description": "One core is 1000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "memory_mib": {
+                "description": "Memory in MiB.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cpu_millis",
+              "memory_mib"
+            ],
+            "type": "object"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A registered host. No machine addresses or credential material are stored.",
+        "properties": {
+          "capacity": {
+            "$ref": "#/components/schemas/node.ports.set.Output/$defs/Resources",
+            "description": "Total resources."
+          },
+          "cordoned": {
+            "description": "Prevent new placements while retaining existing assignments.",
+            "type": "boolean"
+          },
+          "credential_id": {
+            "$ref": "#/components/schemas/node.ports.set.Output/$defs/TokenId",
+            "description": "Non-secret reference to this agent's delegated credential."
+          },
+          "enrollment_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/node.ports.set.Output/$defs/TokenId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Bootstrap credential. Until redeemed, no placements or polls are allowed."
+          },
+          "environment": {
+            "default": null,
+            "description": "Restrict this agent to a single deployment environment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headroom": {
+            "$ref": "#/components/schemas/node.ports.set.Output/$defs/Resources",
+            "description": "Reserved host resources."
+          },
+          "id": {
+            "$ref": "#/components/schemas/node.ports.set.Output/$defs/NodeId",
+            "description": "Stable host identity."
+          },
+          "monthly_cost_cents": {
+            "description": "Fixed cost of the existing host, in monthly euro cents. Absent if unknown.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Network-local name.",
+            "type": "string"
+          },
+          "ports": {
+            "description": "Assignable process ports, ordered and disjoint.",
+            "items": {
+              "$ref": "#/components/schemas/node.ports.set.Output/$defs/PortRange"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "credential_id",
+          "enrollment_id",
+          "environment",
+          "capacity",
+          "headroom",
+          "ports",
+          "monthly_cost_cents",
+          "cordoned"
+        ],
+        "title": "Node",
+        "type": "object"
       },
       "node.register.Input": {
         "$defs": {
@@ -83538,6 +86576,139 @@
         "x-version": 1
       }
     },
+    "/v1/operations/group.content.set": {
+      "post": {
+        "description": "Follow the current release of a Kraken environment, or clear the policy to keep each revision's own pin",
+        "operationId": "group.content.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/group.content.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/group.content.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Follow the current release of a Kraken environment, or clear the policy to keep each revision's own pin",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/group.create": {
       "post": {
         "description": "Create a group and reserve its initial placements",
@@ -99196,6 +102367,98 @@
         "x-version": 1
       }
     },
+    "/v1/operations/node.content": {
+      "post": {
+        "description": "Return the sealed Kraken snapshot for the instance's server consumer and the staged Java item build. Fetch each listed artifact with node.artifact.",
+        "operationId": "node.content",
+        "parameters": [
+          {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scope",
+                  "required": [
+                    "network"
+                  ]
+                }
+              }
+            },
+            "description": "The network scope of the registered node.",
+            "in": "header",
+            "name": "x-atoll-scope",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/node.content.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/node.content.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "node": []
+          }
+        ],
+        "summary": "Fetch the pinned content release of a running assignment",
+        "x-capability": "node.assignments",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/node.cordon": {
       "post": {
         "description": "Disable or restore new placements on a node",
@@ -99856,6 +103119,139 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/node.ports.set": {
+      "post": {
+        "description": "Replace the port ranges a node may assign to game servers, keeping the ports of running instances",
+        "operationId": "node.ports.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/node.ports.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/node.ports.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Replace the port ranges a node may assign to game servers, keeping the ports of running instances",
+        "x-capability": "network.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
@@ -101124,7 +104520,7 @@
     },
     "/v1/operations/pack.publish": {
       "post": {
-        "description": "Only staged builds in this scope are eligible. Publishes all ZIPs together without changing the environment head or offering packs to players.",
+        "description": "Only staged builds in this scope are eligible. Publishes all ZIPs together and changes neither the environment head nor any server group. If a server already runs the release, players who join it are offered the pack from then on.",
         "operationId": "pack.publish",
         "parameters": [
           {

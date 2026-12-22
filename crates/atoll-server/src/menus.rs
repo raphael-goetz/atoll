@@ -1040,7 +1040,7 @@ mod tests {
             first.slots[0].as_ref().map(|s| s.item.as_str()),
             Some("emerald")
         );
-        let second = click_to(&mut bot, first, 0, "Inside").await?;
+        let second = turn(&mut bot, first, 0, "Inside").await?;
         assert_eq!(
             second.slots[0].as_ref().map(|s| s.item.as_str()),
             Some("emerald")
