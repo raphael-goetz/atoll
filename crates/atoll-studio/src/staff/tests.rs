@@ -421,6 +421,14 @@ fn pause_keeps_the_reading_position_and_revocation_forgets_it() {
     // After a host restart the history counts from one again. The reader
     // follows it, keeps what it showed and says that lines are missing.
     reader.gap = false;
+    assert!(!reader.restarted() && !reader.gap);
+    // While paused it keeps everything, notes the gap and waits for Resume.
+    reader.paused = true;
+    let lines = reader.lines.clone();
+    assert!(reader.restarted() && reader.gap);
+    assert_eq!((reader.cursor, &reader.lines), (4, &lines));
+    reader.paused = false;
+    reader.gap = false;
     reader.take(
         4,
         Page {

@@ -639,6 +639,14 @@ impl Reader {
         }
     }
 
+    /// The history started over, so the saved position means nothing any more.
+    /// A paused view notes that lines are missing and waits for Resume, which
+    /// reads from the oldest line. Returns whether to wait.
+    fn restarted(&mut self) -> bool {
+        self.gap |= self.paused;
+        self.paused
+    }
+
     pub(crate) fn revoke(&mut self) {
         *self = Self {
             revoked: true,
@@ -777,6 +785,10 @@ fn Stream(filter: Filter) -> Element {
                     }
                     ErrorCode::Forbidden => {
                         reader.write().revoke();
+                        true
+                    }
+                    ErrorCode::Conflict if reader.write().restarted() => {
+                        problem.set(None);
                         true
                     }
                     ErrorCode::InvalidInput => {
