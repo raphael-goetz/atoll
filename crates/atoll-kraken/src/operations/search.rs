@@ -398,6 +398,31 @@ impl Change for InstallPackSchemas {
     }
 }
 
+/// Install the `atoll.menu` and `atoll.npc` schemas with this build's
+/// default viewer bindings and action catalog as one staff action. Safe to
+/// repeat. Item icons need `schema.install_packs` as well.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstallInteractionSchemas {}
+
+impl Change for InstallInteractionSchemas {
+    type Output = Installed;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        actor: Actor,
+    ) -> Result<Prepared<Installed>> {
+        let schemas = builtin::BindingCatalog::default()
+            .schemas()
+            .into_iter()
+            .filter(|s| s.id == builtin::MENU || s.id == builtin::NPC)
+            .collect();
+        install_catalog(tx, cms, actor, schemas)
+    }
+}
+
 fn install_catalog(
     tx: &impl ReadTransaction,
     cms: &Kraken,

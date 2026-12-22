@@ -1470,6 +1470,9 @@ pub struct ScreenHandlerBehaviour {
     pub allow_put_items: bool,
     /// Number of slots that belong to the container (not the player inventory).
     pub container_slots: usize,
+    /// State ID the client reported with the click being handled, if any.
+    /// Lets a handler refuse clicks made against an outdated view.
+    pub click_revision: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1507,6 +1510,7 @@ impl ScreenHandlerBehaviour {
             allow_grab_items: true,
             allow_put_items: true,
             container_slots: 0,
+            click_revision: None,
         }
     }
 

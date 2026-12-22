@@ -52,6 +52,23 @@ pub(crate) fn open_or_create(
 
 /// Open an existing owner-only key file.
 pub(crate) fn existing(data_dir: &Path, file: &str) -> Result<aead::LessSafeKey, Unavailable> {
+    let bytes = existing_bytes(data_dir, file)?;
+    let key =
+        aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &bytes[..]).map_err(|_| Unavailable)?;
+    Ok(aead::LessSafeKey::new(key))
+}
+
+/// The raw bytes of a key file, creating it on first use, for keys that feed
+/// a derivation instead of a cipher.
+pub(crate) fn raw_key(
+    data_dir: &Path,
+    file: &str,
+) -> Result<Zeroizing<[u8; KEY_SIZE]>, Unavailable> {
+    open_or_create(data_dir, file)?;
+    existing_bytes(data_dir, file)
+}
+
+fn existing_bytes(data_dir: &Path, file: &str) -> Result<Zeroizing<[u8; KEY_SIZE]>, Unavailable> {
     let path = data_dir.join(file);
     let mut bytes = Zeroizing::new([0; KEY_SIZE]);
     let metadata = path.symlink_metadata().map_err(|_| Unavailable)?;
@@ -68,9 +85,7 @@ pub(crate) fn existing(data_dir: &Path, file: &str) -> Result<aead::LessSafeKey,
     File::open(path)
         .and_then(|mut file| file.read_exact(&mut bytes[..]))
         .map_err(|_| Unavailable)?;
-    let key =
-        aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &bytes[..]).map_err(|_| Unavailable)?;
-    Ok(aead::LessSafeKey::new(key))
+    Ok(bytes)
 }
 
 /// A secret sealed with ChaCha20-Poly1305 under a node key. The associated

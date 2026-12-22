@@ -656,6 +656,8 @@ async fn authenticated_stdio_and_hosted_profiles_keep_stdout_protocol_only() {
 #[cfg(unix)]
 #[path = "cli/clients.rs"]
 mod clients;
+#[path = "cli/uploads.rs"]
+mod uploads;
 
 #[test]
 fn node_run_requires_a_private_identity_without_accepting_tokens_in_argv() {

@@ -21,6 +21,15 @@ impl CommandExecutor for MeExecutor {
         let msg = StringArgumentType::get(context, "action")?;
         let sender = &context.source;
         let server = sender.server();
+        if crate::plugin::player::player_command_chat::taken_over(
+            sender,
+            crate::plugin::player::CommandChatKind::Emote,
+            msg,
+            None,
+            Vec::new(),
+        ) {
+            return Ok(1);
+        }
 
         // Vanilla's `PlayerList#broadcastChatMessage` writes the decorated emote to the server log
         // through `MinecraftServer#logChatMessage`. Log the message plugins accepted: not at all

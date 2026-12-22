@@ -96,12 +96,12 @@ Remaining limits:
 - Clan chat has no membership source. The social authority
   ([atoll-social](../../crates/atoll-social/src/lib.rs)) has parties but no
   clans, so `clan` exists only as a policy route and a command classification.
-- Chat a backend produces itself (`/me`, `/say`, `/teammsg`, extension and
-  programmatic sends) does not pass through the proxy pipeline. The proxy only
-  applies sanctions to those commands through
-  [command policy](../../crates/atoll-proxy/src/commands.rs) before forwarding
-  them. Filters, rate limits, delivery records and evidence do not cover them
-  until backends get a final dispatch hook (MD-017, programmatic dispatch).
+- Behind a proxy, `/say` and `/teammsg` from players are refused. Team
+  membership and operator levels live on the backend, which has no pipeline
+  of its own. Console and command block announcements still work.
+- Programmatic sends in a player's name exist only on standalone servers
+  (`RunningEngine::chat_as`). The proxy has no extension API for them yet, and
+  a forwarding backend refuses them.
 
 ## Cross-proxy relay
 
@@ -153,10 +153,40 @@ previous process are discarded, so nothing is delivered twice.
 `/msg`, `/reply` and `/report` resolve a name on other proxies through the
 authority, which answers only for a player the requester may see.
 
+## Chat that backends produce
+
+Every message a player authors passes one pipeline exactly once before any
+player sees it. That pipeline belongs to the component that owns delivery to
+the player's client, whichever way the message was produced:
+
+| Producer | Standalone server | Backend behind a proxy |
+| --- | --- | --- |
+| Public chat | Engine adapter | Proxy |
+| `/me` | Engine adapter, shown as `* name body` | Proxy command, public route, relayed like public chat |
+| `/say` from a player | Engine adapter, shown as `[name] body` | Refused by the backend |
+| `/teammsg`, `/tm` | Engine adapter, team members only, shown as `[team] <name> body` | Refused by the backend |
+| Extension or game send in a player's name | `RunningEngine::chat_as` | Refused by the backend |
+| Console, command block, game system messages | Not player chat: no pipeline | Not player chat: no pipeline |
+
+Engine patch P048 fires a cancellable `PlayerCommandChatEvent` before `/me`,
+`/say` and `/teammsg` deliver anything for a player (see
+[the patch log](../../vendor/PATCHES.md)). The
+[standalone adapter](../../crates/atoll-pumpkin/src/chat.rs) cancels it and
+dispatches the body on the public policy: sanctions, the network filter, the
+player-wide quota, the flood window and evidence are the same as for chat.
+A forwarding backend cancels it and tells the player the command is not
+available, so nothing a player authors bypasses the proxy. The proxy owns
+`/me` (and `minecraft:me`) itself. The backend never receives the command, and
+the relay carries the emote style to other proxies. A muted player's `/say`
+and `/teammsg` stop at the proxy's command policy before forwarding.
+Server-authored messages carry no player reference, so they cannot be
+attributed to a player.
+
 ## Standalone Java servers
 
 The [engine adapter](../../crates/atoll-pumpkin/src/chat.rs) handles public
-chat after Pumpkin's validation and spam checks. It respects event cancellation,
+chat after Pumpkin's validation and spam checks, and the chat commands and
+sends listed in the previous section. It respects event cancellation,
 recipient lists, isolated worlds and client chat preferences. It consumes the
 event before Pumpkin's default logging and broadcast. Direct servers have a
 local, in-memory policy and no network sanctions authority. See

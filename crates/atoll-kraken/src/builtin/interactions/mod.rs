@@ -68,6 +68,75 @@ pub struct MenuSlot {
     pub action: Option<Action>,
 }
 
+/// One menu page rendered for a viewer, ready for an engine window.
+#[derive(Clone, Debug)]
+pub struct RenderedPage {
+    /// Localized, substituted window title.
+    pub title: atoll_content::rich_text::Rendered,
+    /// Number of nine-slot rows.
+    pub rows: u8,
+    /// Background bitmap to draw behind the title, if any.
+    pub background: Option<GlyphRef>,
+    /// Occupied slots in authored order.
+    pub slots: Vec<RenderedSlot>,
+}
+
+/// One rendered stack.
+#[derive(Clone, Debug)]
+pub struct RenderedSlot {
+    /// Zero-based row-major index.
+    pub index: u8,
+    /// Permanent identity of the item icon.
+    pub item: ContentId,
+    /// Localized, substituted label.
+    pub label: atoll_content::rich_text::Rendered,
+    /// Binding run for a valid click. Absent for decoration.
+    pub action: Option<Action>,
+}
+
+impl Menu {
+    /// Render one page in the viewer's locale with bound CMS data. The
+    /// locale falls back through the menu's policy to the packaged text.
+    pub fn render_page(
+        &self,
+        page: usize,
+        locale: &str,
+        values: &atoll_content::rich_text::Values,
+    ) -> Result<RenderedPage, Problem> {
+        let source = self
+            .pages
+            .get(page)
+            .ok_or_else(|| Problem::new("/pages", "no such page"))?;
+        let types: Types = values
+            .iter()
+            .map(|(name, value)| (name.clone(), value.kind()))
+            .collect();
+        let text = |field: &Localized, path: String| {
+            field.compile(&self.locales, &types, &path, LABEL)?.render(
+                &self.locales,
+                locale,
+                values,
+            )
+        };
+        let path = format!("/pages/{page}");
+        let mut slots = Vec::with_capacity(source.slots.len());
+        for (i, slot) in source.slots.iter().enumerate() {
+            slots.push(RenderedSlot {
+                index: slot.index,
+                item: slot.item,
+                label: text(&slot.label, format!("{path}/slots/{i}/label"))?,
+                action: slot.action.clone(),
+            });
+        }
+        Ok(RenderedPage {
+            title: text(&source.title, format!("{path}/title"))?,
+            rows: source.rows,
+            background: source.background.clone(),
+            slots,
+        })
+    }
+}
+
 /// A skin and an authored conversation. Placement and spawning belong to the host.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

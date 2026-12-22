@@ -28,6 +28,22 @@ pub enum Error {
         /// Schema installed on disk.
         actual: u32,
     },
+    /// The store was written by a newer Atoll. Run that version, or restore a
+    /// backup taken before the upgrade with this version.
+    #[error("store format {found} is newer than the supported format {supported}")]
+    NewerStore {
+        /// Format recorded in the store.
+        found: u64,
+        /// Newest format this binary can open.
+        supported: u64,
+    },
+    /// The store records a migration this binary does not know, so a newer
+    /// version upgraded it.
+    #[error("store was migrated by a newer version ({0})")]
+    UnknownMigration(String),
+    /// A dump, backup object or manifest is damaged or incomplete.
+    #[error("damaged data: {0}")]
+    Corrupt(&'static str),
     /// An upgrade chain has a missing or ambiguous step.
     #[error("expected exactly one migration from schema {0}")]
     InvalidMigration(u32),
@@ -62,6 +78,10 @@ impl From<Error> for ApiError {
             Error::Blob(BlobError::TooLarge { .. } | BlobError::InvalidId) => ApiError::new(
                 ErrorCode::InvalidInput,
                 "invalid blob ID or oversized object",
+            ),
+            Error::NewerStore { .. } | Error::UnknownMigration(_) => ApiError::new(
+                ErrorCode::Unavailable,
+                "The store was written by a newer Atoll version. Run that version or restore a backup",
             ),
             _ => ApiError::new(ErrorCode::Internal, "storage operation failed"),
         }
