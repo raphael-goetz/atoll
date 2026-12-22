@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, NodeId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -230,7 +230,7 @@ impl PendingResults {
 /// Best values are selected by that name, so a node must not choose it.
 fn pinned(
     store: &Store,
-    games: &BTreeSet<(String, BlobId)>,
+    games: &[(String, BlobId)],
     record: &GameRecord,
 ) -> Result<bool, ApiError> {
     /// The one field of the game host's manifest that control needs.
@@ -280,7 +280,7 @@ impl Change for ReportResults {
             return Err(invalid("records", "Report 1 to 32 records"));
         }
         // Any revision counts: a file can wait on the node across an update.
-        let games: BTreeSet<(String, BlobId)> = state
+        let mut games: Vec<(String, BlobId)> = state
             .desired
             .templates
             .get(&assignment.template_id)
@@ -288,6 +288,7 @@ impl Change for ReportResults {
             .flat_map(|template| template.revisions.values())
             .filter_map(|manifest| Some((manifest.game?.to_string(), manifest.game_manifest?)))
             .collect();
+        games.dedup();
         if games.is_empty() {
             return Err(invalid(
                 "instance_id",
