@@ -657,9 +657,7 @@ async fn a_pearl_is_thrown_while_looking_at_a_custom_block() -> Result<()> {
         site.viewer.select_hotbar(slot).await?;
         site.viewer.use_item_on(ledge, sequence + 1).await?;
         sequence += 2;
-        site.viewer
-            .use_item_towards(0, sequence, 90.0, 10.0)
-            .await?;
+        site.viewer.use_item_facing(0, sequence, 90.0, 10.0).await?;
         answered(&mut site.viewer, sequence).await?;
         let slots = engine.inventory(site.viewer.uuid())?;
         let placed = slot == 4;

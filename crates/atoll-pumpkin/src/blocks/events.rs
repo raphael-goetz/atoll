@@ -14,6 +14,7 @@ use pumpkin_core::{
         BoxFuture, EventPriority, EventRwHandler,
         block::{
             block_break::BlockBreakEvent,
+            block_dispense::BlockDispenseEvent,
             block_piston::{BlockPistonExtendEvent, BlockPistonRetractEvent},
             note_play::NotePlayEvent,
         },
@@ -23,7 +24,8 @@ use pumpkin_core::{
     world::World,
 };
 use pumpkin_data::{
-    BlockDirection,
+    Block, BlockDirection, FacingExt,
+    block_properties::DispenserLikeProperties,
     data_component_impl::CustomDataImpl,
     item::Item,
     item_stack::ItemStack,
@@ -73,6 +75,11 @@ pub(super) fn register(server: &Server, runtime: &Arc<BlockRuntime>) {
     );
     manager.register_blocking::<BlockBreakEvent, _>(handler.clone(), EventPriority::Highest, None);
     manager.register_blocking::<NotePlayEvent, _>(handler.clone(), EventPriority::Highest, None);
+    manager.register_blocking::<BlockDispenseEvent, _>(
+        handler.clone(),
+        EventPriority::Highest,
+        None,
+    );
     manager.register_blocking::<BlockPistonExtendEvent, _>(
         handler.clone(),
         EventPriority::Highest,
@@ -383,6 +390,53 @@ impl EventRwHandler<NotePlayEvent> for Hooks {
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if self.0.stored(&event.block_pos).is_some() {
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
+impl Hooks {
+    /// Whether a dispenser would lose the content of a full bucket to the
+    /// owned cell in front of it. The engine ignores that the write guard
+    /// refuses the liquid. The event names no world, so the dispenser is
+    /// looked up in the one with custom blocks.
+    fn spills(&self, dispenser: &BlockPos, item: &str) -> bool {
+        let Some(bucket) = Item::from_registry_key(item) else {
+            return false;
+        };
+        let water = WATER_BUCKETS.contains(&bucket.id);
+        if !water && bucket.id != Item::LAVA_BUCKET.id {
+            return false;
+        }
+        let Some(world) = self.0.world.upgrade() else {
+            return false;
+        };
+        let (block, state) = world.get_block_and_state(dispenser);
+        if block.id != Block::DISPENSER.id {
+            return false;
+        }
+        let facing = DispenserLikeProperties::from_state_id(state.id).facing;
+        let target = dispenser.offset(facing.to_block_direction().to_offset());
+        if self.0.stored(&target).is_none() {
+            return false;
+        }
+        // Into any other carrier the engine pours nothing and drops the bucket.
+        let (block, state) = world.get_block_and_state(&target);
+        state.replaceable()
+            || !state.is_solid()
+            || (water && block.is_waterloggable() && !state.is_waterlogged())
+    }
+}
+
+impl EventRwHandler<BlockDispenseEvent> for Hooks {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut BlockDispenseEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.spills(&event.block_pos, &event.item_name) {
                 event.cancelled = true;
             }
         })

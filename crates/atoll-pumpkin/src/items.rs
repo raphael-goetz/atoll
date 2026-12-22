@@ -9,7 +9,7 @@
 
 mod clicks;
 #[cfg(test)]
-mod containers;
+pub(crate) mod containers;
 mod extra;
 
 use std::{

@@ -5,29 +5,49 @@
 use std::collections::BTreeSet;
 
 use atoll_content::{AllocationManifest, CarrierPools, ContentSet};
+use pumpkin_data::item::Item;
+use pumpkin_util::{GameMode, math::vector3::Vector3};
 use pumpkin_world::chunk_system::ChunkPos;
 use serde_json::json;
 
 use super::*;
-use crate::{Engine, EngineConfig, WorldKind};
+use crate::{
+    Engine, EngineConfig, WorldKind,
+    items::containers::{inventory, keep_loaded, on_tick, place, stack_at, until},
+};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const ITEM: &str = "cnt_00000000000000000000000001";
 const LAMP: &str = "cnt_00000000000000000000000002";
+const LEDGE: &str = "cnt_00000000000000000000000003";
+const THREAD: &str = "cnt_00000000000000000000000004";
 
-/// The harp part of the Java note block catalog.
-fn harp(family: CarrierFamily, slot: u32) -> Option<(&'static str, String)> {
-    (family == CarrierFamily::NoteBlock && slot < 50).then(|| {
-        (
+/// The part of the Java carrier catalog that [`content`] uses: the harp, one
+/// slab and one tripwire, each with its vanilla replacement.
+fn catalog(family: CarrierFamily, slot: u32) -> Option<(&'static str, String)> {
+    match (family, slot) {
+        (CarrierFamily::NoteBlock, 0..50) => Some((
             "minecraft:note_block",
             format!(
                 "instrument=harp,note={},powered={}",
                 slot / 2,
                 slot % 2 == 1
             ),
-        )
-    })
+        )),
+        (CarrierFamily::Slab, 0 | 5) => Some((
+            ["minecraft:petrified_oak_slab", "minecraft:oak_slab"][usize::from(slot == 5)],
+            "type=bottom,waterlogged=false".into(),
+        )),
+        (CarrierFamily::Tripwire, 0 | 64) => Some((
+            "minecraft:tripwire",
+            format!(
+                "attached=false,disarmed={},east=false,north=false,powered=false,south=false,west=false",
+                slot == 64
+            ),
+        )),
+        _ => None,
+    }
 }
 
 fn content() -> Result<BlockContent> {
@@ -47,10 +67,24 @@ fn content() -> Result<BlockContent> {
                     "hardness": 0.8, "fallback": "minecraft:stone", "item": ITEM,
                     "drops": [{"item": ITEM, "min": 1, "max": 1, "chance": 1.0}]
                 }}},
+            {"id": LEDGE, "key": "port:ledge", "schema_version": 1,
+                "definition": {"kind": "block", "data": {
+                    "model": model, "carrier": "slab", "collision": "slab",
+                    "hardness": 0.8, "fallback": "minecraft:stone_slab"
+                }}},
+            {"id": THREAD, "key": "port:thread", "schema_version": 1,
+                "definition": {"kind": "block", "data": {
+                    "model": model, "carrier": "tripwire", "collision": "none",
+                    "hardness": 0.0, "fallback": "minecraft:air"
+                }}},
         ]
     }))?;
     let pools = CarrierPools {
-        slots: BTreeMap::from([(CarrierFamily::NoteBlock, BTreeSet::from([3]))]),
+        slots: BTreeMap::from([
+            (CarrierFamily::NoteBlock, BTreeSet::from([3])),
+            (CarrierFamily::Slab, BTreeSet::from([0])),
+            (CarrierFamily::Tripwire, BTreeSet::from([64])),
+        ]),
     };
     let plan = set
         .plan_carriers(&pools, &AllocationManifest::default())
@@ -62,10 +96,18 @@ fn content() -> Result<BlockContent> {
     Ok(BlockContent {
         registry: Arc::new(registry),
         items: Arc::new(items),
-        states: harp,
+        states: catalog,
         release: None,
         direct_pack: true,
         locale: "en".into(),
+    })
+}
+
+fn block(id: &str) -> Result<LogicalBlockState> {
+    Ok(LogicalBlockState {
+        id: id.parse()?,
+        schema_version: 1,
+        properties: BTreeMap::new(),
     })
 }
 
@@ -191,12 +233,111 @@ async fn a_failed_write_keeps_the_carrier_the_data_and_the_revision() -> Result 
     engine.load_chunk(0, 0, true).await?;
     let runtime = Arc::clone(engine.blocks.0.get().ok_or("no blocks")?);
     let world = Arc::clone(&engine.server.worlds.load()[0]);
-    let lamp = LogicalBlockState {
-        id: LAMP.parse()?,
-        schema_version: 1,
-        properties: BTreeMap::new(),
-    };
+    let lamp = block(LAMP)?;
     check(&runtime, &world, &lamp);
+    engine.shutdown().await?;
+    Ok(())
+}
+
+/// The engine empties the bucket although the guard keeps the liquid out of
+/// the custom block in front of the dispenser.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_dispenser_does_not_empty_a_bucket_into_a_custom_block() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: dir.path().into(),
+        online_mode: false,
+        port: 0,
+        view_distance: 3,
+        simulation_distance: 2,
+        world: WorldKind::Flat,
+        ..EngineConfig::default()
+    })
+    .await?;
+    engine.install_blocks(content()?)?;
+    keep_loaded(&engine).await?;
+    // Scheduled block ticks run only in chunks near a player.
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    let watcher = engine
+        .server
+        .spawn_simulated_player(
+            &world,
+            "Watcher",
+            Vector3::new(24.5, 12.0, 24.5),
+            GameMode::Creative,
+        )
+        .await?;
+
+    // Default dispensers face north. What each one holds at the end:
+    let cases = [
+        (2, Some(LEDGE), &Item::WATER_BUCKET, &Item::WATER_BUCKET),
+        (4, Some(LEDGE), &Item::COD_BUCKET, &Item::COD_BUCKET),
+        (6, Some(THREAD), &Item::WATER_BUCKET, &Item::WATER_BUCKET),
+        (8, Some(THREAD), &Item::LAVA_BUCKET, &Item::LAVA_BUCKET),
+        // No slab takes lava, so the engine drops the full bucket.
+        (10, Some(LEDGE), &Item::LAVA_BUCKET, &Item::AIR),
+        // Powered last: once it is empty, the others have had their turn.
+        (13, None, &Item::WATER_BUCKET, &Item::BUCKET),
+    ];
+    let at = |x| BlockPos::new(x, 10, 8);
+    let runtime = Arc::clone(engine.blocks.0.get().ok_or("no blocks")?);
+    let mut custom = Vec::new();
+    for (x, id, _, _) in cases {
+        if let Some(id) = id {
+            custom.push((at(x).north(), block(id)?));
+        }
+    }
+    let cells: Vec<_> = custom.iter().map(|(cell, _)| *cell).collect();
+    let (blocks, watched) = (Arc::clone(&runtime), cells.clone());
+    let before = on_tick(&engine, move |world| {
+        for (cell, state) in custom {
+            assert!(
+                blocks
+                    .write(world, cell, Some(state), BlockStateId::AIR)
+                    .is_ok()
+            );
+        }
+        let before = snapshot(&blocks, world, &watched);
+        for (x, _, bucket, _) in cases {
+            place(world, at(x), &Block::DISPENSER);
+            if let Some(slots) = inventory(world, at(x)) {
+                slots.set_stack(0, ItemStack::new(1, bucket));
+            }
+        }
+        for (x, ..) in cases {
+            world.set_block_state(
+                &at(x).up(),
+                Block::REDSTONE_BLOCK.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+        }
+        before
+    })
+    .await?;
+    assert_eq!(before.0.len(), cells.len());
+
+    let all = cases.map(|(x, ..)| at(x));
+    until(&engine, "water in front of the last", &all, move |world| {
+        stack_at(world, at(13), 0).item.id == Item::BUCKET.id
+    })
+    .await?;
+    let (held, after) = on_tick(&engine, move |world| {
+        let held = cases.map(|(x, ..)| {
+            let stack = stack_at(world, at(x), 0);
+            // A spent stack keeps its item with a count of zero.
+            if stack.is_empty() {
+                Item::AIR.registry_key
+            } else {
+                stack.item.registry_key
+            }
+        });
+        (held, snapshot(&runtime, world, &cells))
+    })
+    .await?;
+    assert_eq!(held, cases.map(|(.., expected)| expected.registry_key));
+    assert_eq!(after, before);
+    watcher.disconnect().await?;
+    drop((watcher, world));
     engine.shutdown().await?;
     Ok(())
 }

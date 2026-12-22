@@ -104,7 +104,8 @@ policy outside Pumpkin.
   also counts when it arrives alone.
 - A use without a target works while the player looks at a custom block, for
   custom and ordinary items. The block answers only a click on itself. A full
-  bucket stays full if its content would go into a custom block.
+  bucket stays full if its content would go into a custom block, also in a
+  dispenser.
 - Placing a custom block is a use of its item. It needs the complete, unforged
   stack, the permission and a finished cooldown. The event and the cooldown
   follow once the block is placed. If the block cannot be placed, for example
@@ -201,8 +202,8 @@ and a failed placement keeps the stack. The
 [bot tests](../../crates/atoll-testkit/tests/all/block_writes.rs) place a
 block above the build height, which only the engine refuses, and check the
 stack. The [write tests](../../crates/atoll-pumpkin/src/blocks/writes.rs)
-cover a changed cell, an unchanged state, an unloaded chunk and a commit that
-lands in between.
+cover a changed cell, an unchanged state, an unloaded chunk, a commit that
+lands in between and dispensers with full buckets.
 
 ### Known limits
 
@@ -210,8 +211,6 @@ lands in between.
 - A bow without arrows still counts as a use: it reports the event and starts
   its cooldown, although nothing is drawn. The same holds for an unloaded
   crossbow without ammunition.
-- A dispenser with a full bucket that faces a custom slab or tripwire block
-  loses the content of the bucket. The custom block is unchanged.
 - Starting to eat counts as a use, but the cooldown starts only when the meal
   is finished. A player who starts and stops reports a use each time. Reward
   the completed consumption, not the use.
