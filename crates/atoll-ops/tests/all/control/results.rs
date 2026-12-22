@@ -134,3 +134,39 @@ async fn every_replica_and_generation_keeps_its_first_round() {
         .collect();
     assert!(generations.contains(&1) && generations.contains(&2));
 }
+
+#[tokio::test]
+async fn a_node_reports_only_games_its_template_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let game = host.store.blobs().put(b"game").unwrap();
+    let foreign = host.store.blobs().put(b"another game").unwrap();
+    let f = Fixture::arena(&host, Some(game)).await;
+    let snapshot = f.node.poll(&host).await;
+    let assignment = &snapshot["assignments"][0];
+    let record = sealed(assignment, foreign, 1);
+    invalid(f.submit(&host, assignment, vec![record.clone()]).await);
+    assert!(f.stored(&host).await.is_empty());
+
+    // Once a later revision pins the build, its results count, also from an
+    // instance that still runs the first revision.
+    let mut update = f.template.clone();
+    update["manifest"]["game"] = json!(foreign);
+    host.operator().change("template.publish", update).await;
+    let records = vec![record, sealed(assignment, game, 2)];
+    let receipt = f.submit(&host, assignment, records).await.unwrap();
+    assert_eq!(receipt["stored"], 2);
+}
+
+#[tokio::test]
+async fn a_template_without_a_game_has_no_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let game = host.store.blobs().put(b"game").unwrap();
+    let f = Fixture::arena(&host, None).await;
+    let snapshot = f.node.poll(&host).await;
+    let assignment = &snapshot["assignments"][0];
+    let record = sealed(assignment, game, 1);
+    invalid(f.submit(&host, assignment, vec![record]).await);
+    assert!(f.stored(&host).await.is_empty());
+}

@@ -252,6 +252,21 @@ impl Change for ReportResults {
         if self.records.is_empty() || self.records.len() > RESULTS_PER_REPORT {
             return Err(invalid("records", "Report 1 to 32 records"));
         }
+        // Any revision counts: a file can wait on the node across an update.
+        let games: BTreeSet<String> = state
+            .desired
+            .templates
+            .get(&assignment.template_id)
+            .into_iter()
+            .flat_map(|template| template.revisions.values())
+            .filter_map(|manifest| Some(manifest.game?.to_string()))
+            .collect();
+        if games.is_empty() {
+            return Err(invalid(
+                "instance_id",
+                "The template of this instance pins no game",
+            ));
+        }
         let mut keys = BTreeSet::new();
         let mut rows = Vec::new();
         let mut duplicates = 0;
@@ -275,6 +290,12 @@ impl Change for ReportResults {
                 return Err(invalid(
                     "records",
                     "Report results of a known generation of the instance",
+                ));
+            }
+            if !games.contains(&record.digest) {
+                return Err(invalid(
+                    "records",
+                    "Report only results of a game the instance's template pins",
                 ));
             }
             if !keys.insert(record.key.as_str()) {
