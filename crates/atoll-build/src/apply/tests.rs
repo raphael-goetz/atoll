@@ -696,16 +696,18 @@ fn a_rollback_names_what_it_left_alone() -> TestResult {
     let progress = Arc::new(Progress::default());
     let mut world = World::new(Grid::default());
     let edit = prepare(&journal, &world, large(), stone())?;
-    world.intruder = Some(([0, 60, 0], Cell::plain(DIRT)));
+    // In the first batch, the only one that is written.
+    let taken = large().min();
+    world.intruder = Some((taken, Cell::plain(DIRT)));
     world.cancel_after = Some((1, Arc::clone(&progress)));
     let result = apply(&journal, &mut world, "one", edit, &progress);
     let Err(Error::RolledBack { cause, conflicts }) = result else {
         panic!("expected a rollback with conflicts: {result:?}");
     };
     assert!(matches!(*cause, Error::Cancelled));
-    assert_eq!(conflicts, [Conflict::Block([0, 60, 0])]);
+    assert_eq!(conflicts, [Conflict::Block(taken)]);
     let mut expected = Grid::default();
-    expected.set([0, 60, 0], Cell::plain(DIRT));
+    expected.set(taken, Cell::plain(DIRT));
     assert_eq!(world.grid, expected);
     assert!(!journal.is_marked()?);
     Ok(())

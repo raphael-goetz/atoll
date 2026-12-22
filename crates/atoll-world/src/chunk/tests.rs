@@ -182,6 +182,16 @@ fn version_fallback_and_entity_records_are_preserved() -> Result<()> {
 }
 
 fn schematic_fixture(width: u16, samples: &[u8], display: &str) -> std::io::Result<Vec<u8>> {
+    schematic_fixture_with(width, samples, display, &[])
+}
+
+/// The same with more fields in the data of the entity.
+fn schematic_fixture_with(
+    width: u16,
+    samples: &[u8],
+    display: &str,
+    fields: &[u8],
+) -> std::io::Result<Vec<u8>> {
     use std::io::Write;
     let mut doc = vec![10, 0, 0];
     tag(&mut doc, 10, "Schematic");
@@ -228,7 +238,9 @@ fn schematic_fixture(width: u16, samples: &[u8], display: &str) -> std::io::Resu
     tag(&mut doc, 10, "item");
     tag(&mut doc, 8, "id");
     string(&mut doc, "minecraft:diamond");
-    doc.extend([0; 5]);
+    doc.push(0);
+    doc.extend(fields);
+    doc.extend([0; 4]);
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(&doc)?;
     encoder.finish()
@@ -341,5 +353,24 @@ fn sponge_contents_are_read_as_values() -> std::result::Result<(), Box<dyn std::
     let contents = Schematic::import(&gz, |_| true)?.contents()?;
     assert_eq!(contents.other_entities, ["minecraft:cow"]);
     assert!(contents.displays.is_empty());
+
+    // A display's passengers are named and taken out of its data.
+    let mut fields = Vec::new();
+    tag(&mut fields, 9, "Passengers");
+    fields.extend([10, 0, 0, 0, 1]);
+    tag(&mut fields, 8, "id");
+    string(&mut fields, "minecraft:text_display");
+    fields.push(0);
+    let gz = schematic_fixture_with(2, &[0, 128, 1], "minecraft:item_display", &fields)?;
+    let contents = Schematic::import(&gz, |_| true)?.contents()?;
+    assert_eq!(contents.other_entities, ["minecraft:text_display"]);
+    let [display] = &contents.displays[..] else {
+        panic!("expected one display");
+    };
+    assert!(
+        nbt::document(&display.nbt, false)?
+            .get("Passengers")
+            .is_none()
+    );
     Ok(())
 }

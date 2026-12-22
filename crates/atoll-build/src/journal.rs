@@ -5,8 +5,8 @@
 //!   an edit can be brought back without anything else.
 //! - The index in the store with its blobs holds the history, for undo.
 //!
-//! See `docs/architecture/build-edits.md` for the order of the steps and what
-//! a crash between two of them leaves behind.
+//! See `docs/architecture/build-edits.md` for the order of the steps, what an
+//! interruption leaves behind and which recovery is not built yet.
 
 use std::{
     fs,
@@ -242,7 +242,7 @@ impl Journal {
 
     /// The step that ends an edit, forwards or backwards: move its folder out
     /// of the world. Run it at a tick boundary, right after everything the
-    /// edit wrote was saved. Until it has run, a crash rolls the edit back.
+    /// edit wrote was saved. Until it has run, a recovery rolls the edit back.
     pub fn close(&self) -> impl FnOnce() -> io::Result<()> + Send + 'static + use<> {
         let (folder, world, staging) = (self.folder(), self.world.clone(), self.staging.clone());
         move || {

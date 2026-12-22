@@ -81,7 +81,7 @@ pub enum Error {
     Cancelled,
     /// A bulk edit stopped early and was taken back, but some places held
     /// something the edit never wrote. They stay as they are.
-    #[error("{cause}; {} places had changed meanwhile and were left alone", conflicts.len())]
+    #[error("{cause}; places left alone because they had changed: {}", .conflicts.len())]
     RolledBack {
         /// Why it stopped.
         cause: Box<Error>,

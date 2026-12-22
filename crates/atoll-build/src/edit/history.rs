@@ -1,6 +1,6 @@
 //! Taking edits back. Undo and redo treat the world as somebody else's: they
-//! write only where it still holds what the edit left. Recovery after a crash
-//! uses the same comparison, which makes it safe to repeat.
+//! write only where it still holds what the edit left. Rollback compares too,
+//! which makes it safe to repeat.
 
 use std::collections::HashSet;
 

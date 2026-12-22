@@ -1,7 +1,8 @@
 //! Index of world edits. The old and new blocks of an edit are blobs; this
 //! table says whose edit they belong to, how far it got and what is left of a
-//! builder's history. Only the row names the builder, never a blob, so
-//! deleting rows is all an erasure has to do.
+//! builder's history. Only the row names the builder. An erasure deletes rows;
+//! what it means for names inside recorded signs and player heads is open, as
+//! it is for the map files.
 //!
 //! Pass [`roots`] to every collection of the shared blob pool.
 

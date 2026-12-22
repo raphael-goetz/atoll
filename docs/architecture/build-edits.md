@@ -22,7 +22,11 @@ depends only on the plan and the world, so the preview and the edit agree.
 
 Limits, chunks, memory and permission are checked before a chunk is loaded and
 long before the first write. Permission is asked for the whole affected volume
-and again in every tick that writes.
+and again in every tick that writes. A plan that asks for the physics policy
+`Neighbors` is refused: it is not available yet.
+
+A chunk that an edit reads or writes is held loaded. Its saved displays are
+loaded with it, because the engine does that by itself only near a player.
 
 ## Where the journal lies
 
@@ -35,8 +39,8 @@ An edit is recorded twice, for two purposes:
   Undo reads it after the world was closed and opened again.
 
 If the folder exists, the world may hold a part of an edit. Nothing else
-decides that. Only the index row names the builder; the folder and the blobs
-name nobody.
+decides that. Of the edit's own fields, only the index row names the builder.
+The recorded contents can still hold personal data, see [Undo](#undo).
 
 ## Order of the steps
 
@@ -55,42 +59,61 @@ A batch is therefore on disk before its first block changes. Undo and redo run
 through the same steps. They end by changing the state of the edit they
 reverse and leave no history of their own.
 
-## What a crash leaves behind
+## Taking back an unfinished edit
 
-The next load looks at the folder first, then at the index, before anybody can
-join.
-
-| Crash after | On disk | Next load |
-| --- | --- | --- |
-| 1 | Row `Started`, no folder | Removes the row. The world never changed. |
-| 2 or 3 | Folder without batches | Closes the folder and removes the row. |
-| 4 | Batch recorded, its blocks unchanged | Compares each block, finds nothing to restore, closes. |
-| 5, or in the middle of it | Any part of the batches so far is in the saved files | Restores the old content, last batch first, saves, closes and removes the row. |
-| Save in 6, before the rename | Complete edit and its folder | Rolls back, as above. |
-| 6 | Complete edit, no folder, row `Writing` | Sets the row to `Done`. |
-| 7 | Leftovers outside the world | Deletes them. |
+Cancelling an edit, losing the permission and an engine error roll the edit
+back at once. The row goes back to `Started` first, so that an interruption
+after the folder was closed cannot pass the edit off as complete.
 
 Rollback compares every position before it writes, so it can itself be
 interrupted and repeated. A display keeps its UUID, so it is never restored
 twice. A block that holds neither the old nor the new content was changed by
-somebody else. It stays and is reported.
+somebody else. It stays. The error then is `RolledBack` and lists these places;
+otherwise the world is as it was before.
 
-Cancelling an edit, losing the permission and an engine error run the same
-rollback at once. The row goes back to `Started` first, so that a crash after
-the folder was closed cannot pass the edit off as complete. If the rollback
-fails too, the folder stays for the next load.
+If the rollback fails too, the folder stays and the error is `Recovery`. The
+next bulk step and the last save before the world closes try the rollback
+again first. While it fails they fail too, and the world stays open.
 
-A closed world that still has the folder is not published to the map catalog.
-The catalog ignores files it does not know, so the folder would be lost and a
-part of an edit would become a revision. The session keeps its lease and its
-files instead and reports that it needs recovery.
+A world that still has the folder is not published to the map catalog. The
+catalog ignores files it does not know, so the folder would be lost and a part
+of an edit would become a revision.
+
+The recovery looks at the folder first, then at the index:
+
+| Interrupted after | What is there | Recovery |
+| --- | --- | --- |
+| 1 | Row `Started`, no folder | Removes the row. The world never changed. |
+| 2 or 3 | Folder without batches | Closes the folder and removes the row. |
+| 4 | Batch recorded, its blocks unchanged | Compares each block, finds nothing to restore, closes. |
+| 5, or in the middle of it | Any part of the batches so far | Restores the old content, last batch first, saves, closes and removes the row. |
+| Save in 6, before the rename | Complete edit and its folder | Rolls back, as above. |
+| 6 | Complete edit, no folder, row `Writing` | Sets the row to `Done`, if this session wrote it. |
+| 7 | Leftovers outside the world | Deletes them. |
+
+If the store fails in step 3, the folder is taken out again and nothing has
+changed. If it fails in step 7, the error is `Unrecorded`: the world holds the
+edit, but nobody can undo it. The revision rises all the same, so older plans
+are refused as stale.
+
+**After a killed process this recovery does not run on the world that was
+open.** Every session starts from the branch head in a new directory, and no
+host opens the old one again. See [Known limits](#known-limits).
+
+The history follows the world. A row records the branch head and the writer
+generation of its session, and an undo or redo records them too. When a
+project opens, unfinished rows of older generations are removed. So are
+finished edits that an older generation made on the present head, because they
+were never published. Its undos and redos of older edits are reset. Published
+edits belong to an older head and stay.
 
 ## Checkpoints and backups during an edit
 
 **Rule: a copy of a world contains `atoll-edit` exactly as it was at the tick
-boundary of the copy, and whoever loads a copy runs the recovery before
-anybody can change the world.** The copy then goes back to the state before
-the edit. It never needs the index or a blob for that.
+boundary of the copy, and whoever loads a copy must run the recovery before
+anybody can change the world.** No host loads such a copy yet. The recovery
+takes the copy back to the state before the edit. It never needs the index or
+a blob for that.
 
 This works with the checkpoints of a running world because:
 
@@ -99,20 +122,22 @@ This works with the checkpoints of a running world because:
   before. A copy with blocks of a batch has that batch.
 - The folder leaves the world in the same tick that saved the last blocks. A
   copy has all blocks of the edit without the folder, or it has the folder.
-- The index may say `Done` while an older copy still has the folder. The copy
-  is rolled back and the row removed: in that world the edit did not happen.
+- The index may say `Done` while an older copy still has the folder. The
+  recovery rolls the copy back and removes the row: in that world the edit did
+  not happen.
 
-A checkpoint must not skip the folder and need not wait for an edit. A copy of
-live files that does not end inside a tick has no such boundary. It is
-consistent only while no edit runs, as it is only reliable without other
-writes. A backup should copy a published checkpoint.
+A checkpoint must not skip the folder. The copy is consistent during an edit,
+but taking it can fail, see [Known limits](#known-limits). A copy of live files
+that does not end inside a tick has no such boundary. It is consistent only
+while no edit runs, as it is only reliable without other writes. A backup should copy a published checkpoint.
 
 A world and a store restored from different times can disagree. The world
 decides. Undo compares every block, so a row for an edit that the world does
 not have changes nothing and reports conflicts.
 
-Recovery runs when `atoll-build` opens a project. Another host that loads a
-copy of a build world must do the same. A game server does not: it gets worlds
+`atoll-build` calls the recovery when it opens a project. Today that settles
+the index only, because the world comes from the catalog. A host that loads a
+copy of a build world must call it too. A game server does not: it gets worlds
 from the catalog, which never holds an unfinished edit.
 
 ### Tests
@@ -124,22 +149,37 @@ These exist against a simulated world in `crates/atoll-build/src/apply/tests.rs`
 - Stop after the folder was closed: the edit stays.
 - Take a copy at a batch boundary, finish the edit, load the copy.
 - Rows left in each state without a folder.
-- Cancel and lose the permission between batches.
+- Cancel and lose the permission between batches, also with a place that
+  somebody else changed.
+- A failed rollback that is repeated in the same session.
+- A session that is lost after edits, an undo or half an undo, followed by a
+  new world from the same head.
+
+`crates/atoll-build/src/tests.rs` cuts, undoes and takes back displays in a
+running engine without a player.
 
 These are still to be written, against a running engine:
 
 - With checkpoints on an interval, fill a large volume, load every checkpoint
   taken meanwhile and compare it with the world before or after the edit.
 - Kill the process during a batch, open the kept instance directory and
-  compare. A project does not reopen the directory of an abandoned session
-  yet: it starts from the branch head.
+  compare. This needs a host that reopens the directory of an abandoned
+  session, which is not built.
 - Restore a backup taken during an edit together with a newer store.
 
 ## Undo
 
 A builder can undo their own finished edits. A block goes back only if it still
 is what the edit left there. The others stay and are listed as conflicts.
-Positions the edit skipped are never touched.
+What the edit itself skipped is never touched.
+
+A block entity that ticks changes by itself. Its counters, such as a hopper's
+cooldown or a furnace's burn time, are recorded and restored but do not count
+as a difference.
+
+A display that carries or rides another entity is left alone, because the
+engine cannot mount it again. Cuts and copies skip it and list it. Undo and
+rollback report it as a conflict.
 
 By default a builder keeps 100 edits per branch, and the history of one map may
 take 2 GiB. The oldest go first.
@@ -148,13 +188,58 @@ The index is registered with the [privacy registry](privacy.md). Whoever
 collects unused blobs must add `atoll_store::edits::roots` to the live set, or
 undo loses its data.
 
+An erasure removes the rows, not the blobs. Signs and player heads in the
+recorded contents can hold names and player IDs, as they can in the map files
+themselves. No document says yet what an erasure means for map files. **That is
+open, for the maps and for these blobs.**
+
+## Schematics
+
+A file can come from anywhere, so a schematic brings no operator powers. The
+paste keeps the blocks and leaves out:
+
+- the right to run commands (`allow_op_features`) on signs;
+- the data of command, structure, jigsaw and test instance blocks;
+- the data of all block entities, if the file's data version is not the
+  server's, because the engine would misread it;
+- entities that are no displays, and passengers of displays.
+
+The clipboard, the preview and the result name what is missing, with the
+version for the third point. They do not mention the first.
+
 ## Known limits
 
 - The largest edit is 2,097,152 blocks and 1,024 chunks. A host can only lower
   that.
-- With the physics policy `Neighbors`, blocks next to the edit may change.
-  They are not journaled and not part of the undo.
-- Custom blocks notify their neighbors under both policies.
-- Item displays lose their item when they are removed and restored, because
-  Pumpkin does not save it yet.
+- The journal protects a cancel, a lost permission and an engine error while
+  the process lives, and stops a half edit from being published. After a killed
+  process the unsaved session is lost as before, because no host reopens its
+  directory.
+- An undo in a lost session is recognized by the branch head. If something else
+  moved the head meanwhile, for example a change of the map's metadata, the
+  rows of the lost session look published. Undo still compares every block.
+- The physics policy `Neighbors` is not available yet. Its updates would change
+  blocks of the same edit after they were recorded.
+- Custom blocks notify their neighbors all the same.
+- Every bulk step ends with a save of the whole world inside one tick, also an
+  edit of one block and its undo. After a large edit this is far beyond the
+  8 ms budget of a tick. The log names the time as `elapsed_ms`. The first
+  build measures it.
+- The ticks that write look at the clock at every change, so each can exceed
+  its budget by one change.
+- Pruned history frees no disk space until a collection with
+  `atoll_store::edits::roots` in its live set runs, which is part 2. Every edit,
+  undo and redo writes its blobs. A plain edit of 2,097,152 blocks records about
+  18 bytes per block, near 38 MB, and its undo the same again. The 2 GiB per map
+  count the rows that are left, not the disk.
+- Memory is bounded per call, not in sum. A prepared edit may hold 512 MiB and
+  outlives the lock, and so may a clipboard. A second caller doubles it, and so
+  does each further project. Undo decodes all batches into one list without a
+  memory check. A host setting for the limits does not exist yet; only a plan
+  can lower them.
+- A checkpoint during an edit can fail. The journal writes into the world
+  folder outside the tick. `Writer::publish` hashes the world twice and fails
+  with "world changed during verification" if a batch file appears in between.
+  A checkpoint that copies inside the tick avoids that, but refuses more than a
+  fixed number of bytes, and a batch file plus its region files counts.
 - A mirrored display with its own translation or rotation is refused.
