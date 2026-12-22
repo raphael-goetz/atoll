@@ -1,15 +1,15 @@
 //! Validate names, headers and declared budgets before writing a private upload.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
-use zip::ZipArchive;
+use zip::{ZipArchive, result::ZipError};
 
-use crate::{Result, invalid};
+use crate::{Result, WorldError, invalid};
 
 pub(crate) const MAX_FILES: usize = 32_768;
 pub(crate) const MAX_BYTES: u64 = 1 << 30;
@@ -40,6 +40,81 @@ pub(crate) fn safe_path(path: &str) -> bool {
                     .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
             })
         })
+}
+
+/// Why an archive entry was left out of an import.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SkipReason {
+    /// Private state of an Atoll workspace, such as `.atoll/` checkpoints.
+    Workspace,
+    /// A file an operating system or its archiver added.
+    System,
+}
+
+/// Archive content that is not part of the world and was not extracted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Skipped {
+    /// Path inside the archive. A skipped folder stands for everything in it.
+    pub path: String,
+    /// Why it was left out.
+    pub reason: SkipReason,
+}
+
+/// Most skipped paths reported for one archive.
+const MAX_SKIPPED: usize = 64;
+
+fn skip_reason(part: &str) -> Option<SkipReason> {
+    let is = |names: &[&str]| names.iter().any(|name| part.eq_ignore_ascii_case(name));
+    if is(&[".atoll", ".atoll.lock"]) {
+        Some(SkipReason::Workspace)
+    } else if part.starts_with("._")
+        || is(&[
+            "__MACOSX",
+            ".DS_Store",
+            ".AppleDouble",
+            ".Spotlight-V100",
+            ".TemporaryItems",
+            ".Trashes",
+            ".fseventsd",
+            "Icon\r",
+            "Thumbs.db",
+            "ehthumbs.db",
+            "desktop.ini",
+            "$RECYCLE.BIN",
+            "System Volume Information",
+            ".directory",
+        ])
+    {
+        Some(SkipReason::System)
+    } else {
+        None
+    }
+}
+
+// Skipped entries are never extracted, so they need no portable name. A path
+// that tries to leave its folder is refused all the same.
+fn skipped(path: &str) -> Option<(&str, SkipReason)> {
+    let mut found = None;
+    let mut end = 0;
+    for part in path.split('/') {
+        if matches!(part, "" | "." | "..") || part.contains(['\\', '\0']) {
+            return None;
+        }
+        end += part.len();
+        if found.is_none() {
+            found = skip_reason(part).map(|reason| (&path[..end], reason));
+        }
+        end += 1;
+    }
+    found
+}
+
+// Entry names come from the uploader. Keep them printable and short.
+fn label(name: &str) -> String {
+    name.chars()
+        .take(200)
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
 }
 
 // ZipArchive allocates its index from the footer. Bound that allocation before
@@ -85,7 +160,11 @@ fn check_footer(reader: &mut (impl Read + Seek)) -> Result<()> {
 }
 
 /// The caller owns a fresh private directory and removes it on every exit.
-pub(crate) fn extract(mut reader: impl Read + Seek, target: &Path) -> Result<PathBuf> {
+/// Returns the world folder and what was left out of it.
+pub(crate) fn extract(
+    mut reader: impl Read + Seek,
+    target: &Path,
+) -> Result<(PathBuf, Vec<Skipped>)> {
     check_footer(&mut reader)?;
     let mut archive = ZipArchive::new(reader)?;
     if archive.len() > MAX_FILES {
@@ -97,16 +176,30 @@ pub(crate) fn extract(mut reader: impl Read + Seek, target: &Path) -> Result<Pat
     let mut names = HashSet::new();
     let mut entries = Vec::new();
     let mut root = None;
+    let mut left_out = BTreeMap::new();
     for i in 0..archive.len() {
-        let entry = archive.by_index_data(i)?;
+        let named = archive
+            .name_for_index(i)
+            .and_then(|name| name.ok())
+            .map(|name| label(&name))
+            .unwrap_or_default();
+        let entry = archive
+            .by_index_data(i)
+            .map_err(|error| entry_error(&named, error))?;
         let name = std::str::from_utf8(entry.name_raw())
-            .map_err(|_| invalid(format!("upload/{i}"), "expected a UTF-8 ZIP path"))?;
+            .map_err(|_| invalid(&named, "expected a UTF-8 ZIP path"))?;
         let path = name.strip_suffix('/').unwrap_or(name);
-        if !safe_path(path) || !names.insert(path.to_lowercase()) {
-            return Err(invalid(
-                format!("upload/{i}"),
-                "unsafe or duplicate ZIP path",
-            ));
+        if let Some((path, reason)) = skipped(path) {
+            if left_out.len() < MAX_SKIPPED {
+                left_out.insert(label(path), reason);
+            }
+            continue;
+        }
+        if !safe_path(path) {
+            return Err(invalid(label(path), "unsafe ZIP path"));
+        }
+        if !names.insert(path.to_lowercase()) {
+            return Err(invalid(path, "duplicate ZIP path"));
         }
         let directory = entry.is_dir();
         let kind = entry.unix_mode().unwrap_or_default() & 0o170000;
@@ -130,16 +223,17 @@ pub(crate) fn extract(mut reader: impl Read + Seek, target: &Path) -> Result<Pat
             }
             root = relative.parent().map(Path::to_owned);
         }
-        entries.push((path.to_owned(), directory));
+        entries.push((i, path.to_owned(), directory));
     }
     let root = root.ok_or_else(|| invalid("level.dat", "missing world metadata"))?;
     if let Some((path, _)) = entries
         .iter()
+        .map(|(_, path, directory)| (path, directory))
         .find(|(path, _)| !Path::new(path).starts_with(&root))
     {
         return Err(invalid(path, "entry outside world folder"));
     }
-    for (i, (path, directory)) in entries.iter().enumerate() {
+    for (i, path, directory) in &entries {
         let output = target.join(path);
         if *directory {
             fs::create_dir_all(output)?;
@@ -149,7 +243,9 @@ pub(crate) fn extract(mut reader: impl Read + Seek, target: &Path) -> Result<Pat
             fs::create_dir_all(parent)?;
         }
         let mut file = File::create_new(output)?;
-        let entry = archive.by_index(i)?;
+        let entry = archive
+            .by_index(*i)
+            .map_err(|error| entry_error(path, error))?;
         let expected = entry.size();
         // Drain through EOF for CRC verification, never trusting declared size.
         let actual = io::copy(&mut entry.take(expected + 1), &mut file)
@@ -158,7 +254,21 @@ pub(crate) fn extract(mut reader: impl Read + Seek, target: &Path) -> Result<Pat
             return Err(invalid(path, "ZIP length mismatch"));
         }
     }
-    Ok(target.join(root))
+    let left_out = left_out
+        .into_iter()
+        .map(|(path, reason)| Skipped { path, reason })
+        .collect();
+    Ok((target.join(root), left_out))
+}
+
+fn entry_error(path: &str, error: ZipError) -> WorldError {
+    match error {
+        ZipError::Io(error) => error.into(),
+        ZipError::UnsupportedArchive(_) | ZipError::CompressionMethodNotSupported(_) => {
+            invalid(path, "unsupported ZIP compression or feature")
+        }
+        _ => invalid(path, "damaged ZIP entry"),
+    }
 }
 
 #[cfg(test)]
@@ -189,7 +299,8 @@ mod tests {
                 &format!("{prefix}level.dat"),
                 &format!("{prefix}region/r.-1.0.mca"),
             ]);
-            let root = extract(input, dir.path()).unwrap();
+            let (root, skipped) = extract(input, dir.path()).unwrap();
+            assert!(skipped.is_empty());
             assert_eq!(
                 fs::read(root.join("region/r.-1.0.mca")).unwrap(),
                 b"payload"
@@ -226,10 +337,10 @@ mod tests {
             "NUL",
         ] {
             let error = extract(fixture(&["level.dat", name]), dir.path()).unwrap_err();
-            assert!(matches!(
-                error,
-                WorldError::Invalid { .. } | WorldError::Zip(_)
-            ));
+            assert!(
+                matches!(&error, WorldError::Invalid { path, .. } if path == name),
+                "{name}: {error}"
+            );
         }
         let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
         archive
@@ -237,6 +348,55 @@ mod tests {
             .unwrap();
         assert!(extract(archive.finish().unwrap(), dir.path()).is_err());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn workspace_state_and_system_files_are_left_out_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = fixture(&[
+            "harbor/level.dat",
+            "harbor/.atoll/CURRENT",
+            "harbor/.atoll/checkpoints/ab/level.dat",
+            "harbor/region/r.0.0.mca",
+            "harbor/region/._r.0.0.mca",
+            "harbor/data/Thumbs.db",
+            "harbor/Icon\r",
+            "__MACOSX/harbor/._level.dat",
+            ".DS_Store",
+        ]);
+        let (root, skipped) = extract(input, dir.path()).unwrap();
+        let skipped: Vec<_> = skipped
+            .iter()
+            .map(|s| (s.path.as_str(), s.reason))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                (".DS_Store", SkipReason::System),
+                ("__MACOSX", SkipReason::System),
+                ("harbor/.atoll", SkipReason::Workspace),
+                ("harbor/Icon\u{fffd}", SkipReason::System),
+                ("harbor/data/Thumbs.db", SkipReason::System),
+                ("harbor/region/._r.0.0.mca", SkipReason::System),
+            ]
+        );
+        assert_eq!(root, dir.path().join("harbor"));
+        assert!(root.join("region/r.0.0.mca").is_file());
+        assert!(!root.join(".atoll").exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        // Litter never hides a path that leaves its folder.
+        for name in ["harbor/../.DS_Store", "/.DS_Store", "__MACOSX/../../x"] {
+            let dir = tempfile::tempdir().unwrap();
+            let error = extract(fixture(&["level.dat", name]), dir.path()).unwrap_err();
+            assert!(
+                matches!(&error, WorldError::Invalid { path, .. } if path == name),
+                "{name}: {error}"
+            );
+        }
+        // Litter alone is not a world.
+        let dir = tempfile::tempdir().unwrap();
+        let error = extract(fixture(&["w/.atoll/level.dat"]), dir.path()).unwrap_err();
+        assert!(matches!(&error, WorldError::Invalid { path, .. } if path == "level.dat"));
     }
 
     #[test]

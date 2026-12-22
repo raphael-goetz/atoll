@@ -2873,6 +2873,1361 @@
         "title": "ArenaCommand",
         "type": "object"
       },
+      "asset.get.Input": {
+        "additionalProperties": false,
+        "description": "Read one asset by path or by hash.",
+        "properties": {
+          "hash": {
+            "default": null,
+            "description": "BLAKE3 digest, 64 lowercase hex digits.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "default": null,
+            "description": "Namespaced path.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "GetInput",
+        "type": "object"
+      },
+      "asset.get.Output": {
+        "$defs": {
+          "Animation": {
+            "description": "Java animation metadata, with dimensions and timings resolved in pixels and ticks.",
+            "properties": {
+              "frame_count": {
+                "description": "Total number of cells in the sheet, regardless of playback order.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "frame_height": {
+                "description": "Height of one sprite cell.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "frame_width": {
+                "description": "Width of one sprite cell.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "frames": {
+                "description": "Ordered playback instructions. An empty list means all cells in row-major order.",
+                "items": {
+                  "$ref": "#/components/schemas/asset.get.Output/$defs/AnimationFrame"
+                },
+                "type": "array"
+              },
+              "frametime": {
+                "description": "Default duration of each frame in ticks.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "interpolate": {
+                "description": "Blend between consecutive frames.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "frame_width",
+              "frame_height",
+              "frame_count",
+              "frametime",
+              "interpolate",
+              "frames"
+            ],
+            "type": "object"
+          },
+          "AnimationFrame": {
+            "description": "One entry in a texture's playback sequence.",
+            "properties": {
+              "index": {
+                "description": "Zero-based index in the sheet.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "time": {
+                "description": "Duration in ticks, including any inherited default.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "time"
+            ],
+            "type": "object"
+          },
+          "AssetEntry": {
+            "description": "A registered asset.",
+            "properties": {
+              "file_name": {
+                "description": "Original file name, if the uploader gave one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "findings": {
+                "description": "Warnings found during validation. They do not block registration.",
+                "items": {
+                  "$ref": "#/components/schemas/asset.get.Output/$defs/Finding"
+                },
+                "type": "array"
+              },
+              "hash": {
+                "description": "BLAKE3 digest of the bytes.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/asset.get.Output/$defs/AssetKind",
+                "description": "Validated format."
+              },
+              "metadata": {
+                "$ref": "#/components/schemas/asset.get.Output/$defs/AssetMetadata",
+                "description": "Facts derived by validation, such as image dimensions."
+              },
+              "path": {
+                "description": "Namespaced path, for example `demo:models/lantern.bbmodel`.",
+                "type": "string"
+              },
+              "registered_at": {
+                "$ref": "#/components/schemas/asset.get.Output/$defs/Timestamp",
+                "description": "When the asset was registered."
+              },
+              "registered_by": {
+                "description": "Opaque subject who registered it.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Size in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "textures": {
+                "default": [],
+                "description": "Textures embedded in a Blockbench project, registered with it. Content\nthat uses the model gets them without binding them again.",
+                "items": {
+                  "$ref": "#/components/schemas/asset.get.Output/$defs/EmbeddedTexture"
+                },
+                "type": "array"
+              },
+              "used_as": {
+                "$ref": "#/components/schemas/asset.get.Output/$defs/AssetUse",
+                "description": "Declared use."
+              }
+            },
+            "required": [
+              "path",
+              "hash",
+              "kind",
+              "used_as",
+              "size",
+              "metadata",
+              "findings",
+              "textures",
+              "file_name",
+              "registered_at",
+              "registered_by"
+            ],
+            "type": "object"
+          },
+          "AssetKind": {
+            "description": "Format and use established by validation.",
+            "oneOf": [
+              {
+                "const": "texture",
+                "description": "PNG texture.",
+                "type": "string"
+              },
+              {
+                "const": "font_bitmap",
+                "description": "Bitmap font sheet.",
+                "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "Ogg Vorbis sound.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "Vanilla block or item model.",
+                "type": "string"
+              },
+              {
+                "const": "blockbench",
+                "description": "Blockbench project.",
+                "type": "string"
+              }
+            ]
+          },
+          "AssetMetadata": {
+            "description": "Format-specific facts derived from an upload.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A texture and any validated playback instructions.",
+                "properties": {
+                  "texture": {
+                    "properties": {
+                      "animation": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/asset.get.Output/$defs/Animation"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Absent for static textures."
+                      },
+                      "image": {
+                        "$ref": "#/components/schemas/asset.get.Output/$defs/ImageMetadata",
+                        "description": "Complete PNG, before slicing it into frames."
+                      }
+                    },
+                    "required": [
+                      "image",
+                      "animation"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "texture"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A sheet of HUD glyphs.",
+                "properties": {
+                  "font_bitmap": {
+                    "properties": {
+                      "grid": {
+                        "$ref": "#/components/schemas/asset.get.Output/$defs/GlyphGrid",
+                        "description": "Validated layout within this bitmap."
+                      },
+                      "image": {
+                        "$ref": "#/components/schemas/asset.get.Output/$defs/ImageMetadata",
+                        "description": "Complete PNG."
+                      }
+                    },
+                    "required": [
+                      "image",
+                      "grid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "font_bitmap"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Sound stream properties.",
+                "properties": {
+                  "sound": {
+                    "$ref": "#/components/schemas/asset.get.Output/$defs/SoundMetadata"
+                  }
+                },
+                "required": [
+                  "sound"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Texture dependencies of a vanilla model or a Blockbench project.",
+                "properties": {
+                  "model": {
+                    "$ref": "#/components/schemas/asset.get.Output/$defs/ModelMetadata"
+                  }
+                },
+                "required": [
+                  "model"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "AssetUse": {
+            "description": "What a file is meant to be. The bytes must match.",
+            "oneOf": [
+              {
+                "const": "item_texture",
+                "description": "An item texture (PNG, square power-of-two frames).",
+                "type": "string"
+              },
+              {
+                "const": "block_texture",
+                "description": "A block texture (PNG, square power-of-two frames).",
+                "type": "string"
+              },
+              {
+                "const": "texture",
+                "description": "Any other PNG, such as a HUD image.",
+                "type": "string"
+              },
+              {
+                "const": "font",
+                "description": "A bitmap font sheet (PNG). Requires `grid`.",
+                "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "An Ogg Vorbis sound.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "A Java block or item model (JSON).",
+                "type": "string"
+              },
+              {
+                "const": "blockbench",
+                "description": "A Blockbench project (`.bbmodel`).",
+                "type": "string"
+              }
+            ]
+          },
+          "ColorType": {
+            "description": "Original PNG sample layout before palette or transparency expansion.",
+            "oneOf": [
+              {
+                "const": "grayscale",
+                "description": "Grayscale.",
+                "type": "string"
+              },
+              {
+                "const": "grayscale_alpha",
+                "description": "Grayscale with alpha.",
+                "type": "string"
+              },
+              {
+                "const": "rgb",
+                "description": "RGB.",
+                "type": "string"
+              },
+              {
+                "const": "rgba",
+                "description": "RGB with alpha.",
+                "type": "string"
+              },
+              {
+                "const": "indexed",
+                "description": "Palette indices.",
+                "type": "string"
+              }
+            ]
+          },
+          "EmbeddedTexture": {
+            "description": "A texture that was embedded in a Blockbench project and is stored in the\nlibrary as an asset of its own.",
+            "properties": {
+              "hash": {
+                "description": "BLAKE3 digest of the PNG.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Library path of the stored PNG.",
+                "type": "string"
+              },
+              "variable": {
+                "description": "Texture variable inside the project.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "variable",
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "Finding": {
+            "description": "One finding of the validator, such as a model importer diagnostic.",
+            "properties": {
+              "code": {
+                "description": "Stable machine-readable code.",
+                "type": "string"
+              },
+              "path": {
+                "description": "JSON Pointer or field inside the file, or a path inside an archive.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "path"
+            ],
+            "type": "object"
+          },
+          "GlyphGrid": {
+            "description": "Dimensions of a regular grid in glyphs.",
+            "properties": {
+              "columns": {
+                "description": "Glyphs across the sheet.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "description": "Glyphs down the sheet.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "columns",
+              "rows"
+            ],
+            "type": "object"
+          },
+          "ImageMetadata": {
+            "description": "Verified properties of a single PNG.",
+            "properties": {
+              "color_type": {
+                "$ref": "#/components/schemas/asset.get.Output/$defs/ColorType",
+                "description": "Encoded color type."
+              },
+              "has_alpha": {
+                "description": "True for an alpha channel or a transparency chunk, even if all pixels are opaque.",
+                "type": "boolean"
+              },
+              "height": {
+                "description": "Image height in pixels.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "width": {
+                "description": "Image width in pixels.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "width",
+              "height",
+              "color_type",
+              "has_alpha"
+            ],
+            "type": "object"
+          },
+          "ModelMetadata": {
+            "description": "Texture dependencies discovered before resolving parents or importing a rig.",
+            "properties": {
+              "textures": {
+                "description": "Sorted, distinct resource names including their namespace and folders.\nLocal vanilla texture variables such as `#layer0` are omitted.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "textures"
+            ],
+            "type": "object"
+          },
+          "SoundMetadata": {
+            "description": "Audio properties read from Vorbis identification and Ogg page headers.",
+            "properties": {
+              "channels": {
+                "description": "Number of audio channels.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "duration_ms": {
+                "description": "Duration in milliseconds, rounded up.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sample_rate": {
+                "description": "Samples per second per channel.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "samples": {
+                "description": "Final PCM sample position per channel.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "channels",
+              "sample_rate",
+              "samples",
+              "duration_ms"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "One asset with the content that uses it.",
+        "properties": {
+          "asset": {
+            "$ref": "#/components/schemas/asset.get.Output/$defs/AssetEntry",
+            "description": "The registered asset."
+          },
+          "used_by": {
+            "description": "Published entries whose payload names this hash (at most 20).",
+            "items": true,
+            "type": "array"
+          }
+        },
+        "required": [
+          "asset",
+          "used_by"
+        ],
+        "title": "AssetDetail",
+        "type": "object"
+      },
+      "asset.list.Input": {
+        "$defs": {
+          "AssetKind": {
+            "description": "Format and use established by validation.",
+            "oneOf": [
+              {
+                "const": "texture",
+                "description": "PNG texture.",
+                "type": "string"
+              },
+              {
+                "const": "font_bitmap",
+                "description": "Bitmap font sheet.",
+                "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "Ogg Vorbis sound.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "Vanilla block or item model.",
+                "type": "string"
+              },
+              {
+                "const": "blockbench",
+                "description": "Blockbench project.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "List or search the library.",
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/asset.list.Input/$defs/AssetKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only assets of this format."
+          },
+          "limit": {
+            "default": null,
+            "description": "At most this many rows (1 to 200, default 100).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "query": {
+            "default": null,
+            "description": "Case-insensitive substring of the path.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ListInput",
+        "type": "object"
+      },
+      "asset.list.Output": {
+        "$defs": {
+          "AssetKind": {
+            "description": "Format and use established by validation.",
+            "oneOf": [
+              {
+                "const": "texture",
+                "description": "PNG texture.",
+                "type": "string"
+              },
+              {
+                "const": "font_bitmap",
+                "description": "Bitmap font sheet.",
+                "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "Ogg Vorbis sound.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "Vanilla block or item model.",
+                "type": "string"
+              },
+              {
+                "const": "blockbench",
+                "description": "Blockbench project.",
+                "type": "string"
+              }
+            ]
+          },
+          "AssetSummary": {
+            "description": "Compact row of the library index.",
+            "properties": {
+              "hash": {
+                "description": "BLAKE3 digest.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/asset.list.Output/$defs/AssetKind",
+                "description": "Validated format."
+              },
+              "path": {
+                "description": "Namespaced path.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Size in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used_as": {
+                "$ref": "#/components/schemas/asset.list.Output/$defs/AssetUse",
+                "description": "Declared use."
+              }
+            },
+            "required": [
+              "path",
+              "hash",
+              "kind",
+              "used_as",
+              "size"
+            ],
+            "type": "object"
+          },
+          "AssetUse": {
+            "description": "What a file is meant to be. The bytes must match.",
+            "oneOf": [
+              {
+                "const": "item_texture",
+                "description": "An item texture (PNG, square power-of-two frames).",
+                "type": "string"
+              },
+              {
+                "const": "block_texture",
+                "description": "A block texture (PNG, square power-of-two frames).",
+                "type": "string"
+              },
+              {
+                "const": "texture",
+                "description": "Any other PNG, such as a HUD image.",
+                "type": "string"
+              },
+              {
+                "const": "font",
+                "description": "A bitmap font sheet (PNG). Requires `grid`.",
+                "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "An Ogg Vorbis sound.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "A Java block or item model (JSON).",
+                "type": "string"
+              },
+              {
+                "const": "blockbench",
+                "description": "A Blockbench project (`.bbmodel`).",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "One page of the library.",
+        "properties": {
+          "bytes": {
+            "description": "Bytes registered in this network.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/asset.list.Output/$defs/AssetSummary"
+            },
+            "type": "array"
+          },
+          "quota": {
+            "description": "Asset quota of this network in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "description": "Matching assets in total.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "bytes",
+          "quota"
+        ],
+        "title": "AssetList",
+        "type": "object"
+      },
+      "asset.register.Input": {
+        "$defs": {
+          "AssetUse": {
+            "description": "What a file is meant to be. The bytes must match.",
+            "oneOf": [
+              {
+                "const": "item_texture",
+                "description": "An item texture (PNG, square power-of-two frames).",
+                "type": "string"
+              },
+              {
+                "const": "block_texture",
+                "description": "A block texture (PNG, square power-of-two frames).",
+                "type": "string"
+              },
+              {
+                "const": "texture",
+                "description": "Any other PNG, such as a HUD image.",
+                "type": "string"
+              },
+              {
+                "const": "font",
+                "description": "A bitmap font sheet (PNG). Requires `grid`.",
+                "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "An Ogg Vorbis sound.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "A Java block or item model (JSON).",
+                "type": "string"
+              },
+              {
+                "const": "blockbench",
+                "description": "A Blockbench project (`.bbmodel`).",
+                "type": "string"
+              }
+            ]
+          },
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GlyphGrid": {
+            "description": "Dimensions of a regular grid in glyphs.",
+            "properties": {
+              "columns": {
+                "description": "Glyphs across the sheet.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "description": "Glyphs down the sheet.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "columns",
+              "rows"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Register a finished upload in the asset library.",
+        "properties": {
+          "grid": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/asset.register.Input/$defs/GlyphGrid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Columns and rows of a font sheet."
+          },
+          "path": {
+            "description": "Namespaced path, for example `mynetwork:models/lantern.bbmodel`.",
+            "type": "string"
+          },
+          "replace": {
+            "default": false,
+            "description": "Replace an existing asset at this path, and the textures embedded in it.",
+            "type": "boolean"
+          },
+          "upload": {
+            "$ref": "#/components/schemas/asset.register.Input/$defs/FileUploadId",
+            "description": "Handle from the upload route or `upload.finish`."
+          },
+          "used_as": {
+            "$ref": "#/components/schemas/asset.register.Input/$defs/AssetUse",
+            "description": "What the file is meant to be."
+          }
+        },
+        "required": [
+          "upload",
+          "path",
+          "used_as"
+        ],
+        "title": "RegisterInput",
+        "type": "object"
+      },
+      "asset.register.Output": {
+        "$defs": {
+          "Animation": {
+            "description": "Java animation metadata, with dimensions and timings resolved in pixels and ticks.",
+            "properties": {
+              "frame_count": {
+                "description": "Total number of cells in the sheet, regardless of playback order.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "frame_height": {
+                "description": "Height of one sprite cell.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "frame_width": {
+                "description": "Width of one sprite cell.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "frames": {
+                "description": "Ordered playback instructions. An empty list means all cells in row-major order.",
+                "items": {
+                  "$ref": "#/components/schemas/asset.register.Output/$defs/AnimationFrame"
+                },
+                "type": "array"
+              },
+              "frametime": {
+                "description": "Default duration of each frame in ticks.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "interpolate": {
+                "description": "Blend between consecutive frames.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "frame_width",
+              "frame_height",
+              "frame_count",
+              "frametime",
+              "interpolate",
+              "frames"
+            ],
+            "type": "object"
+          },
+          "AnimationFrame": {
+            "description": "One entry in a texture's playback sequence.",
+            "properties": {
+              "index": {
+                "description": "Zero-based index in the sheet.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "time": {
+                "description": "Duration in ticks, including any inherited default.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "time"
+            ],
+            "type": "object"
+          },
+          "AssetKind": {
+            "description": "Format and use established by validation.",
+            "oneOf": [
+              {
+                "const": "texture",
+                "description": "PNG texture.",
+                "type": "string"
+              },
+              {
+                "const": "font_bitmap",
+                "description": "Bitmap font sheet.",
+                "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "Ogg Vorbis sound.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "Vanilla block or item model.",
+                "type": "string"
+              },
+              {
+                "const": "blockbench",
+                "description": "Blockbench project.",
+                "type": "string"
+              }
+            ]
+          },
+          "AssetMetadata": {
+            "description": "Format-specific facts derived from an upload.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A texture and any validated playback instructions.",
+                "properties": {
+                  "texture": {
+                    "properties": {
+                      "animation": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/asset.register.Output/$defs/Animation"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Absent for static textures."
+                      },
+                      "image": {
+                        "$ref": "#/components/schemas/asset.register.Output/$defs/ImageMetadata",
+                        "description": "Complete PNG, before slicing it into frames."
+                      }
+                    },
+                    "required": [
+                      "image",
+                      "animation"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "texture"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A sheet of HUD glyphs.",
+                "properties": {
+                  "font_bitmap": {
+                    "properties": {
+                      "grid": {
+                        "$ref": "#/components/schemas/asset.register.Output/$defs/GlyphGrid",
+                        "description": "Validated layout within this bitmap."
+                      },
+                      "image": {
+                        "$ref": "#/components/schemas/asset.register.Output/$defs/ImageMetadata",
+                        "description": "Complete PNG."
+                      }
+                    },
+                    "required": [
+                      "image",
+                      "grid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "font_bitmap"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Sound stream properties.",
+                "properties": {
+                  "sound": {
+                    "$ref": "#/components/schemas/asset.register.Output/$defs/SoundMetadata"
+                  }
+                },
+                "required": [
+                  "sound"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Texture dependencies of a vanilla model or a Blockbench project.",
+                "properties": {
+                  "model": {
+                    "$ref": "#/components/schemas/asset.register.Output/$defs/ModelMetadata"
+                  }
+                },
+                "required": [
+                  "model"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "AssetUse": {
+            "description": "What a file is meant to be. The bytes must match.",
+            "oneOf": [
+              {
+                "const": "item_texture",
+                "description": "An item texture (PNG, square power-of-two frames).",
+                "type": "string"
+              },
+              {
+                "const": "block_texture",
+                "description": "A block texture (PNG, square power-of-two frames).",
+                "type": "string"
+              },
+              {
+                "const": "texture",
+                "description": "Any other PNG, such as a HUD image.",
+                "type": "string"
+              },
+              {
+                "const": "font",
+                "description": "A bitmap font sheet (PNG). Requires `grid`.",
+                "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "An Ogg Vorbis sound.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "A Java block or item model (JSON).",
+                "type": "string"
+              },
+              {
+                "const": "blockbench",
+                "description": "A Blockbench project (`.bbmodel`).",
+                "type": "string"
+              }
+            ]
+          },
+          "ColorType": {
+            "description": "Original PNG sample layout before palette or transparency expansion.",
+            "oneOf": [
+              {
+                "const": "grayscale",
+                "description": "Grayscale.",
+                "type": "string"
+              },
+              {
+                "const": "grayscale_alpha",
+                "description": "Grayscale with alpha.",
+                "type": "string"
+              },
+              {
+                "const": "rgb",
+                "description": "RGB.",
+                "type": "string"
+              },
+              {
+                "const": "rgba",
+                "description": "RGB with alpha.",
+                "type": "string"
+              },
+              {
+                "const": "indexed",
+                "description": "Palette indices.",
+                "type": "string"
+              }
+            ]
+          },
+          "EmbeddedTexture": {
+            "description": "A texture that was embedded in a Blockbench project and is stored in the\nlibrary as an asset of its own.",
+            "properties": {
+              "hash": {
+                "description": "BLAKE3 digest of the PNG.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Library path of the stored PNG.",
+                "type": "string"
+              },
+              "variable": {
+                "description": "Texture variable inside the project.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "variable",
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "Finding": {
+            "description": "One finding of the validator, such as a model importer diagnostic.",
+            "properties": {
+              "code": {
+                "description": "Stable machine-readable code.",
+                "type": "string"
+              },
+              "path": {
+                "description": "JSON Pointer or field inside the file, or a path inside an archive.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "path"
+            ],
+            "type": "object"
+          },
+          "GlyphGrid": {
+            "description": "Dimensions of a regular grid in glyphs.",
+            "properties": {
+              "columns": {
+                "description": "Glyphs across the sheet.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "description": "Glyphs down the sheet.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "columns",
+              "rows"
+            ],
+            "type": "object"
+          },
+          "ImageMetadata": {
+            "description": "Verified properties of a single PNG.",
+            "properties": {
+              "color_type": {
+                "$ref": "#/components/schemas/asset.register.Output/$defs/ColorType",
+                "description": "Encoded color type."
+              },
+              "has_alpha": {
+                "description": "True for an alpha channel or a transparency chunk, even if all pixels are opaque.",
+                "type": "boolean"
+              },
+              "height": {
+                "description": "Image height in pixels.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "width": {
+                "description": "Image width in pixels.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "width",
+              "height",
+              "color_type",
+              "has_alpha"
+            ],
+            "type": "object"
+          },
+          "ModelMetadata": {
+            "description": "Texture dependencies discovered before resolving parents or importing a rig.",
+            "properties": {
+              "textures": {
+                "description": "Sorted, distinct resource names including their namespace and folders.\nLocal vanilla texture variables such as `#layer0` are omitted.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "textures"
+            ],
+            "type": "object"
+          },
+          "SoundMetadata": {
+            "description": "Audio properties read from Vorbis identification and Ogg page headers.",
+            "properties": {
+              "channels": {
+                "description": "Number of audio channels.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "duration_ms": {
+                "description": "Duration in milliseconds, rounded up.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sample_rate": {
+                "description": "Samples per second per channel.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "samples": {
+                "description": "Final PCM sample position per channel.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "channels",
+              "sample_rate",
+              "samples",
+              "duration_ms"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A registered asset.",
+        "properties": {
+          "file_name": {
+            "description": "Original file name, if the uploader gave one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "findings": {
+            "description": "Warnings found during validation. They do not block registration.",
+            "items": {
+              "$ref": "#/components/schemas/asset.register.Output/$defs/Finding"
+            },
+            "type": "array"
+          },
+          "hash": {
+            "description": "BLAKE3 digest of the bytes.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/asset.register.Output/$defs/AssetKind",
+            "description": "Validated format."
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/asset.register.Output/$defs/AssetMetadata",
+            "description": "Facts derived by validation, such as image dimensions."
+          },
+          "path": {
+            "description": "Namespaced path, for example `demo:models/lantern.bbmodel`.",
+            "type": "string"
+          },
+          "registered_at": {
+            "$ref": "#/components/schemas/asset.register.Output/$defs/Timestamp",
+            "description": "When the asset was registered."
+          },
+          "registered_by": {
+            "description": "Opaque subject who registered it.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "textures": {
+            "default": [],
+            "description": "Textures embedded in a Blockbench project, registered with it. Content\nthat uses the model gets them without binding them again.",
+            "items": {
+              "$ref": "#/components/schemas/asset.register.Output/$defs/EmbeddedTexture"
+            },
+            "type": "array"
+          },
+          "used_as": {
+            "$ref": "#/components/schemas/asset.register.Output/$defs/AssetUse",
+            "description": "Declared use."
+          }
+        },
+        "required": [
+          "path",
+          "hash",
+          "kind",
+          "used_as",
+          "size",
+          "metadata",
+          "findings",
+          "textures",
+          "file_name",
+          "registered_at",
+          "registered_by"
+        ],
+        "title": "AssetEntry",
+        "type": "object"
+      },
       "assistant.configure.Input": {
         "$defs": {
           "Limits": {
@@ -5240,6 +6595,580 @@
         "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
         "title": "TokenId",
         "type": "string"
+      },
+      "backup.configure.Input": {
+        "$defs": {
+          "Retention": {
+            "additionalProperties": false,
+            "description": "How many generations to keep per period, plus a storage limit. The newest\ngeneration in each of the latest `hourly` hours, `daily` days and `weekly`\nISO weeks survives; the newest generation overall always survives.",
+            "properties": {
+              "daily": {
+                "description": "Days with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hourly": {
+                "description": "Hours with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_bytes": {
+                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "weekly": {
+                "description": "Weeks with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hourly",
+              "daily",
+              "weekly"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Where and how often backups are taken.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "Scheduled and requested backups run only while enabled.",
+            "type": "boolean"
+          },
+          "interval_minutes": {
+            "default": 15,
+            "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recipient": {
+            "description": "Public recipient key printed by `atoll backup keygen`. The matching\nrecovery key never reaches the server.",
+            "type": "string"
+          },
+          "repository": {
+            "description": "Absolute path of the repository directory, outside the data directory.\nPrefer another disk or a mounted network share.",
+            "type": "string"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/backup.configure.Input/$defs/Retention",
+            "default": {
+              "daily": 7,
+              "hourly": 24,
+              "max_bytes": null,
+              "weekly": 4
+            },
+            "description": "Generation retention and storage limit."
+          }
+        },
+        "required": [
+          "repository",
+          "recipient"
+        ],
+        "title": "BackupConfig",
+        "type": "object"
+      },
+      "backup.configure.Output": {
+        "$defs": {
+          "Retention": {
+            "additionalProperties": false,
+            "description": "How many generations to keep per period, plus a storage limit. The newest\ngeneration in each of the latest `hourly` hours, `daily` days and `weekly`\nISO weeks survives; the newest generation overall always survives.",
+            "properties": {
+              "daily": {
+                "description": "Days with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hourly": {
+                "description": "Hours with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_bytes": {
+                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "weekly": {
+                "description": "Weeks with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hourly",
+              "daily",
+              "weekly",
+              "max_bytes"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Where and how often backups are taken.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "Scheduled and requested backups run only while enabled.",
+            "type": "boolean"
+          },
+          "interval_minutes": {
+            "default": 15,
+            "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recipient": {
+            "description": "Public recipient key printed by `atoll backup keygen`. The matching\nrecovery key never reaches the server.",
+            "type": "string"
+          },
+          "repository": {
+            "description": "Absolute path of the repository directory, outside the data directory.\nPrefer another disk or a mounted network share.",
+            "type": "string"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/backup.configure.Output/$defs/Retention",
+            "default": {
+              "daily": 7,
+              "hourly": 24,
+              "max_bytes": null,
+              "weekly": 4
+            },
+            "description": "Generation retention and storage limit."
+          }
+        },
+        "required": [
+          "repository",
+          "recipient",
+          "interval_minutes",
+          "retention",
+          "enabled"
+        ],
+        "title": "BackupConfig",
+        "type": "object"
+      },
+      "backup.create.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "backup.create.Output": {
+        "description": "The request is queued; follow it with backup.status.",
+        "properties": {
+          "requested": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requested"
+        ],
+        "title": "Requested",
+        "type": "object"
+      },
+      "backup.list.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "backup.list.Output": {
+        "$defs": {
+          "GenerationSummary": {
+            "description": "One generation as listed without the recovery key.",
+            "properties": {
+              "created_at": {
+                "description": "Creation time in Unix seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Sortable generation identifier.",
+                "type": "string"
+              },
+              "objects": {
+                "description": "Distinct objects the generation references.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stored_bytes": {
+                "description": "Bytes of those objects, shared ones included.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "created_at",
+              "objects",
+              "stored_bytes"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/backup.list.Output/$defs/GenerationSummary"
+        },
+        "title": "Array_of_GenerationSummary",
+        "type": "array"
+      },
+      "backup.prune.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "backup.prune.Output": {
+        "description": "The request is queued; follow it with backup.status.",
+        "properties": {
+          "requested": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requested"
+        ],
+        "title": "Requested",
+        "type": "object"
+      },
+      "backup.status.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "backup.status.Output": {
+        "$defs": {
+          "BackupConfig": {
+            "additionalProperties": false,
+            "description": "Where and how often backups are taken.",
+            "properties": {
+              "enabled": {
+                "default": true,
+                "description": "Scheduled and requested backups run only while enabled.",
+                "type": "boolean"
+              },
+              "interval_minutes": {
+                "default": 15,
+                "description": "Minutes between scheduled backups. 15 meets the provisional recovery\npoint objective.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "recipient": {
+                "description": "Public recipient key printed by `atoll backup keygen`. The matching\nrecovery key never reaches the server.",
+                "type": "string"
+              },
+              "repository": {
+                "description": "Absolute path of the repository directory, outside the data directory.\nPrefer another disk or a mounted network share.",
+                "type": "string"
+              },
+              "retention": {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/Retention",
+                "default": {
+                  "daily": 7,
+                  "hourly": 24,
+                  "max_bytes": null,
+                  "weekly": 4
+                },
+                "description": "Generation retention and storage limit."
+              }
+            },
+            "required": [
+              "repository",
+              "recipient",
+              "interval_minutes",
+              "retention",
+              "enabled"
+            ],
+            "type": "object"
+          },
+          "Failure": {
+            "description": "A failed run, without paths or secrets.",
+            "properties": {
+              "at": {
+                "description": "Unix seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "message": {
+                "description": "What failed.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "message"
+            ],
+            "type": "object"
+          },
+          "GenerationSummary": {
+            "description": "One generation as listed without the recovery key.",
+            "properties": {
+              "created_at": {
+                "description": "Creation time in Unix seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Sortable generation identifier.",
+                "type": "string"
+              },
+              "objects": {
+                "description": "Distinct objects the generation references.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stored_bytes": {
+                "description": "Bytes of those objects, shared ones included.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "created_at",
+              "objects",
+              "stored_bytes"
+            ],
+            "type": "object"
+          },
+          "PruneSummary": {
+            "description": "Outcome of the latest retention run.",
+            "properties": {
+              "at": {
+                "description": "Unix seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "bytes_held": {
+                "description": "Bytes held afterwards.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "objects_removed": {
+                "description": "Objects removed.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "over_limit": {
+                "description": "Whether retained generations alone exceed the storage limit.",
+                "type": "boolean"
+              },
+              "removed": {
+                "description": "Generations removed.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "at",
+              "removed",
+              "objects_removed",
+              "bytes_held",
+              "over_limit"
+            ],
+            "type": "object"
+          },
+          "Retention": {
+            "additionalProperties": false,
+            "description": "How many generations to keep per period, plus a storage limit. The newest\ngeneration in each of the latest `hourly` hours, `daily` days and `weekly`\nISO weeks survives; the newest generation overall always survives.",
+            "properties": {
+              "daily": {
+                "description": "Days with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hourly": {
+                "description": "Hours with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_bytes": {
+                "description": "Maximum bytes the repository may hold. A backup that would exceed it\nfails and leaves every existing generation intact.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "weekly": {
+                "description": "Weeks with one retained generation each.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hourly",
+              "daily",
+              "weekly",
+              "max_bytes"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Settings, the latest results and every unmet backup policy.",
+        "properties": {
+          "bytes_held": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/BackupConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generations": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/Failure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_prune": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/PruneSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_success": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/GenerationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "unsatisfied": {
+            "description": "Empty when the policy is met.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "config",
+          "generations",
+          "bytes_held",
+          "last_success",
+          "last_failure",
+          "last_prune",
+          "pending",
+          "unsatisfied"
+        ],
+        "title": "StatusOutput",
+        "type": "object"
+      },
+      "backup.verify.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "default": null,
+            "description": "Generation to check; the newest when omitted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "VerifyInput",
+        "type": "object"
+      },
+      "backup.verify.Output": {
+        "description": "Result of [`Repository::verify`].",
+        "properties": {
+          "entries": {
+            "description": "Files decrypted and checked, when a recovery key was supplied.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "generation": {
+            "description": "Verified generation.",
+            "type": "string"
+          },
+          "objects": {
+            "description": "Objects checked by digest.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "problems": {
+            "description": "Problems, each naming an object or a path. Empty when intact.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "generation",
+          "objects",
+          "entries",
+          "problems"
+        ],
+        "title": "VerifyReport",
+        "type": "object"
       },
       "batch.get.Input": {
         "$defs": {
@@ -67680,6 +69609,179 @@
         "title": "SanctionPage",
         "type": "object"
       },
+      "secret.delete.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "description": "Environment such as `dev` or `production`.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Secret name within the service.",
+            "type": "string"
+          },
+          "service": {
+            "description": "Service such as a group or game name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "service",
+          "name"
+        ],
+        "title": "DeleteInput",
+        "type": "object"
+      },
+      "secret.delete.Output": {
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "environment",
+          "service",
+          "name",
+          "version"
+        ],
+        "title": "Changed",
+        "type": "object"
+      },
+      "secret.list.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "default": null,
+            "description": "Only this environment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service": {
+            "default": null,
+            "description": "Only this service.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "Filter",
+        "type": "object"
+      },
+      "secret.list.Output": {
+        "$defs": {
+          "Summary": {
+            "description": "One secret without its value.",
+            "properties": {
+              "environment": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "service": {
+                "type": "string"
+              },
+              "updated_at": {
+                "$ref": "#/components/schemas/secret.list.Output/$defs/Timestamp"
+              },
+              "version": {
+                "description": "Increases with every rotation.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "environment",
+              "service",
+              "name",
+              "version",
+              "updated_at"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/secret.list.Output/$defs/Summary"
+        },
+        "title": "Array_of_Summary",
+        "type": "array"
+      },
+      "secret.set.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "description": "Environment such as `dev` or `production`.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Secret name within the service.",
+            "type": "string"
+          },
+          "service": {
+            "description": "Service such as a group or game name.",
+            "type": "string"
+          },
+          "value": {
+            "description": "The new value. Setting an existing secret rotates it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "service",
+          "name",
+          "value"
+        ],
+        "title": "SetInput",
+        "type": "object"
+      },
+      "secret.set.Output": {
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "environment",
+          "service",
+          "name",
+          "version"
+        ],
+        "title": "Changed",
+        "type": "object"
+      },
       "social.friend.Input": {
         "$defs": {
           "FriendAction": {
@@ -70577,6 +72679,547 @@
         "title": "TokenId",
         "type": "string"
       },
+      "upload.abort.Input": {
+        "$defs": {
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Refer to one upload.",
+        "properties": {
+          "upload": {
+            "$ref": "#/components/schemas/upload.abort.Input/$defs/FileUploadId",
+            "description": "Handle returned by `upload.begin` or the upload route."
+          }
+        },
+        "required": [
+          "upload"
+        ],
+        "title": "HandleInput",
+        "type": "object"
+      },
+      "upload.abort.Output": {
+        "title": "AnyValue"
+      },
+      "upload.append.Input": {
+        "$defs": {
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Append one chunk.",
+        "properties": {
+          "data_base64": {
+            "description": "Chunk bytes in standard base64, at most `chunk_bytes` once decoded.",
+            "type": "string"
+          },
+          "offset": {
+            "description": "Byte offset of this chunk; must equal the bytes received so far.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "upload": {
+            "$ref": "#/components/schemas/upload.append.Input/$defs/FileUploadId",
+            "description": "Handle returned by `upload.begin`."
+          }
+        },
+        "required": [
+          "upload",
+          "offset",
+          "data_base64"
+        ],
+        "title": "AppendInput",
+        "type": "object"
+      },
+      "upload.append.Output": {
+        "$defs": {
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "UploadKind": {
+            "description": "What the bytes will become.",
+            "oneOf": [
+              {
+                "const": "asset",
+                "description": "A texture, model, Blockbench project, sound or font for the asset library.",
+                "type": "string"
+              },
+              {
+                "const": "world",
+                "description": "A ZIP of one Java world, staged for `map.import`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Progress of an open chunked upload.",
+        "properties": {
+          "chunk_bytes": {
+            "description": "Largest chunk `upload.append` accepts, in decoded bytes.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "digest": {
+            "description": "BLAKE3 digest once finished.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/upload.append.Output/$defs/Timestamp",
+            "description": "When the upload is removed unless something consumes it."
+          },
+          "finished": {
+            "description": "Whether the upload was finished.",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/upload.append.Output/$defs/UploadKind",
+            "description": "What the bytes are for."
+          },
+          "name": {
+            "description": "Optional original file name, for display only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "received": {
+            "description": "Bytes received so far.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "size": {
+            "description": "Declared total size.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "upload": {
+            "$ref": "#/components/schemas/upload.append.Output/$defs/FileUploadId",
+            "description": "Handle of this upload."
+          }
+        },
+        "required": [
+          "upload",
+          "kind",
+          "name",
+          "size",
+          "received",
+          "chunk_bytes",
+          "finished",
+          "digest",
+          "expires_at"
+        ],
+        "title": "UploadState",
+        "type": "object"
+      },
+      "upload.begin.Input": {
+        "$defs": {
+          "UploadKind": {
+            "description": "What the bytes will become.",
+            "oneOf": [
+              {
+                "const": "asset",
+                "description": "A texture, model, Blockbench project, sound or font for the asset library.",
+                "type": "string"
+              },
+              {
+                "const": "world",
+                "description": "A ZIP of one Java world, staged for `map.import`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Open a chunked upload.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/upload.begin.Input/$defs/UploadKind",
+            "description": "`asset` for the asset library, `world` for a world ZIP."
+          },
+          "name": {
+            "default": null,
+            "description": "Original file name, for display only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "Exact total size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "size"
+        ],
+        "title": "BeginInput",
+        "type": "object"
+      },
+      "upload.begin.Output": {
+        "$defs": {
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "UploadKind": {
+            "description": "What the bytes will become.",
+            "oneOf": [
+              {
+                "const": "asset",
+                "description": "A texture, model, Blockbench project, sound or font for the asset library.",
+                "type": "string"
+              },
+              {
+                "const": "world",
+                "description": "A ZIP of one Java world, staged for `map.import`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Progress of an open chunked upload.",
+        "properties": {
+          "chunk_bytes": {
+            "description": "Largest chunk `upload.append` accepts, in decoded bytes.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "digest": {
+            "description": "BLAKE3 digest once finished.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/upload.begin.Output/$defs/Timestamp",
+            "description": "When the upload is removed unless something consumes it."
+          },
+          "finished": {
+            "description": "Whether the upload was finished.",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/upload.begin.Output/$defs/UploadKind",
+            "description": "What the bytes are for."
+          },
+          "name": {
+            "description": "Optional original file name, for display only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "received": {
+            "description": "Bytes received so far.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "size": {
+            "description": "Declared total size.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "upload": {
+            "$ref": "#/components/schemas/upload.begin.Output/$defs/FileUploadId",
+            "description": "Handle of this upload."
+          }
+        },
+        "required": [
+          "upload",
+          "kind",
+          "name",
+          "size",
+          "received",
+          "chunk_bytes",
+          "finished",
+          "digest",
+          "expires_at"
+        ],
+        "title": "UploadState",
+        "type": "object"
+      },
+      "upload.finish.Input": {
+        "$defs": {
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Refer to one upload.",
+        "properties": {
+          "upload": {
+            "$ref": "#/components/schemas/upload.finish.Input/$defs/FileUploadId",
+            "description": "Handle returned by `upload.begin` or the upload route."
+          }
+        },
+        "required": [
+          "upload"
+        ],
+        "title": "HandleInput",
+        "type": "object"
+      },
+      "upload.finish.Output": {
+        "$defs": {
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Finding": {
+            "description": "One finding of the validator, such as a model importer diagnostic.",
+            "properties": {
+              "code": {
+                "description": "Stable machine-readable code.",
+                "type": "string"
+              },
+              "path": {
+                "description": "JSON Pointer or field inside the file, or a path inside an archive.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "path"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "UploadId": {
+            "pattern": "^upl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "UploadKind": {
+            "description": "What the bytes will become.",
+            "oneOf": [
+              {
+                "const": "asset",
+                "description": "A texture, model, Blockbench project, sound or font for the asset library.",
+                "type": "string"
+              },
+              {
+                "const": "world",
+                "description": "A ZIP of one Java world, staged for `map.import`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Result of a completed upload.",
+        "properties": {
+          "digest": {
+            "description": "BLAKE3 digest of the bytes, 64 lowercase hex digits.",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/upload.finish.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an unconsumed upload is removed."
+          },
+          "findings": {
+            "default": [],
+            "description": "For a world: parts of the archive that were left out, such as Atoll\nworkspace state and operating-system files (at most 64). They do not\nblock the import.",
+            "items": {
+              "$ref": "#/components/schemas/upload.finish.Output/$defs/Finding"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/upload.finish.Output/$defs/UploadKind",
+            "description": "What the bytes are for."
+          },
+          "map_upload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/upload.finish.Output/$defs/UploadId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a world: the staged map upload to pass to `map.import`."
+          },
+          "size": {
+            "description": "Exact number of bytes stored.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "upload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/upload.finish.Output/$defs/FileUploadId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Handle to pass to `asset.register`. Absent once a world was staged."
+          }
+        },
+        "required": [
+          "upload",
+          "kind",
+          "size",
+          "digest",
+          "expires_at",
+          "map_upload",
+          "findings"
+        ],
+        "title": "UploadReceipt",
+        "type": "object"
+      },
+      "upload.get.Input": {
+        "$defs": {
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Refer to one upload.",
+        "properties": {
+          "upload": {
+            "$ref": "#/components/schemas/upload.get.Input/$defs/FileUploadId",
+            "description": "Handle returned by `upload.begin` or the upload route."
+          }
+        },
+        "required": [
+          "upload"
+        ],
+        "title": "HandleInput",
+        "type": "object"
+      },
+      "upload.get.Output": {
+        "$defs": {
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "UploadKind": {
+            "description": "What the bytes will become.",
+            "oneOf": [
+              {
+                "const": "asset",
+                "description": "A texture, model, Blockbench project, sound or font for the asset library.",
+                "type": "string"
+              },
+              {
+                "const": "world",
+                "description": "A ZIP of one Java world, staged for `map.import`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Progress of an open chunked upload.",
+        "properties": {
+          "chunk_bytes": {
+            "description": "Largest chunk `upload.append` accepts, in decoded bytes.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "digest": {
+            "description": "BLAKE3 digest once finished.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/upload.get.Output/$defs/Timestamp",
+            "description": "When the upload is removed unless something consumes it."
+          },
+          "finished": {
+            "description": "Whether the upload was finished.",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/upload.get.Output/$defs/UploadKind",
+            "description": "What the bytes are for."
+          },
+          "name": {
+            "description": "Optional original file name, for display only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "received": {
+            "description": "Bytes received so far.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "size": {
+            "description": "Declared total size.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "upload": {
+            "$ref": "#/components/schemas/upload.get.Output/$defs/FileUploadId",
+            "description": "Handle of this upload."
+          }
+        },
+        "required": [
+          "upload",
+          "kind",
+          "name",
+          "size",
+          "received",
+          "chunk_bytes",
+          "finished",
+          "digest",
+          "expires_at"
+        ],
+        "title": "UploadState",
+        "type": "object"
+      },
       "webhook.create.Input": {
         "$defs": {
           "EventType": {
@@ -72127,6 +74770,45 @@
           }
         }
       ]
+    },
+    "/v1/assets/{hash}": {
+      "get": {
+        "operationId": "downloadAsset",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "in": "path",
+            "name": "hash",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {},
+              "audio/ogg": {},
+              "image/png": {}
+            },
+            "description": "Asset bytes",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "summary": "Read the bytes of a library asset in the caller's scope",
+        "x-capability": "content.read"
+      }
     },
     "/v1/events": {
       "get": {
@@ -74085,6 +76767,305 @@
         "x-version": 1
       }
     },
+    "/v1/operations/asset.get": {
+      "post": {
+        "description": "Look up by path or hash. The bytes are served by GET /v1/assets/{hash} under the same scope check.",
+        "operationId": "asset.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/asset.get.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/asset.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read an asset's metadata and where it is used",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/asset.list": {
+      "post": {
+        "description": "Filter by a path substring and by format. Each row carries the path and hash to reference.",
+        "operationId": "asset.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/asset.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/asset.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List and search the network's asset library",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/asset.register": {
+      "post": {
+        "description": "Checks the file for its declared use (texture, font, sound, model JSON or Blockbench project) and returns its path and hash for content to reference, with any findings. Textures embedded in a Blockbench project are stored next to it and bound to it. Set replace to overwrite the asset at that path. A rejected file stores nothing.",
+        "operationId": "asset.register",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/asset.register.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/asset.register.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Validate an uploaded file and add it to the network's asset library",
+        "x-capability": "content.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/assistant.configure": {
       "post": {
         "description": "Configures a remote OpenAI-compatible provider with an operator key, or a local OpenAI-compatible server without a key, together with the token and cost limits. The key is sealed on this node and never returned. A cost budget of zero keeps remote providers disabled.",
@@ -74891,6 +77872,648 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.configure": {
+      "post": {
+        "description": "Creates the repository directory on apply. A repository that already belongs to another recipient is refused. Retention keeps the newest generation of each of the latest hourly, daily and weekly periods and never deletes objects a kept generation references.",
+        "operationId": "backup.configure",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/backup.configure.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/backup.configure.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Set the backup repository, recipient key, interval and retention",
+        "x-capability": "backups.manage",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.create": {
+      "post": {
+        "description": "The scheduler starts it within seconds, without stopping the network, and applies retention afterwards. Follow the result with backup.status.",
+        "operationId": "backup.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/backup.create.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/backup.create.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Take a backup generation now",
+        "x-capability": "backups.run",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.list": {
+      "post": {
+        "description": "Reads only the repository manifests' public parts; no key is needed.",
+        "operationId": "backup.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/backup.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/backup.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List backup generations, oldest first",
+        "x-capability": "backups.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.prune": {
+      "post": {
+        "description": "Removes generations the retention policy does not keep, then objects no kept generation references.",
+        "operationId": "backup.prune",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/backup.prune.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/backup.prune.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Apply backup retention now",
+        "x-capability": "backups.manage",
+        "x-idempotent": true,
+        "x-risk": "destructive",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.status": {
+      "post": {
+        "description": "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit.",
+        "operationId": "backup.status",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/backup.status.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/backup.status.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show backup settings, the latest results and unmet backup policy",
+        "x-capability": "backups.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/backup.verify": {
+      "post": {
+        "description": "Reports each missing, truncated or damaged object by name. Decrypting file contents needs the recovery key and runs offline with atoll restore --verify-only.",
+        "operationId": "backup.verify",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/backup.verify.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/backup.verify.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Check every object of a backup generation by digest without restoring it",
+        "x-capability": "backups.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
@@ -97634,6 +101257,355 @@
         "x-version": 1
       }
     },
+    "/v1/operations/secret.delete": {
+      "post": {
+        "description": "The service loses access at once. Older backups still hold the sealed value until they expire.",
+        "operationId": "secret.delete",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/secret.delete.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/secret.delete.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Delete a service secret",
+        "x-capability": "secrets.manage",
+        "x-idempotent": true,
+        "x-risk": "destructive",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/secret.list": {
+      "post": {
+        "description": "Values are never returned. Versions show when a secret was last rotated.",
+        "operationId": "secret.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/secret.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/secret.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List service secrets by environment and service, without values",
+        "x-capability": "secrets.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/secret.set": {
+      "post": {
+        "description": "Seals the value for one environment and service. Rotating replaces the value at once; the previous value stops working. The value never appears in plans, outputs, audit records or logs.",
+        "operationId": "secret.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/secret.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/secret.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Create or rotate a service secret",
+        "x-capability": "secrets.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/social.friend": {
       "post": {
         "description": "Manage your friendships, requests and blocks",
@@ -99460,6 +103432,624 @@
         "x-version": 1
       }
     },
+    "/v1/operations/upload.abort": {
+      "post": {
+        "description": "Removes the upload and lets its bytes be collected.",
+        "operationId": "upload.abort",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/upload.abort.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/upload.abort.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Discard an unused upload",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/upload.append": {
+      "post": {
+        "description": "Send chunks in order. The offset must equal the bytes received so far, and each chunk holds at most chunk_bytes decoded bytes.",
+        "operationId": "upload.append",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/upload.append.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/upload.append.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Append one base64 chunk to an open upload",
+        "x-capability": "content.read",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/upload.begin": {
+      "post": {
+        "description": "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. An upload expires an hour after its last chunk.",
+        "operationId": "upload.begin",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/upload.begin.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/upload.begin.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Open a chunked upload of an asset file or a world ZIP",
+        "x-capability": "content.read",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/upload.finish": {
+      "post": {
+        "description": "An asset upload stays pinned for asset.register. A world ZIP is checked and staged at once; pass the returned map_upload to map.import.",
+        "operationId": "upload.finish",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/upload.finish.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/upload.finish.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Complete a chunked upload and return its digest",
+        "x-capability": "content.read",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/upload.get": {
+      "post": {
+        "description": "Returns the declared size, received bytes and expiry.",
+        "operationId": "upload.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/upload.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/upload.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read the progress of an upload",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/webhook.create": {
       "post": {
         "description": "Create a scoped webhook destination and issue its signing secret once",
@@ -100946,6 +105536,143 @@
           }
         ],
         "summary": "Fetch the current session's CSRF proof"
+      }
+    },
+    "/v1/uploads": {
+      "post": {
+        "operationId": "uploadFile",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "asset",
+                "world"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "name",
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {}
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Stored",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Stream one file and return its upload handle, size and BLAKE3 digest",
+        "x-capability": "content.write or maps.write by kind"
+      }
+    },
+    "/v1/uploads/{upload}/parts": {
+      "post": {
+        "operationId": "appendUploadPart",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "in": "path",
+            "name": "upload",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {}
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Stored",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Append one raw part of up to 4 MiB to an open upload",
+        "x-capability": "content.write or maps.write by kind"
       }
     }
   },

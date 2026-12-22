@@ -11,22 +11,36 @@ use crate::{
 
 // Per-table high water marks prevent a deleted and recreated key from accepting
 // a stale revision. Neither deletion nor migration rewinds this counter.
-const CATALOG: TableDefinition<&str, (u32, u64)> = TableDefinition::new("__atoll.catalog");
-type Rows = TableDefinition<'static, &'static [u8], (u64, &'static [u8])>;
+pub(crate) const CATALOG: TableDefinition<&str, (u32, u64)> =
+    TableDefinition::new("__atoll.catalog");
+pub(crate) type Rows<'a> = TableDefinition<'a, &'static [u8], (u64, &'static [u8])>;
+// Installation-wide facts such as the on-disk format version.
+const META: TableDefinition<&str, u64> = TableDefinition::new("__atoll.meta");
+const FORMAT_KEY: &str = "format";
+
+/// On-disk format this binary writes. Raise it when a change of the reserved
+/// tables or the row encoding would confuse an older binary; such a store is
+/// then refused by older binaries instead of being misread.
+pub const FORMAT: u64 = 1;
+
+/// File name of the embedded database inside the data directory.
+pub const DATABASE: &str = "atoll.redb";
 
 /// A cloneable handle to the embedded database and its local blobs.
 #[derive(Clone)]
 pub struct Store {
-    db: Arc<Database>,
+    pub(crate) db: Arc<Database>,
     data: Arc<Path>,
     blobs: BlobStore,
-    commits: watch::Sender<()>,
+    pub(crate) commits: watch::Sender<()>,
 }
 
 impl Store {
     /// Open or create `atoll.redb` and `blobs/` under a writable data directory.
     /// The database's exclusive writer lock enforces a single store owner.
     /// The page cache has a 32 MiB budget for the single-machine installation.
+    /// A store written by a newer format is refused with [`Error::NewerStore`]
+    /// before anything in it changes.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let data = path.as_ref();
         std::fs::create_dir_all(data)?;
@@ -35,8 +49,25 @@ impl Store {
         let data: Arc<Path> = data.canonicalize()?.into();
         let db = Database::builder()
             .set_cache_size(32 * 1024 * 1024)
-            .create(data.join("atoll.redb"))?;
+            .create(data.join(DATABASE))?;
         let tx = db.begin_write()?;
+        {
+            let mut meta = tx.open_table(META)?;
+            let found = meta.get(FORMAT_KEY)?.map(|row| row.value());
+            match found {
+                Some(found) if found > FORMAT => {
+                    return Err(Error::NewerStore {
+                        found,
+                        supported: FORMAT,
+                    });
+                }
+                // Stores created before format versioning are format 1.
+                Some(found) if found == FORMAT => {}
+                _ => {
+                    meta.insert(FORMAT_KEY, FORMAT)?;
+                }
+            }
+        }
         tx.open_table(CATALOG)?;
         tx.open_table(outbox::LOG)?;
         tx.commit()?;
@@ -57,8 +88,8 @@ pub struct Snapshot(redb::ReadTransaction);
 
 /// Embedded write transaction scoped to [`Storage::write`].
 pub struct WriteTx {
-    tx: redb::WriteTransaction,
-    appended: bool,
+    pub(crate) tx: redb::WriteTransaction,
+    pub(crate) appended: bool,
 }
 
 impl Storage for Store {
@@ -158,7 +189,7 @@ impl Storage for Store {
 }
 
 impl<K: ?Sized, V> Table<K, V> {
-    fn definition(self) -> Result<Rows> {
+    fn definition(self) -> Result<Rows<'static>> {
         if self.schema_version == 0 || self.name.is_empty() || self.name.starts_with("__atoll.") {
             return Err(Error::InvalidTable);
         }

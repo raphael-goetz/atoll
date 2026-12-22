@@ -45,6 +45,7 @@ pub struct Client {
     scope: Option<Scope>,
     confirmation: Option<String>,
     approval_token: Option<String>,
+    timeout: Duration,
 }
 
 impl Client {
@@ -77,6 +78,7 @@ impl Client {
             scope: None,
             confirmation: None,
             approval_token: None,
+            timeout: Duration::from_secs(35),
         })
     }
 
@@ -97,6 +99,13 @@ impl Client {
     /// Select the exact scope for requests, including event authorization.
     pub fn with_scope(mut self, scope: Scope) -> Self {
         self.scope = Some(scope);
+        self
+    }
+
+    /// Wait up to `timeout` for each request instead of 35 seconds, for
+    /// example to send a file part over a slow link.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
         self
     }
 
@@ -265,7 +274,70 @@ impl Client {
     }
 
     async fn post(&self, path: &str, login: bool) -> Result<RequestBuilder, ApiError> {
-        let mut request = self.http.post(self.endpoint(path));
+        self.post_url(self.endpoint(path), login).await
+    }
+
+    /// Send a whole file to the upload route in one streamed request. `kind`
+    /// is `asset` or `world`. Returns the host's receipt (handle, size,
+    /// digest, and for a world the staged `map_upload`).
+    pub async fn upload<T: DeserializeOwned>(
+        &self,
+        kind: &str,
+        name: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<T, ApiError> {
+        let mut url = self.endpoint("/v1/uploads");
+        url.query_pairs_mut().append_pair("kind", kind);
+        if let Some(name) = name {
+            url.query_pairs_mut().append_pair("name", name);
+        }
+        let request = self.post_url(url, false).await?;
+        self.send(
+            request
+                .header("content-type", "application/octet-stream")
+                .body(bytes),
+        )
+        .await
+    }
+
+    /// Append one raw part to a chunked upload opened with `upload.begin`.
+    /// Parts go in order; `offset` is the number of bytes sent before.
+    pub async fn upload_part<T: DeserializeOwned>(
+        &self,
+        upload: &str,
+        offset: u64,
+        bytes: Vec<u8>,
+    ) -> Result<T, ApiError> {
+        if upload.is_empty()
+            || !upload
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(invalid("Use the upload handle exactly as returned"));
+        }
+        let mut url = self.endpoint(&format!("/v1/uploads/{upload}/parts"));
+        url.query_pairs_mut()
+            .append_pair("offset", &offset.to_string());
+        let request = self.post_url(url, false).await?;
+        self.send(
+            request
+                .header("content-type", "application/octet-stream")
+                .body(bytes),
+        )
+        .await
+    }
+
+    /// Download a library asset's bytes, checked against the current scope.
+    pub async fn asset_bytes(&self, hash: &str) -> Result<Vec<u8>, ApiError> {
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid("Use a 64-digit asset hash"));
+        }
+        let url = self.endpoint(&format!("/v1/assets/{hash}"));
+        self.send_raw(self.http.get(url)).await
+    }
+
+    async fn post_url(&self, url: Url, login: bool) -> Result<RequestBuilder, ApiError> {
+        let mut request = self.http.post(url);
         if self.uses_cookie() && !login {
             let csrf: CsrfToken = self
                 .send(self.http.get(self.endpoint("/v1/session/csrf")))
@@ -280,6 +352,11 @@ impl Client {
     }
 
     async fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, ApiError> {
+        let bytes = self.send_raw(request).await?;
+        serde_json::from_slice(&bytes).map_err(|_| protocol())
+    }
+
+    async fn send_raw(&self, request: RequestBuilder) -> Result<Vec<u8>, ApiError> {
         let mut request = match &self.auth {
             Auth::Bearer(token) => request.bearer_auth(token),
             #[cfg(not(target_arch = "wasm32"))]
@@ -307,7 +384,7 @@ impl Client {
             request.fetch_credentials_omit()
         };
         let response = request
-            .timeout(Duration::from_secs(35))
+            .timeout(self.timeout)
             .send()
             .await
             .map_err(|error| {
@@ -328,7 +405,7 @@ impl Client {
                 }
             }));
         }
-        serde_json::from_slice(&bytes).map_err(|_| protocol())
+        Ok(bytes.to_vec())
     }
 }
 

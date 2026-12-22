@@ -46,10 +46,26 @@ impl CommandExecutor for TeamMsgCommandExecutor {
             return Err(NO_TEAM_ERROR.create_without_context());
         };
 
+        let online_players = world.players.load();
+        let members: Vec<_> = online_players
+            .iter()
+            .filter(|player| team.players.contains(&player.gameprofile.name))
+            .cloned()
+            .collect();
+        drop(scoreboard);
+        if crate::plugin::player::player_command_chat::taken_over(
+            &context.source,
+            crate::plugin::player::CommandChatKind::Team,
+            &message_text,
+            Some(team.display_name.clone().get_text()),
+            members.clone(),
+        ) {
+            return Ok(i32::try_from(members.len()).unwrap_or(i32::MAX));
+        }
+
         let team_display_name = team.display_name.clone().color_named(team.color);
         let message_component = TextComponent::text(message_text);
 
-        let online_players = world.players.load();
         let mut recipients = 0;
 
         for player in online_players.iter() {

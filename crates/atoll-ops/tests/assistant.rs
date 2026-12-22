@@ -522,3 +522,47 @@ async fn keys_never_appear_in_plans_results_errors_audit_or_storage() {
         }
     }
 }
+
+#[tokio::test]
+async fn an_item_draft_prompt_lists_the_network_assets() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let f = Fixture::new();
+    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
+        .await
+        .unwrap();
+    let mut grants = ALL.to_vec();
+    grants.push("content.write");
+    let user = f.user(&grants);
+    user.configure(local(&fake)).await;
+    // The model arrives through the chunked upload operations, as an agent's would.
+    let model = br#"{"parent":"minecraft:item/generated","textures":{"layer0":"demo:item/ember"}}"#;
+    let begun = user
+        .change("upload.begin", json!({"kind":"asset","size":model.len()}))
+        .await
+        .unwrap();
+    user.change(
+        "upload.append",
+        json!({"upload":begun["upload"],"offset":0,"data_base64":STANDARD.encode(model)}),
+    )
+    .await
+    .unwrap();
+    let receipt = user
+        .change("upload.finish", json!({"upload":begun["upload"]}))
+        .await
+        .unwrap();
+    let asset = user
+        .change(
+            "asset.register",
+            json!({"upload":receipt["upload"],"path":"demo:models/ember.json","used_as":"model"}),
+        )
+        .await
+        .unwrap();
+    user.turn(json!({"mode":"draft","kind":"item","environment":"dev",
+        "prompt":"An ember blade"}))
+        .await
+        .unwrap();
+    let prompt = fake.requests()[0].body.to_string();
+    assert!(prompt.contains("demo:models/ember.json"), "{prompt}");
+    assert!(prompt.contains(asset["hash"].as_str().unwrap()));
+    assert!(prompt.contains("Never invent a hash"));
+}

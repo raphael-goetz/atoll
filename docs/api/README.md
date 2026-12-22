@@ -260,6 +260,50 @@ peer throttling returns 429. Supply socket connect info on the listener.
 Clients behind the same reverse proxy share its budget. Listeners without
 connect info share one budget across all peers.
 
+## Upload files and manage the asset library
+
+Files reach the host through one streaming route or through chunked
+[operations](../../crates/atoll-ops/src/uploads.rs). Both share one store,
+one set of limits and the same checks, so REST, the CLI and MCP behave alike.
+Uploads need `content.write` and a network scope for assets, or `maps.write`
+for worlds. Browser requests carry the session cookie, the `x-atoll-csrf`
+proof and the trusted `Origin`, like every other browser mutation.
+
+| Route or operation | Grant | Input and result |
+| --- | --- | --- |
+| `POST /v1/uploads?kind=asset\|world&name=` | per kind | Raw body, streamed to disk with bounded memory. Returns `201` with `upload`, `size`, `digest` (BLAKE3) and `expires_at`. For a world the ZIP is checked and staged at once; `map_upload` goes to `map.import`, and `findings` lists what was left out of the archive (`skipped_workspace_data`, `skipped_system_file`). A refusal names the entry in the message and in `details.path`. |
+| `upload.begin` | per kind | `kind`, exact `size`, optional `name`. Returns the handle and `chunk_bytes`. |
+| `upload.append` | per kind | `upload`, `offset` (bytes received so far), `data_base64` of at most `chunk_bytes` (96 KiB, which fits the JSON body limit). |
+| `POST /v1/uploads/{upload}/parts?offset=` | per kind | Raw part of up to 4 MiB for an open upload; Studio uses it to show progress. |
+| `upload.finish` | per kind | Returns the same receipt as the route. |
+| `upload.abort`, `upload.get` | per kind | Drop an unused upload; read progress and expiry. |
+| `asset.register` | `content.write` | `upload`, namespaced `path` (for example `mynetwork:models/lantern.bbmodel`), `used_as` (`item_texture`, `block_texture`, `texture`, `font` with `grid`, `sound`, `model`, `blockbench`), optional `replace`. Validates with the asset pipeline and the model importer and returns path, hash, metadata and findings. Textures embedded in a Blockbench project become assets of their own under `textures/<model>/` and are returned in `textures`. A taken path is a `conflict` with `details.path` unless `replace` is set. A rejected file stores nothing. |
+| `asset.list` | `content.read` | Optional `query` (path substring), `kind`, `limit`. Returns rows, total, bytes used and the quota. |
+| `asset.get` | `content.read` | `path` or `hash`. Returns the asset and up to 20 published entries that reference its hash. |
+| `GET /v1/assets/{hash}` | `content.read` | The bytes of a library asset of the caller's scope, with `nosniff`, a sandbox CSP and private immutable caching. |
+
+Default limits: 32 MiB per asset, 1 GiB per world ZIP, 512 MiB of assets
+and 2 GiB of pending worlds per scope, two uploads at once per session, 32
+unused uploads per scope. An unused upload expires one hour after its last
+part; the job worker's maintenance pass removes it and collects its bytes.
+Unconsumed bytes live in a separate blob namespace, so collection never touches other objects.
+Hosts override the limits with `Api::with_upload_limits`. Too large returns
+413, a used-up quota 409, too many uploads at once 429, a body that stops
+halfway 400. World archives keep the existing checks: unsafe or duplicate
+paths, links, more than 32,768 entries, more than 1 GiB of declared expansion
+and archives without a `level.dat` are refused. The `.atoll/` folder of a
+workspace and operating-system files are skipped, not refused.
+
+Pack builds may read the scope's library assets in addition to a release's
+own artifacts, and model texture references resolve against library paths.
+
+From the command line, against a running host:
+
+```sh
+atoll ops upload lantern.bbmodel --path mynetwork:models/lantern.bbmodel --server http://127.0.0.1:8080 --scope '{"network":"net_..."}'
+atoll ops import-world harbor.zip --name Harbor --server http://127.0.0.1:8080 --scope '{"network":"net_..."}'
+```
+
 ## Inspect custom items and plan a give
 
 These [item operations](../../crates/atoll-ops/src/items.rs) take a published
