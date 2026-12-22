@@ -64,9 +64,11 @@ compiler refuses a build whose hitbox names a bone the rig lacks or has twice.
 - **Tolerances:** the reach is the player's attribute plus `REACH_MARGIN` (one
   block). The ray is tested against the last `POSE_HISTORY` (five) poses, with
   the player's current view first and the view at the click second. The client
-  sends the view it clicked with after the click, so a click that only missed is
-  judged once more at the next boundary with the view of that tick. Any other
-  refusal is final. At most eight clicks per player wait at a time.
+  sends the view it clicked with after the click, so a click that met no box
+  within reach is judged once more at the next boundary with the view of that
+  tick. Any other result is final. The box a hit names can therefore come from
+  the view one tick earlier. Damage that differs per box has to allow for that
+  (step 46). At most eight clicks per player wait at a time.
 - **Result:** `Actors::subscribe_hitboxes` receives one event per accepted
   click, for the box the ray meets first. A player causes at most one attack
   and one use per actor and tick. There is no attack charge and no

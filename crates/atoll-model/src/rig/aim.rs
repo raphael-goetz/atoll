@@ -20,8 +20,8 @@ impl Aim {
 
     /// Decide at a tick boundary with the player's `current` view. `check`
     /// gets the views to try, best first. `None` keeps the click for the next
-    /// boundary. That happens only once, and only if every ray missed. Drop
-    /// the click after any other result.
+    /// boundary. That happens only once, and only if the rays met no box
+    /// within reach. Drop the click after any other result.
     pub fn judge<T>(
         &mut self,
         current: Option<Sight>,
@@ -30,7 +30,7 @@ impl Aim {
         let clicked = self.clicked.take();
         let sights: Vec<Sight> = current.into_iter().chain(clicked).collect();
         match check(&sights) {
-            Err(Refusal::Missed) if clicked.is_some() => None,
+            Err(Refusal::Missed | Refusal::OutOfReach) if clicked.is_some() => None,
             result => Some(result),
         }
     }

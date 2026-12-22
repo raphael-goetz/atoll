@@ -242,18 +242,36 @@ fn a_click_and_its_look_count_in_either_order_around_a_boundary() {
 }
 
 #[test]
-fn only_a_miss_waits_for_the_next_boundary() {
+fn only_a_miss_or_a_distant_box_waits_for_the_next_boundary() {
     let ahead = Sight::new([0.; 3], 0., 0.).unwrap();
     for refusal in [
         Refusal::Stale,
         Refusal::Unpaired,
         Refusal::WrongWorld,
-        Refusal::OutOfReach,
         Refusal::Forbidden,
     ] {
         let result = Aim::new(ahead).judge(Some(ahead), |_| Err::<(), _>(refusal));
         assert_eq!(result, Some(Err(refusal)));
     }
+    for refusal in [Refusal::Missed, Refusal::OutOfReach] {
+        let mut aim = Aim::new(ahead);
+        let mut judge = || aim.judge(Some(ahead), |_| Err::<(), _>(refusal));
+        assert_eq!(judge(), None);
+        assert_eq!(judge(), Some(Err(refusal)));
+    }
+}
+
+#[test]
+fn an_old_view_of_a_distant_box_does_not_cost_the_hit() {
+    let tail = Sight::new([0.; 3], 0., 0.).unwrap();
+    let head = Sight::new([0.; 3], 180., 0.).unwrap();
+    let mut boxes = paired(vec![cube(5., None), cube(-3., None)]);
+    boxes.advance(at(0.), &[]).unwrap();
+    let mut aim = Aim::new(tail);
+    let first = aim.judge(Some(tail), |sights| boxes.check(&attempt(sights)));
+    assert_eq!(first, None);
+    let second = aim.judge(Some(head), |sights| boxes.check(&attempt(sights)));
+    assert_eq!(second.unwrap().unwrap().hitbox, 1);
 }
 
 #[test]

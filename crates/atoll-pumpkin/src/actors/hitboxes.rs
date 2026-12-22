@@ -291,8 +291,8 @@ impl Inner {
 
     /// Decide the queued clicks against the poses viewers had before this
     /// tick's step. One player causes at most one hit per actor, action and
-    /// tick, however many boxes the clicks named. A click whose rays all
-    /// missed stays queued for exactly one more boundary.
+    /// tick, however many boxes the clicks named. A click whose rays met
+    /// no box within reach stays queued for exactly one more boundary.
     pub(super) fn judge(
         &self,
         server: &Server,
