@@ -30,6 +30,30 @@ pub enum SaveOutcome {
     },
 }
 
+/// Result of a checkpoint taken beside the running game.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackgroundSave {
+    /// What was published.
+    pub outcome: SaveOutcome,
+    /// Bytes copied while the game waited.
+    pub copied_bytes: u64,
+    /// Time that copy took.
+    pub settling: Duration,
+    /// How long the settling tick waited in all, with the flush before it.
+    pub stalled: Duration,
+}
+
+impl BackgroundSave {
+    pub(crate) fn discarded() -> Self {
+        Self {
+            outcome: SaveOutcome::Discarded,
+            copied_bytes: 0,
+            settling: Duration::ZERO,
+            stalled: Duration::ZERO,
+        }
+    }
+}
+
 /// Keep the OS lock through the last background write and manifest rename.
 /// A new owner must acquire the same lock before advancing the generation.
 pub(crate) struct Writer {
@@ -47,14 +71,28 @@ pub(crate) struct Writer {
 /// within the resolution of its timestamp, so it is copied a second time.
 const TIMESTAMP_SLACK: Duration = Duration::from_secs(2);
 
+/// How long to wait between a flush and the pass that copies what it wrote, so
+/// that those copies count as final.
+pub(crate) const FLUSH_REST: Duration = Duration::from_millis(2500);
+
+/// How much a checkpoint may copy while the game waits. Past this it is given
+/// up, because the node ends a server whose ticks stop for five seconds. A
+/// first guess: measure it on slow disks before changing it.
+pub(crate) const SETTLE_LIMIT: u64 = 256 * 1024 * 1024;
+
 /// A private copy of a live world. [`Writer::draft`] fills it while the world
-/// keeps changing, [`Writer::settle`] brings it up to one tick boundary by
+/// keeps changing, [`Writer::refresh`] repeats that for what changed since,
+/// [`Writer::settle`] brings it up to one tick boundary by
 /// copying only what changed since, and [`Writer::seal`] makes it durable,
 /// verifies it and publishes it. Dropping it removes the copy.
 pub(crate) struct Draft {
     staging: TempDir,
     files: BTreeMap<PathBuf, Stamp>,
+    /// Before settling, the newest snapshot when the draft was started. Then
+    /// the number of this snapshot.
     number: u64,
+    /// Bytes copied by the current pass.
+    copied: u64,
 }
 
 /// Source metadata from right before a file was copied.
@@ -82,6 +120,32 @@ impl Stamp {
 }
 
 impl Draft {
+    /// Bytes a settling pass would copy now.
+    fn outstanding(&self, root: &Path, relative: &Path) -> io::Result<u64> {
+        let mut bytes = 0;
+        for entry in fs::read_dir(root.join(relative))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if relative.as_os_str().is_empty() && name == ".atoll" {
+                continue;
+            }
+            let child = relative.join(name);
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.is_dir() {
+                bytes += self.outstanding(root, &child)?;
+            } else {
+                let current = match self.files.get(&child) {
+                    Some(stamp) => stamp.current(&metadata)?,
+                    None => false,
+                };
+                if !current {
+                    bytes += metadata.len();
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
     /// Copy everything that differs from the last pass. While the world is
     /// `live`, files may vanish or change; the settling pass repairs that. A
     /// live pass asks its function whether to give up.
@@ -165,7 +229,7 @@ impl Draft {
             input => input?,
         };
         // Truncates an earlier copy.
-        io::copy(&mut input, &mut File::create(target)?)?;
+        self.copied += io::copy(&mut input, &mut File::create(target)?)?;
         if live.is_none() {
             let after = input.metadata()?;
             if after.len() != metadata.len() || after.modified()? != metadata.modified()? {
@@ -280,20 +344,34 @@ impl Writer {
         let mut draft = Draft {
             staging: TempDir::new_in(self.checkpoints()?)?,
             files: BTreeMap::new(),
-            number: 0,
+            number: self.latest.load(SeqCst),
+            copied: 0,
         };
-        let started = self.latest.load(SeqCst);
-        let stop = || self.latest.load(SeqCst) != started;
-        draft.sync(&self.root, Path::new(""), Some(&stop))?;
+        self.refresh(&mut draft)?;
         Ok(draft)
     }
 
-    /// Bring a draft up to the current state. The caller holds every writer
-    /// back, as for [`Self::publish`].
-    pub(crate) fn settle(&self, draft: &mut Draft) -> Result<(), EngineError> {
+    /// Copy again what changed since the last pass, while the world is live.
+    pub(crate) fn refresh(&self, draft: &mut Draft) -> Result<(), EngineError> {
+        let started = draft.number;
+        let stop = || self.latest.load(SeqCst) != started;
+        Ok(draft.sync(&self.root, Path::new(""), Some(&stop))?)
+    }
+
+    /// Bring a draft up to the current state and return the bytes copied for
+    /// it. The caller holds every writer back, as for [`Self::publish`]. With
+    /// more than `limit` bytes to copy nothing is copied and the draft is
+    /// useless.
+    pub(crate) fn settle(&self, draft: &mut Draft, limit: u64) -> Result<u64, EngineError> {
         self.check()?;
+        let bytes = draft.outstanding(&self.root, Path::new(""))?;
+        if bytes > limit {
+            return Err(EngineError::CheckpointTooLarge { bytes, limit });
+        }
         draft.number = self.number();
-        Ok(draft.sync(&self.root, Path::new(""), None)?)
+        draft.copied = 0;
+        draft.sync(&self.root, Path::new(""), None)?;
+        Ok(draft.copied)
     }
 
     /// Make a settled draft durable, name it by its content and publish it.
@@ -557,7 +635,7 @@ mod tests {
         fs::remove_dir_all(root.join("gone"))?;
         fs::remove_file(root.join("swapped"))?;
         fs::create_dir(root.join("swapped"))?;
-        writer.settle(&mut draft)?;
+        writer.settle(&mut draft, SETTLE_LIMIT)?;
         let expected = digest(root)?;
         // Later changes belong to the next checkpoint.
         fs::write(root.join("region/changed"), b"after")?;
@@ -572,13 +650,59 @@ mod tests {
     }
 
     #[test]
+    fn settling_copies_only_what_changed_and_gives_up_past_its_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let writer = Writer::acquire(root, None)?;
+        fs::write(root.join("quiet"), [1; 5000])?;
+        fs::write(root.join("busy"), [2; 300])?;
+        // Old enough that a copy made now is final.
+        let past = SystemTime::now() - Duration::from_secs(60);
+        for name in ["quiet", "busy"] {
+            File::options()
+                .write(true)
+                .open(root.join(name))?
+                .set_modified(past)?;
+        }
+        let mut draft = writer.draft()?;
+        fs::write(root.join("busy"), [3; 400])?;
+        assert!(matches!(
+            writer.settle(&mut draft, 399),
+            Err(EngineError::CheckpointTooLarge {
+                bytes: 400,
+                limit: 399
+            })
+        ));
+        assert!(!root.join(".atoll/CURRENT").exists());
+        // The live pass takes the change off the settling pass.
+        File::options()
+            .write(true)
+            .open(root.join("busy"))?
+            .set_modified(past)?;
+        writer.refresh(&mut draft)?;
+        assert_eq!(writer.settle(&mut draft, 399)?, 0);
+        let expected = digest(root)?;
+        assert_eq!(
+            writer.seal(draft)?,
+            SaveOutcome::Saved {
+                generation: 1,
+                digest: expected.to_hex().to_string()
+            }
+        );
+        // The final checkpoint of a shutdown has no limit.
+        assert!(matches!(writer.publish()?, SaveOutcome::Saved { .. }));
+        Ok(())
+    }
+
+    #[test]
     fn a_slow_checkpoint_never_replaces_a_newer_one() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         let writer = Writer::acquire(root, None)?;
         fs::write(root.join("level.dat"), b"first")?;
         let mut slow = writer.draft()?;
-        writer.settle(&mut slow)?;
+        writer.settle(&mut slow, SETTLE_LIMIT)?;
         fs::write(root.join("level.dat"), b"second")?;
         writer.publish()?;
         let current = fs::read(root.join(".atoll/CURRENT"))?;
@@ -599,7 +723,7 @@ mod tests {
         for content in ["one", "two", "three", "three", "four"] {
             fs::write(root.join("level.dat"), content)?;
             let mut draft = writer.draft()?;
-            writer.settle(&mut draft)?;
+            writer.settle(&mut draft, SETTLE_LIMIT)?;
             let SaveOutcome::Saved { digest, .. } = writer.seal(draft)? else {
                 return Err("the checkpoint was discarded".into());
             };
@@ -617,7 +741,7 @@ mod tests {
         assert_eq!(kept()?, newest);
         // Losing ownership fails the next checkpoint before it is named.
         let mut draft = writer.draft()?;
-        writer.settle(&mut draft)?;
+        writer.settle(&mut draft, SETTLE_LIMIT)?;
         let current = fs::read(root.join(".atoll/CURRENT"))?;
         fs::write(root.join(".atoll/generation"), "99")?;
         assert!(matches!(writer.seal(draft), Err(EngineError::StaleWriter)));

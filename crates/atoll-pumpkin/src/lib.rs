@@ -33,7 +33,7 @@ use std::{
     net::SocketAddr,
     path,
     sync::{Arc, Weak, atomic::AtomicU64},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use pumpkin_config::{PumpkinConfig, TelemetryConfig};
@@ -55,7 +55,7 @@ pub use blocks::{BlockContent, BlockEditError, CarrierStates, PlacedBlock};
 pub use build::{BuildAccess, BuildChunk, BuildRole};
 pub use capabilities::SubsystemCapabilities;
 pub use chat::{ChatConfig, FORWARDED_REFUSAL};
-pub use checkpoint::SaveOutcome;
+pub use checkpoint::{BackgroundSave, SaveOutcome};
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
 pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
@@ -84,6 +84,16 @@ pub enum EngineError {
     /// The save did not produce a verified checkpoint.
     #[error("world checkpoint failed: {0}")]
     Checkpoint(String),
+    /// Too much changed in the last seconds to copy it while the game waits.
+    #[error(
+        "world checkpoint given up: {bytes} bytes to copy between two ticks, {limit} bytes allowed"
+    )]
+    CheckpointTooLarge {
+        /// Bytes that were still to copy.
+        bytes: u64,
+        /// Most bytes one tick may wait for.
+        limit: u64,
+    },
     /// The pre-tick checkpoint request was not accepted or completed.
     #[error(transparent)]
     Command(#[from] CommandError),
@@ -412,15 +422,18 @@ impl RunningEngine {
     }
 
     /// [`Self::checkpoint`] for a server that keeps playing. The world is
-    /// copied before the tick boundary and verified after it, so the tick
-    /// waits only for the flush and for the files that changed in between.
-    /// A failed required write fails the checkpoint and leaves the previous
-    /// one current. A shutdown supersedes a checkpoint in progress.
+    /// copied while it is live. One tick then only flushes, what that wrote is
+    /// copied again beside the game, and a later tick copies just the files
+    /// that changed in those few seconds. Verification follows after it.
+    /// Too much left to copy gives the checkpoint up with
+    /// [`EngineError::CheckpointTooLarge`]. A failed required write fails the
+    /// checkpoint. Both leave the previous one current. A shutdown supersedes
+    /// a checkpoint in progress.
     ///
     /// The returned future does not borrow the engine.
     pub fn background_checkpoint(
         &self,
-    ) -> impl Future<Output = Result<SaveOutcome, EngineError>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<BackgroundSave, EngineError>> + Send + 'static + use<> {
         let background = self
             .storage
             .upgrade()
@@ -431,24 +444,56 @@ impl RunningEngine {
         let commands = self.commands();
         async move {
             let Some(background) = background else {
-                return Ok(SaveOutcome::Discarded);
+                return Ok(BackgroundSave::discarded());
             };
             let background = Arc::new(background);
             let source = Arc::clone(&background);
             let mut draft = tokio::task::spawn_blocking(move || source.draft()).await??;
+            let flushing = Arc::clone(&server);
+            commands
+                .try_enqueue(move |_| {
+                    flushing
+                        .runtime
+                        .block_on(flushing.checkpoint(|| Ok(())))
+                        .map_err(EngineError::Checkpoint)
+                })?
+                .wait()
+                .await?
+                .1?;
+            tokio::time::sleep(checkpoint::FLUSH_REST).await;
+            let source = Arc::clone(&background);
+            let mut draft = tokio::task::spawn_blocking(move || {
+                source.refresh(&mut draft)?;
+                Ok::<_, EngineError>(draft)
+            })
+            .await??;
             let live = Arc::clone(&background);
             let receipt = commands.try_enqueue(move |_| {
-                server
+                let started = Instant::now();
+                let mut settling = Duration::ZERO;
+                // The save itself is done by then, so a checkpoint that is
+                // given up is not reported as a failed save.
+                let copied_bytes = server
                     .runtime
                     .block_on(server.checkpoint(|| {
                         blocks.save().map_err(|e| e.to_string())?;
-                        live.settle(&mut draft).map_err(|e| e.to_string())
+                        let started = Instant::now();
+                        let copied = live.settle(&mut draft);
+                        settling = started.elapsed();
+                        Ok(copied)
                     }))
-                    .map_err(EngineError::Checkpoint)?;
-                Ok::<_, EngineError>(draft)
+                    .map_err(EngineError::Checkpoint)??;
+                let stalled = started.elapsed();
+                Ok::<_, EngineError>((draft, copied_bytes, settling, stalled))
             })?;
-            let draft = receipt.wait().await?.1?;
-            tokio::task::spawn_blocking(move || background.seal(draft)).await?
+            let (draft, copied_bytes, settling, stalled) = receipt.wait().await?.1?;
+            let outcome = tokio::task::spawn_blocking(move || background.seal(draft)).await??;
+            Ok(BackgroundSave {
+                outcome,
+                copied_bytes,
+                settling,
+                stalled,
+            })
         }
     }
 

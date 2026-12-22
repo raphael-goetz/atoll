@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use atoll_pumpkin::{EngineError, RunningEngine, SaveOutcome};
+use atoll_pumpkin::{BackgroundSave, EngineError, RunningEngine, SaveOutcome};
 use tokio::{task::JoinHandle, time::Instant};
 use tracing::{info, warn};
 
@@ -16,11 +16,16 @@ use tracing::{info, warn};
 /// Until then a backup can only copy its live files.
 const FIRST: Duration = Duration::from_secs(60);
 
+/// Checkpoints given up in a row before that is reported as a failure.
+const GIVEN_UP: u32 = 3;
+
 /// Drives the checkpoints of one server. Call [`Self::poll`] from its loop.
 pub(crate) struct Checkpoints {
     interval: Option<Duration>,
     due: Instant,
-    running: Option<(Instant, JoinHandle<Result<SaveOutcome, EngineError>>)>,
+    running: Option<(Instant, JoinHandle<Result<BackgroundSave, EngineError>>)>,
+    /// Checkpoints given up since the last one that was published.
+    given_up: u32,
 }
 
 impl Checkpoints {
@@ -35,6 +40,7 @@ impl Checkpoints {
             interval,
             due: Instant::now() + first,
             running: None,
+            given_up: 0,
         }
     }
 
@@ -45,12 +51,39 @@ impl Checkpoints {
             return;
         };
         if let Some((started, task)) = self.running.take_if(|(_, task)| task.is_finished()) {
-            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let elapsed_ms = millis(started.elapsed());
             match task.await {
-                Ok(Ok(SaveOutcome::Saved { digest, .. })) => {
-                    info!(%digest, elapsed_ms, "world checkpoint published");
+                Ok(Ok(save)) => match save.outcome {
+                    SaveOutcome::Saved { digest, .. } => {
+                        self.given_up = 0;
+                        info!(
+                            %digest,
+                            elapsed_ms,
+                            stalled_ms = millis(save.stalled),
+                            settling_ms = millis(save.settling),
+                            copied_bytes = save.copied_bytes,
+                            "world checkpoint published"
+                        );
+                    }
+                    SaveOutcome::Discarded => self.interval = None,
+                },
+                Ok(Err(EngineError::CheckpointTooLarge { bytes, limit })) => {
+                    self.given_up = self.given_up.saturating_add(1);
+                    let given_up = self.given_up;
+                    if given_up < GIVEN_UP {
+                        info!(
+                            bytes,
+                            limit, given_up, "world checkpoint given up, too much changed at once"
+                        );
+                    } else {
+                        warn!(
+                            bytes,
+                            limit,
+                            given_up,
+                            "world checkpoint failed, the previous one stays current"
+                        );
+                    }
                 }
-                Ok(Ok(SaveOutcome::Discarded)) => self.interval = None,
                 Ok(Err(error)) => {
                     warn!(%error, elapsed_ms, "world checkpoint failed, the previous one stays current");
                 }
@@ -65,4 +98,8 @@ impl Checkpoints {
             self.running = Some((started, tokio::spawn(engine.background_checkpoint())));
         }
     }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }

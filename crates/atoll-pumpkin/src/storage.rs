@@ -19,7 +19,7 @@ use tempfile::TempDir;
 
 use crate::{
     EngineError,
-    checkpoint::{Draft, Writer, copy_tree, digest},
+    checkpoint::{Draft, SETTLE_LIMIT, Writer, copy_tree, digest},
     instance, setup_error,
 };
 
@@ -129,8 +129,12 @@ impl Background {
         self.writer.draft()
     }
 
-    pub(crate) fn settle(&self, draft: &mut Draft) -> Result<(), EngineError> {
-        self.writer.settle(draft)
+    pub(crate) fn refresh(&self, draft: &mut Draft) -> Result<(), EngineError> {
+        self.writer.refresh(draft)
+    }
+
+    pub(crate) fn settle(&self, draft: &mut Draft) -> Result<u64, EngineError> {
+        self.writer.settle(draft, SETTLE_LIMIT)
     }
 
     pub(crate) fn seal(&self, draft: Draft) -> Result<crate::SaveOutcome, EngineError> {
