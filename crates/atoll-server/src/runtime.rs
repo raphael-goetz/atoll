@@ -261,7 +261,7 @@ async fn serve(
     actors.hud = crate::hud::install(&engine, pinned.as_ref())?;
     actors.menu = crate::menus::install(&engine, pinned.as_ref(), games.clone())?;
     // Placed sounds play while this handle lives, which includes the drain.
-    let sounds = crate::sounds::install(&engine, pinned.as_ref(), link.template())?;
+    let sounds = crate::sounds::install(&engine, pinned.as_ref(), link.template(), map.as_ref())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));

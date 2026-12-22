@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use atoll_kraken::client::View;
+use atoll_node::ArenaMap;
 use atoll_ops::actors::REGISTRY_ARTIFACT;
 use atoll_pack::compiler::release_sound_registry;
 use atoll_pumpkin::{RunningEngine, SoundClock, SoundContent, Sounds};
@@ -19,10 +20,20 @@ pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
     template: Option<TemplateId>,
+    map: Option<&ArenaMap>,
 ) -> Result<Option<Sounds>> {
     let Some(content) = load(active, template)? else {
         return Ok(None);
     };
+    if let Some(map) = map
+        && map.id.is_none()
+        && content.registry.emitters().next().is_some()
+    {
+        tracing::warn!(
+            revision = %map.revision,
+            "Permanent ID of the assigned map unknown. Sounds placed on a map ID do not play"
+        );
+    }
     engine
         .install_sounds(content)
         .context("installing sounds")
@@ -133,7 +144,7 @@ mod tests {
             ..Default::default()
         })
         .await?;
-        assert!(install(&engine, None, Some(template))?.is_none());
+        assert!(install(&engine, None, Some(template), None)?.is_none());
         let mut content = load(Some(&pinned), Some(template))?.context("no sounds")?;
         assert_eq!(content.release, Some(pin.release));
         assert!(!content.direct_pack);

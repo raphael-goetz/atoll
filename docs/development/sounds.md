@@ -53,6 +53,7 @@ place:
   new revision. A match created by hand from a map name uses that name. An arena
   without a map uses `empty`. An arena template that pins a raw map digest has no
   map ID. Its sounds use the digest and must be placed again for a new one.
+  The server logs one warning when it does not know the ID of its map.
 - `template` covers the own worlds of every server that runs that template, in
   every group. Matches on those servers do not belong to it. The template is the
   same in staging and production, so promoted sounds play in both.
