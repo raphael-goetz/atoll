@@ -73,8 +73,9 @@ CMS can change them without a new build.
   arena match with per-player runs. Leaving the start zone starts a run timed
   in match ticks; checkpoint zones count in order; dropping below the fall
   height returns the player to the last checkpoint; the finish ends the run.
-  The round result ranks players by their best time and records it as the
-  statistic `best_ticks`, which `game.results.best` reads across rounds and
+  At most 21 players run at once; more wait for a free place. The round result
+  ranks players by their best time. Each new best is recorded when the run
+  finishes, as the statistic `best_ticks`, which `game.results.best` reads across rounds and
   restarts. Both games are played by bots on a managed arena in
   `crates/atoll-server/tests/managed_games.rs` (scenarios `ring` and
   `parkour`).

@@ -195,7 +195,11 @@ live in control, a best time survives restarts of the arena that played it.
 The lobby parkour runs as a game on an arena match, not on the lobby: the
 game host and its driver start only on arena servers, which own matches,
 rosters and per-match worlds; a lobby has none of these. A parkour arena
-match holds any number of players, each on their own timed run.
+match holds up to 21 players, each on their own timed run. A finished run
+costs three effects and the host allows 64 per callback, so more players could
+lose teleports and messages when many act in the same tick. A player who joins
+a full course is told so and takes the next free place. Set the arena's
+players per match to at most 21.
 
 A queue plays the game its arena group's template pins. When a match lease
 of a matchmaking room creates a match on an arena whose template revision

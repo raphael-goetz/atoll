@@ -9,10 +9,17 @@
 //! player goes back to the spawn for the next run.
 //!
 //! The round ends when every player finished `runs` runs or after
-//! `time_limit` ticks. The committed result ranks players by their best time
-//! of the round and records it as the statistic `best_ticks` (one value per
-//! player and round), so `game.results.best` with `stat = best_ticks` reads a
-//! player's best time over every stored round, across server restarts.
+//! `time_limit` ticks. If every player leaves, it ends as soon as one of them
+//! had finished a run. The committed result ranks the players still present by
+//! their best time of the round. Each new best time is recorded when its run
+//! finishes, as the statistic `best_ticks` (one total per player and round),
+//! so a player who leaves keeps it. `game.results.best` with
+//! `stat = best_ticks` reads a player's best time over every stored round,
+//! across server restarts.
+//!
+//! The course takes [`MAX_PLAYERS`] players at a time, which keeps the busiest
+//! tick within the host's limits per callback. Anyone who joins after that is
+//! told so and takes the next place that frees up.
 //!
 //! Everything comes from the game definition (CMS settings): `spawn`
 //! (`x y z`), the zones `start`, `checkpoint.1` to `checkpoint.N` and
@@ -20,11 +27,11 @@
 //! `progress` ticks (20), `time_limit` ticks (12000), `grace` ticks after a
 //! fall (10), and the texts `text.ready`, `text.start`, `text.timer`
 //! (`{ticks}`), `text.checkpoint` (`{n}`, `{ticks}`), `text.fall` (`{n}`),
-//! `text.finish` (`{player}`, `{ticks}`), `text.best` (`{ticks}`) and
-//! `text.done`. Other statistics: `runs` and `falls`.
+//! `text.finish` (`{player}`, `{ticks}`), `text.best` (`{ticks}`),
+//! `text.done` and `text.full` (`{max}`). Other statistics: `runs` and `falls`.
 //! Capabilities: messages, teleport, stats, results, positions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_game_sdk::{
     Ctx, Game, PlayerId, RoundOutcome, Vec3,
@@ -33,6 +40,10 @@ use atoll_game_sdk::{
     progress::{Outcome, add_stat},
     zones::Zone,
 };
+
+/// Players on the course at once. The host allows 64 effects per callback and
+/// a finished run costs three, so 21 players may even finish in one tick.
+const MAX_PLAYERS: usize = 21;
 
 #[derive(Clone, Copy, Debug, Default)]
 enum Run {
@@ -64,6 +75,10 @@ struct Parkour {
     clock: Countdown,
     falls: Cooldowns,
     runners: BTreeMap<PlayerId, Runner>,
+    /// Players with a place on the course, at most [`MAX_PLAYERS`].
+    places: BTreeSet<PlayerId>,
+    /// Whether anyone finished a run this round.
+    scored: bool,
     live: bool,
 }
 
@@ -178,8 +193,16 @@ impl Parkour {
         self.runners.insert(player, runner);
     }
 
-    fn finished(&self, ctx: &Ctx, player: PlayerId, runner: &mut Runner, ticks: u64) {
+    /// Put a player with a place on the spawn.
+    fn ready(&mut self, ctx: &Ctx, player: PlayerId) {
+        self.runners.insert(player, Runner::default());
+        let _ = ctx.teleport(player, self.spawn);
+        let _ = ctx.send(player, &text(ctx, "text.ready", "go when ready", &[]));
+    }
+
+    fn finished(&mut self, ctx: &Ctx, player: PlayerId, runner: &mut Runner, ticks: u64) {
         runner.finished += 1;
+        self.scored = true;
         if let Err(error) = add_stat(player, "runs", 1) {
             ctx.log(&format!("stat refused: {}", error_name(error)));
         }
@@ -191,6 +214,13 @@ impl Parkour {
             &[("player", &name), ("ticks", &ticks.to_string())],
         ));
         if runner.best.is_none_or(|best| ticks < best) {
+            // The round's total of the statistic is the best time, so a faster
+            // run records the difference.
+            let value = |ticks: u64| i64::try_from(ticks).unwrap_or(i64::MAX);
+            let change = value(ticks) - runner.best.map_or(0, value);
+            if let Err(error) = add_stat(player, "best_ticks", change) {
+                ctx.log(&format!("stat refused: {}", error_name(error)));
+            }
             runner.best = Some(ticks);
             let _ = ctx.send(
                 player,
@@ -217,12 +247,6 @@ impl Parkour {
             .filter_map(|(player, runner)| Some((runner.best?, *player)))
             .collect();
         times.sort_unstable();
-        for (ticks, player) in &times {
-            let ticks = i64::try_from(*ticks).unwrap_or(i64::MAX);
-            if let Err(error) = add_stat(*player, "best_ticks", ticks) {
-                ctx.log(&format!("stat refused: {}", error_name(error)));
-            }
-        }
         let fastest = times
             .first()
             .and_then(|(_, player)| ctx.name(*player))
@@ -282,6 +306,8 @@ impl Game for Parkour {
             clock: Countdown::new(ctx.setting_or("time_limit", 12_000)),
             falls: Cooldowns::new(),
             runners: BTreeMap::new(),
+            places: BTreeSet::new(),
+            scored: false,
             live: false,
         })
     }
@@ -289,19 +315,44 @@ impl Game for Parkour {
     fn round_started(&mut self, ctx: &Ctx) {
         self.runners.clear();
         self.falls.clear();
-        for player in ctx.players() {
-            self.runners.insert(player, Runner::default());
-            let _ = ctx.teleport(player, self.spawn);
-            let _ = ctx.send(player, &text(ctx, "text.ready", "go when ready", &[]));
+        for player in self.places.clone() {
+            self.ready(ctx, player);
         }
         self.clock.reset();
         self.clock.start(ctx.tick());
+        self.scored = false;
         self.live = true;
     }
 
-    fn player_left(&mut self, _ctx: &Ctx, player: PlayerId) {
+    fn player_joined(&mut self, ctx: &Ctx, player: PlayerId) {
+        if self.places.len() < MAX_PLAYERS {
+            self.places.insert(player);
+            return;
+        }
+        let _ = ctx.send(
+            player,
+            &text(
+                ctx,
+                "text.full",
+                "The course is full: at most {max} players. You take the next free place.",
+                &[("max", &MAX_PLAYERS.to_string())],
+            ),
+        );
+    }
+
+    fn player_left(&mut self, ctx: &Ctx, player: PlayerId) {
         self.runners.remove(&player);
         self.falls.clear_player(player);
+        if !self.places.remove(&player) {
+            return;
+        }
+        let next = ctx.players().find(|other| !self.places.contains(other));
+        if let Some(next) = next {
+            self.places.insert(next);
+            if self.live {
+                self.ready(ctx, next);
+            }
+        }
     }
 
     fn tick(&mut self, ctx: &Ctx) {
@@ -312,18 +363,21 @@ impl Game for Parkour {
             self.conclude(ctx);
             return;
         }
-        let players: Vec<PlayerId> = ctx.players().collect();
-        for player in &players {
-            if let Ok(at) = ctx.position(*player) {
-                self.step(ctx, *player, at);
+        for player in self.places.clone() {
+            if let Ok(at) = ctx.position(player) {
+                self.step(ctx, player, at);
             }
         }
-        let done = !players.is_empty()
-            && players.iter().all(|player| {
+        // An empty course waits for players unless there is a time to keep.
+        let done = if self.places.is_empty() {
+            self.scored
+        } else {
+            self.places.iter().all(|player| {
                 self.runners
                     .get(player)
                     .is_some_and(|runner| runner.finished >= self.runs)
-            });
+            })
+        };
         if done {
             self.conclude(ctx);
         }
