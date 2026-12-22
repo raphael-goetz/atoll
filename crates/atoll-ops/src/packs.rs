@@ -148,7 +148,7 @@ impl Operation for List {
     const NAME: &'static str = "pack.list";
     const SUMMARY: &'static str = "List built packs grouped by content release and target";
     const DESCRIPTION: &'static str =
-        "Return ordered layer metadata for published releases in the current scope.";
+        "Return ordered layer metadata for the published packs in the current scope.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;

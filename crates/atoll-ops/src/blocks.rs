@@ -180,7 +180,10 @@ impl ReadOperation for PoolStatusQuery {
     async fn execute(&self, ctx: &Context, input: PoolInput) -> Result<Self::Output, ApiError> {
         query(ctx, input.release, move |blocks| {
             if blocks.world() != &input.world {
-                return Err(ApiError::new(ErrorCode::NotFound, "World not in release"));
+                return Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    "World not in this content release",
+                ));
             }
             Ok(WorldPools {
                 world: input.world,

@@ -71,7 +71,7 @@ pub(super) async fn load(
     // permits that fallback only when it still serves the exact release.
     ensure!(
         client.readiness(Timestamp::now(), None).ready,
-        "no verified Kraken release"
+        "no verified content release"
     );
     let view = client.view().context("missing active Kraken view")?;
     let active = view

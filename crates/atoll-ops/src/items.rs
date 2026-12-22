@@ -217,7 +217,7 @@ impl Operation for Lookup {
     type Output = RegisteredItem;
     const NAME: &'static str = "item.lookup";
     const SUMMARY: &'static str = "Validate a complete stack and identify its definition";
-    const DESCRIPTION: &'static str = "Check the stack against the published release and locale before returning the registered item.";
+    const DESCRIPTION: &'static str = "Check the stack against the published content release and locale before returning the registered item.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
