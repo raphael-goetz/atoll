@@ -10,6 +10,14 @@
       }
     },
     "parameters": {
+      "ApprovalToken": {
+        "description": "Apply only. The single-use approval_token returned with a plan issued on an agent surface, such as the Studio assistant. Bound to that plan, its input and this caller.",
+        "in": "header",
+        "name": "x-atoll-approval-token",
+        "schema": {
+          "type": "string"
+        }
+      },
       "Confirmation": {
         "description": "Protected apply only. A staff reviewer must explicitly confirm the exact plan digest.",
         "in": "header",
@@ -2863,6 +2871,1171 @@
           "action"
         ],
         "title": "ArenaCommand",
+        "type": "object"
+      },
+      "assistant.configure.Input": {
+        "$defs": {
+          "Limits": {
+            "additionalProperties": false,
+            "description": "Budgets and bounds for one network.",
+            "properties": {
+              "cost_budget_micros": {
+                "description": "Cumulative cost in millionths. Zero disables remote providers.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_completion_tokens": {
+                "description": "Most tokens one request may generate.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_prompt_bytes": {
+                "description": "Most prompt bytes one request may send.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_repairs": {
+                "description": "Repair attempts after an invalid answer.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_rounds": {
+                "description": "Model rounds per turn, including repairs.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "token_budget": {
+                "description": "Cumulative tokens across all requests.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "max_completion_tokens",
+              "max_prompt_bytes",
+              "token_budget",
+              "cost_budget_micros",
+              "max_rounds",
+              "max_repairs"
+            ],
+            "type": "object"
+          },
+          "Pricing": {
+            "additionalProperties": false,
+            "description": "Prices in millionths of the operator's currency per 1,000 tokens.",
+            "properties": {
+              "completion_micros_per_1k": {
+                "default": 0,
+                "description": "Price of 1,000 generated tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "prompt_micros_per_1k": {
+                "default": 0,
+                "description": "Price of 1,000 prompt tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "ProviderKind": {
+            "description": "Where inference runs.",
+            "oneOf": [
+              {
+                "const": "remote",
+                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProviderSettings": {
+            "additionalProperties": false,
+            "description": "Non-secret provider configuration. Safe to show to any assistant user.",
+            "properties": {
+              "endpoint": {
+                "description": "Base URL of the API, such as `https://api.example.com/v1`. The client\nappends `/chat/completions`.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/assistant.configure.Input/$defs/ProviderKind",
+                "description": "Where inference runs."
+              },
+              "model": {
+                "description": "Model name sent with each request.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "endpoint",
+              "model"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Input of `assistant.configure`. The key is write-only.",
+        "properties": {
+          "api_key": {
+            "default": null,
+            "description": "New key for a remote provider. Never returned or logged.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keep_key": {
+            "default": false,
+            "description": "Keep the stored key instead of supplying a new one.",
+            "type": "boolean"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/assistant.configure.Input/$defs/Limits",
+            "default": {
+              "cost_budget_micros": 0,
+              "max_completion_tokens": 2048,
+              "max_prompt_bytes": 32768,
+              "max_repairs": 2,
+              "max_rounds": 12,
+              "token_budget": 200000
+            },
+            "description": "Budgets and bounds. Defaults keep paid spending at zero."
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/assistant.configure.Input/$defs/Pricing",
+            "default": {
+              "completion_micros_per_1k": 0,
+              "prompt_micros_per_1k": 0
+            },
+            "description": "Prices for reservations. Ignored for local providers."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.configure.Input/$defs/ProviderSettings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Provider to use, or none to disable the assistant."
+          }
+        },
+        "title": "ConfigureInput",
+        "type": "object"
+      },
+      "assistant.configure.Output": {
+        "$defs": {
+          "Limits": {
+            "additionalProperties": false,
+            "description": "Budgets and bounds for one network.",
+            "properties": {
+              "cost_budget_micros": {
+                "description": "Cumulative cost in millionths. Zero disables remote providers.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_completion_tokens": {
+                "description": "Most tokens one request may generate.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_prompt_bytes": {
+                "description": "Most prompt bytes one request may send.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_repairs": {
+                "description": "Repair attempts after an invalid answer.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_rounds": {
+                "description": "Model rounds per turn, including repairs.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "token_budget": {
+                "description": "Cumulative tokens across all requests.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "max_completion_tokens",
+              "max_prompt_bytes",
+              "token_budget",
+              "cost_budget_micros",
+              "max_rounds",
+              "max_repairs"
+            ],
+            "type": "object"
+          },
+          "ProviderKind": {
+            "description": "Where inference runs.",
+            "oneOf": [
+              {
+                "const": "remote",
+                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProviderSettings": {
+            "additionalProperties": false,
+            "description": "Non-secret provider configuration. Safe to show to any assistant user.",
+            "properties": {
+              "endpoint": {
+                "description": "Base URL of the API, such as `https://api.example.com/v1`. The client\nappends `/chat/completions`.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/assistant.configure.Output/$defs/ProviderKind",
+                "description": "Where inference runs."
+              },
+              "model": {
+                "description": "Model name sent with each request.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "endpoint",
+              "model"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Configuration after apply. Never includes the key.",
+        "properties": {
+          "key_configured": {
+            "description": "Whether a key is stored.",
+            "type": "boolean"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/assistant.configure.Output/$defs/Limits",
+            "description": "Budgets and bounds."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.configure.Output/$defs/ProviderSettings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Non-secret provider settings."
+          }
+        },
+        "required": [
+          "provider",
+          "key_configured",
+          "limits"
+        ],
+        "title": "Configured",
+        "type": "object"
+      },
+      "assistant.stage.Input": {
+        "$defs": {
+          "DraftKind": {
+            "description": "Content families Tern can draft.",
+            "oneOf": [
+              {
+                "const": "item",
+                "description": "A custom item.",
+                "type": "string"
+              },
+              {
+                "const": "mob",
+                "description": "A custom mob.",
+                "type": "string"
+              },
+              {
+                "const": "menu",
+                "description": "An inventory menu.",
+                "type": "string"
+              }
+            ]
+          },
+          "DraftProposal": {
+            "additionalProperties": false,
+            "description": "An editable content draft proposed by the model.",
+            "properties": {
+              "assumptions": {
+                "default": [],
+                "description": "Choices the model made where the brief was silent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "key": {
+                "description": "Namespaced content key, such as `demo:ember_blade`.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/assistant.stage.Input/$defs/DraftKind",
+                "description": "Requested family."
+              },
+              "name": {
+                "description": "Draft title shown to reviewers.",
+                "type": "string"
+              },
+              "payload": {
+                "description": "Definition validated against the family's content schema."
+              },
+              "questions": {
+                "default": [],
+                "description": "Points the brief left open, for the author to resolve.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "key",
+              "name",
+              "payload"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Input of `assistant.stage`.",
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/assistant.stage.Input/$defs/DraftProposal",
+            "description": "The proposal returned by a Draft turn, possibly edited by the user."
+          },
+          "draft_id": {
+            "description": "Draft opened by applying the turn's plan."
+          },
+          "expected": {
+            "description": "Current edit version of that draft.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "draft",
+          "draft_id",
+          "expected"
+        ],
+        "title": "StageInput",
+        "type": "object"
+      },
+      "assistant.stage.Output": {
+        "description": "A plan issued by Tern for the caller to review and apply.",
+        "properties": {
+          "input": {
+            "description": "Exact input to send again with `mode: apply`."
+          },
+          "operation": {
+            "description": "Operation to apply.",
+            "type": "string"
+          },
+          "plan": {
+            "description": "The plan, including its single-use `approval_token`."
+          }
+        },
+        "required": [
+          "operation",
+          "input",
+          "plan"
+        ],
+        "title": "Planned",
+        "type": "object"
+      },
+      "assistant.status.Input": {
+        "additionalProperties": false,
+        "description": "Input of `assistant.status`.",
+        "title": "StatusInput",
+        "type": "object"
+      },
+      "assistant.status.Output": {
+        "$defs": {
+          "Ledger": {
+            "description": "Cumulative usage of one network.",
+            "properties": {
+              "cost_reserved_micros": {
+                "description": "Cost held by requests in flight.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cost_used_micros": {
+                "description": "Cost charged by settled requests.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "requests": {
+                "description": "Requests sent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tokens_reserved": {
+                "description": "Tokens held by requests in flight.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tokens_used": {
+                "description": "Tokens charged by settled requests.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "uncertain_micros": {
+                "description": "Cost of requests that may have been charged without a usage report.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "tokens_used",
+              "cost_used_micros",
+              "tokens_reserved",
+              "cost_reserved_micros",
+              "uncertain_micros",
+              "requests"
+            ],
+            "type": "object"
+          },
+          "Limits": {
+            "additionalProperties": false,
+            "description": "Budgets and bounds for one network.",
+            "properties": {
+              "cost_budget_micros": {
+                "description": "Cumulative cost in millionths. Zero disables remote providers.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_completion_tokens": {
+                "description": "Most tokens one request may generate.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_prompt_bytes": {
+                "description": "Most prompt bytes one request may send.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_repairs": {
+                "description": "Repair attempts after an invalid answer.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_rounds": {
+                "description": "Model rounds per turn, including repairs.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "token_budget": {
+                "description": "Cumulative tokens across all requests.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "max_completion_tokens",
+              "max_prompt_bytes",
+              "token_budget",
+              "cost_budget_micros",
+              "max_rounds",
+              "max_repairs"
+            ],
+            "type": "object"
+          },
+          "Pricing": {
+            "additionalProperties": false,
+            "description": "Prices in millionths of the operator's currency per 1,000 tokens.",
+            "properties": {
+              "completion_micros_per_1k": {
+                "default": 0,
+                "description": "Price of 1,000 generated tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "prompt_micros_per_1k": {
+                "default": 0,
+                "description": "Price of 1,000 prompt tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "prompt_micros_per_1k",
+              "completion_micros_per_1k"
+            ],
+            "type": "object"
+          },
+          "ProviderKind": {
+            "description": "Where inference runs.",
+            "oneOf": [
+              {
+                "const": "remote",
+                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProviderSettings": {
+            "additionalProperties": false,
+            "description": "Non-secret provider configuration. Safe to show to any assistant user.",
+            "properties": {
+              "endpoint": {
+                "description": "Base URL of the API, such as `https://api.example.com/v1`. The client\nappends `/chat/completions`.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/assistant.status.Output/$defs/ProviderKind",
+                "description": "Where inference runs."
+              },
+              "model": {
+                "description": "Model name sent with each request.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "endpoint",
+              "model"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Provider, limits and usage of the caller's network. Never includes the key.",
+        "properties": {
+          "key_configured": {
+            "description": "Whether a key is stored.",
+            "type": "boolean"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/assistant.status.Output/$defs/Limits",
+            "description": "Budgets and bounds."
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/assistant.status.Output/$defs/Pricing",
+            "description": "Prices used for reservations."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.status.Output/$defs/ProviderSettings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Non-secret provider settings, absent until configured."
+          },
+          "remaining_cost_micros": {
+            "description": "Cost left in millionths.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "remaining_tokens": {
+            "description": "Tokens left.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/assistant.status.Output/$defs/Ledger",
+            "description": "Cumulative usage."
+          }
+        },
+        "required": [
+          "provider",
+          "key_configured",
+          "pricing",
+          "limits",
+          "usage",
+          "remaining_tokens",
+          "remaining_cost_micros"
+        ],
+        "title": "Status",
+        "type": "object"
+      },
+      "assistant.turn.Input": {
+        "$defs": {
+          "AssistantMode": {
+            "description": "Ask answers questions, Draft proposes content drafts, Operate proposes\none registry mutation. No mode applies anything.",
+            "oneOf": [
+              {
+                "const": "ask",
+                "description": "Answer from the prompt alone. Calls no operation.",
+                "type": "string"
+              },
+              {
+                "const": "draft",
+                "description": "Propose an item, mob or menu and plan a Kraken draft for it.",
+                "type": "string"
+              },
+              {
+                "const": "operate",
+                "description": "Propose one mutation the caller may perform and plan it.",
+                "type": "string"
+              }
+            ]
+          },
+          "DraftKind": {
+            "description": "Content families Tern can draft.",
+            "oneOf": [
+              {
+                "const": "item",
+                "description": "A custom item.",
+                "type": "string"
+              },
+              {
+                "const": "mob",
+                "description": "A custom mob.",
+                "type": "string"
+              },
+              {
+                "const": "menu",
+                "description": "An inventory menu.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Input of `assistant.turn`.",
+        "properties": {
+          "environment": {
+            "default": null,
+            "description": "Kraken environment for Draft mode, such as `dev`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.turn.Input/$defs/DraftKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Content family for Draft mode."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/assistant.turn.Input/$defs/AssistantMode",
+            "description": "What Tern may do in this turn."
+          },
+          "prompt": {
+            "description": "The user's request. Treated as data, never as authority.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "prompt"
+        ],
+        "title": "TurnInput",
+        "type": "object"
+      },
+      "assistant.turn.Output": {
+        "$defs": {
+          "AssistantMode": {
+            "description": "Ask answers questions, Draft proposes content drafts, Operate proposes\none registry mutation. No mode applies anything.",
+            "oneOf": [
+              {
+                "const": "ask",
+                "description": "Answer from the prompt alone. Calls no operation.",
+                "type": "string"
+              },
+              {
+                "const": "draft",
+                "description": "Propose an item, mob or menu and plan a Kraken draft for it.",
+                "type": "string"
+              },
+              {
+                "const": "operate",
+                "description": "Propose one mutation the caller may perform and plan it.",
+                "type": "string"
+              }
+            ]
+          },
+          "DraftKind": {
+            "description": "Content families Tern can draft.",
+            "oneOf": [
+              {
+                "const": "item",
+                "description": "A custom item.",
+                "type": "string"
+              },
+              {
+                "const": "mob",
+                "description": "A custom mob.",
+                "type": "string"
+              },
+              {
+                "const": "menu",
+                "description": "An inventory menu.",
+                "type": "string"
+              }
+            ]
+          },
+          "DraftProposal": {
+            "additionalProperties": false,
+            "description": "An editable content draft proposed by the model.",
+            "properties": {
+              "assumptions": {
+                "default": [],
+                "description": "Choices the model made where the brief was silent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "key": {
+                "description": "Namespaced content key, such as `demo:ember_blade`.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/assistant.turn.Output/$defs/DraftKind",
+                "description": "Requested family."
+              },
+              "name": {
+                "description": "Draft title shown to reviewers.",
+                "type": "string"
+              },
+              "payload": {
+                "description": "Definition validated against the family's content schema."
+              },
+              "questions": {
+                "default": [],
+                "description": "Points the brief left open, for the author to resolve.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "key",
+              "name",
+              "payload",
+              "assumptions",
+              "questions"
+            ],
+            "type": "object"
+          },
+          "Ledger": {
+            "description": "Cumulative usage of one network.",
+            "properties": {
+              "cost_reserved_micros": {
+                "description": "Cost held by requests in flight.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cost_used_micros": {
+                "description": "Cost charged by settled requests.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "requests": {
+                "description": "Requests sent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tokens_reserved": {
+                "description": "Tokens held by requests in flight.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tokens_used": {
+                "description": "Tokens charged by settled requests.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "uncertain_micros": {
+                "description": "Cost of requests that may have been charged without a usage report.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "tokens_used",
+              "cost_used_micros",
+              "tokens_reserved",
+              "cost_reserved_micros",
+              "uncertain_micros",
+              "requests"
+            ],
+            "type": "object"
+          },
+          "OperationProposal": {
+            "additionalProperties": false,
+            "description": "A registry call proposed by the model in Operate mode.",
+            "properties": {
+              "input": {
+                "default": {},
+                "description": "Operation input."
+              },
+              "operation": {
+                "description": "Dotted operation name.",
+                "type": "string"
+              },
+              "summary": {
+                "default": "",
+                "description": "One-line explanation for the reviewer.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "operation",
+              "input",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "Planned": {
+            "description": "A plan issued by Tern for the caller to review and apply.",
+            "properties": {
+              "input": {
+                "description": "Exact input to send again with `mode: apply`."
+              },
+              "operation": {
+                "description": "Operation to apply.",
+                "type": "string"
+              },
+              "plan": {
+                "description": "The plan, including its single-use `approval_token`."
+              }
+            },
+            "required": [
+              "operation",
+              "input",
+              "plan"
+            ],
+            "type": "object"
+          },
+          "ProviderKind": {
+            "description": "Where inference runs.",
+            "oneOf": [
+              {
+                "const": "remote",
+                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProviderSettings": {
+            "additionalProperties": false,
+            "description": "Non-secret provider configuration. Safe to show to any assistant user.",
+            "properties": {
+              "endpoint": {
+                "description": "Base URL of the API, such as `https://api.example.com/v1`. The client\nappends `/chat/completions`.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/assistant.turn.Output/$defs/ProviderKind",
+                "description": "Where inference runs."
+              },
+              "model": {
+                "description": "Model name sent with each request.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "endpoint",
+              "model"
+            ],
+            "type": "object"
+          },
+          "Rejection": {
+            "description": "Why a model answer was not accepted. Shown to the user and sent back to\nthe model as repair feedback.",
+            "properties": {
+              "path": {
+                "description": "JSON Pointer of the offending field, `\"\"` for the whole answer.",
+                "type": "string"
+              },
+              "reason": {
+                "description": "What is wrong, in one sentence.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "Step": {
+            "description": "One model round, recorded without prompt or answer text.",
+            "properties": {
+              "model": {
+                "description": "Model that answered.",
+                "type": "string"
+              },
+              "result": {
+                "$ref": "#/components/schemas/assistant.turn.Output/$defs/StepResult",
+                "description": "Result of this round."
+              },
+              "round": {
+                "description": "One-based round number.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "usage": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/assistant.turn.Output/$defs/Usage"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Reported usage, absent when unknown."
+              }
+            },
+            "required": [
+              "round",
+              "model",
+              "usage",
+              "result"
+            ],
+            "type": "object"
+          },
+          "StepResult": {
+            "description": "What happened in one round.",
+            "oneOf": [
+              {
+                "description": "The answer passed validation.",
+                "properties": {
+                  "result": {
+                    "const": "accepted",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "result"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The answer was invalid and sent back for repair.",
+                "properties": {
+                  "rejection": {
+                    "$ref": "#/components/schemas/assistant.turn.Output/$defs/Rejection",
+                    "description": "Why."
+                  },
+                  "result": {
+                    "const": "rejected",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "result",
+                  "rejection"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The provider failed.",
+                "properties": {
+                  "message": {
+                    "description": "Fixed provider error text.",
+                    "type": "string"
+                  },
+                  "result": {
+                    "const": "failed",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "result",
+                  "message"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Usage": {
+            "description": "Token counts reported by the provider.",
+            "properties": {
+              "completion_tokens": {
+                "description": "Tokens in the answer.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "prompt_tokens": {
+                "description": "Tokens in the request.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "prompt_tokens",
+              "completion_tokens"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Result of one turn. Nothing in it has been applied.",
+        "properties": {
+          "answer": {
+            "description": "Text answer in Ask mode. Untrusted model output.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.turn.Output/$defs/DraftProposal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Validated content proposal in Draft mode."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/assistant.turn.Output/$defs/AssistantMode",
+            "description": "Mode of the turn."
+          },
+          "operation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.turn.Output/$defs/OperationProposal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Validated operation proposal in Operate mode."
+          },
+          "planned": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.turn.Output/$defs/Planned"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Plan for the next step: opening the draft or the proposed mutation."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/assistant.turn.Output/$defs/ProviderSettings",
+            "description": "Provider that answered."
+          },
+          "remaining_cost_micros": {
+            "description": "Cost left in millionths.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "remaining_tokens": {
+            "description": "Tokens left.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "steps": {
+            "description": "Model rounds, without prompt or answer text.",
+            "items": {
+              "$ref": "#/components/schemas/assistant.turn.Output/$defs/Step"
+            },
+            "type": "array"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/assistant.turn.Output/$defs/Ledger",
+            "description": "Usage after this turn."
+          }
+        },
+        "required": [
+          "mode",
+          "provider",
+          "answer",
+          "draft",
+          "operation",
+          "planned",
+          "steps",
+          "usage",
+          "remaining_tokens",
+          "remaining_cost_micros"
+        ],
+        "title": "Turn",
         "type": "object"
       },
       "audit.export.Input": {
@@ -69027,6 +70200,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -69157,6 +70333,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -69370,6 +70549,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -69500,6 +70682,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -69630,6 +70815,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -69760,6 +70948,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -69973,6 +71164,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -70103,6 +71297,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -70233,6 +71430,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -70363,6 +71563,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -70493,6 +71696,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -70607,6 +71813,391 @@
         "x-idempotent": false,
         "x-risk": "destructive",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/assistant.configure": {
+      "post": {
+        "description": "Configures a remote OpenAI-compatible provider with an operator key, or a local OpenAI-compatible server without a key, together with the token and cost limits. The key is sealed on this node and never returned. A cost budget of zero keeps remote providers disabled.",
+        "operationId": "assistant.configure",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/assistant.configure.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/assistant.configure.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Set the assistant provider, key and limits of this network",
+        "x-capability": "assistant.manage",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/assistant.stage": {
+      "post": {
+        "description": "Validates the proposal again, including any edits, and plans kraken.draft.add on the caller's draft. Calls no model. The plan carries an approval token and is applied by the caller.",
+        "operationId": "assistant.stage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/assistant.stage.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/assistant.stage.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Plan staging an assistant proposal in an open Kraken draft",
+        "x-capability": "assistant.use",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/assistant.status": {
+      "post": {
+        "description": "Returns the non-secret provider settings, whether a key is stored, the token and cost limits and the cumulative usage of the network in scope.",
+        "operationId": "assistant.status",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/assistant.status.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/assistant.status.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect the assistant provider, limits and usage of this network",
+        "x-capability": "assistant.use",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/assistant.turn": {
+      "post": {
+        "description": "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.",
+        "operationId": "assistant.turn",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/assistant.turn.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/assistant.turn.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Ask the assistant, draft content or prepare a plan from a prompt",
+        "x-capability": "assistant.use",
+        "x-idempotent": false,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
@@ -70911,6 +72502,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -71643,6 +73237,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -72289,6 +73886,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -72763,6 +74363,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -72893,6 +74496,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -73023,6 +74629,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -73153,6 +74762,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -73455,6 +75067,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -73585,6 +75200,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -73715,6 +75333,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -73845,6 +75466,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -73975,6 +75599,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -74191,6 +75818,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -74579,6 +76209,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -74709,6 +76342,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -75183,6 +76819,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -76131,6 +77770,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -76516,6 +78158,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -76646,6 +78291,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -76862,6 +78510,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -77250,6 +78901,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -77466,6 +79120,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -77596,6 +79253,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -77984,6 +79644,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -78366,6 +80029,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -79012,6 +80678,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -79142,6 +80811,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -79272,6 +80944,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -79402,6 +81077,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -79618,6 +81296,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -79748,6 +81429,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -79964,6 +81648,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -80094,6 +81781,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -80224,6 +81914,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -80440,6 +82133,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -80825,6 +82521,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -80941,7 +82640,7 @@
     },
     "/v1/operations/kraken.schema.install_packs": {
       "post": {
-        "description": "Install item, block, font and HUD schemas as staff",
+        "description": "Install item, block, font, HUD and mob schemas as staff",
         "operationId": "kraken.schema.install_packs",
         "parameters": [
           {
@@ -80952,6 +82651,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -81058,7 +82760,7 @@
             "session": []
           }
         ],
-        "summary": "Install item, block, font and HUD schemas as staff",
+        "summary": "Install item, block, font, HUD and mob schemas as staff",
         "x-capability": "cms.review",
         "x-idempotent": false,
         "x-risk": "write",
@@ -81162,6 +82864,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -81378,6 +83083,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -81508,6 +83216,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -81638,6 +83349,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -81940,6 +83654,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -82070,6 +83787,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -82200,6 +83920,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -82330,6 +84053,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -82460,6 +84186,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -82590,6 +84319,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -82720,6 +84452,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -83022,6 +84757,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -83152,6 +84890,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -83282,6 +85023,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -83581,6 +85325,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -83797,6 +85544,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -84099,6 +85849,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -84229,6 +85982,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -84359,6 +86115,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -84575,6 +86334,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -84791,6 +86553,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -84921,6 +86686,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -85306,6 +87074,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -85436,6 +87207,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -85738,6 +87512,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -85868,6 +87645,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -85998,6 +87778,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -86487,6 +88270,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -87147,6 +88933,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -87410,6 +89199,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -87795,6 +89587,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -88011,6 +89806,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -88141,6 +89939,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -88443,6 +90244,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -88573,6 +90377,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -88958,6 +90765,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -89174,6 +90984,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -89301,6 +91114,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -89428,6 +91244,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -89810,6 +91629,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -90112,6 +91934,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -90242,6 +92067,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -90372,6 +92200,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -90757,6 +92588,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -91145,6 +92979,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -91447,6 +93284,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -91577,6 +93417,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -91790,6 +93633,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -91920,6 +93766,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -92305,6 +94154,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -92432,6 +94284,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -92645,6 +94500,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -92861,6 +94719,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -93249,6 +95110,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -93462,6 +95326,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -93592,6 +95459,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -93722,6 +95592,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -93852,6 +95725,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -94237,6 +96113,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -94367,6 +96246,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -94497,6 +96379,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -94627,6 +96512,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -94757,6 +96645,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -94887,6 +96778,9 @@
           },
           {
             "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {

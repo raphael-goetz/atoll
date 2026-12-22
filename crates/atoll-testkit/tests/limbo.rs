@@ -1,3 +1,4 @@
+// Own test program: it measures the resident memory of its own process.
 //! Idle memory regression gate. This binary runs alone, without any engines.
 //! The 200 MiB RSS growth budget covers 200 loopback clients **and** the proxy,
 //! including registry setup, compression, event queues and allocator overhead.

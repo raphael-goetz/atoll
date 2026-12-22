@@ -1,7 +1,7 @@
 //! Exercise the full registry path, including real transaction aborts and replay.
 #![cfg(test)]
 
-#[path = "../../atoll-world/tests/support/arena.rs"]
+#[path = "../../../atoll-world/tests/support/arena.rs"]
 mod fixture;
 
 use std::sync::{

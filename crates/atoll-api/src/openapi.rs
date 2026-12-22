@@ -149,7 +149,9 @@ fn components() -> Value {
             "Origin": {"in": "header", "name": "Origin", "schema": {"type": "string"},
                 "description": "The configured trusted origin is required for cookie requests that POST or upgrade."},
             "Confirmation": {"in": "header", "name": "x-atoll-confirm-plan", "schema": {"type": "string"},
-                "description": "Protected apply only. A staff reviewer must explicitly confirm the exact plan digest."}
+                "description": "Protected apply only. A staff reviewer must explicitly confirm the exact plan digest."},
+            "ApprovalToken": {"in": "header", "name": "x-atoll-approval-token", "schema": {"type": "string"},
+                "description": "Apply only. The single-use approval_token returned with a plan issued on an agent surface, such as the Studio assistant. Bound to that plan, its input and this caller."}
         },
         "headers": {"TraceId": {"required": true, "description": "Request correlation ID",
             "schema": {"$ref": "#/components/schemas/OperationId"}}},
@@ -284,6 +286,7 @@ fn operation_access(op: &Descriptor) -> (Value, Vec<Value>) {
     parameters.push(json!({"$ref": "#/components/parameters/Scope"}));
     if op.supports_plan {
         parameters.push(json!({"$ref": "#/components/parameters/Confirmation"}));
+        parameters.push(json!({"$ref": "#/components/parameters/ApprovalToken"}));
     }
     (post_security(), parameters)
 }

@@ -23,7 +23,7 @@ use zip::{CompressionMethod, DateTime, ZipArchive};
 
 const CURRENT: Target = Target::Java26_4_1;
 const FIXTURE: Target = Target::Java1_21_4;
-const OGG: &[u8] = include_bytes!("fixtures/short.ogg");
+const OGG: &[u8] = include_bytes!("../fixtures/short.ogg");
 const MODEL: &str = "assets/demo/models/item/bell.json";
 type Blobs = HashMap<BlobId, Vec<u8>>;
 
@@ -137,7 +137,7 @@ fn inspect(pack: &CompiledPack) -> BTreeMap<String, Value> {
 
 #[test]
 fn profiles_match_their_archived_resource_snapshots_and_hashes() {
-    let snapshots: Value = serde_json::from_str(include_str!("fixtures/compiler.json")).unwrap();
+    let snapshots: Value = serde_json::from_str(include_str!("../fixtures/compiler.json")).unwrap();
     let (content, blobs) = fixture();
     for target in [CURRENT, FIXTURE] {
         let pack = compile(&content, &blobs, CompileOptions::new(target)).unwrap();
@@ -174,7 +174,7 @@ fn profiles_match_their_archived_resource_snapshots_and_hashes() {
 #[test]
 fn pin_matches_vendored_profile_data() {
     let pin: Value = serde_json::from_str(include_str!(
-        "../../../vendor/pumpkin/assets/game_version.json"
+        "../../../../vendor/pumpkin/assets/game_version.json"
     ))
     .unwrap();
     assert_eq!(pin["id"], "26.4.1");

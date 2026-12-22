@@ -19,7 +19,8 @@ Wasmtime store and one component instance. The design follows
 The world `game` exports `callbacks`: `match-created`, `round-started`,
 `player-joined`, `player-left`, `tick`, `on-event` (timer and signal events)
 and `round-ended`. It imports `host` (`finish-round`, `log`) and one interface
-per capability: `messages`, `teleport`, `blocks`, `timers` and `scores`.
+per capability: `messages`, `teleport`, `blocks`, `timers`, `scores`, `kits`,
+`stats` and `results`.
 Players are match-scoped `u32` handles issued on join and never reused within
 the match, so a guest cannot name a player of another match, and a handle of
 a player who left answers `invalid-handle`.
@@ -83,7 +84,32 @@ in call order. `MatchGames::step`, run every 50 ms by `MatchGames::spawn`:
    `TickContext` actions that only reach the named match's world.
 
 Guest code never runs on the engine's tick thread. Scores stay in the host
-until scoreboards are rendered by the standard library (step 92).
+until scoreboards are rendered.
+
+## Progress and results
+
+`kits`, `stats` and `results` record validated state in the match and queue
+no engine effect:
+
+- `kits.equip` replaces a player's loadout (`GameMatch::loadout`). Slots are
+  0 to 40, distinct, with namespaced item IDs and stacks of 1 to 99. A
+  player's loadout is released when they leave or the match ends.
+- `stats.add-stat` adds to a player's statistic and returns the match total.
+- `results.commit` accepts one result per round, only while the round runs,
+  with placements of current players.
+
+When a round ends (finished, aborted by the host, at close, or by a trap)
+the host seals one immutable `RoundRecord`: match, game, build digest, round,
+outcome, the committed result (none on abort) and the round's statistic
+changes. It goes to the `ProgressSink` set with `GameHost::with_progress`. A
+record the sink refuses stays in the match outbox in order, at most 64, until
+`GameMatch::retry_settlement` or the next round end succeeds; without a sink
+records wait there for `take_unsettled`. `RoundRecord::key` is the
+idempotency key for storage. The guest never reaches storage itself.
+
+The guest side lives in the SDK's standard library (`crates/atoll-game-sdk`):
+the `Game` trait and `export_game!`, teams, kits, objectives, cooldowns and
+countdowns, and progress.
 
 ## Hot reload
 
@@ -126,5 +152,7 @@ whatever the build's reload policy.
   does not stage `games/` yet, and the runtime still refuses templates that
   pin `manifest.game`.
 - Synchronous decisions for cancellable actions (GM-005), engine events from
-  items and rigs, scoreboard rendering and settlement (steps 92 and later).
+  items and rigs, and scoreboard rendering.
+- Applying loadouts to engine inventories, and a `ProgressSink` backed by the
+  server's store (the arena driver does not set one yet).
 - Live state migration between builds (GM-009).

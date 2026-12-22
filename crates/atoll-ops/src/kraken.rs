@@ -221,7 +221,7 @@ contracts! {
     }
     Write, register_mutation, Change, Write {
         InstallBuiltins => "schema.install_builtins", REVIEW, "Install the five default presentation schemas as staff";
-        InstallPackSchemas => "schema.install_packs", REVIEW, "Install item, block, font and HUD schemas as staff";
+        InstallPackSchemas => "schema.install_packs", REVIEW, "Install item, block, font, HUD and mob schemas as staff";
         RegisterSchema => "schema.register", REVIEW, "Register an immutable custom schema version as staff after checking all live entries";
         CreateDraft => "draft.create", EDIT, "Open an attributed draft with optional source, assumptions and questions";
         AddEntry => "draft.add", EDIT, "Stage a new entry against a registered schema and return its ID";

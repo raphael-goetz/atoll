@@ -1,6 +1,7 @@
 //! Plain-text support conversations, ticket triage and case review.
 //! Callers supply authorized records in display order and handle operation intents.
 
+mod assistant;
 mod composer;
 mod conversation;
 mod desk;
@@ -8,6 +9,7 @@ mod moderation;
 mod notifications;
 mod thread;
 
+pub use assistant::*;
 pub use composer::*;
 pub use conversation::*;
 pub use desk::*;
@@ -22,6 +24,7 @@ pub use gallery::*;
 
 pub(crate) fn stylesheet() -> String {
     [
+        assistant::CSS,
         composer::CSS,
         conversation::CSS,
         desk::CSS,

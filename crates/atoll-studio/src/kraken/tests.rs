@@ -407,7 +407,13 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     let installed = change(&staff, "kraken.schema.install_packs", json!({})).await;
     assert_eq!(
         installed["added"],
-        json!(["atoll.item", "atoll.block", "atoll.font", "atoll.hud"])
+        json!([
+            "atoll.item",
+            "atoll.block",
+            "atoll.font",
+            "atoll.hud",
+            "atoll.mob"
+        ])
     );
     let again = change(&staff, "kraken.schema.install_packs", json!({})).await;
     assert_eq!(again["added"], json!([]));

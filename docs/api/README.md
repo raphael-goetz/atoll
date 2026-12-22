@@ -218,12 +218,12 @@ Clients must follow `next_cursor` and not assume a page size. Hosts can
 override these defaults with `Api::with_limits`.
 
 Each discovery descriptor includes full input and output JSON Schemas.
-The [discovery regression test](../../crates/atoll-api/tests/operations.rs)
+The [discovery regression test](../../crates/atoll-api/tests/all/operations.rs)
 requires every default-size `GET /v1/operations` page for an owner to stay
 under **512 KiB (524,288 bytes)** of uncompressed JSON, including the
 envelope and cursor. The server enforces this budget with `page_bytes`,
 and the test keeps the default from drifting.
-Run `cargo test -p atoll-api --test operations discover -- --nocapture`
+Run `cargo test -p atoll-api --test all operations::discover -- --nocapture`
 to see page sizes and separate totals for input and output schemas.
 
 ## Publish and download packs
@@ -461,7 +461,7 @@ In Rust, construct `atoll_client::Client::new` with the API origin. Use
 `bearer` for an API credential, `cookie` for a native staff session, or
 the default same-origin browser session. `discover_page`, `read`, `dry_run`,
 `plan`, `apply`, `invoke` and `events` work on Tokio and browser WASM.
-See the [live transport tests](../../crates/atoll-api/tests/live.rs) for
+See the [live transport tests](../../crates/atoll-api/tests/all/live.rs) for
 typed calls and subscriptions.
 
 ## Review a contract change

@@ -56,11 +56,11 @@ the server. Omit `permission` for unrestricted interactions. Otherwise use a
 lowercase namespace and one or more dot-separated segments, up to 128 bytes.
 Wildcards and empty segments are invalid.
 
-The [material snapshot test](../../crates/atoll-content/tests/materials.rs)
+The [material snapshot test](../../crates/atoll-content/tests/all/materials.rs)
 compares the offline profile with `vendor/pumpkin/assets/items.json`.
 It retains resource names, stack limits and the presence of max damage.
 On a reviewed Java pin change, regenerate it with
-`ATOLL_BLESS_MATERIALS=1 cargo test -p atoll-content --test materials`.
+`ATOLL_BLESS_MATERIALS=1 cargo test -p atoll-content --test all materials::`.
 Review schema changes separately with
 `ATOLL_BLESS_CONTENT=1 cargo test -p atoll-content --test schemas`.
 
@@ -85,7 +85,7 @@ Review schema changes separately with
    not retain a model blob.
    Stage the reviewed build under the resulting release ID and scope.
    [Publish](../api/README.md#publish-and-download-packs) before serving item
-   operations. The [integration test](../../crates/atoll-ops/tests/items.rs)
+   operations. The [integration test](../../crates/atoll-ops/tests/all/items.rs)
    exercises draft, build, release, host, lookup and archive recovery.
    A [restore](kraken-history.md#restore-without-rebuilding) reuses the
    same build under a new release ID. Stage and publish it for that ID
@@ -159,6 +159,6 @@ A client echo of a fallback cannot grant an item. Reconcile viewer actions
 against the server's slot and session. A pending or failed required pack
 keeps the session held. Refresh views after a successful optional download.
 
-The [stack tests](../../crates/atoll-content/tests/items.rs) cover stale and
+The [stack tests](../../crates/atoll-content/tests/all/items.rs) cover stale and
 forged inputs, locale changes, tombstones and revival. The
-[session tests](../../crates/atoll-pack/tests/offer.rs) cover readiness.
+[session tests](../../crates/atoll-pack/tests/all/offer.rs) cover readiness.

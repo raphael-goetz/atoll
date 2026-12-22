@@ -1,22 +1,16 @@
 //! The node's `webhooks.key` lives alongside the embedded database. Only the
 //! encrypted signing keys and the authenticated rotation deadline enter redb.
 
-use std::{
-    fs::File,
-    io::{ErrorKind, Read, Write},
-    path::Path,
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
 use atoll_types::{ApiError, ErrorCode, Timestamp};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{aead, hmac};
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
 
 const KEY_FILE: &str = "webhooks.key";
-const KEY_SIZE: usize = 32;
+pub(crate) const KEY_SIZE: usize = crate::sealing::KEY_SIZE;
 const OVERLAP: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone)]
@@ -56,50 +50,17 @@ fn aad(destination: &str, until: Option<Timestamp>) -> aead::Aad<String> {
 
 impl Key {
     pub(super) fn open(data_dir: &Path) -> Result<Self, ApiError> {
-        let path = data_dir.join(KEY_FILE);
-        if !path.try_exists().map_err(|_| unavailable())? {
-            // Publish a complete, synced, owner-only file without replacing a
-            // key created concurrently or exposing a partial key after a crash.
-            let mut bytes = Zeroizing::new([0; KEY_SIZE]);
-            getrandom::fill(&mut bytes[..]).map_err(|_| unavailable())?;
-            let mut tmp = NamedTempFile::new_in(data_dir).map_err(|_| unavailable())?;
-            tmp.write_all(&bytes[..]).map_err(|_| unavailable())?;
-            tmp.as_file().sync_all().map_err(|_| unavailable())?;
-            if let Err(error) = tmp.persist_noclobber(&path)
-                && error.error.kind() != ErrorKind::AlreadyExists
-            {
-                return Err(unavailable());
-            }
-            #[cfg(unix)]
-            File::open(data_dir)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|_| unavailable())?;
-        }
-        Self::existing(data_dir)
+        crate::sealing::open_or_create(data_dir, KEY_FILE)
+            .map(Self)
+            .map_err(|_| unavailable())
     }
 
     // A missing file on a configured installation requires restore. Never
     // silently encrypt new destinations under a replacement node key.
     pub(super) fn existing(data_dir: &Path) -> Result<Self, ApiError> {
-        let path = data_dir.join(KEY_FILE);
-        let mut bytes = Zeroizing::new([0; KEY_SIZE]);
-        let metadata = path.symlink_metadata().map_err(|_| unavailable())?;
-        if !metadata.is_file() || metadata.len() != KEY_SIZE as u64 {
-            return Err(unavailable());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if metadata.permissions().mode() & 0o077 != 0 {
-                return Err(unavailable());
-            }
-        }
-        File::open(path)
-            .and_then(|mut file| file.read_exact(&mut bytes[..]))
-            .map_err(|_| unavailable())?;
-        let key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &bytes[..])
-            .map_err(|_| unavailable())?;
-        Ok(Self(aead::LessSafeKey::new(key)))
+        crate::sealing::existing(data_dir, KEY_FILE)
+            .map(Self)
+            .map_err(|_| unavailable())
     }
 
     pub(super) fn generate(&self, destination: &str) -> Result<(Secrets, String), ApiError> {

@@ -1,6 +1,7 @@
 //! Atoll Studio. The browser owns the staff cookie. Every workspace is bound
 //! to one exact API scope for the lifetime of its requests and subscriptions.
 
+mod assistant;
 mod auth;
 mod console;
 mod control;

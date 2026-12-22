@@ -6,7 +6,7 @@ use std::{sync::Barrier, thread};
 use atoll_social::{
     Change, audience, commit, invite_delivery, lookup, privacy, session, subscribe,
 };
-use atoll_store::{EventStream, ReadTransaction, Storage};
+use atoll_store::{EventStream, Storage};
 use atoll_types::{
     NetworkId,
     players::{PlayerRef, SessionEpoch},
@@ -18,18 +18,13 @@ use atoll_types::{
     },
 };
 
-mod common;
-use common::{Network, invite};
+use crate::common::{Network, invite};
 
 fn edge(target: PlayerRef, action: FriendAction) -> Change {
     Change::Friend(FriendChange { target, action })
 }
 
 impl Network {
-    fn tail(&self) -> u64 {
-        self.store.read(ReadTransaction::outbox_tail).unwrap()
-    }
-
     fn assert_severed(&self, a: PlayerRef, b: PlayerRef) {
         for (actor, target) in [(a, b), (b, a)] {
             let view = self.view(actor);
