@@ -861,3 +861,36 @@ async fn a_missing_address_key_is_named_and_never_replaced_silently() {
     apply(&registry, &ctx, "webhook.create", create).await;
     assert!(key.exists());
 }
+
+#[tokio::test]
+async fn a_first_address_key_that_cannot_be_used_asks_for_no_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let ctx = context(&store, NetworkId::generate());
+    let registry = Registry::standard().unwrap();
+    let key = dir.path().join("webhook-urls.key");
+    std::fs::write(&key, b"damaged").unwrap();
+    let mut call = Call {
+        mode: Mode::Plan,
+        input: json!({
+            "url": "https://receiver.invalid/events", "description": "Releases",
+            "events": ["map.release.published"],
+        }),
+        plan_id: None,
+    };
+    let planned = registry
+        .dispatch(&ctx.fresh(), "webhook.create", call.clone())
+        .await
+        .unwrap();
+    call.mode = Mode::Apply;
+    call.plan_id = Some(serde_json::from_value::<Plan>(planned).unwrap().plan_id);
+    let error = registry
+        .dispatch(&ctx.fresh(), "webhook.create", call)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert!(error.message.contains("webhook-urls.key"));
+    assert!(error.message.contains("disk space"));
+    assert!(!error.message.contains("backup"));
+    assert_eq!(std::fs::read(&key).unwrap(), b"damaged", "never replaced");
+}

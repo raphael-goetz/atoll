@@ -190,8 +190,10 @@ copied from a read, is refused: give the full address or leave it out.
 If `webhook-urls.key` is missing or does not fit, no destination with a sealed
 address can deliver. Attempts fail with `signing_key` in the history.
 `webhook.update` names the file in its error, and so does `webhook.create` when
-the file is missing. A foreign key file is noticed only by the update. Atoll does
-not make a new key while sealed addresses exist, because that would make them
+the file is missing or damaged: it has the wrong size, or its group or others
+have access to it. If only the permissions are wrong, correct them. An intact
+key file from another installation is noticed only by the update. Atoll does not
+make a new key while sealed addresses exist, because that would make them
 unreadable for good. There are two ways out:
 
 1. Put the original file back into the data directory, readable by the service
@@ -202,6 +204,11 @@ unreadable for good. There are two ways out:
    network, move a damaged key file away, and create the destinations again
    with their full addresses. The first one creates a new key. Each gets a new
    ID and signing secret, and its delivery history is gone.
+
+If no address is sealed yet and the file cannot be created or read,
+`webhook.create` says so in a different error. Check the free disk space and
+that Atoll may write to the data directory, and move a damaged key file away.
+No backup is needed, because nothing depends on the key yet.
 
 Two destinations on one host look the same in a list. Only the description
 tells them apart: name the receiver or the channel in it. Readers see the

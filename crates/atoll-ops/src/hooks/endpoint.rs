@@ -18,11 +18,20 @@ fn aad(id: Id) -> String {
     format!("atoll.webhook.url.v1\0{id}")
 }
 
-/// The key file is missing, damaged or not the one that sealed the address.
+/// Addresses are sealed, but their key file is missing, damaged, readable by
+/// others or not the one that sealed them.
 fn key_unusable() -> ApiError {
     ApiError::new(
         ErrorCode::Unavailable,
-        "webhook-urls.key in the data directory is missing or does not fit the stored addresses. Restore it from the backup, or delete the webhook destinations and create them again",
+        "webhook-urls.key in the data directory is missing, unusable or does not fit the stored addresses. Check that only its owner can access it, restore it from the backup, or delete the webhook destinations and create them again",
+    )
+}
+
+/// No address is sealed yet, and the first key cannot be created or read.
+fn key_not_created() -> ApiError {
+    ApiError::new(
+        ErrorCode::Unavailable,
+        "webhook-urls.key in the data directory cannot be created or read. Check the free disk space and that Atoll may write to the directory. If the file exists, only its owner may have access; move a damaged file away. No stored address depends on it yet",
     )
 }
 
@@ -74,11 +83,10 @@ pub(super) fn store(
         .iter()
         .any(|(_, row)| row.value.sealed_url.is_some());
     let key = if sealed {
-        sealing::existing(data_dir, KEY_FILE)
+        sealing::existing(data_dir, KEY_FILE).map_err(|_| key_unusable())?
     } else {
-        sealing::open_or_create(data_dir, KEY_FILE)
-    }
-    .map_err(|_| key_unusable())?;
+        sealing::open_or_create(data_dir, KEY_FILE).map_err(|_| key_not_created())?
+    };
     dest.sealed_url =
         Some(sealing::seal(&key, &aad(dest.view.id), url.as_bytes()).map_err(|_| internal())?);
     dest.view.url = masked(url);
