@@ -29,6 +29,11 @@ impl JavaClient {
             return Ok(());
         }
 
+        let hook = player
+            .world()
+            .server
+            .upgrade()
+            .and_then(|server| server.item_hook.get().cloned());
         let is_legal =
             item_stack.is_empty() || item_stack.item_count <= item_stack.get_max_stack_size();
 
@@ -38,11 +43,16 @@ impl JavaClient {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-            let is_armor_equipped = player_screen_handler
+            let previous = player_screen_handler
                 .get_slot(packet.slot as usize)
-                .get_stack()
-                .are_equal(&item_stack);
-            if !is_armor_equipped {
+                .get_stack();
+            if hook.as_ref().is_some_and(|hook| {
+                !hook.allow_creative(&item_stack) || !hook.allow_creative(&previous)
+            }) {
+                player_screen_handler.cancel();
+                return Ok(());
+            }
+            if !previous.are_equal(&item_stack) {
                 player.sync_screen_slot_equipment(packet.slot as usize, &item_stack);
             }
 
@@ -52,7 +62,10 @@ impl JavaClient {
             player_screen_handler.set_received_stack(packet.slot as usize, item_stack);
             player_screen_handler.send_content_updates();
             drop(player_screen_handler);
-        } else if is_negative && is_legal {
+        } else if is_negative
+            && is_legal
+            && hook.is_none_or(|hook| hook.allow_creative(&item_stack))
+        {
             // Item drop
             player.drop_item(item_stack);
         }

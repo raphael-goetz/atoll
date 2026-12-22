@@ -63,6 +63,8 @@ pub const BLOCK: &str = "atoll.block";
 pub const FONT: &str = "atoll.font";
 /// HUD referencing fonts by permanent ID and glyphs by name.
 pub const HUD: &str = "atoll.hud";
+/// Custom mob with stats, hitboxes, goals, drops and spawn rules.
+pub const MOB: &str = "atoll.mob";
 /// Localized rich text with an entry-specific signature.
 pub const MESSAGE: &str = "atoll.message";
 /// Per-viewer sidebar.
@@ -213,6 +215,7 @@ impl BindingCatalog {
             block_schema(),
             font_schema(),
             hud_schema(),
+            mob_schema(),
             definition::<Game>(GAME, "Game"),
             definition::<Map>(MAP, "Released map"),
             definition::<Kit>(KIT, "Kit"),
@@ -262,8 +265,18 @@ fn definition<T: schemars::JsonSchema>(id: &str, label: &str) -> Schema {
     schema
 }
 
-pub(crate) fn pack_schemas() -> [Schema; 4] {
-    [item_schema(), block_schema(), font_schema(), hud_schema()]
+pub(crate) fn pack_schemas() -> [Schema; 5] {
+    [
+        item_schema(),
+        block_schema(),
+        font_schema(),
+        hud_schema(),
+        mob_schema(),
+    ]
+}
+
+fn mob_schema() -> Schema {
+    definition::<atoll_content::Mob>(MOB, "Mob")
 }
 
 fn item_schema() -> Schema {

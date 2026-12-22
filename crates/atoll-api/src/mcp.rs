@@ -91,6 +91,7 @@ pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) ->
         access::origin(&api, request.headers(), false)?;
         if request.headers().contains_key(COOKIE)
             || request.headers().contains_key("x-atoll-confirm-plan")
+            || request.headers().contains_key("x-atoll-approval-token")
         {
             return Err(access::denied());
         }

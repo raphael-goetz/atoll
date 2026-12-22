@@ -38,6 +38,13 @@ impl JavaClient {
             );
             return;
         }
+        if !crate::item::hooks::allow(
+            player,
+            &crate::item::hooks::ItemAction::Attack(target.get_entity().entity_id),
+            &player.inventory().held_item(),
+        ) {
+            return;
+        }
         let event = server.plugin_manager.fire_blocking(
             server,
             PlayerInteractEntityEvent::new(

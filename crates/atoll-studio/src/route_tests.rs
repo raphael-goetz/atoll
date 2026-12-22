@@ -250,6 +250,62 @@ async fn request_limit_preserves_the_link_and_explains_the_wait() {
 }
 
 #[tokio::test]
+async fn the_header_offers_tern_only_to_sessions_that_may_use_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let path = format!("/overview?network={id}");
+    // The bootstrap owner holds assistant.use through its built-in role.
+    open(
+        &owner,
+        &path,
+        &["Network overview", "studio-assistant-open"],
+    )
+    .await;
+
+    let password = OperationId::generate().to_string();
+    let account = change(
+        &owner,
+        "account.create",
+        json!({"handle":"viewer","display_name":"Viewer","password":password}),
+    )
+    .await;
+    change(
+        &owner,
+        "role.assign",
+        json!({"account_id":account,"scope":{"network":id},"role":"viewer"}),
+    )
+    .await;
+    let token = Authenticator::new(store.clone())
+        .login("viewer", &password, "fixture")
+        .unwrap()
+        .token;
+    let viewer = Client::new(&base).unwrap().cookie(token);
+    open(
+        &viewer,
+        &path,
+        &["Network overview", "studio-notifications-trigger"],
+    )
+    .await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(viewer);
+    dom.rebuild_in_place();
+    timeout(Duration::from_secs(8), async {
+        while !dioxus::ssr::render(&dom).contains("studio-notifications-trigger") {
+            dom.wait_for_work().await;
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!dioxus::ssr::render(&dom).contains("studio-assistant-open"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn fresh_loads_use_the_requested_route_and_exact_scope() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();

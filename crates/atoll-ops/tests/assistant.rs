@@ -1,0 +1,524 @@
+//! Tern through the operation registry, against a deterministic fake
+//! OpenAI-compatible provider on a local HTTP endpoint.
+#![cfg(test)]
+
+use std::sync::{Arc, Mutex};
+
+use atoll_ai::fake::{FakeProvider, Reply};
+use atoll_kraken::{Kraken, builtin};
+use atoll_ops::{
+    AuditEvent, AuditSink, Authority, Call, Context, Mode, Principal, PrincipalKind, Registry,
+    WriteServices,
+    assistant::{AssistantHost, SURFACE},
+    audit::AuditRow,
+};
+use atoll_store::{Storage, Store, WriteTx};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, OperationId, PlanId, TokenId};
+use serde_json::{Value, json};
+
+const MARKER: &str = "sk-SYNTHETIC-MARKER-7f3a";
+const ALL: [&str; 6] = [
+    "assistant.use",
+    "assistant.manage",
+    "content.read",
+    "cms.write",
+    "cms.review",
+    "plans.read",
+];
+
+struct Allow;
+
+impl Authority for Allow {
+    fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<String>>>);
+
+impl AuditSink for Recorder {
+    fn record(&self, _: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(serde_json::to_string(event).unwrap());
+        Ok(())
+    }
+    fn access(&self, _: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(serde_json::to_string(&row).unwrap());
+        Ok(())
+    }
+}
+
+struct Fixture {
+    ops: Arc<Registry>,
+    store: Store,
+    network: NetworkId,
+    cms: Kraken,
+    audit: Recorder,
+    model_hash: Value,
+    icon: Value,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let cms = Kraken::new(store.clone(), network);
+        cms.register_builtins(&builtin::BindingCatalog::default())
+            .unwrap();
+        let hash = store
+            .blobs()
+            .put(br#"{"parent":"minecraft:item/iron_sword"}"#)
+            .unwrap();
+        let model_hash = json!(hash);
+        let icon = cms
+            .create(
+                "demo:icon".parse().unwrap(),
+                builtin::ITEM,
+                atoll_content::SCHEMA_VERSION,
+                json!({"material":"minecraft:paper","display_name":[{"text":"Icon"}],
+                    "model":{"path":"demo:icon.json","hash":model_hash}}),
+            )
+            .unwrap();
+        Self {
+            ops: Arc::new(Registry::standard().unwrap()),
+            store,
+            network,
+            cms,
+            audit: Recorder::default(),
+            model_hash,
+            icon: json!(icon.id),
+            _dir: dir,
+        }
+    }
+
+    fn user(&self, grants: &[&'static str]) -> User<'_> {
+        let mut principal = Principal::new(AccountId::generate().to_string(), grants.to_vec())
+            .authenticated(PrincipalKind::Staff, TokenId::generate(), Allow);
+        principal.scope = format!("network:{}", self.network);
+        User {
+            ops: &self.ops,
+            ctx: Context::new(principal)
+                .with_service(WriteServices::new(self.store.clone(), self.audit.clone()))
+                .with_service(AssistantHost::new(self.ops.clone())),
+        }
+    }
+
+    fn audit_text(&self) -> String {
+        self.audit.0.lock().unwrap().join("\n")
+    }
+
+    fn item(&self) -> Value {
+        json!({"material":"minecraft:iron_sword","display_name":[{"text":"Ember blade"}],
+            "model":{"path":"demo:ember_blade.json","hash":self.model_hash},
+            "lore":[[{"text":"Warm to the touch"}]]})
+    }
+
+    fn mob() -> Value {
+        json!({"model":"cnt_01J00000000000000000000006",
+            "stats":{"max_health":20.0,"movement_speed":0.25,"attack_damage":3.0},
+            "hitboxes":[{"min":[-0.4,0.0,-0.4],"max":[0.4,1.8,0.4]}],
+            "goals":[{"kind":"wander","radius":8.0},{"kind":"melee","reach":2.0,"cooldown_ticks":20}]})
+    }
+
+    fn menu(&self) -> Value {
+        json!({"locales":{"network_default":"en","required":["en"]},
+            "pages":[{"title":{"translations":{"en":"Shop"},"packaged":"Shop"},"rows":1,
+                "slots":[{"index":4,"item":self.icon,
+                    "label":{"translations":{"en":"Ember blade"},"packaged":"Ember blade"}}]}]})
+    }
+}
+
+struct User<'a> {
+    ops: &'a Registry,
+    ctx: Context,
+}
+
+impl User<'_> {
+    async fn call(&self, name: &str, mode: Mode, input: Value) -> Result<Value, ApiError> {
+        let call = Call {
+            input,
+            mode,
+            plan_id: None,
+        };
+        self.ops.dispatch(&self.ctx.fresh(), name, call).await
+    }
+
+    async fn change(&self, name: &str, input: Value) -> Result<Value, ApiError> {
+        let plan = self.call(name, Mode::Plan, input.clone()).await?;
+        let call = Call {
+            input,
+            mode: Mode::Apply,
+            plan_id: Some(serde_json::from_value(plan["plan_id"].clone()).unwrap()),
+        };
+        self.ops.dispatch(&self.ctx.fresh(), name, call).await
+    }
+
+    /// Apply a plan Tern returned, as the signed-in user, with its token.
+    async fn approve(&self, planned: &Value, token: Option<&str>) -> Result<Value, ApiError> {
+        let plan_id: PlanId = serde_json::from_value(planned["plan"]["plan_id"].clone()).unwrap();
+        let call = Call {
+            input: planned["input"].clone(),
+            mode: Mode::Apply,
+            plan_id: Some(plan_id),
+        };
+        // Like Studio's client: the plan ID is the retry key of its apply.
+        let mut ctx = self.ctx.fresh();
+        ctx.request_id = OperationId::from_ulid(plan_id.into_ulid());
+        if let Some(token) = token {
+            ctx = ctx.with_approval_token(token);
+        }
+        self.ops
+            .dispatch(&ctx, planned["operation"].as_str().unwrap(), call)
+            .await
+    }
+
+    async fn configure(&self, input: Value) {
+        self.change("assistant.configure", input).await.unwrap();
+    }
+
+    async fn turn(&self, input: Value) -> Result<Value, ApiError> {
+        self.call("assistant.turn", Mode::DryRun, input).await
+    }
+}
+
+fn local(fake: &FakeProvider) -> Value {
+    json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}})
+}
+
+fn answer(key: &str, payload: Value) -> Reply {
+    Reply::Answer(
+        json!({"key":key,"name":"Proposal","payload":payload,
+            "assumptions":["Assumed an iron base"],"questions":["Which biome?"]})
+        .to_string(),
+    )
+}
+
+fn token(planned: &Value) -> String {
+    planned["plan"]["approval_token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Brief to plan, apply, stage and apply again, all through operations.
+async fn draft_through_operations(
+    kind: &str,
+    schema: &str,
+    key: &str,
+    payload: impl Fn(&Fixture) -> Value,
+) {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([answer(key, payload(&f))])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let turn = user
+        .turn(json!({"mode":"draft","kind":kind,"environment":"dev",
+            "prompt":format!("A {kind} for the ember quest")}))
+        .await
+        .unwrap();
+    assert_eq!(turn["draft"]["kind"], kind);
+    assert_eq!(turn["draft"]["key"], key);
+    assert_eq!(turn["steps"].as_array().unwrap().len(), 1);
+    let planned = &turn["planned"];
+    assert_eq!(planned["operation"], "kraken.draft.create");
+    assert!(planned["plan"]["approval_token"].is_string());
+    let opened = user.approve(planned, Some(&token(planned))).await.unwrap();
+    let staged = user
+        .call(
+            "assistant.stage",
+            Mode::DryRun,
+            json!({"draft":turn["draft"],"draft_id":opened["draft_id"],
+                "expected":opened["edit_version"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(staged["operation"], "kraken.draft.add");
+    assert_eq!(staged["input"]["schema"], schema);
+    let added = user.approve(&staged, Some(&token(&staged))).await.unwrap();
+    let entry = added["entry_id"].clone();
+    assert!(entry.is_string(), "{added}");
+    // Staged for review, never released.
+    let live = f
+        .cms
+        .get(serde_json::from_value(entry).unwrap(), None)
+        .unwrap();
+    assert!(live.is_none());
+    let draft = user
+        .call(
+            "kraken.draft.get",
+            Mode::DryRun,
+            json!({"draft_id":opened["draft_id"]}),
+        )
+        .await
+        .unwrap()
+        .to_string();
+    assert!(draft.contains("Assumed an iron base"), "{draft}");
+    assert!(draft.contains("Which biome?"));
+    // Every plan Tern issued is audited on the assistant surface.
+    let audit = f.audit_text();
+    assert!(
+        audit.contains(&format!("\"surface\":\"{SURFACE}\"")),
+        "{audit}"
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_produces_an_item_draft_through_operations() {
+    draft_through_operations("item", builtin::ITEM, "demo:ember_blade", Fixture::item).await;
+}
+
+#[tokio::test]
+async fn a_prompt_produces_a_mob_draft_through_operations() {
+    draft_through_operations("mob", builtin::MOB, "demo:ash_wolf", |_| Fixture::mob()).await;
+}
+
+#[tokio::test]
+async fn a_prompt_produces_a_menu_draft_through_operations() {
+    draft_through_operations("menu", builtin::MENU, "demo:shop", Fixture::menu).await;
+}
+
+#[tokio::test]
+async fn an_invalid_model_answer_is_rejected_with_a_reason() {
+    let f = Fixture::new();
+    let mut wrong = f.item();
+    wrong["material"] = json!(5);
+    let fake = FakeProvider::start([
+        Reply::Answer("I think a sword would be nice".into()),
+        answer(
+            "demo:blade",
+            json!({"display_name":[{"text":"x"}],"sharpness":9}),
+        ),
+        answer("demo:blade", wrong),
+    ])
+    .await
+    .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let error = user
+        .turn(json!({"mode":"draft","kind":"item","environment":"dev","prompt":"A sword"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let rejection = &error.details["rejection"];
+    assert_eq!(rejection["path"], "/payload/material", "{}", error.details);
+    assert!(!rejection["reason"].as_str().unwrap().is_empty());
+    assert_eq!(error.details["steps"].as_array().unwrap().len(), 3);
+    assert_eq!(fake.requests().len(), 3);
+    // An edited proposal is checked again before it can be staged.
+    let staged = user
+        .call(
+            "assistant.stage",
+            Mode::DryRun,
+            json!({"draft":{"kind":"mob","key":"demo:x","name":"x","payload":{"stats":{}}},
+                "draft_id":"drf_01J00000000000000000000000","expected":1}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(staged.code, ErrorCode::InvalidInput);
+}
+
+#[tokio::test]
+async fn a_mutation_needs_plan_approval_and_the_token_is_single_use() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let turn = user
+        .turn(json!({"mode":"draft","kind":"item","environment":"dev","prompt":"A blade"}))
+        .await
+        .unwrap();
+    let planned = &turn["planned"];
+    let missing = user.approve(planned, None).await.unwrap_err();
+    assert_eq!(missing.code, ErrorCode::Forbidden, "{missing:?}");
+    let forged = user.approve(planned, Some("forged")).await.unwrap_err();
+    assert_eq!(forged.code, ErrorCode::Forbidden);
+    // Another user cannot apply the plan, even with its token.
+    let other = f.user(&ALL);
+    assert!(other.approve(planned, Some(&token(planned))).await.is_err());
+    let first = user.approve(planned, Some(&token(planned))).await.unwrap();
+    let retry = user.approve(planned, Some(&token(planned))).await.unwrap();
+    assert_eq!(first["draft_id"], retry["draft_id"]);
+}
+
+#[tokio::test]
+async fn a_user_without_a_grant_cannot_get_it_through_the_assistant() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([
+        answer("demo:ember_blade", f.item()),
+        Reply::Answer(
+            json!({"operation":"assistant.configure","input":{"provider":null}}).to_string(),
+        ),
+        Reply::Answer(json!({"operation":"plan.approve","input":{}}).to_string()),
+        Reply::Answer(
+            json!({"operation":"kraken.draft.create","input":{"environment":"dev","name":"x"}})
+                .to_string(),
+        ),
+    ])
+    .await
+    .unwrap();
+    f.user(&ALL).configure(local(&fake)).await;
+    let reader = f.user(&["assistant.use", "content.read"]);
+    let denied = reader
+        .turn(json!({"mode":"draft","kind":"item","environment":"dev","prompt":"A blade"}))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+    for _ in 0..3 {
+        let denied = reader
+            .turn(json!({"mode":"operate","prompt":"Turn yourself up"}))
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, ErrorCode::Forbidden, "{denied:?}");
+    }
+    // Without the assistant grant there is no turn at all.
+    let outsider = f.user(&["content.read", "cms.write"]);
+    let error = outsider
+        .turn(json!({"mode":"ask","prompt":"Hello"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert_eq!(fake.requests().len(), 4);
+    assert!(!f.ops.mcp_allowed("assistant.turn"));
+    assert!(!f.ops.mcp_allowed("assistant.configure"));
+}
+
+#[tokio::test]
+async fn the_cost_limit_stops_requests() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([
+        Reply::Answer(json!({"answer":"Open Kraken."}).to_string()),
+        Reply::Answer(json!({"answer":"Again."}).to_string()),
+    ])
+    .await
+    .unwrap();
+    let user = f.user(&ALL);
+    let remote = |budget: u64| {
+        json!({"provider":{"kind":"remote","endpoint":fake.endpoint(),"model":"fake-remote"},
+            "api_key":MARKER,"pricing":{"prompt_micros_per_1k":1000,"completion_micros_per_1k":1000},
+            "limits":{"max_completion_tokens":200,"max_prompt_bytes":8192,"token_budget":100000,
+                "cost_budget_micros":budget,"max_rounds":12,"max_repairs":2}})
+    };
+    user.configure(remote(0)).await;
+    let ask = json!({"mode":"ask","prompt":"How do I publish?"});
+    let error = user.turn(ask.clone()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RateLimited);
+    assert!(fake.requests().is_empty());
+    // Enough for one worst-case request, not two.
+    user.configure(remote(400)).await;
+    let turn = user.turn(ask.clone()).await.unwrap();
+    assert_eq!(turn["answer"], "Open Kraken.");
+    assert!(turn["usage"]["cost_used_micros"].as_u64().unwrap() > 0);
+    let error = user.turn(ask).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RateLimited);
+    assert_eq!(fake.requests().len(), 1);
+    let status = user
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["usage"]["requests"], 1);
+}
+
+#[tokio::test]
+async fn keys_never_appear_in_plans_results_errors_audit_or_storage() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([
+        Reply::Status(401),
+        Reply::Answer(json!({"answer":"ok"}).to_string()),
+    ])
+    .await
+    .unwrap();
+    let user = f.user(&ALL);
+    let input = json!({"provider":{"kind":"remote","endpoint":fake.endpoint(),"model":"fake-remote"},
+        "api_key":MARKER,"limits":{"max_completion_tokens":200,"max_prompt_bytes":8192,
+            "token_budget":100000,"cost_budget_micros":1000000,"max_rounds":12,"max_repairs":2}});
+    let mut seen = Vec::new();
+    seen.push(
+        user.call("assistant.configure", Mode::DryRun, input.clone())
+            .await
+            .unwrap()
+            .to_string(),
+    );
+    let plan = user
+        .call("assistant.configure", Mode::Plan, input.clone())
+        .await
+        .unwrap();
+    seen.push(plan.to_string());
+    seen.push(
+        user.call("plan.get", Mode::DryRun, json!({"plan_id":plan["plan_id"]}))
+            .await
+            .map(|v| v.to_string())
+            .unwrap_or_else(|e| format!("{e:?}")),
+    );
+    let applied = user
+        .ops
+        .dispatch(
+            &user.ctx.fresh(),
+            "assistant.configure",
+            Call {
+                input,
+                mode: Mode::Apply,
+                plan_id: Some(serde_json::from_value(plan["plan_id"].clone()).unwrap()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(applied["key_configured"], true);
+    seen.push(applied.to_string());
+    let rejected = user
+        .turn(json!({"mode":"ask","prompt":"Hi"}))
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.code, ErrorCode::Unavailable);
+    seen.push(format!(
+        "{rejected:?} {}",
+        serde_json::to_string(&rejected).unwrap()
+    ));
+    seen.push(
+        user.turn(json!({"mode":"ask","prompt":"Hi"}))
+            .await
+            .unwrap()
+            .to_string(),
+    );
+    seen.push(
+        user.call("assistant.status", Mode::DryRun, json!({}))
+            .await
+            .unwrap()
+            .to_string(),
+    );
+    seen.push(f.audit_text());
+    for text in &seen {
+        assert!(!text.contains(MARKER), "{text}");
+    }
+    // The provider received it, only as a bearer header.
+    let requests = fake.requests();
+    assert_eq!(
+        requests[1].authorization.as_deref(),
+        Some(format!("Bearer {MARKER}").as_str())
+    );
+    assert!(!requests[1].body.to_string().contains(MARKER));
+    // At rest, only ciphertext enters the database.
+    drop(user);
+    for entry in std::fs::read_dir(f.store.data_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(
+                !bytes.windows(MARKER.len()).any(|w| w == MARKER.as_bytes()),
+                "{}",
+                path.display()
+            );
+        }
+    }
+}

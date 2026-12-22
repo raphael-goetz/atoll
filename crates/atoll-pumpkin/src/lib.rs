@@ -13,6 +13,7 @@ mod console;
 mod distro;
 mod hud;
 mod instance;
+pub mod items;
 mod lighting;
 mod lobby;
 mod menus;
@@ -208,6 +209,7 @@ impl Engine {
             prepared = prepared.with_static_world(policy.for_level());
         }
         let server = prepared.load_worlds().await.map_err(setup_error)?;
+        let items = items::install(&server);
         if config.distro == Some(Distro::Build) {
             build::install(&server, build)?;
         }
@@ -287,6 +289,7 @@ impl Engine {
             storage: active_storage,
             blocks,
             arena,
+            items,
             outcome: None,
             task: Some(task),
         };
@@ -331,6 +334,7 @@ pub struct RunningEngine {
     storage: Weak<storage::Storage>,
     blocks: Arc<blocks::Slot>,
     arena: Option<Arc<arena::Arena>>,
+    items: Arc<items::ItemRuntime>,
     outcome: Option<SaveOutcome>,
     task: Option<JoinHandle<Result<SaveOutcome, EngineError>>>,
 }

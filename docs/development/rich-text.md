@@ -91,5 +91,5 @@ The [pinned Java version](../../crates/atoll-content/src/lib.rs) uses
 [style](../../vendor/pumpkin/crates/pumpkin-util/src/text/style.rs),
 [click](../../vendor/pumpkin/crates/pumpkin-util/src/text/click.rs) and
 [hover](../../vendor/pumpkin/crates/pumpkin-util/src/text/hover.rs) definitions.
-[Golden fixtures](../../crates/atoll-content/tests/rich_text.rs) cover the
+[Golden fixtures](../../crates/atoll-content/tests/all/rich_text.rs) cover the
 tree, component output, escaping, palette conversion and diagnostics.

@@ -17,6 +17,7 @@ pub mod edge;
 pub mod exchange;
 mod frame;
 pub mod hud;
+pub mod items;
 mod join;
 pub mod limbo;
 pub mod menus;

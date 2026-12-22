@@ -4,6 +4,7 @@
 mod api;
 mod editor;
 mod explorer;
+mod models;
 mod packs;
 mod release;
 mod review;
@@ -46,6 +47,7 @@ pub(super) fn environment_label(name: &str) -> &'static str {
 enum View {
     Explorer,
     Packs,
+    Models,
     Designer {
         schema: String,
         version: u32,
@@ -69,6 +71,7 @@ impl View {
         match self {
             Self::Explorer => "explorer",
             Self::Packs => "packs",
+            Self::Models => "models",
             Self::Designer { .. } => "schema",
             Self::Entry { .. } => "entry",
             Self::Review { .. } => "review",
@@ -113,6 +116,7 @@ impl View {
         match self {
             Self::Explorer => rsx! { explorer::Explorer {} },
             Self::Packs => rsx! { packs::Packs {} },
+            Self::Models => rsx! { models::Models {} },
             Self::Designer { schema, version } => rsx! { editor::Designer { schema, version } },
             Self::Entry {
                 schema,
@@ -217,6 +221,7 @@ pub(super) fn Kraken(
     let view = match screen.as_deref().unwrap_or("explorer") {
         "explorer" => View::Explorer,
         "packs" => View::Packs,
+        "models" => View::Models,
         "schema" => View::Designer { schema, version },
         "entry" if !schema.is_empty() || entry.is_some() => View::Entry {
             schema,
@@ -306,6 +311,7 @@ fn Screen(view: View, environment: String, network: NetworkId) -> Element {
             },
         ),
         ("Packs", Glyph::Box, View::Packs),
+        ("Models", Glyph::Box, View::Models),
     ];
     let current = view.name();
     rsx! {

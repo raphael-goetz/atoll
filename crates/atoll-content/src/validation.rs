@@ -4,8 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AssetHash, AssetRef, Block, ContentId, ContentSet, Definition, Font, Glyph, GlyphRef, Hud,
-    Item, JAVA_VERSION, Key, Kind, RichText, SCHEMA_VERSION, Vec3,
+    AssetHash, AssetRef, Block, ContentId, ContentSet, Definition, Font, Furniture, Glyph,
+    GlyphRef, Hud, Item, JAVA_VERSION, Key, Kind, RichText, SCHEMA_VERSION, Vec3,
 };
 
 /// Whether a finding blocks publication.
@@ -170,6 +170,13 @@ impl Item {
 impl Block {
     /// Validate one draft block and collect its model, texture, loot and
     /// sound dependencies. The release graph resolves their exact revisions.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
+impl Furniture {
+    /// Validate one draft furnishing and collect its model dependency.
     pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
         analyze_draft(|cx| self.inspect(cx))
     }

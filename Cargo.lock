@@ -371,6 +371,18 @@ dependencies = [
 [[package]]
 name = "atoll-ai"
 version = "0.0.0"
+dependencies = [
+ "atoll-ai",
+ "axum",
+ "reqwest 0.13.5",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "zeroize",
+]
 
 [[package]]
 name = "atoll-api"
@@ -410,6 +422,7 @@ name = "atoll-auth"
 version = "0.0.0"
 dependencies = [
  "argon2",
+ "atoll-ai",
  "atoll-kraken",
  "atoll-moderation",
  "atoll-ops",
@@ -733,6 +746,7 @@ dependencies = [
 name = "atoll-ops"
 version = "0.0.0"
 dependencies = [
+ "atoll-ai",
  "atoll-auth",
  "atoll-chat",
  "atoll-content",
@@ -949,18 +963,22 @@ dependencies = [
  "atoll-content",
  "atoll-kraken",
  "atoll-mapview",
+ "atoll-model",
  "atoll-ops",
  "atoll-store",
  "atoll-types",
  "atoll-ui",
  "atoll-world",
  "axum",
+ "base64 0.22.1",
+ "blake3",
  "dioxus",
  "dioxus-history",
  "dioxus-html",
  "futures-channel",
  "gloo-timers 0.4.0",
  "js-sys",
+ "png",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
@@ -1045,6 +1063,7 @@ dependencies = [
  "hkdf",
  "hmac 0.13.0",
  "pumpkin-data",
+ "pumpkin-nbt",
  "pumpkin-protocol",
  "pumpkin-util",
  "rand 0.10.5",

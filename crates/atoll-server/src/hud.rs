@@ -205,7 +205,7 @@ mod tests {
         )
         .await?
         .context("no verified release")?;
-
+        let pinned = (active.view, active.release);
         let engine = Engine::start(EngineConfig {
             data_dir: root.path().join("engine"),
             port: 0,
@@ -216,7 +216,7 @@ mod tests {
         })
         .await?;
         assert!(install(&engine, None)?.huds().is_none());
-        let mut commands = install(&engine, Some(&active))?;
+        let mut commands = install(&engine, Some(&pinned))?;
         assert!(commands.huds().is_some());
         assert!(!commands.handle("say hello")?);
         assert!(commands.handle("atoll:hud {").is_err());

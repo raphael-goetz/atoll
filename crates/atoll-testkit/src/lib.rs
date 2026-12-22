@@ -32,6 +32,7 @@
 //! # }
 //! ```
 
+mod items;
 mod session;
 mod terrain;
 
@@ -226,6 +227,8 @@ pub enum BotEvent {
         /// Position after applying the movement.
         position: [f64; 3],
     },
+    /// An inventory slot, window or item cooldown update.
+    Item(atoll_wire::items::ItemPacket),
     /// An item display entered view, such as one bone of a rigged actor.
     DisplaySpawned {
         /// Entity ID within this world.
@@ -480,8 +483,9 @@ impl Bot {
             .await
     }
 
-    /// Click a window slot against a state ID, see [`atoll_wire::menus::click`].
-    pub async fn click(
+    /// Click a slot of an open window against a state ID, see
+    /// [`atoll_wire::menus::click`].
+    pub async fn click_window(
         &self,
         window: i32,
         state: i32,

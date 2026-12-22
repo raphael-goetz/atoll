@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use super::{
     CURSOR, DELIVERIES, DESTINATIONS, Delivery, DeliveryKey, Destination, EventType, Id, PENDING,
-    State, Status, View, conflict, destination, events, internal, invalid, secrets::Key, transport,
+    State, Status, View, conflict, destination, endpoint, events, internal, invalid, secrets::Key,
+    transport,
 };
 use crate::{
     Context, Impact, Mutation, Operation, Preview, PrincipalKind, ReadOperation, RegistrationError,
@@ -142,6 +143,12 @@ struct Config {
     /// Empty selects all environments. Use "network" for maps and sanctions.
     #[serde(default)]
     environments: BTreeSet<String>,
+    /// Body format: the signed Atoll envelope or a Discord message.
+    #[serde(default)]
+    format: super::redact::Format,
+    /// HTTPS address of Studio for links in moderation notifications.
+    #[serde(default)]
+    studio_url: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -208,6 +215,25 @@ fn private_grant(private: bool) -> Vec<String> {
 }
 
 impl Config {
+    /// The config as plans, previews and review copies may show it.
+    fn public(&self) -> Result<Value, ApiError> {
+        let mut value = encode(self)?;
+        if endpoint::secret(self.format) {
+            endpoint::hide(&mut value, &self.url);
+        }
+        Ok(value)
+    }
+
+    /// Wire input for the plan fingerprint, with a secret URL replaced by
+    /// its digest so the plan still binds it.
+    fn wire(&self, wire: &Value) -> Value {
+        let mut value = wire.clone();
+        if endpoint::secret(self.format) {
+            endpoint::hide(&mut value, &self.url);
+        }
+        value
+    }
+
     fn validate(&self, ctx: &Context, private: bool, development: bool) -> Result<(), ApiError> {
         if private
             && (ctx.principal.kind() != PrincipalKind::Staff || !ctx.principal.allows(PRIVATE))
@@ -231,6 +257,16 @@ impl Config {
         {
             return Err(invalid(
                 "Provide a description, at least one event and valid environments",
+            ));
+        }
+        if let Some(link) = &self.studio_url
+            && (link.len() > 512
+                || !link.starts_with("https://") && !(development && link.starts_with("http://"))
+                || link.contains(['?', '#', '@'])
+                || link.chars().any(|c| c.is_whitespace() || c.is_control()))
+        {
+            return Err(invalid(
+                "Use an HTTPS Studio address without query or credentials",
             ));
         }
         Ok(())
@@ -261,6 +297,10 @@ operation!(
 impl Mutation for Create {
     const ONE_TIME_OUTPUT: bool = true;
 
+    fn normalized_input(input: &Subscribe, wire: &Value) -> Result<Value, ApiError> {
+        Ok(input.config.wire(wire))
+    }
+
     fn prepare(&self, ctx: &Context, _: &Subscribe) -> Result<Context, ApiError> {
         prepare_key(ctx)
     }
@@ -285,7 +325,7 @@ impl Mutation for Create {
         Ok(Preview {
             observed: Value::Null,
             impact: Impact {
-                changes: json!({"subscribe":input.config, "allow_private":input.allow_private, "development_http":input.development_http}),
+                changes: json!({"subscribe":input.config.public()?, "allow_private":input.allow_private, "development_http":input.development_http}),
                 warnings: vec!["The signing secret is shown only once.".into()],
                 ..Impact::default()
             },
@@ -299,10 +339,11 @@ impl Mutation for Create {
         if tx.get(CURSOR, &())?.is_none() {
             tx.put(CURSOR, &(), &after, Some(0))?;
         }
+        let url = input.config.url;
         let view = View {
             id,
             owner: ctx.principal.id.clone(),
-            url: input.config.url,
+            url: String::new(),
             description: input.config.description,
             events: input.config.events,
             environments: input.config.environments,
@@ -314,14 +355,19 @@ impl Mutation for Create {
             failed: 0,
             consecutive_failures: 0,
             last_failure_at: None,
+            format: input.config.format,
+            studio_url: input.config.studio_url,
         };
-        let dest = Destination {
+        let mut dest = Destination {
             scope: ctx.principal.scope.clone(),
             after,
             previous: Vec::new(),
             secrets,
             view,
+            sealed_url: None,
         };
+        let data_dir = ctx.service::<WriteServices>()?.store.data_dir().to_owned();
+        endpoint::store(&data_dir, &mut dest, url)?;
         tx.put(DESTINATIONS, &id, &dest, Some(0))?;
         Ok(Issued {
             id,
@@ -435,6 +481,10 @@ operation!(
 );
 
 impl Mutation for Update {
+    fn normalized_input(input: &Edit, wire: &Value) -> Result<Value, ApiError> {
+        Ok(input.config.wire(wire))
+    }
+
     fn related_grants(input: &Edit, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
         Ok(private_grant(
             tx.get(DESTINATIONS, &input.id)?
@@ -453,15 +503,17 @@ impl Mutation for Update {
         input
             .config
             .validate(ctx, view.allow_private, view.development_http)?;
-        let mut result = preview(input.id, row.version, encode(&input.config)?)?;
+        let mut result = preview(input.id, row.version, input.config.public()?)?;
         result.impact.warnings.push("A new URL cancels outstanding deliveries. Narrowing filters cancels deliveries outside the new subscription.".into());
         Ok(result)
     }
 
     fn apply(&self, ctx: &Context, input: Edit, tx: &mut WriteTx) -> Result<Receipt, ApiError> {
         let mut dest = destination(tx, &ctx.principal.scope, input.id)?.value;
+        let data_dir = ctx.service::<WriteServices>()?.store.data_dir().to_owned();
+        let moved = endpoint::target(&data_dir, &dest)? != input.config.url
+            || dest.view.format != input.config.format;
         let view = &mut dest.view;
-        let moved = view.url != input.config.url;
         super::worker::require_idle(input.id)?;
         if moved {
             dest.after = tx.outbox_tail()?;
@@ -480,10 +532,11 @@ impl Mutation for Update {
                 });
             }
         }
-        view.url = input.config.url;
         view.description = input.config.description;
         view.events = input.config.events;
         view.environments = input.config.environments;
+        view.format = input.config.format;
+        view.studio_url = input.config.studio_url;
         for key in pending(tx, input.id)? {
             let mut item = tx.get(DELIVERIES, &key)?.ok_or_else(internal)?.value;
             if moved || !view.accepts(&item.event) {
@@ -498,6 +551,7 @@ impl Mutation for Update {
                 tx.delete(PENDING, &key, None)?;
             }
         }
+        endpoint::store(&data_dir, &mut dest, input.config.url)?;
         tx.put(DESTINATIONS, &input.id, &dest, None)?;
         Ok(Receipt::changed(input.id))
     }

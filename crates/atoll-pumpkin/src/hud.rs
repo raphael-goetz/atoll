@@ -373,8 +373,10 @@ impl Viewer {
             send(player, &remove_sidebar());
             self.sent.sidebar = false;
         }
-        let ids: Vec<_> = self.shown.keys().copied().collect();
-        for id in ids {
+        // Clients stack boss bars in arrival order. Handle IDs do not keep it.
+        let mut ids: Vec<_> = self.shown.iter().map(|(id, s)| (s.order, *id)).collect();
+        ids.sort_unstable_by_key(|(order, _)| *order);
+        for (_, id) in ids {
             self.show(player, id, true);
         }
         self.flush(player, now, true);
