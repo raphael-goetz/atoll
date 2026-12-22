@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_content::{
-    AssetRef, CarrierFamily, ContentId, ContentSet, Definition, GlyphAdvances, Key, Sound,
-    SoundSource,
+    AssetHash, AssetRef, CarrierFamily, ContentId, ContentSet, Definition, GlyphAdvances, Key,
+    Recording, Sound, SoundSource,
 };
 use atoll_model::RuntimeRig;
 use atoll_store::BlobId;
@@ -29,6 +29,7 @@ pub(super) struct Renderer<'a> {
     pub(super) rigs: BTreeMap<ContentId, RuntimeRig>,
     pub(super) glyph_advances: GlyphAdvances,
     pub(super) font_textures: BTreeMap<String, Bitmap>,
+    pub(super) recordings: BTreeMap<AssetHash, Recording>,
     pub(super) warnings: Vec<Diagnostic>,
     size: u64,
 }
@@ -73,6 +74,7 @@ impl<'a> Renderer<'a> {
             rigs: BTreeMap::new(),
             glyph_advances: BTreeMap::new(),
             font_textures: BTreeMap::new(),
+            recordings: BTreeMap::new(),
             warnings: Vec::new(),
             files: BTreeMap::new(),
             limits: Limits::default(),
@@ -273,7 +275,7 @@ impl<'a> Renderer<'a> {
                 }
                 Definition::Font(font) => self.font(*id, key, font, &path)?,
                 Definition::Sound(sound) => {
-                    let event = self.sound(sound, &path, |id| &entries[&id].1.key)?;
+                    let event = self.sound(sound, key, &path, |id| &entries[&id].1.key)?;
                     let catalog = events.entry(key.namespace()).or_insert_with(|| json!({}));
                     catalog[key.path()] = event;
                 }
@@ -312,6 +314,7 @@ impl<'a> Renderer<'a> {
     fn sound(
         &mut self,
         sound: &Sound,
+        event: &Key,
         path: &str,
         key: impl Fn(ContentId) -> &'a Key,
     ) -> Result<Value, Diagnostic> {
@@ -328,10 +331,25 @@ impl<'a> Renderer<'a> {
                 } => {
                     let pointer = format!("{path}/variants/{i}/source/asset");
                     let name = location(&asset.path, "sounds/", ".ogg");
-                    let bytes = self.read(asset, &pointer, DiagnosticCode::MissingAsset)?;
-                    assets::sound::validate(&bytes, &self.limits)
-                        .map_err(|e| invalid(&pointer, e))?;
-                    self.put(file(&name, "sounds", ".ogg"), bytes, &pointer)?;
+                    // A release with many sounds needs the name, not only an index.
+                    let named = |mut finding: Diagnostic| {
+                        finding.message = format!("{event}, {}: {}", asset.path, finding.message);
+                        finding
+                    };
+                    let bytes = self
+                        .read(asset, &pointer, DiagnosticCode::MissingAsset)
+                        .map_err(named)?;
+                    let audio = assets::sound::validate(&bytes, &self.limits)
+                        .map_err(|e| named(invalid(&pointer, e)))?;
+                    self.recordings.insert(
+                        asset.hash.clone(),
+                        Recording {
+                            duration_ms: audio.duration_ms,
+                            channels: audio.channels,
+                        },
+                    );
+                    self.put(file(&name, "sounds", ".ogg"), bytes, &pointer)
+                        .map_err(named)?;
                     value["name"] = json!(name);
                     value["stream"] = json!(stream);
                     value["preload"] = json!(preload);
