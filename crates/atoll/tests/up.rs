@@ -118,11 +118,20 @@ struct Ready {
 
 // Keep the returned directory for the lifetime of the process.
 fn up(data: &Path, offline: bool, json: bool) -> Result<(Command, Option<tempfile::TempDir>)> {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).to_string();
+    // Two consecutive ports from here, or free ones.
+    let base = match std::env::var("ATOLL_UP_TEST_PORT") {
+        Ok(port) => port.parse::<u16>().context("ATOLL_UP_TEST_PORT")?,
+        Err(_) => 0,
+    };
+    let address = |port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)).to_string();
     let mut command = atoll();
     command
-        .args(["up", "--listen-api", &address])
-        .args(["--listen-public", &address, "--data-dir"])
+        .args(["up", "--listen-api", &address(base)])
+        .args([
+            "--listen-public",
+            &address(if base == 0 { 0 } else { base + 1 }),
+        ])
+        .arg("--data-dir")
         .arg(data)
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
@@ -1529,6 +1538,128 @@ fn publish_item(data: &Path, network: NetworkId, name: &str) -> Result<(String, 
     })?;
     let release = cms.publish(draft.id, candidate.digest, author)?.release;
     Ok((release.to_string(), row.id.to_string()))
+}
+
+/// Upload a file and register it in the network's library, as Studio does.
+async fn register(staff: &Client, path: &str, used_as: &str, bytes: Vec<u8>) -> Result<Value> {
+    let name = path.rsplit(['/', ':']).next();
+    let receipt: Value = staff.upload("asset", name, bytes).await?;
+    let input = json!({"upload": receipt["upload"], "path": path, "used_as": used_as});
+    change(staff, "asset.register", input).await
+}
+
+// What a new installation meets first: an idle player in the lobby, then the
+// first item someone publishes. Everything goes through the public API while
+// the network runs.
+#[tokio::test]
+#[ignore = "watches the lobby for three minutes"]
+async fn an_idle_player_is_safe_and_an_uploaded_item_reaches_the_lobby() -> Result<()> {
+    const IDLE: Duration = Duration::from_secs(180);
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let (network, ready) = Network::start(dir.path(), true).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    let lobby = ready.instance(&staff, "ready").await?;
+    println!("lobby capabilities: {}", lobby["runtime"]["capabilities"]);
+    ensure!(capable(&lobby, "distro.lobby"), "{lobby}");
+
+    let mut bot = Bot::connect(ready.public, collector("Idler")).await?;
+    ready.occupied(&staff).await?;
+    let started = Instant::now();
+    let mut seen = 0;
+    while let Some(left) = IDLE.checked_sub(started.elapsed()) {
+        let Ok(event) = timeout(left, bot.events().recv()).await else {
+            break;
+        };
+        seen += 1;
+        match event? {
+            BotEvent::OtherSpawned { kind, .. } => anyhow::bail!("a {kind} appeared"),
+            BotEvent::Disconnect { reason } => anyhow::bail!("disconnected: {reason}"),
+            _ => {}
+        }
+    }
+    ensure!(seen > 0, "no event from the lobby");
+    println!("no mob in {:?}, {seen} events", started.elapsed());
+    // Still alive and connected to the same server.
+    lobby_echo(&ready, &staff, &mut bot, "still here").await?;
+    bot.disconnect().await?;
+
+    change(&staff, "kraken.schema.install_packs", json!({})).await?;
+    let mut texture = Vec::new();
+    let mut encoder = png::Encoder::new(&mut texture, 16, 16);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&[180; 16 * 16 * 4])?;
+    writer.finish()?;
+    register(&staff, "demo:textures/wood.png", "texture", texture).await?;
+    let sides = json!({"texture": 0, "uv": [0, 0, 16, 16]});
+    let project = serde_json::to_vec(&json!({
+        "meta": {"format_version": "5.0"}, "resolution": {"width": 16, "height": 16},
+        "textures": [{"id": "skin", "name": "wood.png", "relative_path": "textures/wood.png",
+                      "uv_width": 16, "uv_height": 16}],
+        "outliner": [{"uuid": "base", "name": "base", "origin": [8, 0, 8], "children": ["cube"]}],
+        "elements": [{"uuid": "cube", "from": [4, 0, 4], "to": [12, 8, 12], "origin": [8, 0, 8],
+                      "faces": {"north": sides, "south": sides}}],
+    }))?;
+    let model = register(&staff, "demo:lantern.bbmodel", "blockbench", project).await?;
+    let item = json!({
+        "display_name": [{"text": "Lantern"}], "material": "minecraft:paper",
+        "model": {"path": model["path"], "hash": model["hash"]},
+    });
+    let release = publish_entry(&staff, "demo:lantern", "atoll.item", item).await?;
+    let row = ready.serving_release(&staff, &release).await?;
+    ensure!(
+        capable(&row, "distro.lobby") && capable(&row, "items"),
+        "{row}"
+    );
+    let installed = staff
+        .read::<Vec<Value>>("item.engine.list", &engine(&ready, &row, &release))
+        .await?
+        .output;
+    println!("release {release} serves {installed:?}");
+    ensure!(installed.len() == 1, "{installed:?}");
+
+    let mut bot = Bot::connect(ready.public, collector("Collector")).await?;
+    ready.occupied(&staff).await?;
+    let row = ready
+        .until(&staff, "the player in the status", |row, _| {
+            row["phase"] == "allocated" && row["runtime"]["connections"] == 1
+        })
+        .await?;
+    let mut give = engine(&ready, &row, &release);
+    give["player"] = json!(bot.uuid());
+    give["id"] = installed[0]["id"].clone();
+    give["count"] = json!(1);
+    change(&staff, "item.deliver", give).await?;
+    bot.wait_for(
+        |event| {
+            use atoll_wire::items::ItemPacket;
+            let custom = |stack: &atoll_wire::items::SlotStack| {
+                stack.material == "minecraft:paper"
+                    && stack.component("minecraft:custom_data").is_some()
+            };
+            match event {
+                BotEvent::Item(ItemPacket::Slot {
+                    window: 0,
+                    stack: Some(stack),
+                    ..
+                }) => custom(stack),
+                BotEvent::Item(ItemPacket::Content { window: 0, slots }) => {
+                    slots.iter().flatten().any(custom)
+                }
+                _ => false,
+            }
+        },
+        WAIT,
+    )
+    .await
+    .context("waiting for the uploaded item")?;
+    println!("the uploaded item arrived in the player's inventory");
+    bot.disconnect().await?;
+    network.shutdown().await
 }
 
 fn item_model(name: &str) -> String {

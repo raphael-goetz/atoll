@@ -56,8 +56,9 @@ following its environment, so your rollback holds. The plan says so. Call
   the release of its current revision. Publish a template revision to pin
   another release by hand, or none to run vanilla.
 
-A lobby created before this version does not follow anything yet. Call
-`group.content.set` once with `follow` set to `dev`.
+A bundled lobby created by an earlier version starts to follow `dev` at the
+next start of `atoll up`, unless you pinned a release on it by hand. Groups
+you created yourself follow only after `group.content.set`.
 
 ## When something goes wrong
 
