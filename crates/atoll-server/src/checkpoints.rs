@@ -66,15 +66,19 @@ impl Checkpoints {
         }
     }
 
-    /// Log what a finished checkpoint did.
+    /// Log what a finished checkpoint did and how long the game waited for it,
+    /// also when nothing was published.
     fn report(&mut self, save: BackgroundSave, elapsed_ms: u64) {
+        let flush_ms = millis(save.stalls.flush);
+        let stalled_ms = millis(save.stalls.settle);
         match save.outcome {
             Ok(SaveOutcome::Saved { digest, .. }) => {
                 self.given_up = 0;
                 info!(
                     %digest,
                     elapsed_ms,
-                    stalled_ms = millis(save.stalls.settle),
+                    flush_ms,
+                    stalled_ms,
                     settling_ms = millis(save.stalls.copy),
                     copied_bytes = save.stalls.copied_bytes,
                     "world checkpoint published"
@@ -90,6 +94,8 @@ impl Checkpoints {
                         limit,
                         given_up,
                         elapsed_ms,
+                        flush_ms,
+                        stalled_ms,
                         "world checkpoint given up, too much changed at once"
                     );
                 } else {
@@ -98,6 +104,8 @@ impl Checkpoints {
                         limit,
                         given_up,
                         elapsed_ms,
+                        flush_ms,
+                        stalled_ms,
                         "world checkpoint failed, the previous one stays current"
                     );
                 }
@@ -106,6 +114,8 @@ impl Checkpoints {
                 warn!(
                     %error,
                     elapsed_ms,
+                    flush_ms,
+                    stalled_ms,
                     "world checkpoint failed, the previous one stays current"
                 );
             }
