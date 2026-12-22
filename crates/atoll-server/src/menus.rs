@@ -5,6 +5,7 @@
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -37,6 +38,10 @@ use crate::games::MatchGames;
 /// Paging action IDs, above every slot index.
 const PREVIOUS: u32 = 100;
 const NEXT: u32 = 101;
+
+/// Shortest time between two refreshes of an open page. All value changes in
+/// between are shown by one update.
+const REFRESH: Duration = Duration::from_secs(1);
 
 /// Menus of the pinned release.
 #[derive(Default)]
@@ -75,7 +80,17 @@ struct Open {
     menu: ContentId,
     page: usize,
     locale: String,
+    /// First revision that shows this page. Refreshes keep its actions, so a
+    /// click made just before one still counts.
+    since: u64,
     revision: u64,
+    page_view: PageView,
+}
+
+/// What a viewer sees, and the values it was rendered with.
+struct PageView {
+    values: Values,
+    view: MenuView,
 }
 
 struct State {
@@ -168,15 +183,46 @@ fn bindings(viewer: MenuViewer, now: Timestamp) -> Values {
     .into()
 }
 
+/// Name of a paging arrow in the menu's locale. The server has no copy of the
+/// client's language files, so a language missing here uses the client's own
+/// translation, in the language the player selected.
+fn arrow_name(locale: &str, next: bool) -> Json {
+    let mut tags = locale.split('-');
+    let language = tags.next().unwrap_or_default();
+    let traditional = tags.any(|tag| matches!(tag, "Hant" | "TW" | "HK" | "MO"));
+    let (previous, following) = match language {
+        "en" => ("Previous Page", "Next Page"),
+        "cs" => ("Předchozí strana", "Další strana"),
+        "da" => ("Forrige side", "Næste side"),
+        "de" => ("Vorherige Seite", "Nächste Seite"),
+        "es" => ("Página anterior", "Página siguiente"),
+        "fr" => ("Page précédente", "Page suivante"),
+        "it" => ("Pagina precedente", "Pagina successiva"),
+        "ja" => ("前のページ", "次のページ"),
+        "ko" => ("이전 페이지", "다음 페이지"),
+        "nl" => ("Vorige pagina", "Volgende pagina"),
+        "pl" => ("Poprzednia strona", "Następna strona"),
+        "pt" => ("Página anterior", "Próxima página"),
+        "ru" => ("Предыдущая страница", "Следующая страница"),
+        "sv" => ("Föregående sida", "Nästa sida"),
+        "tr" => ("Önceki sayfa", "Sonraki sayfa"),
+        "uk" => ("Попередня сторінка", "Наступна сторінка"),
+        "zh" if traditional => ("上一頁", "下一頁"),
+        "zh" => ("上一页", "下一页"),
+        _ if next => return json!({"translate": "book.page_button.next"}),
+        _ => return json!({"translate": "book.page_button.previous"}),
+    };
+    json!({"text": if next { following } else { previous }})
+}
+
 /// Add arrows to the neighbouring pages in the last row: previous at the
 /// left, next at the right, each in the free slot closest to its corner. A
 /// last row without room gets one more row below it. Returns false if all
 /// six rows are full and an arrow is missing.
-fn add_paging(view: &mut MenuView, page: usize, pages: usize) -> bool {
+fn add_paging(view: &mut MenuView, page: usize, pages: usize, locale: &str) -> bool {
     let arrows = [
-        page.checked_sub(1)
-            .map(|to| (PREVIOUS, "book.page_button.previous", to)),
-        (page + 1 < pages).then_some((NEXT, "book.page_button.next", page + 1)),
+        page.checked_sub(1).map(|to| (PREVIOUS, to)),
+        (page + 1 < pages).then_some((NEXT, page + 1)),
     ];
     let needed = arrows.iter().flatten().count();
     let free = |view: &MenuView| -> Vec<u8> {
@@ -191,7 +237,7 @@ fn add_paging(view: &mut MenuView, page: usize, pages: usize) -> bool {
         slots = free(view);
     }
     let mut complete = true;
-    for (action, key, to) in arrows.into_iter().flatten() {
+    for (action, to) in arrows.into_iter().flatten() {
         let index = if action == PREVIOUS {
             (!slots.is_empty()).then(|| slots.remove(0))
         } else {
@@ -206,9 +252,8 @@ fn add_paging(view: &mut MenuView, page: usize, pages: usize) -> bool {
             item: "minecraft:arrow".into(),
             model: None,
             count: 1,
-            // The client translates its own key, in its own language.
             name: json!({"text": "", "extra": [
-                {"translate": key}, {"text": format!(" ({}/{pages})", to + 1)}
+                arrow_name(locale, action == NEXT), {"text": format!(" ({}/{pages})", to + 1)}
             ]}),
             action: Some(action),
         });
@@ -261,17 +306,58 @@ impl State {
         menu: ContentId,
         page: usize,
         locale: &str,
-    ) -> Result<MenuView> {
+    ) -> Result<PageView> {
         let menu = self.menu(menu)?;
         let values = bindings(menus.viewer(player)?, Timestamp::now());
         let rendered = menu.render_page(page, locale, &values).map_err(|p| {
             anyhow::anyhow!("menu page cannot be rendered: {}: {}", p.path, p.message)
         })?;
         let mut view = window(&rendered, self.items.as_ref(), self.huds.as_ref(), locale);
-        if !add_paging(&mut view, page, menu.pages.len()) {
+        if !add_paging(&mut view, page, menu.pages.len(), locale) {
             warn!(page, "menu page has no free slot for its paging controls");
         }
-        Ok(view)
+        Ok(PageView { values, view })
+    }
+
+    /// Update every open page whose values changed since it was rendered.
+    fn refresh(&mut self, menus: &Menus) {
+        let players: Vec<_> = self.open.keys().copied().collect();
+        for player in players {
+            if let Err(error) = self.refresh_one(menus, player) {
+                warn!(error = format!("{error:#}"), "menu page not refreshed");
+            }
+        }
+    }
+
+    fn refresh_one(&mut self, menus: &Menus, player: PlayerId) -> Result<()> {
+        let Some(open) = self.open.get(&player) else {
+            return Ok(());
+        };
+        let Ok(viewer) = menus.viewer(player) else {
+            // The viewer left without closing the window.
+            self.open.remove(&player);
+            return Ok(());
+        };
+        let values = bindings(viewer, Timestamp::now());
+        if values == open.page_view.values {
+            return Ok(());
+        }
+        let next = self.render(menus, player, open.menu, open.page, &open.locale);
+        let Some(open) = self.open.get_mut(&player) else {
+            return Ok(());
+        };
+        // Also after an error, so one bad value is reported once.
+        open.page_view.values = values;
+        let next = next?;
+        if next.view != open.page_view.view {
+            match menus.update(player, &next.view) {
+                // The close event is on its way.
+                Err(MenuError::NotOpen) => return Ok(()),
+                result => open.revision = result?,
+            }
+        }
+        open.page_view = next;
+        Ok(())
     }
 
     /// Switch the window a viewer clicked in to another page or menu. A
@@ -284,15 +370,17 @@ impl State {
         page: usize,
     ) -> Result<()> {
         let locale = &self.open.get(&player).context("no menu open")?.locale;
-        let view = self.render(menus, player, menu, page, locale)?;
-        let revision = match menus.update(player, &view) {
+        let page_view = self.render(menus, player, menu, page, locale)?;
+        let revision = match menus.update(player, &page_view.view) {
             Err(MenuError::NotOpen) => return Ok(()),
             result => result?,
         };
         if let Some(open) = self.open.get_mut(&player) {
             open.menu = menu;
             open.page = page;
+            open.since = revision;
             open.revision = revision;
+            open.page_view = page_view;
         }
         Ok(())
     }
@@ -305,12 +393,13 @@ impl State {
         page: usize,
         locale: String,
     ) -> Result<()> {
-        let view = self.render(menus, player, menu, page, &locale)?;
+        let page_view = self.render(menus, player, menu, page, &locale)?;
+        let view = &page_view.view;
         let revision = match self.open.get(&player) {
             Some(_) => menus
-                .update(player, &view)
-                .or_else(|_| menus.open(player, &view))?,
-            None => menus.open(player, &view)?,
+                .update(player, view)
+                .or_else(|_| menus.open(player, view))?,
+            None => menus.open(player, view)?,
         };
         self.open.insert(
             player,
@@ -318,19 +407,21 @@ impl State {
                 menu,
                 page,
                 locale,
+                since: revision,
                 revision,
+                page_view,
             },
         );
         Ok(())
     }
 
     // Each event refers to the revision it was made against. Anything for
-    // an older view is ignored; the engine already refused stale clicks.
+    // another page is ignored; the engine already refused stale clicks.
     fn event(&mut self, menus: &Menus, event: MenuEvent) -> Result<Option<Signal>> {
         let Some(open) = self.open.get(&event.player) else {
             return Ok(None);
         };
-        if open.revision != event.revision {
+        if !(open.since..=open.revision).contains(&event.revision) {
             return Ok(None);
         }
         match event.kind {
@@ -456,6 +547,8 @@ fn start(
     let state = Arc::new(Mutex::new(State::new(content, items, huds)));
     let (pump, shared) = (menus.clone(), Arc::clone(&state));
     tokio::spawn(async move {
+        let mut refresh = tokio::time::interval(REFRESH);
+        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             // Clicks go first, so they meet the view they were made against.
             let result = tokio::select! {
@@ -471,6 +564,10 @@ fn start(
                 }
                 Some((player, menu)) = uses.recv() => {
                     lock(&shared).open_with_item(&pump, player, menu).context("menu item")
+                }
+                _ = refresh.tick() => {
+                    lock(&shared).refresh(&pump);
+                    Ok(())
                 }
             };
             if let Err(error) = result {
@@ -532,8 +629,6 @@ impl Commands {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use atoll_game_host::{Capability, GameManifest, HostPolicy, testing};
     use atoll_pumpkin::{Distro, Engine, EngineConfig, MatchTemplate, WorldKind};
     use atoll_testkit::{Bot, BotEvent, BotOptions};
@@ -729,9 +824,9 @@ mod tests {
         assert_eq!(first.name(0), Some("Viewer: 2 online"));
         // The authored corner stays. The control takes the slot beside it.
         assert_eq!(first.name(8), Some("Info"));
-        assert_eq!(first.name(7), Some("Next Page (2/2)"));
+        assert_eq!(first.name(7), Some("Nächste Seite (2/2)"));
 
-        let second = click_to(&mut bot, first, 7, "Previous Page (1/2)").await?;
+        let second = click_to(&mut bot, first, 7, "Vorherige Seite (1/2)").await?;
         assert_eq!(second.name(4), Some("Silber"));
         assert_eq!(second.slots.iter().flatten().count(), 2);
 
@@ -739,7 +834,7 @@ mod tests {
         other.disconnect().await?;
         online(&engine, 1).await;
         let back = click_to(&mut bot, second, 0, "Viewer: 1 online").await?;
-        assert_eq!(back.name(7), Some("Next Page (2/2)"));
+        assert_eq!(back.name(7), Some("Nächste Seite (2/2)"));
         bot.disconnect().await?;
         engine.shutdown().await?;
         Ok(())
@@ -996,6 +1091,109 @@ mod tests {
     }
 
     #[test]
+    fn arrow_names_follow_the_locale_or_the_client() {
+        assert_eq!(arrow_name("de-AT", true), json!({"text": "Nächste Seite"}));
+        assert_eq!(arrow_name("zh-TW", false), json!({"text": "上一頁"}));
+        let client = json!({"translate": "book.page_button.previous"});
+        assert_eq!(arrow_name("fi", false), client);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_page_follows_its_values_and_keeps_a_click_in_flight() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await?;
+        let (shop, item) = (ContentId::generate(), ContentId::generate());
+        let page = |name: &str| {
+            json!({"title": {"translations": {}, "packaged": "Shop"}, "rows": 1, "slots": [
+                {"index": 0, "item": item, "label": {"translations": {}, "packaged": name}}]})
+        };
+        let menu = menu(json!([page("<server_online:int> online"), page("Two")]))?;
+        let content = only(BTreeMap::from([(shop, menu)]));
+        let mut state = State::new(content, None, None);
+        let (menus, mut events) = engine.install_menus();
+        let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+        online(&engine, 1).await;
+        let player = PlayerId(bot.uuid());
+        state.show(&menus, player, shop, 0, "en".into())?;
+        let window = menu_contents(&mut bot).await?;
+        assert_eq!(window.name(0), Some("1 online"));
+
+        // The engine accepts the click. Before the runtime handles it, the
+        // page is refreshed. The click still turns the page, once.
+        press(&mut bot, window, 8).await?;
+        let click = timeout(WAIT, events.recv()).await?.context("events")?;
+        assert_eq!(click.kind, MenuEventKind::Action(NEXT));
+        let other = Bot::connect(engine.local_addr(), BotOptions::named("Other")).await?;
+        online(&engine, 2).await;
+        state.refresh(&menus);
+        assert_eq!(contents(&mut bot).await?.name(0), Some("2 online"));
+        state.event(&menus, click)?;
+        assert_eq!(contents(&mut bot).await?.name(0), Some("Two"));
+        // The same click again belongs to a page that is gone.
+        state.event(&menus, click)?;
+        assert_eq!(state.open.get(&player).map(|open| open.page), Some(1));
+
+        // Nothing is sent when no shown text changed, and a viewer who left
+        // is forgotten.
+        let before = state.open.get(&player).map(|open| open.revision);
+        other.disconnect().await?;
+        online(&engine, 1).await;
+        state.refresh(&menus);
+        assert_eq!(state.open.get(&player).map(|open| open.revision), before);
+        bot.disconnect().await?;
+        online(&engine, 0).await;
+        state.refresh(&menus);
+        assert!(state.open.is_empty());
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_burst_of_joins_reaches_an_open_page_in_few_updates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await?;
+        let (shop, item) = (ContentId::generate(), ContentId::generate());
+        let menu = menu(json!([
+            {"title": {"translations": {}, "packaged": "Shop"}, "rows": 1, "slots": [
+                {"index": 0, "item": item, "label":
+                    {"translations": {}, "packaged": "<server_online:int> online"}}]}
+        ]))?;
+        let content = only(BTreeMap::from([(shop, menu)]));
+        let mut commands = start(&engine, content, None, None, None);
+        let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+        online(&engine, 1).await;
+        let open = Command::Open {
+            player: PlayerId(bot.uuid()),
+            menu: shop,
+            page: 0,
+            locale: None,
+        };
+        let line = format!("{PREFIX}{}", serde_json::to_string(&open)?);
+        assert!(commands.handle(&line, |_| None)?);
+        assert_eq!(menu_contents(&mut bot).await?.name(0), Some("1 online"));
+        let started = Instant::now();
+        let mut others = Vec::new();
+        for name in ["Ada", "Ben", "Cam", "Dee"] {
+            others.push(Bot::connect(engine.local_addr(), BotOptions::named(name)).await?);
+        }
+        let mut updates = 1;
+        while contents(&mut bot).await?.name(0) != Some("5 online") {
+            updates += 1;
+        }
+        let limit = started.elapsed().as_secs() + 2;
+        assert!(
+            updates <= limit,
+            "{updates} updates, at most {limit} expected"
+        );
+        for other in others {
+            other.disconnect().await?;
+        }
+        bot.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[test]
     fn paging_controls_never_cover_authored_slots() {
         let full = |rows: u8| MenuView {
             title: json!({"text": ""}),
@@ -1019,17 +1217,17 @@ mod tests {
         };
         // A full last row grows by one, except on the sixth.
         let mut view = full(2);
-        assert!(add_paging(&mut view, 1, 3));
+        assert!(add_paging(&mut view, 1, 3, "en"));
         assert_eq!(
             (view.rows, controls(&view)),
             (3, vec![(18, PREVIOUS), (26, NEXT)])
         );
         let mut view = full(6);
-        assert!(!add_paging(&mut view, 1, 3));
+        assert!(!add_paging(&mut view, 1, 3, "en"));
         assert_eq!((view.rows, controls(&view)), (6, vec![]));
         // A single page gets no controls and no extra row.
         let mut view = full(1);
-        assert!(add_paging(&mut view, 0, 1));
+        assert!(add_paging(&mut view, 0, 1, "en"));
         assert_eq!((view.rows, controls(&view)), (1, vec![]));
     }
 
