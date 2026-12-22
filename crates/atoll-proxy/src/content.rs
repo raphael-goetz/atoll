@@ -122,11 +122,9 @@ impl Presentation {
             ),
             ("maintenance".into(), Value::Bool(false)),
         ]);
-        // A status request carries no language, so the entry's own default
-        // applies. An unknown tag falls through to it.
-        let locale = "en";
+        // A status request carries no language, so the entry's own default applies.
         if let Some(list) = &self.list {
-            let view = list.render(locale, &values)?;
+            let view = list.render(list.default_locale(), &values)?;
             return Ok(Some(ServerStatus {
                 description: view.motd.description(),
                 version: Some(view.version_name),
@@ -138,7 +136,7 @@ impl Presentation {
             return Ok(None);
         };
         Ok(Some(ServerStatus {
-            description: motd.render(locale, &values)?.description(),
+            description: motd.render(motd.default_locale(), &values)?.description(),
             version: None,
             players: Some((online, max)),
             favicon: None,
@@ -572,6 +570,25 @@ mod tests {
         assert!(live.text(0, 2)?.contains("i0"));
         assert!(live.text(1250, 4)?.contains("i0"));
         assert!(live.text(7, 6)?.contains("i7"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_shows_the_default_language_of_the_entry() -> anyhow::Result<()> {
+        let line = json!({"translations":{"de":"Hafen", "en":"Harbor"}, "packaged":"Port"});
+        let locales = json!({"network_default":"de", "required":[]});
+        let mut plain = motd("");
+        plain["locales"] = locales.clone();
+        plain["lines"][0] = line.clone();
+        let list = json!({"locales":locales, "refresh_ticks":20, "normal":{
+            "lines":[line, line], "version":line,
+            "players":{"online_binding":"online", "display_max":20}}});
+        for (schema, payload) in [(MOTD, plain), (SERVER_LIST, list)] {
+            let bench = Bench::new()?;
+            let live = bench.show(schema, payload).await?;
+            let text = live.text(0, 0)?;
+            assert!(text.contains("Hafen") && !text.contains("Harbor"), "{text}");
+        }
         Ok(())
     }
 

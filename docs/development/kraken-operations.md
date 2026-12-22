@@ -106,7 +106,7 @@ promotion or restore, and without a restart:
 
 - the server list shows the `atoll.server_list` entry, or the `atoll.motd`
   entry without one. With several entries of one type the first key counts.
-  A server list ping carries no language, so the default language applies.
+  A server list ping carries no language, so the `network_default` of the entry applies.
   An icon must be a registered asset and a PNG of 64 × 64 pixels. The whole
   answer has room for 32,767 bytes, so keep the icon below 10 KiB. One that
   does not fit is left out, and the proxy log names the content release.
