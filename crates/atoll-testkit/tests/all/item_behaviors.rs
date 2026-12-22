@@ -870,10 +870,13 @@ async fn a_custom_stack_in_the_crafting_grid_crafts_nothing() -> Result<()> {
     .await
 }
 
-/// Known gap: the engine matches a recipe by carrier before it asks the host,
-/// so the client is shown a result that it can never take.
+/// Known limit: a client is shown the result of the plain carrier, which it
+/// can never take. `ResultSlot::match_recipe` in pumpkin-inventory finds the
+/// recipe by material. A hook there would ask the host whether any stack in
+/// the grid is reserved, as `ItemHook::reserved` does for recipe-book
+/// auto-fill, and return no recipe.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs an engine hook in the crafting result slot, which only knows the carrier"]
+#[ignore = "needs an engine hook: ResultSlot::match_recipe must find no recipe while ItemHook::reserved holds for a stack in the grid"]
 async fn a_custom_stack_in_the_crafting_grid_shows_no_result() -> Result<()> {
     run_scenario(async |engine: &RunningEngine| {
         let mut stage = Stage::new(engine).await?;
