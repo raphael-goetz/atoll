@@ -364,6 +364,29 @@ async fn a_stale_action_changes_nothing_and_a_handoff_restores_the_snapshot() {
     assert_eq!(started["applied"], false);
     let again = f.host.change(&f.moderator, "observe.start", input).await;
     assert_eq!(again.unwrap_err().code, ErrorCode::Conflict);
+    // Refused attempts name their target in the audit log like the accepted
+    // one does: the same reference, never the player's own.
+    let owner = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let admin = f.host.scoped(&owner, None);
+    let audit = f
+        .host
+        .read(
+            &admin,
+            "audit.query",
+            json!({"limit":50, "operation":"observe.start"}),
+        )
+        .await
+        .unwrap();
+    let rows = audit["items"].as_array().unwrap();
+    let accepted = rows.iter().find(|r| r["outcome"] == "success").unwrap();
+    for outcome in ["denied", "failed"] {
+        let mut refused = rows.iter().filter(|r| r["outcome"] == outcome).peekable();
+        assert!(refused.peek().is_some(), "{audit}");
+        assert!(refused.all(|r| r["target"] == accepted["target"]));
+    }
+    assert_ne!(accepted["target"], "observe.start");
+    let suspect = row(&listing, "Suspect")["reference"].as_str().unwrap();
+    assert!(!audit.to_string().contains(suspect));
 
     let staff = f.staff.session().destination.clone();
     let reference: PlayerRef =
