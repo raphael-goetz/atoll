@@ -647,6 +647,12 @@ mod tests {
         };
         let line = format!("{PREFIX}{}", serde_json::to_string(&command)?);
         assert!(commands.handle(&line, |_| None)?);
+        // The contents of the player's own inventory came before this window.
+        bot.wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Open { title, .. }) if title == "Outside"),
+            WAIT,
+        )
+        .await?;
         let first = contents(&mut bot).await?;
         assert_eq!(first.name(0), Some("Outside"));
         assert_eq!(
