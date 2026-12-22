@@ -22,6 +22,10 @@ use zeroize::Zeroizing;
 /// Largest provider response the client will read.
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
+/// Longest wait for a connection. The HTTP client divides it among the
+/// addresses of a name, so a silent one leaves time for the next.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Where inference runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -327,6 +331,7 @@ impl OpenAiCompatible {
         let mut http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(timeout);
         if let (Some(addresses), Some(Host::Domain(name))) = (addresses, url.host()) {
             http = http.resolve_to_addrs(name, addresses);
