@@ -321,3 +321,75 @@ async fn names_can_move_between_profiles_but_references_cannot() {
         assert!(!encoded.contains(&marker));
     }
 }
+
+#[tokio::test]
+async fn built_in_roles_reach_the_moderation_assist_and_support_summary() {
+    let f = Fixture::new().await;
+    let global = f.staff(&f.owner, None);
+    let password = OperationId::generate().to_string();
+    let id = change(
+        &f.registry,
+        &global,
+        "account.create",
+        json!({"handle":"watcher", "display_name":"Watcher", "password":password}),
+    )
+    .await;
+    change(
+        &f.registry,
+        &global,
+        "role.assign",
+        json!({"account_id":id, "scope":Scope::Network(f.network), "role":"viewer"}),
+    )
+    .await;
+    let viewer = f.auth.login("watcher", &password, "test").unwrap();
+
+    let owner = f.staff(&f.owner, Some(f.network));
+    let status = f
+        .query(&owner, "moderation.assist.status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["off_reason"], "disabled");
+    let summary = f
+        .query(&owner, "moderation.support.summary", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(summary["open"], 0);
+    f.login(
+        Subject {
+            network: f.network,
+            player: "00000000-0000-4000-8000-000000000009".parse().unwrap(),
+        },
+        "Counted",
+    );
+    let players = f.query(&owner, "player.summary", json!({})).await.unwrap();
+    assert_eq!(players["known"], 1);
+    assert_eq!(players["online"], 1);
+    assert_eq!(players["sessions_24h"], 1);
+    assert_eq!(players["hourly_starts"][23], 1);
+    assert!(!players.to_string().contains("Counted"));
+    for grant in [
+        "discord.link",
+        "moderation.assist",
+        "moderation.assist.manage",
+    ] {
+        assert!(owner.principal.allows(grant), "{grant}");
+    }
+
+    for session in [&viewer, &f.helper] {
+        let ctx = f.staff(session, Some(f.network));
+        for name in ["moderation.assist.status", "moderation.support.summary"] {
+            let result = f.query(&ctx, name, json!({})).await;
+            assert!(
+                matches!(result, Err(e) if e.code == ErrorCode::Forbidden),
+                "{name}"
+            );
+        }
+        assert!(!ctx.principal.allows("moderation.assist"));
+    }
+    // Supporters confirm Discord links; they never run triage over evidence.
+    assert!(
+        f.staff(&f.helper, Some(f.network))
+            .principal
+            .allows("discord.link")
+    );
+}

@@ -1,6 +1,7 @@
 //! Integration tests of `atoll-ops`, one module per area, linked as one program.
 
 mod appeals;
+mod assist;
 mod backups;
 mod blocks;
 mod cases;

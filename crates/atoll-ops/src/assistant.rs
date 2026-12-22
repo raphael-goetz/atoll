@@ -50,12 +50,14 @@ pub const PROVIDER_TIMEOUT: Duration = Duration::from_secs(120);
 const SETTINGS: Table<str, Settings> = Table::new("assistant.settings", 1);
 const LEDGER: Table<str, Ledger> = Table::new("assistant.ledger", 1);
 
+/// One provider configuration per network, shared by Tern and AI moderation
+/// assist: the same settings, the same sealed key and the same budgets.
 #[derive(Clone, Serialize, Deserialize)]
-struct Settings {
-    provider: ProviderSettings,
+pub(crate) struct Settings {
+    pub(crate) provider: ProviderSettings,
     key: Option<sealing::Sealed>,
     pricing: Pricing,
-    limits: Limits,
+    pub(crate) limits: Limits,
 }
 
 /// Trusted host service that lets Tern dispatch registry operations as the
@@ -147,7 +149,7 @@ fn status(settings: Option<Settings>, usage: Ledger) -> Status {
     }
 }
 
-fn load(store: &Store, network: &str) -> Result<(Option<Settings>, Ledger), ApiError> {
+pub(crate) fn load(store: &Store, network: &str) -> Result<(Option<Settings>, Ledger), ApiError> {
     Ok(store.read(|tx| {
         Ok((
             tx.get(SETTINGS, network)?.map(|row| row.value),
@@ -389,7 +391,7 @@ impl Mutation for Configure {
 
 /// Reserves and settles in serialized store writes, so concurrent turns
 /// never reserve more than the remaining budget together.
-struct StoreMeter {
+pub(crate) struct StoreMeter {
     store: Store,
     network: String,
     kind: ProviderKind,
@@ -411,7 +413,7 @@ impl StoreMeter {
             .map_err(|_| MeterError::Unavailable)
     }
 
-    fn ledger(&self) -> Ledger {
+    pub(crate) fn ledger(&self) -> Ledger {
         self.store
             .read(|tx| tx.get(LEDGER, self.network.as_str()))
             .ok()
@@ -434,6 +436,35 @@ impl Meter for StoreMeter {
     fn release(&self, reservation: Reservation) -> Result<(), MeterError> {
         self.update(|ledger| ledger.release(reservation))
     }
+}
+
+/// Open the sealed key and build the client and meter of a network's
+/// provider. Tern and AI moderation assist both use this, never a copy.
+pub(crate) fn connect(
+    store: &Store,
+    network: &str,
+    settings: &Settings,
+    timeout: Duration,
+) -> Result<(OpenAiCompatible, StoreMeter), ApiError> {
+    let key = match &settings.key {
+        Some(sealed) => {
+            let node = sealing::existing(store.data_dir(), KEY_FILE).map_err(|_| sealed_key())?;
+            let raw = sealing::open(&node, &aad(network), sealed).map_err(|_| sealed_key())?;
+            let text = std::str::from_utf8(&raw).map_err(|_| sealed_key())?;
+            Some(ApiKey::new(text).map_err(|_| sealed_key())?)
+        }
+        None => None,
+    };
+    let provider = OpenAiCompatible::new(settings.provider.clone(), key, timeout)
+        .map_err(|_| unavailable("The assistant provider settings are invalid"))?;
+    let meter = StoreMeter {
+        store: store.clone(),
+        network: network.to_owned(),
+        kind: settings.provider.kind,
+        limits: settings.limits,
+        pricing: settings.pricing,
+    };
+    Ok((provider, meter))
 }
 
 /// Input of `assistant.turn`.
@@ -670,31 +701,12 @@ impl ReadOperation for TakeTurn {
         let (settings, _) = load(&store, &network)?;
         let settings =
             settings.ok_or_else(|| unavailable("No assistant provider is configured"))?;
-        let key = match &settings.key {
-            Some(sealed) => {
-                let node =
-                    sealing::existing(store.data_dir(), KEY_FILE).map_err(|_| sealed_key())?;
-                let raw = sealing::open(&node, &aad(&network), sealed).map_err(|_| sealed_key())?;
-                let text = std::str::from_utf8(&raw).map_err(|_| sealed_key())?;
-                Some(ApiKey::new(text).map_err(|_| sealed_key())?)
-            }
-            None => None,
-        };
         let remaining = ctx
             .deadline
             .checked_duration_since(Instant::now())
             .unwrap_or_default()
             .saturating_sub(Duration::from_secs(1));
-        let provider =
-            OpenAiCompatible::new(settings.provider.clone(), key, remaining.min(host.timeout))
-                .map_err(|_| unavailable("The assistant provider settings are invalid"))?;
-        let meter = StoreMeter {
-            store,
-            network,
-            kind: settings.provider.kind,
-            limits: settings.limits,
-            pricing: settings.pricing,
-        };
+        let (provider, meter) = connect(&store, &network, &settings, remaining.min(host.timeout))?;
         let messages = vec![
             Message::new(Role::System, system_prompt(&input)),
             Message::new(Role::User, input.prompt.clone()),

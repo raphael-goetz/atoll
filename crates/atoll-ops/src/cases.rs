@@ -407,7 +407,43 @@ edit!(
     Change::Resolve { .. }
 );
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SummaryInput {}
+
+struct Summary;
+
+impl Operation for Summary {
+    type Input = SummaryInput;
+    type Output = atoll_moderation::stats::SupportSummary;
+    const NAME: &'static str = "moderation.support.summary";
+    const SUMMARY: &'static str = "Count cases and appeals for the support dashboard";
+    const DESCRIPTION: &'static str = "Returns counts by state, unresolved and resolution ages in seconds, case outcomes and appeal outcomes of the network. Numbers only, no text or identities.";
+    const RISK: Risk = Risk::Read;
+    const CAPABILITY: &'static str = "moderation.read";
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Summary {
+    async fn execute(
+        &self,
+        ctx: &Context,
+        _: SummaryInput,
+    ) -> Result<atoll_moderation::stats::SupportSummary, ApiError> {
+        let (network, _) = staff(ctx)?;
+        let services = ctx.service::<WriteServices>()?;
+        Ok(services.store.read(|tx| {
+            Ok(atoll_moderation::stats::support(
+                tx,
+                network,
+                Timestamp::now(),
+            )?)
+        })?)
+    }
+}
+
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    registry.register_read(Summary)?;
     registry.register_mutation(FileReport)?;
     registry.register_read(Get)?;
     registry.register_read(List)?;

@@ -5,6 +5,7 @@ mod blocks;
 mod console;
 mod content;
 pub mod games;
+mod items;
 pub mod packs;
 mod runtime;
 
@@ -42,6 +43,7 @@ struct Args {
 struct Config {
     server: EngineConfig,
     content: Option<content::Content>,
+    items: Option<items::Settings>,
 }
 
 impl Args {
@@ -208,12 +210,18 @@ pub async fn run() -> Result<()> {
         return runtime::run(args, link, signal).await;
     }
 
-    let config = args.settings()?.server;
+    let Config {
+        server: config,
+        items,
+        ..
+    } = args.settings()?;
+    let prepared = items::load(items, &config.data_dir, items::Source::Standalone).await?;
     #[cfg(unix)]
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     log_auth(&config);
     let grace = Duration::from_secs(u64::from(config.drain_grace_seconds));
-    let mut engine = Engine::start(config).await.context("starting server")?;
+    let engine = Engine::start(config).await.context("starting server")?;
+    let mut engine = items::install(engine, prepared, None).await?;
     ready(&engine)?;
     tokio::pin!(signal);
     // Benchmark hook, off unless the variable is set. It only reads metrics.

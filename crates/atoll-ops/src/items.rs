@@ -1,5 +1,7 @@
-//! Read the private item registry pinned to a published Java pack. Give plans
-//! describe a proposed stack and recipient. They confer no inventory authority.
+//! Read the private item registry pinned to a published Java pack. Only
+//! `item.deliver` queues a grant for the server to resolve at the next tick.
+
+mod engine;
 
 use atoll_content::{ItemPreview, ItemRegistry, ItemStack, Key, RegisteredItem, StackError};
 use atoll_pack::host::PackHost;
@@ -14,7 +16,8 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read(Get)?;
     registry.register_read(Preview)?;
     registry.register_read(Give)?;
-    registry.register_read(Lookup)
+    registry.register_read(Lookup)?;
+    engine::register(registry)
 }
 
 async fn query<T: Send + 'static>(
@@ -54,6 +57,18 @@ struct ItemSummary {
     item_model: Key,
 }
 
+fn summaries(items: &ItemRegistry) -> Vec<ItemSummary> {
+    items
+        .iter()
+        .map(|entry| ItemSummary {
+            id: entry.id,
+            key: entry.key.clone(),
+            material: entry.item.material.clone(),
+            item_model: entry.item_model.clone(),
+        })
+        .collect()
+}
+
 struct List;
 
 impl Operation for List {
@@ -70,18 +85,7 @@ impl Operation for List {
 
 impl ReadOperation for List {
     async fn execute(&self, ctx: &Context, input: ListInput) -> Result<Vec<ItemSummary>, ApiError> {
-        query(ctx, input.release, |items| {
-            Ok(items
-                .iter()
-                .map(|entry| ItemSummary {
-                    id: entry.id,
-                    key: entry.key.clone(),
-                    material: entry.item.material.clone(),
-                    item_model: entry.item_model.clone(),
-                })
-                .collect())
-        })
-        .await
+        query(ctx, input.release, |items| Ok(summaries(items))).await
     }
 }
 

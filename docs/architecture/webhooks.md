@@ -34,6 +34,10 @@ Dispatch on the integer `version` and the exact `type` string.
 | `sanction.decided` | `reference` (opaque sanction ID), `category` | A sanction is issued, reduced or revoked. |
 | `webhook.test` | Empty object | An operator requests a test for this destination. |
 
+Case and appeal events (`case.opened`, `case.escalated`, `appeal.filed`,
+`appeal.decided`) and the `discord` body format are described in
+[moderation integrations](moderation-integrations.md).
+
 Sanction categories are `warn`, `kick`, `mute`, `ban`, `confine`, `reduce`
 and `revoke`. The projection omits player identities, addresses, chat,
 decision reasons, evidence, staff identities and release contents. Treat

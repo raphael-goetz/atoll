@@ -24,6 +24,8 @@ pub use authority::{
     local_authority,
 };
 mod network;
+mod relay;
+pub(crate) use authority::relay::{Envelope, Outgoing, Page as RelayPage, Receipt};
 pub(crate) use gate::{Gate, Identity};
 pub(crate) use network::Network;
 use replica::Shared;

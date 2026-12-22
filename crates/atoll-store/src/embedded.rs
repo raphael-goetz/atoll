@@ -73,7 +73,10 @@ impl Store {
         tx.commit()?;
         Ok(Self {
             db: Arc::new(db),
-            blobs: BlobStore::open(&data)?,
+            // One store holds every object, so its ceiling is the runtime
+            // artifact limit. Content that users supply is bounded where it
+            // enters (pack compiler, world import, chat configuration).
+            blobs: BlobStore::open(&data)?.for_runtime_artifacts(),
             data,
             commits: watch::channel(()).0,
         })

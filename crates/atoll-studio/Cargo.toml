@@ -11,6 +11,10 @@ publish.workspace = true
 atoll-client.workspace = true
 atoll-content.workspace = true
 atoll-mapview.workspace = true
+atoll-model.workspace = true
+base64.workspace = true
+blake3.workspace = true
+png.workspace = true
 atoll-types.workspace = true
 atoll-ui.workspace = true
 dioxus = { workspace = true, features = ["router"] }
@@ -28,7 +32,7 @@ web-sys = { workspace = true, features = [
     "Window", "Location", "BroadcastChannel", "Document", "Element", "HtmlDocument",
     "AbortController", "AbortSignal", "HtmlCanvasElement", "HtmlElement", "Storage",
     "Request", "RequestInit", "Response", "Headers", "MediaQueryList", "DomRect",
-    "CanvasRenderingContext2d", "ImageBitmap", "Blob",
+    "CanvasRenderingContext2d", "ImageBitmap", "Blob", "ImageData", "File",
     "KeyboardEvent", "MouseEvent", "WheelEvent", "PointerEvent", "Event", "EventTarget",
 ] }
 

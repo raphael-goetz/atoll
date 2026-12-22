@@ -43,7 +43,7 @@ pub(super) fn observe(bytes: &[u8], chunks: bool) -> Result<Option<BotEvent>, Wi
             states: atoll_wire::blocks::decode_section_update(body)?,
         }),
         SOUND if chunks => Some(sound(body)?),
-        _ => None,
+        _ => return super::items::observe(bytes),
     })
 }
 

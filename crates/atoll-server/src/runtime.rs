@@ -17,7 +17,7 @@ use atoll_pumpkin::{
 use tokio::time::{self, MissedTickBehavior};
 use tracing::{info, warn};
 
-use crate::{Args, Config, actors, content, games::MatchGames, log_auth};
+use crate::{Args, Config, actors, console::Console, content, games::MatchGames, items, log_auth};
 
 const REPORT_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -42,7 +42,11 @@ pub(super) async fn run(
     result
 }
 
-fn capabilities(config: &EngineConfig, required: &RuntimeRequirements) -> Result<BTreeSet<String>> {
+fn capabilities(
+    config: &EngineConfig,
+    required: &RuntimeRequirements,
+    items_configured: bool,
+) -> Result<BTreeSet<String>> {
     ensure!(
         config.bind_address.is_loopback(),
         "managed listener must use loopback"
@@ -63,6 +67,8 @@ fn capabilities(config: &EngineConfig, required: &RuntimeRequirements) -> Result
     let missing: Vec<_> = required
         .required_capabilities
         .difference(&names)
+        // The registry must install successfully before we advertise this.
+        .filter(|name| !items_configured || name.as_str() != items::CAPABILITY)
         .cloned()
         .collect();
     ensure!(
@@ -147,6 +153,7 @@ async fn serve(
     let Config {
         mut server,
         content,
+        items,
     } = args.settings()?;
     let required = link.requirements();
     resolve_disposable_world(&mut server, required);
@@ -154,7 +161,7 @@ async fn serve(
     log_auth(&server);
     report.connection_limit = required.connection_limit;
     report.participant_limit = required.participant_limit;
-    report.capabilities = capabilities(&server, required)?;
+    report.capabilities = capabilities(&server, required, items.is_some())?;
     crate::console::announce(&mut report.capabilities);
     if server.arena.is_some() {
         report.capabilities.insert(ARENA_CAPABILITY.into());
@@ -169,12 +176,26 @@ async fn serve(
         required.release,
     )
     .await?;
-    report.release = active.as_ref().map(|(_, release)| *release);
-    let blocks = active.clone();
-    let mut actors = actors::Commands::new(active);
-    let map = if let Some(revision) = required.map {
+    report.release = active.as_ref().map(|active| active.release);
+    let pinned = active
+        .as_ref()
+        .map(|active| (active.view.clone(), active.release));
+    let actors = actors::Commands::new(pinned.clone());
+    let revision = required.map;
+    let writable = required.writable;
+    let prepared = preparing(
+        link,
+        report,
+        items::load(
+            items,
+            &server.data_dir,
+            items::Source::Managed(active.as_ref()),
+        ),
+    )
+    .await?;
+    let map = if let Some(revision) = revision {
         ensure!(
-            server.arena.is_some() && !required.writable,
+            server.arena.is_some() && !writable,
             "published snapshots require a disposable arena"
         );
         Some(
@@ -208,7 +229,8 @@ async fn serve(
     } else {
         None
     };
-    let mut engine = if server.forwarding.is_some() {
+    let console = Console::new(server.data_dir.clone());
+    let engine = if server.forwarding.is_some() {
         let assignment = link.assignment();
         Engine::start_managed(
             server,
@@ -233,18 +255,23 @@ async fn serve(
         Engine::start(server).await
     }
     .context("starting server")?;
-    crate::blocks::install(&engine, blocks.as_ref())?;
+    let mut engine = items::install(engine, prepared, Some(report)).await?;
+    crate::blocks::install(&engine, pinned.as_ref())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
+    let mut services = Services {
+        console,
+        actors,
+        games,
+    };
     let serving = supervise(
         &mut engine,
         link,
         report,
         signal,
         map.as_ref(),
-        games.as_ref(),
-        &mut actors,
+        &mut services,
     )
     .await;
     if let Some(driver) = driver {
@@ -264,7 +291,15 @@ async fn serve(
     // Include the acknowledgement round trip in the grace budget. Even an
     // empty server must acknowledge the closed gate before it starts saving.
     let started = time::Instant::now();
-    let mut connected = sample(&engine, link, report, &mut actors).await.is_ok();
+    let mut connected = sample(
+        &engine,
+        link,
+        report,
+        &mut services.console,
+        &mut services.actors,
+    )
+    .await
+    .is_ok();
     if connected {
         let leave = engine.wait_for_departures(grace.saturating_sub(started.elapsed()));
         tokio::pin!(leave);
@@ -272,7 +307,7 @@ async fn serve(
             tokio::select! {
                 () = &mut leave => break,
                 () = time::sleep(REPORT_INTERVAL) => {
-                    connected = sample(&engine, link, report, &mut actors).await.is_ok();
+                    connected = sample(&engine, link, report, &mut services.console, &mut services.actors).await.is_ok();
                 }
             }
         }
@@ -303,15 +338,30 @@ async fn serve(
     Ok(())
 }
 
+/// Per-server runtime parts the supervisor drives beside the engine.
+struct Services {
+    /// Console lines, including reserved item grants.
+    console: Console,
+    /// Generation-local actor commands on the pinned release.
+    actors: actors::Commands,
+    /// The game host, when this arena has staged game builds.
+    games: Option<Arc<MatchGames>>,
+}
+
 async fn supervise(
     engine: &mut RunningEngine,
     link: &mut RuntimeLink,
     report: &mut RuntimeReport,
     signal: impl Future<Output = io::Result<()>>,
     map: Option<&ArenaMap>,
-    games: Option<&Arc<MatchGames>>,
-    actors: &mut actors::Commands,
+    services: &mut Services,
 ) -> Result<()> {
+    let Services {
+        console,
+        actors,
+        games,
+    } = services;
+    let games = games.as_ref();
     if let Some(map) = map {
         let template = match_template(Some(map), 0);
         preparing(link, report, async {
@@ -335,7 +385,7 @@ async fn supervise(
             }
             result = &mut signal => return result.context("listening for shutdown signal"),
             _ = interval.tick() => {
-                sample(engine, link, report, actors).await?;
+                sample(engine, link, report, console, actors).await?;
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()
@@ -348,7 +398,7 @@ async fn supervise(
                     let result = loop {
                         tokio::select! {
                             result = &mut operation => break result,
-                            _ = interval.tick() => sample(engine, link, report, actors).await?,
+                            _ = interval.tick() => sample(engine, link, report, console, actors).await?,
                         }
                     };
                     if let Some(arena) = &mut report.arena {
@@ -421,6 +471,7 @@ async fn sample(
     engine: &RunningEngine,
     link: &mut RuntimeLink,
     report: &mut RuntimeReport,
+    console: &mut Console,
     actors: &mut actors::Commands,
 ) -> Result<()> {
     report.metrics = engine.sample_runtime_metrics().await?;
@@ -445,8 +496,10 @@ async fn sample(
     if !lines.is_empty() {
         // A large model can take longer than a monitor heartbeat. Commands
         // received during preparation stay queued until the next sample.
+        let assignment = link.assignment();
+        let report: &RuntimeReport = report;
         preparing(link, report, async {
-            crate::console::run(engine, lines, actors).await;
+            console.run(engine, lines, report, assignment, actors).await;
             Ok(())
         })
         .await?;
@@ -560,7 +613,7 @@ mod tests {
             resolve_disposable_world(&mut config, &required);
             assert_eq!(config, distro.settings());
             config.validate()?;
-            let enabled = capabilities(&config, &required)?;
+            let enabled = capabilities(&config, &required, false)?;
             assert!(!enabled.contains("generation") && !enabled.contains("saving"));
         }
         Ok(())
@@ -603,7 +656,7 @@ mod tests {
             required_capabilities: BTreeSet::from(["generation".into(), "mob_ai".into()]),
             ..Default::default()
         };
-        let result = capabilities(&atoll_pumpkin::Distro::Lobby.settings(), &required);
+        let result = capabilities(&atoll_pumpkin::Distro::Lobby.settings(), &required, false);
         assert!(result.is_err_and(|e| e.to_string().contains("generation, mob_ai")));
     }
 
@@ -615,22 +668,27 @@ mod tests {
             connection_limit: config.max_players,
             ..Default::default()
         };
-        let available = capabilities(&config, &required)?;
+        let available = capabilities(&config, &required, false)?;
         assert_eq!(available.contains("saving"), required.writable);
         required.writable = !required.writable;
-        assert!(capabilities(&config, &required).is_err());
+        assert!(capabilities(&config, &required, false).is_err());
         required.writable = !required.writable;
         required.connection_limit += 1;
-        assert!(capabilities(&config, &required).is_err());
+        assert!(capabilities(&config, &required, false).is_err());
         required.connection_limit = config.max_players;
         required.game = true;
-        assert!(capabilities(&config, &required).is_err());
+        assert!(capabilities(&config, &required, false).is_err());
         required.game = false;
         required.pack = true;
-        assert!(capabilities(&config, &required).is_err());
+        assert!(capabilities(&config, &required, true).is_err());
         required.pack = false;
+        required
+            .required_capabilities
+            .insert(items::CAPABILITY.into());
+        assert!(capabilities(&config, &required, false).is_err());
+        assert!(!capabilities(&config, &required, true)?.contains(items::CAPABILITY));
         required.required_capabilities.insert("missing".into());
-        assert!(capabilities(&config, &required).is_err());
+        assert!(capabilities(&config, &required, true).is_err());
         Ok(())
     }
 }

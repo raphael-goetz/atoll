@@ -1,5 +1,5 @@
 //! Optional model providers and the bounded session loop behind Tern, the
-//! Studio assistant.
+//! Studio assistant, and AI moderation assist.
 //!
 //! Atoll never needs a model. When an operator configures one, it is either
 //! a remote service speaking the OpenAI-compatible chat completions protocol
@@ -13,6 +13,8 @@
 //! - [proposal] parses an untrusted model answer into a typed draft or
 //!   operation proposal, with a precise rejection reason.
 //! - [session] bounds rounds and repairs and stops on repeated failures.
+//! - [triage] builds the strict, advisory classification call of AI
+//!   moderation assist and validates its answer.
 //!
 //! This crate knows nothing about the operation registry. `atoll-ops`
 //! registers the `assistant.*` operations that call it and routes every
@@ -22,6 +24,7 @@ pub mod limits;
 pub mod proposal;
 pub mod provider;
 pub mod session;
+pub mod triage;
 
 #[cfg(feature = "fake")]
 pub mod fake;

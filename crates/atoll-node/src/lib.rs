@@ -756,6 +756,7 @@ impl Agent {
     async fn fetch(&self, work: &Work, cache: &Path) -> Result<(), Error> {
         let objects = BlobStore::open(cache).map_err(|_| Error::Inventory)?;
         for digest in work.manifest.retained_blobs() {
+            let objects = artifacts::for_pin(&objects, work.manifest.runtime_digest, digest);
             match objects.verify(digest) {
                 Ok(()) => continue,
                 Err(BlobError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}

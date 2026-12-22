@@ -121,3 +121,10 @@ reasons, never other reporters, recipients, evidence or staff notes.
 Staff-note retention (`staff_notes`) is not applied separately yet. Notes go
 with the case record. This belongs to the retention review of step 90
 (MD-050).
+
+## Notifications and AI moderation assist
+
+Opening or escalating a case and filing or deciding an appeal notify webhook
+and Discord destinations with identifiers only. Optional, advisory triage and
+summaries of a case are described in
+[moderation integrations](moderation-integrations.md).

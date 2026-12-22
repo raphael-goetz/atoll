@@ -7,6 +7,7 @@
 
 pub mod actors;
 mod appeals;
+pub mod assist;
 pub mod assistant;
 pub mod audit;
 pub mod auth;
@@ -16,9 +17,11 @@ mod cases;
 mod chat;
 mod context;
 pub mod control;
+pub mod discord;
 mod hooks;
 mod hud;
 pub mod instances;
+pub mod item_delivery;
 mod items;
 pub mod jobs;
 mod kraken;
@@ -213,6 +216,8 @@ impl Registry {
         appeals::register(&mut registry)?;
         backups::register(&mut registry)?;
         secrets::register(&mut registry)?;
+        discord::register(&mut registry)?;
+        assist::register(&mut registry)?;
         Ok(registry)
     }
 

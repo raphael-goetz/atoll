@@ -7628,6 +7628,15 @@ impl Player {
             }
         }
 
+        if let Some(server) = self.world().server.upgrade()
+            && let Some(hook) = server.item_hook.get()
+        {
+            let held = self.inventory().held_item();
+            if !item_stack.are_equal(&held) || !hook.allow_move(&held) {
+                self.sync_hand_slot(self.inventory().get_selected_slot() as usize, held);
+                return;
+            }
+        }
         item_stack.decrement(drop_amount);
         let updated_stack = item_stack.clone();
         self.inventory().set_held_item(updated_stack.clone());
@@ -8933,6 +8942,12 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        if let Some(hook) = server.item_hook.get()
+            && !crate::item::hooks::allow_click(hook.as_ref(), self, &*screen_handler, &packet)
+        {
+            screen_handler.cancel();
+            return;
+        }
         let not_in_sync = packet.revision.0
             != (screen_handler
                 .get_behaviour()

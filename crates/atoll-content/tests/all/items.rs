@@ -63,6 +63,33 @@ fn compile(set: &ContentSet) -> ItemRegistry {
 }
 
 #[test]
+fn permissions_are_optional_and_reject_wildcards_or_empty_segments() {
+    let mut set = fixture();
+    let item = token(&mut set);
+    assert!(json!(item).get("permission").is_none());
+    item.permission = Some("port:item.claim_2".into());
+    assert!(item.analyze().1.is_empty());
+    let too_long = format!("a:{}", "b".repeat(127));
+    for node in [
+        "port",
+        "Port:use",
+        "port:*",
+        "port:item..claim",
+        "port:use.",
+        ":use",
+        &too_long,
+    ] {
+        item.permission = Some(node.into());
+        assert!(
+            item.analyze()
+                .1
+                .iter()
+                .any(|issue| issue.path == "/permission")
+        );
+    }
+}
+
+#[test]
 fn validate_drafts_with_relative_pointers_and_resolve_only_frozen_dependencies() {
     let mut set = fixture();
     let item = token(&mut set);
