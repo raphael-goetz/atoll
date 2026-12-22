@@ -244,19 +244,25 @@ fn nearest<'a>(given: &str, valid: &[&'a str]) -> Option<&'a str> {
         .map(|(_, _, name)| name)
 }
 
+/// Insertions, deletions, replacements and swaps of neighbours between two
+/// names. A swap counts once, because it is one slip: `prots` for `ports`.
 fn edits(a: &str, b: &str) -> usize {
-    let b: Vec<_> = b.chars().collect();
-    let mut row: Vec<_> = (0..=b.len()).collect();
-    for (i, left) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, right) in b.iter().enumerate() {
-            let change = diagonal + usize::from(left != *right);
-            diagonal = row[j + 1];
-            row[j + 1] = change.min(diagonal + 1).min(row[j] + 1);
+    let (a, b): (Vec<_>, Vec<_>) = (a.chars().collect(), b.chars().collect());
+    let mut before = Vec::new();
+    let mut above: Vec<_> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut row = vec![i];
+        for j in 1..=b.len() {
+            let change = above[j - 1] + usize::from(a[i - 1] != b[j - 1]);
+            let mut least = change.min(above[j] + 1).min(row[j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                least = least.min(before[j - 2] + 1);
+            }
+            row.push(least);
         }
+        before = std::mem::replace(&mut above, row);
     }
-    row[b.len()]
+    above[b.len()]
 }
 
 #[cfg(test)]
@@ -294,6 +300,21 @@ mod tests {
     fn reject(input: Value) -> ApiError {
         let schema = schemars::schema_for!(Node).into();
         decode::<Node>(&schema, &input).unwrap_err()
+    }
+
+    #[test]
+    fn edits_count_a_swap_once() {
+        for (a, b, count) in [
+            ("ports", "ports", 0),
+            ("prots", "ports", 1),
+            ("port", "ports", 1),
+            ("node", "mode", 1),
+            ("", "abc", 3),
+            ("start", "last", 3),
+        ] {
+            assert_eq!(edits(a, b), count, "{a} {b}");
+            assert_eq!(edits(b, a), count, "{b} {a}");
+        }
     }
 
     #[test]
