@@ -95,6 +95,21 @@ fn expire_within(
     Ok(cutoff)
 }
 
+/// Whether the repository may still hold a generation that an erasure covers.
+fn open_erasures(tx: &impl ReadTransaction) -> Result<bool, ApiError> {
+    let mut erased = Vec::new();
+    tx.visit(ERASURES, |_, row| {
+        erased.push(row.value.erased_at);
+        Ok(())
+    })?;
+    for at in erased {
+        if !erasure_expired(tx, at)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether no generation from before this erasure is left, so that its backup
 /// deadline may be forgotten. True without a repository.
 pub fn erasure_expired(
@@ -578,6 +593,21 @@ impl Mutation for Configure {
             warnings.push(
                 "A new recipient needs a new, empty repository; existing generations stay readable only with the old recovery key".into(),
             );
+        }
+        if let Some(old) = current
+            .as_ref()
+            .map(|row| &row.value.repository)
+            .filter(|old| **old != input.repository)
+        {
+            let mut note = format!(
+                "Atoll no longer looks after {old}. Its generations stay until you delete them by hand"
+            );
+            if open_erasures(state)? {
+                note.push_str(
+                    ". Some may hold data of erased players, so delete those before the erasure deadlines pass",
+                );
+            }
+            warnings.push(note);
         }
         warnings.push(in_words(&input.retention));
         let plan = retention_plan(ctx, state, input)?;

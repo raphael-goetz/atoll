@@ -769,3 +769,31 @@ async fn a_clock_that_was_ahead_stops_neither_backups_nor_erasures() {
     assert!(left.iter().all(|g| g.id != future));
     assert_eq!(left.last().unwrap().created_at, start + 3600);
 }
+
+// Fails without the fix: the plan did not mention the repository it leaves.
+#[tokio::test]
+async fn leaving_a_repository_names_it_and_its_open_erasures() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let key = RecoveryKey::generate().unwrap();
+    let config = |name: &str| {
+        json!({
+            "repository": dir.path().join(name),
+            "recipient": key.recipient().to_string(),
+        })
+    };
+    host.change(&owner, "backup.configure", config("old"))
+        .await
+        .unwrap();
+    let warnings = |plan: Plan| plan.impact.warnings.join("\n");
+    let same = warnings(planned(&host, &owner, "backup.configure", config("old")).await);
+    assert!(!same.contains("by hand"), "{same}");
+    let moved = warnings(planned(&host, &owner, "backup.configure", config("new")).await);
+    let old = dir.path().join("old").display().to_string();
+    assert!(moved.contains(&old) && moved.contains("by hand"), "{moved}");
+    assert!(!moved.contains("erased players"), "{moved}");
+    erased(&host.store, unix_now(), unix_now() + 30 * 24 * 3600);
+    let moved = warnings(planned(&host, &owner, "backup.configure", config("new")).await);
+    assert!(moved.contains("erased players"), "{moved}");
+}
