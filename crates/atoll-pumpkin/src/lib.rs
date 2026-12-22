@@ -363,6 +363,7 @@ pub struct RunningEngine {
 /// on a blocking thread whatever ends them.
 async fn save_beside(
     background: Arc<storage::Background>,
+    limit: u64,
     server: Arc<Server>,
     blocks: Arc<blocks::Slot>,
     commands: &CommandQueue,
@@ -399,7 +400,7 @@ async fn save_beside(
         let settled = server.runtime.block_on(server.checkpoint(|| {
             blocks.save().map_err(|e| e.to_string())?;
             let started = Instant::now();
-            let copied = live.settle(&mut draft);
+            let copied = live.settle(&mut draft, limit);
             copy = started.elapsed();
             Ok(copied)
         }));
@@ -529,6 +530,15 @@ impl RunningEngine {
     pub fn background_checkpoint(
         &self,
     ) -> impl Future<Output = BackgroundSave> + Send + 'static + use<> {
+        self.background_checkpoint_within(checkpoint::SETTLE_LIMIT)
+    }
+
+    /// [`Self::background_checkpoint`] that copies at most `limit` bytes while
+    /// the game waits. Tests pass a small one.
+    fn background_checkpoint_within(
+        &self,
+        limit: u64,
+    ) -> impl Future<Output = BackgroundSave> + Send + 'static + use<> {
         let background = self
             .storage
             .upgrade()
@@ -541,7 +551,15 @@ impl RunningEngine {
             let mut stalls = Stalls::default();
             let outcome = match background {
                 Some(background) => {
-                    save_beside(Arc::new(background), server, blocks, &commands, &mut stalls).await
+                    save_beside(
+                        Arc::new(background),
+                        limit,
+                        server,
+                        blocks,
+                        &commands,
+                        &mut stalls,
+                    )
+                    .await
                 }
                 None => Ok(SaveOutcome::Discarded),
             };

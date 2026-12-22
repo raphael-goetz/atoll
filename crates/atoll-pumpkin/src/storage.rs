@@ -19,7 +19,7 @@ use tempfile::TempDir;
 
 use crate::{
     EngineError,
-    checkpoint::{Draft, SETTLE_LIMIT, Writer, copy_tree, digest, digest_unless},
+    checkpoint::{Draft, Writer, copy_tree, digest, digest_unless},
     instance, setup_error,
 };
 
@@ -133,8 +133,8 @@ impl Background {
         self.writer.refresh(draft)
     }
 
-    pub(crate) fn settle(&self, draft: &mut Draft) -> Result<u64, EngineError> {
-        self.writer.settle(draft, SETTLE_LIMIT)
+    pub(crate) fn settle(&self, draft: &mut Draft, limit: u64) -> Result<u64, EngineError> {
+        self.writer.settle(draft, limit)
     }
 
     pub(crate) fn seal(&self, draft: Draft) -> Result<crate::SaveOutcome, EngineError> {
@@ -611,6 +611,7 @@ mod tests {
     #[cfg(all(feature = "world-write", feature = "worldgen"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_checkpoint_given_up_deletes_its_copy_outside_the_tick() -> Result {
+        const LIMIT: u64 = 2 * 1024 * 1024;
         let temp = tempfile::tempdir()?;
         let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
         let SaveOutcome::Saved { .. } = owner.checkpoint().await? else {
@@ -618,17 +619,20 @@ mod tests {
         };
         let root = temp.path().join("world");
         let current = fs::read(root.join(".atoll/CURRENT"))?;
-        // Sparse, and never final because its time lies ahead, so the settling
-        // tick always finds more than it may copy.
+        // Never final because its time lies ahead, so the settling tick always
+        // finds more than it may copy.
         let large = root.join("large");
         let file = File::create(&large)?;
-        file.set_len(SETTLE_LIMIT + 1)?;
+        file.set_len(LIMIT + 1)?;
         file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))?;
         drop(file);
 
-        let save = owner.background_checkpoint().await;
+        let save = owner.background_checkpoint_within(LIMIT).await;
         assert!(
-            matches!(save.outcome, Err(EngineError::CheckpointTooLarge { .. })),
+            matches!(
+                save.outcome,
+                Err(EngineError::CheckpointTooLarge { limit: LIMIT, .. })
+            ),
             "{save:?}"
         );
         // Measured although nothing was published.
