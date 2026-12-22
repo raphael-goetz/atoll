@@ -303,7 +303,7 @@ pub(super) fn claim(
                 excerpt: String::new(),
                 error: None,
             });
-            let body = serde_json::to_vec(&delivery.event)?;
+            let body = super::redact::body(&dest, &delivery.event)?;
             let revision = tx.put(DELIVERIES, key, &delivery, Some(row.version))?;
             tx.put(PENDING, key, &deadline, None)?;
             Ok(Some(Claim {

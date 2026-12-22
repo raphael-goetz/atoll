@@ -3,6 +3,7 @@
 
 pub(crate) mod events;
 mod operations;
+mod redact;
 mod secrets;
 mod transport;
 mod worker;
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use events::{Envelope, EventType};
 pub(super) use operations::register;
+pub(crate) use redact::scrub;
 pub(super) use worker::run;
 
 type Id = OperationId;
@@ -84,6 +86,12 @@ struct View {
     failed: u64,
     consecutive_failures: u32,
     last_failure_at: Option<Timestamp>,
+    /// Body format. Destinations created before step 88 use the envelope.
+    #[serde(default)]
+    format: redact::Format,
+    /// Studio address that moderation notifications link to, behind sign-in.
+    #[serde(default)]
+    studio_url: Option<String>,
 }
 
 impl View {
@@ -176,5 +184,7 @@ fn destination(
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Webhook destination not found"))
 }
 
+#[cfg(test)]
+mod discord_tests;
 #[cfg(test)]
 mod tests;

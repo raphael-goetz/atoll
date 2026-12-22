@@ -142,6 +142,12 @@ struct Config {
     /// Empty selects all environments. Use "network" for maps and sanctions.
     #[serde(default)]
     environments: BTreeSet<String>,
+    /// Body format: the signed Atoll envelope or a Discord message.
+    #[serde(default)]
+    format: super::redact::Format,
+    /// HTTPS address of Studio for links in moderation notifications.
+    #[serde(default)]
+    studio_url: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -233,6 +239,16 @@ impl Config {
                 "Provide a description, at least one event and valid environments",
             ));
         }
+        if let Some(link) = &self.studio_url
+            && (link.len() > 512
+                || !link.starts_with("https://") && !(development && link.starts_with("http://"))
+                || link.contains(['?', '#', '@'])
+                || link.chars().any(|c| c.is_whitespace() || c.is_control()))
+        {
+            return Err(invalid(
+                "Use an HTTPS Studio address without query or credentials",
+            ));
+        }
         Ok(())
     }
 }
@@ -314,6 +330,8 @@ impl Mutation for Create {
             failed: 0,
             consecutive_failures: 0,
             last_failure_at: None,
+            format: input.config.format,
+            studio_url: input.config.studio_url,
         };
         let dest = Destination {
             scope: ctx.principal.scope.clone(),
@@ -484,6 +502,8 @@ impl Mutation for Update {
         view.description = input.config.description;
         view.events = input.config.events;
         view.environments = input.config.environments;
+        view.format = input.config.format;
+        view.studio_url = input.config.studio_url;
         for key in pending(tx, input.id)? {
             let mut item = tx.get(DELIVERIES, &key)?.ok_or_else(internal)?.value;
             if moved || !view.accepts(&item.event) {
