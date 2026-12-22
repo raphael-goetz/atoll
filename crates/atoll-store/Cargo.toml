@@ -10,11 +10,16 @@ publish.workspace = true
 [dependencies]
 atoll-types.workspace = true
 blake3.workspace = true
+getrandom.workspace = true
 redb.workspace = true
+ring.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+x25519-dalek = { workspace = true, features = ["static_secrets"] }
+zeroize.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 
 [dev-dependencies]

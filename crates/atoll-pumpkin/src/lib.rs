@@ -11,10 +11,12 @@ mod checkpoint;
 mod config;
 mod console;
 mod distro;
+mod hud;
 mod instance;
 pub mod items;
 mod lighting;
 mod lobby;
+mod menus;
 mod packs;
 mod settings;
 mod storage;
@@ -52,11 +54,13 @@ pub use arrival::{ArrivalError, Redemption, ReservedSeat};
 pub use blocks::{BlockContent, BlockEditError, CarrierStates, PlacedBlock};
 pub use build::{BuildAccess, BuildChunk, BuildRole};
 pub use capabilities::SubsystemCapabilities;
-pub use chat::ChatConfig;
+pub use chat::{ChatConfig, FORWARDED_REFUSAL};
 pub use checkpoint::SaveOutcome;
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
+pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
 pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
+pub use menus::{MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus};
 pub use packs::PackGate;
 pub use settings::{RestartReason, SettingsReport};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
@@ -221,6 +225,8 @@ impl Engine {
             .map_err(setup_error)?;
         if let Some(chat) = &chat {
             chat.install(&server);
+        } else if trusted_proxies.is_some() {
+            chat::refuse_command_chat(&server);
         }
         let managed = if let (Some(gate), Some(peers)) = (gate, trusted_proxies.as_ref()) {
             Some((listener, peers.clone(), gate, arena.clone()))

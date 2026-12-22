@@ -382,6 +382,65 @@ mod tests {
     }
 
     #[test]
+    fn builtin_installation_enables_menu_drafts_and_repeats_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let cms = Kraken::new(Store::open(dir.path()).unwrap(), NetworkId::generate());
+        fn run<C: Change>(cms: &Kraken, change: C, actor: Actor) -> Result<serde_json::Value> {
+            let prepared = cms
+                .store
+                .read(|tx| Ok(change.preview(tx, cms, actor)))
+                .unwrap()?;
+            let output = cms.store.write(|tx| Ok((prepared.apply)(tx))).unwrap()?;
+            Ok(serde_json::to_value(output).unwrap())
+        }
+        use super::super::search::{InstallInteractionSchemas, InstallPackSchemas};
+        let staff = Actor {
+            account: AccountId::generate(),
+            agent: None,
+            staff: true,
+        };
+        let delegated = Actor {
+            agent: Some(TokenId::generate()),
+            ..staff
+        };
+        let install = |actor| run(&cms, InstallInteractionSchemas {}, actor);
+        assert_eq!(install(delegated).unwrap_err().code, ErrorCode::Forbidden);
+        assert_eq!(
+            install(staff).unwrap()["added"],
+            json!([builtin::MENU, builtin::NPC])
+        );
+        // A repeat installs nothing new and succeeds.
+        assert_eq!(install(staff).unwrap()["added"], json!([]));
+        run(&cms, InstallPackSchemas {}, staff).unwrap();
+        let icon = cms
+            .create(
+                "hub:ticket".parse().unwrap(),
+                builtin::ITEM,
+                1,
+                json!({
+                    "display_name": [{"text": "Ticket"}], "material": "minecraft:paper",
+                    "model": {"path": "hub:ticket.json", "hash": "1".repeat(64)}
+                }),
+            )
+            .unwrap();
+        cms.create(
+            "hub:shop".parse().unwrap(),
+            builtin::MENU,
+            1,
+            json!({
+                "locales": {"network_default": "en", "required": []},
+                "pages": [{
+                    "title": {"translations": {"de": "Laden"}, "packaged": "Shop"},
+                    "rows": 1,
+                    "slots": [{"index": 0, "item": icon.id,
+                        "label": {"translations": {}, "packaged": "Ticket"}}]
+                }]
+            }),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn management_reads_reject_distribution_grants_and_isolate_scopes() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();

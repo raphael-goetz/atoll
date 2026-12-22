@@ -58,7 +58,8 @@ use tokio::{
 };
 
 use super::{
-    Result, Sessions, WAIT, chat_echo, forwarded, forwarded_engine, offline, secret, switched,
+    Result, Sessions, WAIT, chat_echo, forwarded, forwarded_config, forwarded_engine, offline,
+    secret, switched,
 };
 
 struct Control {
