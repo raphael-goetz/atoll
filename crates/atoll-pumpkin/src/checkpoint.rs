@@ -30,28 +30,26 @@ pub enum SaveOutcome {
     },
 }
 
-/// Result of a checkpoint taken beside the running game.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A checkpoint taken beside the running game, published or not.
+#[derive(Debug)]
 pub struct BackgroundSave {
-    /// What was published.
-    pub outcome: SaveOutcome,
-    /// Bytes copied while the game waited.
-    pub copied_bytes: u64,
-    /// Time that copy took.
-    pub settling: Duration,
-    /// How long the settling tick waited in all, with the flush before it.
-    pub stalled: Duration,
+    /// What was published, or why nothing was.
+    pub outcome: Result<SaveOutcome, EngineError>,
+    /// What it cost the game, as far as it came.
+    pub stalls: Stalls,
 }
 
-impl BackgroundSave {
-    pub(crate) fn discarded() -> Self {
-        Self {
-            outcome: SaveOutcome::Discarded,
-            copied_bytes: 0,
-            settling: Duration::ZERO,
-            stalled: Duration::ZERO,
-        }
-    }
+/// How long a checkpoint kept the game waiting. A step it did not reach is zero.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Stalls {
+    /// The first tick, which only flushes.
+    pub flush: Duration,
+    /// The settling tick in all: it flushes again and copies the rest.
+    pub settle: Duration,
+    /// The copy within the settling tick.
+    pub copy: Duration,
+    /// Bytes that copy wrote.
+    pub copied_bytes: u64,
 }
 
 /// Keep the OS lock through the last background write and manifest rename.
@@ -84,9 +82,9 @@ pub(crate) const SETTLE_LIMIT: u64 = 256 * 1024 * 1024;
 /// keeps changing, [`Writer::refresh`] repeats that for what changed since,
 /// [`Writer::settle`] brings it up to one tick boundary by
 /// copying only what changed since, and [`Writer::seal`] makes it durable,
-/// verifies it and publishes it. Dropping it removes the copy.
+/// verifies it and publishes it. [`Draft::remove`] deletes the copy.
 pub(crate) struct Draft {
-    staging: TempDir,
+    staging: Staging,
     files: BTreeMap<PathBuf, Stamp>,
     /// Before settling, the newest snapshot when the draft was started. Then
     /// the number of this snapshot.
@@ -100,6 +98,58 @@ struct Stamp {
     len: u64,
     modified: SystemTime,
     copied: SystemTime,
+}
+
+/// Where a draft lies. Deleting the copy of a large world takes seconds, and a
+/// draft can be dropped anywhere: with a refused or unused tick command, on the
+/// tick, or on an async worker with a cancelled checkpoint. A drop therefore
+/// leaves the deletion to a thread of its own.
+struct Staging {
+    path: PathBuf,
+    directory: Option<TempDir>,
+}
+
+impl Staging {
+    fn new(checkpoints: &Path) -> io::Result<Self> {
+        let directory = TempDir::new_in(checkpoints)?;
+        Ok(Self {
+            path: directory.path().to_owned(),
+            directory: Some(directory),
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let Some(directory) = self.directory.take() else {
+            return;
+        };
+        let removal = std::thread::Builder::new()
+            .name("checkpoint-cleanup".into())
+            .spawn(move || delete(directory));
+        // Without a thread the closure was dropped here, and the copy with it.
+        if let Err(error) = removal {
+            tracing::warn!(%error, "could not start the removal of a checkpoint copy");
+        }
+    }
+}
+
+/// The threads that deleted a staging copy, for tests.
+#[cfg(test)]
+pub(crate) static DELETED: std::sync::Mutex<Vec<(PathBuf, std::thread::ThreadId)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn delete(directory: TempDir) {
+    #[cfg(test)]
+    DELETED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((directory.path().to_owned(), std::thread::current().id()));
+    drop(directory);
 }
 
 type Live<'a> = Option<&'a dyn Fn() -> bool>;
@@ -120,6 +170,13 @@ impl Stamp {
 }
 
 impl Draft {
+    /// Delete the copy on this thread, which may take seconds.
+    pub(crate) fn remove(mut self) {
+        if let Some(directory) = self.staging.directory.take() {
+            delete(directory);
+        }
+    }
+
     /// Bytes a settling pass would copy now.
     fn outstanding(&self, root: &Path, relative: &Path) -> io::Result<u64> {
         let mut bytes = 0;
@@ -402,13 +459,18 @@ impl Writer {
     pub(crate) fn draft(&self) -> Result<Draft, EngineError> {
         check_space(size(&self.root)?, available(&self.root))?;
         let mut draft = Draft {
-            staging: TempDir::new_in(self.checkpoints()?)?,
+            staging: Staging::new(&self.checkpoints()?)?,
             files: BTreeMap::new(),
             number: self.latest.load(SeqCst),
             copied: 0,
         };
-        self.refresh(&mut draft)?;
-        Ok(draft)
+        match self.refresh(&mut draft) {
+            Ok(()) => Ok(draft),
+            Err(error) => {
+                draft.remove();
+                Err(error)
+            }
+        }
     }
 
     /// Copy again what changed since the last pass, while the world is live.
@@ -437,11 +499,17 @@ impl Writer {
     /// Make a settled draft durable, name it by its content and publish it.
     /// The world may keep changing meanwhile.
     pub(crate) fn seal(&self, draft: Draft) -> Result<SaveOutcome, EngineError> {
+        let outcome = self.seal_copy(&draft);
+        draft.remove();
+        outcome
+    }
+
+    fn seal_copy(&self, draft: &Draft) -> Result<SaveOutcome, EngineError> {
         let number = draft.number;
         let stop = || self.is_superseded(number);
         sync_tree(draft.staging.path(), &stop)?;
         let content = digest_unless(draft.staging.path(), &stop)?;
-        self.commit(draft.staging, content, number)
+        self.commit(draft.staging.path(), content, number)
     }
 
     pub(crate) fn publish(&self) -> Result<SaveOutcome, EngineError> {
@@ -454,12 +522,12 @@ impl Writer {
                 "world changed during verification".into(),
             ));
         }
-        self.commit(staging, before, number)
+        self.commit(staging.path(), before, number)
     }
 
     fn commit(
         &self,
-        staging: TempDir,
+        staging: &Path,
         content: blake3::Hash,
         number: u64,
     ) -> Result<SaveOutcome, EngineError> {
@@ -483,7 +551,7 @@ impl Writer {
                 ));
             }
         } else {
-            fs::rename(staging.path(), &target)?;
+            fs::rename(staging, &target)?;
         }
         sync_directory(&checkpoints)?;
         self.check()?;
@@ -862,7 +930,8 @@ mod tests {
         let current = fs::read(root.join(".atoll/CURRENT"))?;
         let checkpoints = root.join(".atoll/checkpoints");
         // A killed process runs no destructor.
-        let staging = writer.draft()?.staging.keep();
+        let mut draft = writer.draft()?;
+        let staging = draft.staging.directory.take().ok_or("no copy")?.keep();
         assert!(staging.join("level.dat").is_file());
         fs::write(checkpoints.join("stray"), b"file")?;
         drop(writer);

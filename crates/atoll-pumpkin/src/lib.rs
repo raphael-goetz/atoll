@@ -55,7 +55,7 @@ pub use blocks::{BlockContent, BlockEditError, CarrierStates, PlacedBlock};
 pub use build::{BuildAccess, BuildChunk, BuildRole};
 pub use capabilities::SubsystemCapabilities;
 pub use chat::{ChatConfig, FORWARDED_REFUSAL};
-pub use checkpoint::{BackgroundSave, SaveOutcome};
+pub use checkpoint::{BackgroundSave, SaveOutcome, Stalls};
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
 pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
@@ -359,6 +359,93 @@ pub struct RunningEngine {
     task: Option<JoinHandle<Result<SaveOutcome, EngineError>>>,
 }
 
+/// The steps of [`RunningEngine::background_checkpoint`]. The draft is deleted
+/// on a blocking thread whatever ends them.
+async fn save_beside(
+    background: Arc<storage::Background>,
+    server: Arc<Server>,
+    blocks: Arc<blocks::Slot>,
+    commands: &CommandQueue,
+    stalls: &mut Stalls,
+) -> Result<SaveOutcome, EngineError> {
+    let source = Arc::clone(&background);
+    let draft = tokio::task::spawn_blocking(move || source.draft()).await??;
+    let flushed = flush(&server, commands, stalls).await;
+    if let Err(error) = flushed {
+        discard(draft).await;
+        return Err(error);
+    }
+    tokio::time::sleep(checkpoint::FLUSH_REST).await;
+    let source = Arc::clone(&background);
+    let mut draft = tokio::task::spawn_blocking(move || {
+        let mut draft = draft;
+        match source.refresh(&mut draft) {
+            Ok(()) => Ok(draft),
+            Err(error) => {
+                draft.remove();
+                Err(error)
+            }
+        }
+    })
+    .await??;
+    let live = Arc::clone(&background);
+    // The command hands the draft back in every case. Deleting it here would
+    // stop the game for as long as that takes.
+    let receipt = commands.try_enqueue(move |_| {
+        let started = Instant::now();
+        let mut copy = Duration::ZERO;
+        // The save itself is done by then, so a checkpoint that is given up is
+        // not reported as a failed save.
+        let settled = server.runtime.block_on(server.checkpoint(|| {
+            blocks.save().map_err(|e| e.to_string())?;
+            let started = Instant::now();
+            let copied = live.settle(&mut draft);
+            copy = started.elapsed();
+            Ok(copied)
+        }));
+        let settled = settled.map_err(EngineError::Checkpoint).flatten();
+        (draft, settled, started.elapsed(), copy)
+    })?;
+    let (draft, settled, settle, copy) = receipt.wait().await?.1;
+    stalls.settle = settle;
+    stalls.copy = copy;
+    match settled {
+        Ok(bytes) => stalls.copied_bytes = bytes,
+        Err(error) => {
+            discard(draft).await;
+            return Err(error);
+        }
+    }
+    tokio::task::spawn_blocking(move || background.seal(draft)).await?
+}
+
+/// One tick that writes what the game holds in memory and copies nothing.
+async fn flush(
+    server: &Arc<Server>,
+    commands: &CommandQueue,
+    stalls: &mut Stalls,
+) -> Result<(), EngineError> {
+    let server = Arc::clone(server);
+    let receipt = commands.try_enqueue(move |_| {
+        let started = Instant::now();
+        let flushed = server.runtime.block_on(server.checkpoint(|| Ok(())));
+        (flushed, started.elapsed())
+    })?;
+    let (flushed, elapsed) = receipt.wait().await?.1;
+    stalls.flush = elapsed;
+    flushed.map_err(EngineError::Checkpoint)
+}
+
+/// Delete a draft on a blocking thread and wait for that.
+async fn discard(draft: checkpoint::Draft) {
+    if tokio::task::spawn_blocking(move || draft.remove())
+        .await
+        .is_err()
+    {
+        tracing::warn!("the removal of a checkpoint copy did not finish");
+    }
+}
+
 impl RunningEngine {
     /// Actual Java listener address, including the OS-assigned port for port zero.
     pub fn local_addr(&self) -> SocketAddr {
@@ -441,7 +528,7 @@ impl RunningEngine {
     /// The returned future does not borrow the engine.
     pub fn background_checkpoint(
         &self,
-    ) -> impl Future<Output = Result<BackgroundSave, EngineError>> + Send + 'static + use<> {
+    ) -> impl Future<Output = BackgroundSave> + Send + 'static + use<> {
         let background = self
             .storage
             .upgrade()
@@ -451,57 +538,14 @@ impl RunningEngine {
         let blocks = Arc::clone(&self.blocks);
         let commands = self.commands();
         async move {
-            let Some(background) = background else {
-                return Ok(BackgroundSave::discarded());
+            let mut stalls = Stalls::default();
+            let outcome = match background {
+                Some(background) => {
+                    save_beside(Arc::new(background), server, blocks, &commands, &mut stalls).await
+                }
+                None => Ok(SaveOutcome::Discarded),
             };
-            let background = Arc::new(background);
-            let source = Arc::clone(&background);
-            let mut draft = tokio::task::spawn_blocking(move || source.draft()).await??;
-            let flushing = Arc::clone(&server);
-            commands
-                .try_enqueue(move |_| {
-                    flushing
-                        .runtime
-                        .block_on(flushing.checkpoint(|| Ok(())))
-                        .map_err(EngineError::Checkpoint)
-                })?
-                .wait()
-                .await?
-                .1?;
-            tokio::time::sleep(checkpoint::FLUSH_REST).await;
-            let source = Arc::clone(&background);
-            let mut draft = tokio::task::spawn_blocking(move || {
-                source.refresh(&mut draft)?;
-                Ok::<_, EngineError>(draft)
-            })
-            .await??;
-            let live = Arc::clone(&background);
-            let receipt = commands.try_enqueue(move |_| {
-                let started = Instant::now();
-                let mut settling = Duration::ZERO;
-                // The save itself is done by then, so a checkpoint that is
-                // given up is not reported as a failed save.
-                let copied_bytes = server
-                    .runtime
-                    .block_on(server.checkpoint(|| {
-                        blocks.save().map_err(|e| e.to_string())?;
-                        let started = Instant::now();
-                        let copied = live.settle(&mut draft);
-                        settling = started.elapsed();
-                        Ok(copied)
-                    }))
-                    .map_err(EngineError::Checkpoint)??;
-                let stalled = started.elapsed();
-                Ok::<_, EngineError>((draft, copied_bytes, settling, stalled))
-            })?;
-            let (draft, copied_bytes, settling, stalled) = receipt.wait().await?.1?;
-            let outcome = tokio::task::spawn_blocking(move || background.seal(draft)).await??;
-            Ok(BackgroundSave {
-                outcome,
-                copied_bytes,
-                settling,
-                stalled,
-            })
+            BackgroundSave { outcome, stalls }
         }
     }
 

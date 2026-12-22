@@ -140,7 +140,11 @@ impl Background {
     pub(crate) fn seal(&self, draft: Draft) -> Result<crate::SaveOutcome, EngineError> {
         if let Some(base) = &self.base {
             let number = draft.number;
-            check_base(&self.root, base, &|| self.writer.is_superseded(number))?;
+            let checked = check_base(&self.root, base, &|| self.writer.is_superseded(number));
+            if let Err(error) = checked {
+                draft.remove();
+                return Err(error);
+            }
         }
         self.writer.seal(draft)
     }
@@ -599,6 +603,61 @@ mod tests {
         }
         assert_eq!(digest(&root)?, before);
         assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
+        Ok(())
+    }
+
+    /// Without the hand-over the tick command drops the draft, and the tick
+    /// waits until the copy of the whole world is deleted.
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_checkpoint_given_up_deletes_its_copy_outside_the_tick() -> Result {
+        let temp = tempfile::tempdir()?;
+        let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
+        let SaveOutcome::Saved { .. } = owner.checkpoint().await? else {
+            return Err("writable checkpoint discarded".into());
+        };
+        let root = temp.path().join("world");
+        let current = fs::read(root.join(".atoll/CURRENT"))?;
+        // Sparse, and never final because its time lies ahead, so the settling
+        // tick always finds more than it may copy.
+        let large = root.join("large");
+        let file = File::create(&large)?;
+        file.set_len(SETTLE_LIMIT + 1)?;
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))?;
+        drop(file);
+
+        let save = owner.background_checkpoint().await;
+        assert!(
+            matches!(save.outcome, Err(EngineError::CheckpointTooLarge { .. })),
+            "{save:?}"
+        );
+        // Measured although nothing was published.
+        assert!(!save.stalls.flush.is_zero() && !save.stalls.settle.is_zero());
+        assert_eq!(save.stalls.copied_bytes, 0);
+        let (_, ticker) = owner
+            .commands()
+            .try_enqueue(|_| std::thread::current().id())?
+            .wait()
+            .await?;
+        // Other tests of this process delete copies too.
+        let real = fs::canonicalize(&root)?;
+        let threads: Vec<_> = crate::checkpoint::DELETED
+            .lock()
+            .map_err(|_| "poisoned")?
+            .iter()
+            .filter(|(path, _)| path.starts_with(&root) || path.starts_with(&real))
+            .map(|(_, thread)| *thread)
+            .collect();
+        assert_eq!(threads.len(), 1);
+        assert_ne!(threads[0], ticker);
+        assert_ne!(threads[0], std::thread::current().id());
+        // It is gone before the checkpoint is reported as given up.
+        for entry in fs::read_dir(root.join(".atoll/checkpoints"))? {
+            assert_eq!(entry?.file_name().len(), 64);
+        }
+        assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
+        fs::remove_file(&large)?;
+        owner.shutdown().await?;
         Ok(())
     }
 
