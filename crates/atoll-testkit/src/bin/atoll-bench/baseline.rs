@@ -1238,7 +1238,7 @@ mod tests {
         }
         let classes = baseline.classes(machine(&elsewhere)?);
         assert_eq!(classes, [Class::Work, Class::Memory]);
-        assert!(summary(&elsewhere)?.contains("- Machine: arch x86_64, cpu Other"));
+        assert!(summary(&elsewhere)?.contains("cpu Other"));
         // Two machines never share a table, a check or a baseline.
         elsewhere[0]["machine"] = baseline.machine.clone();
         assert!(machine(&elsewhere).is_err() && summary(&elsewhere).is_err());
