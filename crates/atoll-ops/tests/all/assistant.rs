@@ -101,6 +101,14 @@ impl Fixture {
         }
     }
 
+    /// A network without any content schema.
+    fn bare() -> Self {
+        let mut f = Self::new();
+        f.network = NetworkId::generate();
+        f.cms = Kraken::new(f.store.clone(), f.network);
+        f
+    }
+
     fn user(&self, grants: &[&'static str]) -> User<'_> {
         let mut principal = Principal::new(AccountId::generate().to_string(), grants.to_vec())
             .authenticated(PrincipalKind::Staff, TokenId::generate(), Allow);
@@ -123,8 +131,15 @@ impl Fixture {
             "lore":[[{"text":"Warm to the touch"}]]})
     }
 
-    fn mob() -> Value {
-        json!({"model":"cnt_01J00000000000000000000006",
+    /// Atoll creates no rigged model entry yet, so register the family here.
+    fn mob(&self) -> Value {
+        let body = json!({"type":"object"});
+        self.cms
+            .register_schema(atoll_kraken::Schema::new("atoll.rig", 1, body))
+            .unwrap();
+        let key = "demo:wolf_rig".parse().unwrap();
+        let rig = self.cms.create(key, "atoll.rig", 1, json!({})).unwrap();
+        json!({"model":rig.id,
             "stats":{"max_health":20.0,"movement_speed":0.25,"attack_damage":3.0},
             "hitboxes":[{"min":[-0.4,0.0,-0.4],"max":[0.4,1.8,0.4]}],
             "goals":[{"kind":"wander","radius":8.0},{"kind":"melee","reach":2.0,"cooldown_ticks":20}]})
@@ -281,12 +296,158 @@ async fn a_prompt_produces_an_item_draft_through_operations() {
 
 #[tokio::test]
 async fn a_prompt_produces_a_mob_draft_through_operations() {
-    draft_through_operations("mob", builtin::MOB, "demo:ash_wolf", |_| Fixture::mob()).await;
+    draft_through_operations("mob", builtin::MOB, "demo:ash_wolf", Fixture::mob).await;
+}
+
+#[tokio::test]
+async fn a_mob_without_a_rigged_model_never_reaches_the_model() {
+    let f = Fixture::new();
+    let draft = json!({"mode":"draft","kind":"mob","environment":"dev","prompt":"An ash wolf"});
+    {
+        let fake = FakeProvider::start([]).await.unwrap();
+        let user = f.user(&ALL);
+        user.configure(local(&fake)).await;
+        let refused = user.turn(draft.clone()).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unavailable, "{refused:?}");
+        assert!(refused.message.contains("rigged model entry"));
+        assert_eq!(refused.details["missing"], "atoll.rig");
+        assert!(fake.requests().is_empty());
+        let status = user
+            .call("assistant.status", Mode::DryRun, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(status["usage"]["tokens_used"], 0);
+    }
+    // With a rig, an answer that names another one is repaired, not staged.
+    let mob = f.mob();
+    let mut invented = mob.clone();
+    invented["model"] = f.icon.clone();
+    let fake = FakeProvider::start([answer("demo:wolf", invented), answer("demo:wolf", mob)])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let turn = user.turn(draft).await.unwrap();
+    assert_eq!(turn["steps"].as_array().unwrap().len(), 2);
+    assert!(
+        fake.requests()[1]
+            .body
+            .to_string()
+            .contains("/payload/model")
+    );
 }
 
 #[tokio::test]
 async fn a_prompt_produces_a_menu_draft_through_operations() {
     draft_through_operations("menu", builtin::MENU, "demo:shop", Fixture::menu).await;
+}
+
+#[tokio::test]
+async fn a_menu_refers_only_to_released_items_of_the_network() {
+    let f = Fixture::new();
+    let mut names = Vec::new();
+    for n in 0..45 {
+        let key = format!("demo:a_rather_long_item_name_for_the_listing_{n}");
+        f.cms
+            .create(key.parse().unwrap(), builtin::ITEM, 1, f.item())
+            .unwrap();
+        names.push(key);
+    }
+    let mut invented = f.menu();
+    invented["pages"][0]["slots"][0]["item"] = json!("cnt_01J00000000000000000000006");
+    let fake = FakeProvider::start([answer("demo:shop", invented), answer("demo:shop", f.menu())])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    // The default limits leave room for the longest listing.
+    user.configure(local(&fake)).await;
+    let draft = json!({"mode":"draft","kind":"menu","environment":"dev","prompt":"A shop"});
+    let turn = user.turn(draft).await.unwrap();
+    assert_eq!(turn["steps"].as_array().unwrap().len(), 2);
+    let requests = fake.requests();
+    let first = requests[0].body.to_string();
+    assert!(first.contains(f.icon.as_str().unwrap()) && first.contains(&names[0]));
+    assert!(
+        requests[1]
+            .body
+            .to_string()
+            .contains("/payload/pages/0/slots/0/item")
+    );
+}
+
+#[tokio::test]
+async fn a_menu_without_a_released_item_never_reaches_the_model() {
+    let f = Fixture::bare();
+    f.cms.register_schema(built_in(builtin::ITEM)).unwrap();
+    f.cms.register_schema(built_in(builtin::MENU)).unwrap();
+    let fake = FakeProvider::start([]).await.unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let draft = json!({"mode":"draft","kind":"menu","environment":"dev","prompt":"A shop"});
+    let refused = user.turn(draft).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Unavailable, "{refused:?}");
+    assert!(refused.message.contains("no released item"), "{refused:?}");
+    assert!(fake.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_remote_provider_learns_only_the_item_ids_the_author_wrote() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([answer("demo:shop", f.menu())])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    user.configure(json!({
+        "provider":{"kind":"remote","endpoint":fake.endpoint(),"model":"fake-remote"},
+        "api_key":MARKER,"share_library":true,
+        "limits":{"max_completion_tokens":200,"max_prompt_bytes":65536,"token_budget":1000000,
+            "cost_budget_micros":1000000,"max_rounds":2,"max_repairs":1}
+    }))
+    .await;
+    let mut draft = json!({"mode":"draft","kind":"menu","environment":"dev",
+        "prompt":"A shop with cnt_01J00000000000000000000006"});
+    let refused = user.turn(draft.clone()).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidInput, "{refused:?}");
+    assert_eq!(refused.details["path"], "/prompt");
+    assert!(fake.requests().is_empty());
+    draft["prompt"] = json!(format!("A shop with ({}).", f.icon.as_str().unwrap()));
+    user.turn(draft).await.unwrap();
+    assert!(!fake.requests()[0].body.to_string().contains("demo:icon"));
+}
+
+#[tokio::test]
+async fn a_menu_uses_only_the_actions_this_network_has_stored() {
+    let f = Fixture::bare();
+    f.cms.register_schema(built_in(builtin::ITEM)).unwrap();
+    let mut schema = built_in(builtin::MENU);
+    let kinds = schema.json_schema["x-atoll-actions"]["destinations"]
+        .as_object_mut()
+        .unwrap();
+    kinds.remove("open_menu").unwrap();
+    f.cms.register_schema(schema).unwrap();
+    let icon = f
+        .cms
+        .create("demo:icon".parse().unwrap(), builtin::ITEM, 1, f.item())
+        .unwrap();
+    let mut menu = f.menu();
+    menu["pages"][0]["slots"][0]["item"] = json!(icon.id);
+    let mut other = menu.clone();
+    other["pages"][0]["slots"][0]["action"] =
+        json!({"kind":"open_menu","menu":"cnt_01J00000000000000000000006"});
+    let fake = FakeProvider::start([answer("demo:shop", other), answer("demo:shop", menu)])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let draft = json!({"mode":"draft","kind":"menu","environment":"dev","prompt":"A shop"});
+    let turn = user.turn(draft).await.unwrap();
+    assert_eq!(turn["steps"].as_array().unwrap().len(), 2, "{turn}");
+    let repair = fake.requests()[1].body.to_string();
+    assert!(
+        repair.contains("/payload/pages/0/slots/0/action"),
+        "{repair}"
+    );
+    assert!(turn["draft"]["payload"]["pages"][0]["slots"][0]["action"].is_null());
 }
 
 #[tokio::test]
@@ -801,12 +962,11 @@ async fn private_and_metadata_addresses_need_the_grant_or_are_refused() {
 
 #[tokio::test]
 async fn an_older_item_schema_stops_a_draft_before_the_model_is_called() {
-    let mut f = Fixture::new();
-    f.network = NetworkId::generate();
-    f.cms = Kraken::new(f.store.clone(), f.network);
+    let f = Fixture::bare();
     // As installed before items without a model existed.
     let mut old = built_in(builtin::ITEM);
-    old.json_schema["description"] = json!("An earlier definition of version 1");
+    let fields = old.json_schema["properties"].as_object_mut().unwrap();
+    fields.remove("lore").unwrap();
     f.cms.register_schema(old).unwrap();
     let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
         .await
@@ -944,9 +1104,7 @@ fn built_in(id: &str) -> atoll_kraken::Schema {
 
 #[tokio::test]
 async fn a_missing_or_older_menu_schema_stops_a_draft_before_the_model_is_called() {
-    let mut f = Fixture::new();
-    f.network = NetworkId::generate();
-    f.cms = Kraken::new(f.store.clone(), f.network);
+    let f = Fixture::bare();
     let fake = FakeProvider::start([answer("demo:shop", f.menu())])
         .await
         .unwrap();
