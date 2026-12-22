@@ -33,7 +33,7 @@ use url::{Host, Url};
 
 use crate::{
     Call, Context, Mode, Mutation, Operation, Preview, PrincipalKind, ReadOperation,
-    RegistrationError, Registry, Risk, WriteServices,
+    RegistrationError, Registry, Risk, WriteServices, assist,
     hooks::{self, Reach},
     kraken, sealing,
 };
@@ -345,6 +345,13 @@ fn check(
     }
 }
 
+/// Does this input move the provider to another scheme, host or port, or
+/// remove it? Approvals given for the old one end then.
+fn moves(input: &ConfigureInput, current: Option<&Settings>) -> bool {
+    let origin = |provider: &ProviderSettings| provider.validate().ok().map(|url| url.origin());
+    input.provider.as_ref().and_then(origin) != current.and_then(|s| origin(&s.provider))
+}
+
 impl Mutation for Configure {
     // Keys are low-entropy from the registry's point of view: keep them out
     // of plan fingerprints, review copies and the MCP catalog.
@@ -387,7 +394,8 @@ impl Mutation for Configure {
         input: &ConfigureInput,
         state: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let network = kraken::network(ctx)?.to_string();
+        let id = kraken::network(ctx)?;
+        let network = id.to_string();
         let current = state.get(SETTINGS, network.as_str())?;
         let change = check(ctx, input, current.as_ref().map(|row| &row.value))?;
         let key = match change {
@@ -411,8 +419,26 @@ impl Mutation for Configure {
                 warnings.push("The cost budget is zero, so no request will be sent".into());
             }
         }
+        warnings.push(if input.provider.is_some() {
+            "AI moderation assist uses the same provider, key and budgets".into()
+        } else {
+            "AI moderation assist uses the same provider, so it stops as well".into()
+        });
+        let withdrawn = moves(input, current.as_ref().map(|row| &row.value))
+            && assist::remote_approved(state, id)?;
+        let mut resources = vec![format!("assistant:{network}")];
+        if withdrawn {
+            warnings.push(
+                "The provider's address changes, so the approval to send moderation evidence to a remote provider is withdrawn. Approve it again if the new provider may receive it"
+                    .into(),
+            );
+            resources.push(format!("moderation.assist:{network}"));
+        }
         Ok(Preview {
-            observed: json!({ "revision": current.map(|row| row.version) }),
+            observed: json!({
+                "revision": current.map(|row| row.version),
+                "withdraws_remote_evidence": withdrawn,
+            }),
             impact: Impact {
                 changes: json!({
                     "provider": input.provider,
@@ -420,7 +446,7 @@ impl Mutation for Configure {
                     "pricing": input.pricing,
                     "limits": input.limits,
                 }),
-                resources: vec![format!("assistant:{network}")],
+                resources,
                 warnings,
                 ..Impact::default()
             },
@@ -433,9 +459,13 @@ impl Mutation for Configure {
         input: ConfigureInput,
         tx: &mut WriteTx,
     ) -> Result<Configured, ApiError> {
-        let network = kraken::network(ctx)?.to_string();
+        let id = kraken::network(ctx)?;
+        let network = id.to_string();
         let current = tx.get(SETTINGS, network.as_str())?;
         let change = check(ctx, &input, current.as_ref().map(|row| &row.value))?;
+        if moves(&input, current.as_ref().map(|row| &row.value)) {
+            assist::withdraw_remote(tx, id)?;
+        }
         let Some(provider) = input.provider else {
             if let Some(row) = current {
                 tx.delete(SETTINGS, network.as_str(), Some(row.version))?;

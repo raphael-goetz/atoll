@@ -3,10 +3,11 @@
 //! Only sessions whose role carries `assistant.manage` see the form; the
 //! catalog lists `assistant.configure` for exactly those. The API key is
 //! write-only: it lives in one signal until Save sends it, is cleared before
-//! the request leaves, and nothing reads it back. The page only knows
-//! whether a key is saved.
+//! the request leaves, and nothing reads it back. Until the person confirms
+//! the reviewed change, the request itself waits in memory and is never
+//! rendered. The page only knows whether a key is saved.
 
-use atoll_types::{NetworkId, OperationDescriptor};
+use atoll_types::{NetworkId, OperationDescriptor, PlanId};
 use atoll_ui::{
     ASSISTANT_NAME, Alert, AlertTone, Button, ButtonVariant, Card, Choice, Destination, EmptyKind,
     EmptyState, Glyph, Select, Spinner, TextField, TextKind,
@@ -288,6 +289,17 @@ enum Notice {
     Failed(String),
 }
 
+/// A planned change that waits for the person. `input` may hold a typed key,
+/// so this type has no debug output and only its warnings are rendered.
+#[derive(Clone, PartialEq)]
+struct Review {
+    input: Value,
+    digest: String,
+    plan_id: PlanId,
+    warnings: Vec<String>,
+    done: &'static str,
+}
+
 #[component]
 fn ProviderForm(
     status: Status,
@@ -302,18 +314,46 @@ fn ProviderForm(
     });
     let mut busy = use_signal(|| false);
     let mut notice = notice;
+    let mut review = use_signal(|| None::<Review>);
+    // Nothing is applied before its effects were shown.
     let mut configure = move |input: Value, done: &'static str| {
         busy.set(true);
         notice.set(None);
         spawn(async move {
-            let c = client();
-            let result = async {
-                let plan = c.plan(CONFIGURE, &input).await?;
-                c.confirm(&plan.digest)
-                    .apply::<Value>(CONFIGURE, &input, plan.plan_id, None)
-                    .await
+            let result = client().plan(CONFIGURE, &input).await;
+            busy.set(false);
+            match result {
+                Ok(plan) => review.set(Some(Review {
+                    input,
+                    digest: plan.digest,
+                    plan_id: plan.plan_id,
+                    warnings: plan.impact.warnings,
+                    done,
+                })),
+                Err(e) => notice.set(Some(Notice::Failed(e.message))),
             }
-            .await;
+        });
+    };
+    let confirm = move |_| {
+        if busy() {
+            return;
+        }
+        let Some(Review {
+            input,
+            digest,
+            plan_id,
+            done,
+            ..
+        }) = review.take()
+        else {
+            return;
+        };
+        busy.set(true);
+        spawn(async move {
+            let result = client()
+                .confirm(&digest)
+                .apply::<Value>(CONFIGURE, &input, plan_id, None)
+                .await;
             drop(input);
             busy.set(false);
             match result {
@@ -328,7 +368,7 @@ fn ProviderForm(
     let save = {
         let status = status.clone();
         move |_| {
-            if busy() {
+            if busy() || review.read().is_some() {
                 return;
             }
             let built = form.read().input(&status);
@@ -344,7 +384,7 @@ fn ProviderForm(
         }
     };
     let test = move |_| {
-        if busy() {
+        if busy() || review.read().is_some() {
             return;
         }
         busy.set(true);
@@ -362,11 +402,17 @@ fn ProviderForm(
         });
     };
     let turn_off = move |_| {
-        if !busy() {
+        if !busy() && review.read().is_none() {
             form.write().key.clear();
             configure(json!({"provider": null}), "Turned off.");
         }
     };
+    let reviewing = review.read().is_some();
+    let warnings = review
+        .read()
+        .as_ref()
+        .map(|review| review.warnings.clone())
+        .unwrap_or_default();
     let f = form();
     let remote = f.kind == "remote";
     let configured = status.provider.is_some();
@@ -443,13 +489,13 @@ fn ProviderForm(
                     value: f.token_budget.clone(), unit: "tokens".to_string(),
                     on_edit: move |v| form.write().token_budget = v }
                 div { class: "ui-row",
-                    Button { id: "tern-settings-save", label: "Save", variant: ButtonVariant::Primary, on_press: save,
+                    Button { id: "tern-settings-save", label: "Save", variant: ButtonVariant::Primary, on_press: save, disabled: reviewing,
                         pending: busy().then(|| "Saving".to_string()) }
                     if configured {
                         Button { id: "tern-settings-test", label: "Test connection", variant: ButtonVariant::Secondary,
-                            on_press: test, disabled: busy() }
+                            on_press: test, disabled: busy() || reviewing }
                         Button { id: "tern-settings-off", label: "Turn off", variant: ButtonVariant::Destructive,
-                            on_press: turn_off, disabled: busy() }
+                            on_press: turn_off, disabled: busy() || reviewing }
                     }
                 }
                 p { class: "ui-caption",
@@ -457,6 +503,21 @@ fn ProviderForm(
                         "The test uses the saved settings. Turning {ASSISTANT_NAME} off also removes a saved key."
                     } else {
                         "Save first, then test the connection."
+                    }
+                }
+            }
+            if reviewing {
+                Card { title: "Review the change",
+                    div { id: "tern-settings-review", class: "ui-stack", role: "note",
+                        for warning in warnings {
+                            p { "{warning}." }
+                        }
+                        p { class: "ui-caption", "Nothing changes until you apply. Cancel to edit the settings; a typed key has to be entered again." }
+                    }
+                    div { class: "ui-row",
+                        Button { id: "tern-settings-apply", label: "Apply", variant: ButtonVariant::Primary, on_press: confirm }
+                        Button { id: "tern-settings-cancel", label: "Cancel", variant: ButtonVariant::Ghost,
+                            on_press: move |_| review.set(None) }
                     }
                 }
             }

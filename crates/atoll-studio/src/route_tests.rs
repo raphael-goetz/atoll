@@ -732,6 +732,25 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     interact(&mut dom, "tern-settings-save", None);
     // The key is gone from the page before the answer arrives.
     assert!(!dioxus::ssr::render(&dom).contains(MARKER));
+    let html = settle(&mut dom, "the effects before anything is saved", |html| {
+        html.contains("tern-settings-apply")
+    })
+    .await;
+    assert!(!html.contains(MARKER));
+    for effect in [
+        "will be sent to 127.0.0.1",
+        "AI moderation assist uses the same provider",
+    ] {
+        assert!(html.contains(effect), "{effect}");
+    }
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    let status = scoped
+        .read::<Value>("assistant.status", &json!({}))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(status["provider"], Value::Null, "nothing is applied yet");
+    interact(&mut dom, "tern-settings-apply", None);
     let html = settle(&mut dom, "the saved provider", |html| {
         html.contains("A key is saved") && html.contains("tern-settings-off")
     })
@@ -760,6 +779,19 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     );
 
     interact(&mut dom, "tern-settings-off", None);
+    settle(&mut dom, "the effects of turning it off", |html| {
+        html.contains("tern-settings-apply") && html.contains("it stops as well")
+    })
+    .await;
+    // Cancel keeps the provider.
+    interact(&mut dom, "tern-settings-cancel", None);
+    assert!(!dioxus::ssr::render(&dom).contains("tern-settings-apply"));
+    interact(&mut dom, "tern-settings-off", None);
+    settle(&mut dom, "the effects again", |html| {
+        html.contains("tern-settings-apply")
+    })
+    .await;
+    interact(&mut dom, "tern-settings-apply", None);
     let html = settle(&mut dom, "the off state", |html| {
         html.contains("Turned off.") && html.contains("Save first, then test the connection")
     })

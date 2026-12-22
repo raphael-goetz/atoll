@@ -181,6 +181,28 @@ fn status_of(
     Ok((settings, status))
 }
 
+/// Was sending moderation material to a remote provider approved?
+pub(crate) fn remote_approved(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<bool, ApiError> {
+    Ok(tx
+        .get(SETTINGS, &network)?
+        .is_some_and(|row| row.value.remote_evidence))
+}
+
+/// Withdraw that approval: it was given for a provider that is replaced.
+pub(crate) fn withdraw_remote(tx: &mut WriteTx, network: NetworkId) -> Result<(), ApiError> {
+    if let Some(row) = tx.get(SETTINGS, &network)?
+        && row.value.remote_evidence
+    {
+        let mut settings = row.value;
+        settings.remote_evidence = false;
+        tx.put(SETTINGS, &network, &settings, Some(row.version))?;
+    }
+    Ok(())
+}
+
 fn store(ctx: &Context) -> Result<Store, ApiError> {
     Ok(ctx.service::<WriteServices>()?.store.clone())
 }
@@ -377,7 +399,7 @@ impl Operation for Configure {
     type Output = Configured;
     const NAME: &'static str = "moderation.assist.configure";
     const SUMMARY: &'static str = "Turn AI moderation assist on or off";
-    const DESCRIPTION: &'static str = "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence. Turning it on clears an automatic pause after a spent budget or a provider failure.";
+    const DESCRIPTION: &'static str = "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence, which is withdrawn when the address of the provider changes. Turning it on clears an automatic pause after a spent budget or a provider failure.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = MANAGE;
     const IDEMPOTENT: bool = true;

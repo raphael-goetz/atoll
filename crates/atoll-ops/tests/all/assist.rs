@@ -124,6 +124,20 @@ impl Fixture {
             .unwrap()
     }
 
+    async fn warnings(&self, name: &str, input: Value) -> String {
+        let call = Call {
+            input,
+            mode: Mode::Plan,
+            plan_id: None,
+        };
+        let plan = self
+            .ops
+            .dispatch(&self.ctx.fresh(), name, call)
+            .await
+            .unwrap();
+        plan["impact"]["warnings"].to_string()
+    }
+
     async fn provider(&self, fake: &FakeProvider, token_budget: u64) {
         self.change(
             "assistant.configure",
@@ -299,4 +313,50 @@ async fn remote_providers_need_explicit_approval_for_moderation_material() {
     let status = f.read("moderation.assist.status", json!({})).await;
     assert_eq!(status["off_reason"], "remote_not_approved");
     assert!(!f.ops.mcp_allowed("moderation.assist.triage"));
+}
+
+#[tokio::test]
+async fn a_new_provider_address_withdraws_the_approval_for_remote_evidence() {
+    let f = Fixture::new();
+    let remote = |endpoint: &str| {
+        json!({"provider":{"kind":"remote","endpoint":endpoint,"model":"m"},
+            "api_key":"sk-SYNTHETIC-not-a-key","limits":{"max_completion_tokens":256,
+            "max_prompt_bytes":32768,"token_budget":1000,"cost_budget_micros":1000,
+            "max_rounds":3,"max_repairs":1}})
+    };
+    let approve = json!({"enabled": true, "allow_remote_evidence": true});
+    let reason = async || f.read("moderation.assist.status", json!({})).await["off_reason"].clone();
+    f.change(
+        "assistant.configure",
+        remote("https://a.models.example.test/v1"),
+    )
+    .await;
+    f.change("moderation.assist.configure", approve.clone())
+        .await;
+    assert_eq!(reason().await, Value::Null);
+
+    // The same address keeps the approval, and the preview names the sharing.
+    let same = remote("https://a.models.example.test/v2");
+    let warnings = f.warnings("assistant.configure", same.clone()).await;
+    assert!(warnings.contains("AI moderation assist uses the same provider"));
+    assert!(!warnings.contains("withdrawn"), "{warnings}");
+    f.change("assistant.configure", same).await;
+    assert_eq!(reason().await, Value::Null);
+
+    // Another host does not, and the preview says so.
+    let other = remote("https://b.models.example.test/v1");
+    let warnings = f.warnings("assistant.configure", other.clone()).await;
+    assert!(warnings.contains("approval to send moderation evidence"));
+    assert!(warnings.contains("withdrawn"), "{warnings}");
+    f.change("assistant.configure", other.clone()).await;
+    assert_eq!(reason().await, "remote_not_approved");
+
+    // Turning the provider off and on again is no way around it.
+    f.change("moderation.assist.configure", approve).await;
+    let off = json!({"provider": null});
+    let warnings = f.warnings("assistant.configure", off.clone()).await;
+    assert!(warnings.contains("it stops as well") && warnings.contains("withdrawn"));
+    f.change("assistant.configure", off).await;
+    f.change("assistant.configure", other).await;
+    assert_eq!(reason().await, "remote_not_approved");
 }

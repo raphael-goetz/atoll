@@ -85,7 +85,9 @@ Limits and guarantees:
   callers holding `moderation.evidence`, the preserved chat lines. Players
   appear as roles (`subject`, `reporter 1`, `other player`) and every text
   passes the same scrubber as notifications. A remote provider additionally needs
-  `allow_remote_evidence` (AI-038).
+  `allow_remote_evidence` (AI-038). The provider is shared with Tern: when
+  `assistant.configure` changes its scheme, host or port, or removes it, that
+  approval is withdrawn and must be given again.
 - **Strict answers.** The model must answer with exactly `score`, `labels`
   (a fixed set), `summary`, `uncertainty` and `sources` ([`atoll-ai/src/triage.rs`](../../crates/atoll-ai/src/triage.rs)).
   Player text is sent as quoted JSON data; an answer with any other field is
