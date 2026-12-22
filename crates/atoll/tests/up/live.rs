@@ -414,7 +414,26 @@ async fn a_deployment_environment_takes_content_and_a_gate_there_ends_by_itself(
         "/lines/0/packaged",
         json!("Festival day four"),
     )
-    .await;
-    ensure!(alone.is_err(), "published without a second person");
+    .await
+    .err()
+    .context("published without a second person")?;
+    ensure!(
+        format!("{alone:#}").contains("an independent reviewer must approve"),
+        "{alone:#}"
+    );
+
+    // A content environment that becomes live gets its review rule at once.
+    let input = json!({"network_id": ready.network_id, "name": "staging", "production": true});
+    change(&owner, "environment.create", input).await?;
+    let staging = read(
+        &staff,
+        "kraken.environment.get",
+        json!({"environment": "staging"}),
+    )
+    .await?;
+    ensure!(
+        staging["settings"]["review"]["required_approvals"] == 1,
+        "{staging}"
+    );
     network.shutdown().await
 }

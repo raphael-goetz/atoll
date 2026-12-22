@@ -296,17 +296,18 @@ pub(crate) fn unknown_environment(all: &Environments) -> ApiError {
 
 /// Give an environment of the network's deployment configuration a content
 /// head. An existing head that becomes live also gets the confirmation and a
-/// review policy for live environments. Returns whether anything changed.
+/// review policy for live environments. Returns the previous and new review
+/// policy if anything changed.
 pub fn adopt_environment(
     tx: &mut impl WriteTransaction,
     network: NetworkId,
     name: &str,
     production: bool,
-) -> Result<bool> {
+) -> Result<Option<(Option<ReviewPolicy>, ReviewPolicy)>> {
     let mut all = environments(tx, network)?;
     let before = all.get(name).cloned();
     let env = match &before {
-        Some(env) if !production || env.protected() => return Ok(false),
+        Some(env) if !production || env.protected() => return Ok(None),
         Some(env) => {
             let mut env = env.clone();
             env.production = true;
@@ -338,7 +339,8 @@ pub fn adopt_environment(
         &before,
         &env,
     )?;
-    Ok(true)
+    let old = before.map(|env| env.settings.review);
+    Ok(Some((old, env.settings.review)))
 }
 
 // Compare and replace the settings of an existing environment.

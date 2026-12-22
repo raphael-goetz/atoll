@@ -24,7 +24,8 @@ struct Created {
 }
 
 /// Open the content environment in the transaction that creates the
-/// deployment environment.
+/// deployment environment. A content environment that becomes live this way,
+/// such as `staging`, gets its review rule in the same change.
 pub(crate) fn created(
     tx: &mut impl WriteTransaction,
     input: serde_json::Value,
@@ -41,7 +42,19 @@ fn adopt(
     production: bool,
 ) -> Result<(), ApiError> {
     let live = production || matches!(name, "prod" | "production");
-    atoll_kraken::adopt_environment(tx, network, name, live).map(drop)
+    if let Some((before, after)) = atoll_kraken::adopt_environment(tx, network, name, live)?
+        && before != Some(after)
+    {
+        tracing::info!(
+            %network,
+            environment = name,
+            before = ?before.map(|review| review.required_approvals),
+            required_approvals = after.required_approvals,
+            exclude_author = after.exclude_author,
+            "Set the review rule of a content environment"
+        );
+    }
+    Ok(())
 }
 
 async fn blocking<T: Send + 'static>(
