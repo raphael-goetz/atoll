@@ -8397,12 +8397,32 @@ impl Player {
     }
 
     pub fn on_handled_screen_closed(&self) {
-        let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
+        let current_screen_handler = self
             .current_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        self.screen_closed(current_screen_handler);
+    }
 
+    /// The client closed a window. A late close of a window the server has
+    /// already replaced leaves the current one open.
+    pub fn on_window_closed(&self, window_id: i32) {
+        let current_screen_handler = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let sync_id = current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sync_id();
+        if i32::from(sync_id) == window_id {
+            self.screen_closed(current_screen_handler);
+        }
+    }
+
+    fn screen_closed(&self, current_screen_handler: SharedScreenHandler) {
         let window_type = {
             let mut handler = current_screen_handler
                 .lock()
@@ -8432,15 +8452,20 @@ impl Player {
             player_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
+                .copy_shared_slots(current_screen_handler.clone());
         }
 
-        *self
+        // `on_closed` and the event above can make another thread open the
+        // next screen. Reset only the screen that was closed here.
+        let mut current = self
             .current_screen_handler
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.player_screen_handler.clone();
-        self.open_container_pos.store(None);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if Arc::as_ptr(&current).cast::<()>() == Arc::as_ptr(&current_screen_handler).cast::<()>() {
+            *current = self.player_screen_handler.clone();
+            drop(current);
+            self.open_container_pos.store(None);
+        }
         self.bedrock_mount_screen.store(None);
     }
 
@@ -8757,11 +8782,13 @@ impl Player {
         self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
 
         drop(screen_handler_temp);
-        self.on_screen_handler_opened(&screen_handler);
+        // Current before its contents are sent: this can run beside the tick,
+        // which would drop a fast answer to a window it does not know yet.
         *self
             .current_screen_handler
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler.clone();
+        self.on_screen_handler_opened(&screen_handler);
         self.open_container_pos.store(None);
     }
 
@@ -8885,11 +8912,13 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            screen_handler_arc
+            let mut screen_handler = screen_handler_arc
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .sync_state();
-            return;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !screen_handler.serves_spectators() {
+                screen_handler.sync_state();
+                return;
+            }
         }
 
         if !can_use {
@@ -9069,6 +9098,11 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        // Another thread replaced the window since the check above.
+        if screen_handler.sync_id() != sync_id {
+            return;
+        }
+
         if let Some(hook) = server.item_hook.get()
             && !crate::item::hooks::allow_click(hook.as_ref(), self, &*screen_handler, &packet)
         {
@@ -9090,8 +9124,19 @@ impl Player {
             self.as_ref(),
         );
 
+        let slots = screen_handler.get_behaviour().slots.len();
+        let mut unknown = 0_usize;
         for (key, value) in packet.array_of_changed_slots {
-            screen_handler.set_received_hash(key as usize, value);
+            match usize::try_from(key) {
+                Ok(key) if key < slots => screen_handler.set_received_hash(key, value),
+                _ => unknown += 1,
+            }
+        }
+        if unknown > 0 {
+            // Once per packet, which can name 256 of them.
+            warn!(
+                "Click names {unknown} changed slots that do not exist, available slots: {slots}"
+            );
         }
 
         screen_handler.set_received_cursor_hash(packet.carried_item);
