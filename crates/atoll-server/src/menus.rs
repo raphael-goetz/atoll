@@ -303,15 +303,17 @@ impl State {
 }
 
 /// Start the menu runtime for the pinned release. Item icons and window
-/// backgrounds come from the release's registry artifact.
+/// backgrounds come from the release's registry artifact, or from `staged`,
+/// the verified registry of its Java build.
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
+    staged: Option<&[u8]>,
 ) -> Result<Commands> {
     let Some((view, _)) = active else {
         return Ok(Commands::default());
     };
-    let registry = view.artifact(REGISTRY_ARTIFACT);
+    let registry = view.artifact(REGISTRY_ARTIFACT).or(staged);
     let items = registry
         .map(release_registries)
         .transpose()
@@ -394,12 +396,17 @@ impl Commands {
 mod tests {
     use std::time::Duration;
 
+    use atoll_kraken::builtin::MESSAGE;
+    use atoll_pack::compiler::{CompileOptions, Target, compile};
     use atoll_pumpkin::{Engine, EngineConfig, WorldKind};
+    use atoll_store::{Storage, Store};
     use atoll_testkit::{Bot, BotEvent, BotOptions};
+    use atoll_types::NetworkId;
     use atoll_wire::menus::{ClickMode, WindowPacket, WindowStack};
     use tokio::time::{Instant, sleep};
 
     use super::*;
+    use crate::content::{self, support};
 
     const WAIT: Duration = Duration::from_secs(20);
 
@@ -456,6 +463,68 @@ mod tests {
             sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(engine.online_players().len(), count);
+    }
+
+    // A managed server's snapshot has no registry artifact of its own; the
+    // verified registry of the release's Java build supplies the icons.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_release_without_the_artifact_takes_icons_from_its_java_build() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path().join("instance");
+        let store = Store::open(root.path().join("publisher"))?;
+        let model = store
+            .blobs()
+            .put(br#"{"parent":"minecraft:item/generated"}"#)?;
+        let item = ContentId::generate();
+        let set = serde_json::from_value(json!({
+            "assets": {"demo:coin.json": model},
+            "entries": [{"id": item, "schema_version": 1, "key": "demo:coin",
+                "definition": {"kind": "item", "data": {
+                    "display_name": [{"text": "Coin"}], "material": "minecraft:paper",
+                    "model": {"path": "demo:coin.json", "hash": model},
+                    "components": {"max_stack_size": 64}}}}]
+        }))?;
+        let pack = compile(&set, store.blobs(), CompileOptions::new(Target::Java26_4_1))?;
+        let pin = support::provision_with_artifacts(
+            store,
+            NetworkId::generate(),
+            &data,
+            &[],
+            BTreeMap::new(),
+        )
+        .await?;
+        let settings = serde_json::from_value(json!({
+            "consumer": "hub", "environment": "dev", "projection": pin.projection,
+            "required_entry": pin.entry, "schema": MESSAGE
+        }))?;
+        let active = content::load(
+            Some(settings),
+            &data,
+            &Default::default(),
+            Some(pin.release),
+        )
+        .await?
+        .context("no verified release")?;
+        let pinned = (active.view, active.release);
+        let engine = Engine::start(EngineConfig {
+            data_dir: root.path().join("engine"),
+            port: 0,
+            online_mode: false,
+            view_distance: 2,
+            world: WorldKind::Flat,
+            ..Default::default()
+        })
+        .await?;
+        for (staged, known) in [(None, false), (Some(&*pack.registry), true)] {
+            let commands = install(&engine, Some(&pinned), staged)?;
+            let (_, state) = commands.runtime.as_ref().context("no menu runtime")?;
+            let state = state.lock().unwrap_or_else(PoisonError::into_inner);
+            let stack = state.items.as_ref().map(|r| r.stack(item, 1, "en"));
+            assert_eq!(stack.is_some_and(|s| s.is_ok()), known);
+            assert_eq!(state.huds.is_some(), known);
+        }
+        engine.shutdown().await?;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

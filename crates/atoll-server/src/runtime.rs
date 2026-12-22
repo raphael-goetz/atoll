@@ -263,8 +263,8 @@ async fn serve(
     let staged = prepared.as_ref().map(items::Prepared::source);
     let mut engine = items::install(engine, prepared, Some(report)).await?;
     crate::blocks::install(&engine, pinned.as_ref(), staged.as_deref())?;
-    actors.hud = crate::hud::install(&engine, pinned.as_ref())?;
-    actors.menu = crate::menus::install(&engine, pinned.as_ref())?;
+    actors.hud = crate::hud::install(&engine, pinned.as_ref(), staged.as_deref())?;
+    actors.menu = crate::menus::install(&engine, pinned.as_ref(), staged.as_deref())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
