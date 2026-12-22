@@ -740,6 +740,22 @@ async fn one_click_on_a_block_is_one_use() -> Result<()> {
             [(Use, id(SNACK)?, None), (Consume, id(SNACK)?, None)]
         );
         assert_eq!(seen.slots.get(&3).map(|stack| stack.count), Some(2));
+
+        // Without a second packet nobody eats. The click still was a use, so
+        // it starts the cooldown and cannot be repeated.
+        stage.give(RATION, 1).await?;
+        stage.permit(RATION, true);
+        stage.actor.bot.select_hotbar(4).await?;
+        stage.step().await?;
+        stage.actor.use_on(block).await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(RATION)?, None)]);
+        seen.started("port:ration");
+        stage.actor.use_on(block).await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(RATION)?, Some(Cooldown))]);
+        assert!(seen.cooldowns.is_empty(), "{:?}", seen.cooldowns);
+        assert_eq!(seen.slots.get(&4).map(|stack| stack.count), Some(1));
         stage.finish().await
     })
     .await

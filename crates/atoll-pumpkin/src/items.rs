@@ -669,16 +669,22 @@ impl ItemRuntime {
                 return false;
             }
         };
-        if earlier.is_some() {
-            return true;
-        }
         // The engine starts the cooldown of consumables when they finish. For
         // other uses it follows the carrier's own use, which a running
         // cooldown would block. A click on a block may still have that use
-        // ahead of it, in its second packet.
+        // ahead of it, in its second packet. If that packet never comes,
+        // nobody eats and the click alone starts the cooldown.
+        if earlier.is_some() {
+            if let Some((group, _)) = &accepted.cooldown
+                && accepted.consumable
+            {
+                self.clicks.forget(player, group);
+            }
+            return true;
+        }
         let on_block = matches!(action, ItemAction::UseOnBlock(_));
         if let Some((group, ticks)) = accepted.cooldown
-            && !accepted.consumable
+            && (on_block || !accepted.consumable)
         {
             self.clicks.note(player, group, ticks, on_block);
         }

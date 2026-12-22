@@ -154,6 +154,13 @@ impl Clicks {
             .push(Start { group, ticks, wait });
     }
 
+    /// Drop the noted cooldown of a group, because the engine will start it.
+    pub(super) fn forget(&self, player: &Player, group: &str) {
+        if let Some(recent) = self.lock().get_mut(&player.gameprofile.id) {
+            recent.starts.retain(|start| start.group != group);
+        }
+    }
+
     /// Whether a noted cooldown already blocks this group.
     pub(super) fn noted(&self, player: &Player, group: &str) -> bool {
         self.lock()
