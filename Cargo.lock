@@ -355,6 +355,7 @@ dependencies = [
  "clap",
  "console",
  "getrandom 0.4.4",
+ "png",
  "rcgen",
  "reqwest 0.13.5",
  "rustls",
@@ -367,6 +368,7 @@ dependencies = [
  "tracing",
  "url",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -405,6 +407,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "jsonschema",
+ "png",
  "reqwest 0.13.5",
  "rmcp",
  "schemars",
@@ -416,6 +419,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tower",
+ "zip",
 ]
 
 [[package]]
@@ -755,6 +759,7 @@ dependencies = [
  "atoll-import",
  "atoll-kraken",
  "atoll-mapgen",
+ "atoll-model",
  "atoll-moderation",
  "atoll-pack",
  "atoll-routing",
