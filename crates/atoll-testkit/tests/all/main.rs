@@ -3,6 +3,7 @@
 mod actors;
 mod arena;
 mod blocks;
+mod bots_tool;
 mod distros;
 mod embedded;
 mod hud;

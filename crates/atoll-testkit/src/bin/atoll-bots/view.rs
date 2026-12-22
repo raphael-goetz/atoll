@@ -1,0 +1,460 @@
+//! What one bot sees, as printable events.
+
+use std::collections::HashMap;
+
+use atoll_testkit::BotEvent;
+use atoll_wire::{
+    hud::HudPacket,
+    menus::{WindowPacket, WindowStack},
+    player::PlayerPacket,
+};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+/// Event kind and its data.
+pub type Line = (&'static str, Value);
+
+/// Why no more events follow on this connection.
+#[derive(Debug, PartialEq)]
+pub enum End {
+    /// The server or the transport ended it.
+    Gone,
+    /// The server asked for a new connection to this address.
+    Transfer(String, u16),
+}
+
+/// Client state that commands and later events need.
+#[derive(Default)]
+pub struct View {
+    /// View angles in degrees.
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Open window, not the inventory.
+    pub window: Option<i32>,
+    /// Names of the bots of this run by profile ID.
+    names: HashMap<Uuid, String>,
+    /// How resource packs are answered.
+    packs: &'static str,
+    joined: bool,
+    switching: bool,
+    entity: i32,
+    dimension: Option<String>,
+    // Dimension changed since the last position.
+    changed: bool,
+    mode: Option<i32>,
+    position: [f64; 3],
+    /// State ID and contents by window, 0 for the inventory.
+    windows: HashMap<i32, Window>,
+    actionbar: Option<String>,
+    overlay: bool,
+    bars: HashMap<Uuid, String>,
+    players: HashMap<i32, Uuid>,
+    dead: bool,
+}
+
+#[derive(Default)]
+struct Window {
+    kind: String,
+    title: Option<String>,
+    state: i32,
+    slots: Option<Vec<Option<WindowStack>>>,
+}
+
+fn mode_name(mode: i32) -> Value {
+    match mode {
+        0 => json!("survival"),
+        1 => json!("creative"),
+        2 => json!("adventure"),
+        3 => json!("spectator"),
+        other => json!(other),
+    }
+}
+
+// The first six window types are chests with one to six rows.
+fn window_kind(kind: i32) -> String {
+    match kind {
+        0..=5 => format!("generic_9x{}", kind + 1),
+        other => format!("type_{other}"),
+    }
+}
+
+fn stack(slot: usize, stack: &WindowStack) -> Value {
+    json!({"slot": slot, "item": stack.item, "count": stack.count, "name": stack.name})
+}
+
+fn round(position: [f64; 3]) -> [f64; 3] {
+    position.map(|value| (value * 1000.0).round() / 1000.0)
+}
+
+impl View {
+    pub fn new(names: HashMap<Uuid, String>, packs: &'static str) -> Self {
+        Self {
+            names,
+            packs,
+            ..Self::default()
+        }
+    }
+
+    /// State ID to name in a click on this window.
+    pub fn state(&self, window: i32) -> i32 {
+        self.windows.get(&window).map_or(0, |window| window.state)
+    }
+
+    /// Forget a window the bot closed.
+    pub fn close(&mut self) -> Option<i32> {
+        let window = self.window.take()?;
+        self.windows.remove(&window);
+        Some(window)
+    }
+
+    fn who(&self, uuid: Uuid) -> Value {
+        self.names
+            .get(&uuid)
+            .map_or_else(|| json!(uuid), |name| json!(name))
+    }
+
+    fn place(&self) -> Value {
+        json!({
+            "entity": self.entity, "dimension": self.dimension,
+            "gamemode": self.mode.map(mode_name), "position": round(self.position),
+        })
+    }
+
+    /// Take one observation and return the lines to print for it.
+    pub fn observe(&mut self, event: BotEvent) -> (Vec<Line>, Option<End>) {
+        let mut lines = Vec::new();
+        match event {
+            BotEvent::Player(packet) => self.player(packet, &mut lines),
+            BotEvent::PositionSync {
+                position,
+                yaw,
+                pitch,
+            } => {
+                self.position = position;
+                (self.yaw, self.pitch) = (yaw, pitch);
+                if !self.joined {
+                    self.joined = true;
+                    self.switching = false;
+                    self.changed = false;
+                    lines.push(("joined", self.place()));
+                } else if !self.switching {
+                    let mut data = json!({"position": round(position)});
+                    if std::mem::take(&mut self.changed) {
+                        data["dimension"] = json!(self.dimension);
+                    }
+                    lines.push(("moved", data));
+                }
+            }
+            BotEvent::Reconfigured { .. } => {
+                self.switching = false;
+                self.changed = false;
+                lines.push(("switched", self.place()));
+            }
+            BotEvent::Chat { sender, text } => {
+                let sender = sender.map(|uuid| self.who(uuid));
+                lines.push(("chat", json!({"sender": sender, "text": text})));
+            }
+            BotEvent::SystemMessage(text) => {
+                if std::mem::take(&mut self.overlay) {
+                    self.actionbar(text, &mut lines);
+                } else {
+                    lines.push(("system", json!({"text": text})));
+                }
+            }
+            BotEvent::PackPush { in_play, pack } => lines.push((
+                "pack",
+                json!({
+                    "id": pack.uuid, "url": pack.url, "required": pack.required,
+                    "prompt": pack.prompt, "in_play": in_play, "answer": self.packs,
+                }),
+            )),
+            BotEvent::PackPop { uuid, .. } => lines.push(("pack", json!({"removed": uuid}))),
+            BotEvent::Hud(packet) => self.hud(packet, &mut lines),
+            BotEvent::Window(packet) => self.window(packet, &mut lines),
+            BotEvent::EntitySpawned {
+                entity_id,
+                uuid,
+                position,
+            } => {
+                self.players.insert(entity_id, uuid);
+                lines.push((
+                    "seen",
+                    json!({"entity": entity_id, "player": self.who(uuid), "position": round(position)}),
+                ));
+            }
+            BotEvent::EntitiesRemoved(ids) => {
+                for id in ids {
+                    if let Some(uuid) = self.players.remove(&id) {
+                        lines.push(("gone", json!({"entity": id, "player": self.who(uuid)})));
+                    }
+                }
+            }
+            BotEvent::Transfer { host, port } => return (lines, Some(End::Transfer(host, port))),
+            BotEvent::Disconnect { reason } => {
+                lines.push(("kicked", json!({"reason": reason})));
+                return (lines, Some(End::Gone));
+            }
+            _ => {}
+        }
+        (lines, None)
+    }
+
+    fn player(&mut self, packet: PlayerPacket, lines: &mut Vec<Line>) {
+        match packet {
+            PlayerPacket::Login {
+                entity_id,
+                dimension,
+                game_mode,
+            } => {
+                // A new server knows nothing of what the last one showed.
+                self.switching = true;
+                self.entity = entity_id;
+                self.dimension = Some(dimension);
+                self.mode = Some(game_mode);
+                self.window = None;
+                self.windows.clear();
+                self.players.clear();
+                self.actionbar = None;
+                self.bars.clear();
+                self.dead = false;
+            }
+            PlayerPacket::Respawn {
+                dimension,
+                game_mode,
+            } => {
+                self.changed |= self.dimension.as_ref() != Some(&dimension);
+                self.dimension = Some(dimension);
+                self.dead = false;
+                self.mode(game_mode, lines);
+            }
+            PlayerPacket::GameMode(mode) => self.mode(mode, lines),
+            PlayerPacket::Camera(entity) => {
+                let player = self.players.get(&entity).map(|uuid| self.who(*uuid));
+                let own = entity == self.entity;
+                lines.push((
+                    "camera",
+                    json!({"entity": entity, "own": own, "player": player}),
+                ));
+            }
+            PlayerPacket::Health { health, food } => {
+                lines.push(("health", json!({"health": health, "food": food})));
+                if health <= 0.0 {
+                    self.died(None, lines);
+                }
+            }
+            PlayerPacket::Death(message) => self.died(Some(message), lines),
+            PlayerPacket::Overlay(_) => self.overlay = true,
+        }
+    }
+
+    // Health zero and the death screen announce one death. The message may
+    // come second, and is then printed on its own.
+    fn died(&mut self, message: Option<String>, lines: &mut Vec<Line>) {
+        if !std::mem::replace(&mut self.dead, true) || message.is_some() {
+            lines.push(("died", json!({"message": message})));
+        }
+    }
+
+    fn mode(&mut self, mode: i32, lines: &mut Vec<Line>) {
+        if self.mode.replace(mode) != Some(mode) {
+            lines.push(("gamemode", json!({"gamemode": mode_name(mode)})));
+        }
+    }
+
+    // Servers repeat the text to keep it visible.
+    fn actionbar(&mut self, text: String, lines: &mut Vec<Line>) {
+        if self.actionbar.as_ref() != Some(&text) {
+            lines.push(("actionbar", json!({"text": text})));
+            self.actionbar = Some(text);
+        }
+    }
+
+    fn hud(&mut self, packet: HudPacket, lines: &mut Vec<Line>) {
+        match packet {
+            HudPacket::ActionBar(text) => self.actionbar(text, lines),
+            HudPacket::Title(text) => lines.push(("title", json!({"title": text}))),
+            HudPacket::Subtitle(text) => lines.push(("title", json!({"subtitle": text}))),
+            HudPacket::ClearTitles => lines.push(("title", json!({"cleared": true}))),
+            HudPacket::BossAdded { uuid, title } | HudPacket::BossTitle { uuid, title } => {
+                if self.bars.get(&uuid) != Some(&title) {
+                    lines.push(("bossbar", json!({"id": uuid, "title": title})));
+                    self.bars.insert(uuid, title);
+                }
+            }
+            HudPacket::BossRemoved(uuid) => {
+                self.bars.remove(&uuid);
+                lines.push(("bossbar", json!({"id": uuid, "removed": true})));
+            }
+            _ => {}
+        }
+    }
+
+    fn window(&mut self, packet: WindowPacket, lines: &mut Vec<Line>) {
+        match packet {
+            WindowPacket::Open {
+                window,
+                kind,
+                title,
+            } => {
+                self.close();
+                self.window = Some(window);
+                self.windows.insert(
+                    window,
+                    Window {
+                        kind: window_kind(kind),
+                        title: Some(title),
+                        ..Window::default()
+                    },
+                );
+            }
+            WindowPacket::Content {
+                window: id,
+                state,
+                slots,
+                ..
+            } => {
+                if id != 0 && self.window != Some(id) {
+                    return;
+                }
+                let window = self.windows.entry(id).or_insert_with(|| Window {
+                    kind: "inventory".into(),
+                    ..Window::default()
+                });
+                window.state = state;
+                if window.slots.as_ref() == Some(&slots) {
+                    return;
+                }
+                let filled: Vec<_> = slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(slot, item)| Some(stack(slot, item.as_ref()?)))
+                    .collect();
+                lines.push((
+                    "window",
+                    json!({"id": id, "kind": window.kind, "title": window.title, "slots": filled}),
+                ));
+                window.slots = Some(slots);
+            }
+            WindowPacket::Slot {
+                window: id,
+                state,
+                slot,
+                stack: item,
+            } => {
+                let Some(window) = self.windows.get_mut(&id) else {
+                    return;
+                };
+                window.state = state;
+                let Ok(slot) = usize::try_from(slot) else {
+                    return;
+                };
+                let held = window.slots.as_mut().and_then(|slots| slots.get_mut(slot));
+                if held.is_some_and(|held| std::mem::replace(held, item.clone()) == item) {
+                    return;
+                }
+                let mut data = item.map_or_else(
+                    || json!({"slot": slot, "item": null}),
+                    |item| stack(slot, &item),
+                );
+                data["window"] = json!(id);
+                lines.push(("slot", data));
+            }
+            WindowPacket::Close(id) => {
+                self.windows.remove(&id);
+                if self.window == Some(id) {
+                    self.window = None;
+                }
+                lines.push(("closed", json!({"window": id, "by": "server"})));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(view: &mut View, event: BotEvent) -> Vec<&'static str> {
+        let (lines, _) = view.observe(event);
+        lines.into_iter().map(|(kind, _)| kind).collect()
+    }
+
+    fn login(entity_id: i32) -> BotEvent {
+        BotEvent::Player(PlayerPacket::Login {
+            entity_id,
+            dimension: "minecraft:overworld".into(),
+            game_mode: 2,
+        })
+    }
+
+    fn here() -> BotEvent {
+        BotEvent::PositionSync {
+            position: [0.5, 64.0, 0.5],
+            yaw: 90.0,
+            pitch: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_position_means_joined_then_switched_then_moved() {
+        let mut view = View::new(HashMap::new(), "decline");
+        assert!(kinds(&mut view, login(1)).is_empty());
+        let (lines, _) = view.observe(here());
+        assert_eq!(lines[0].0, "joined");
+        assert_eq!(lines[0].1["gamemode"], "adventure");
+        assert_eq!(kinds(&mut view, here()), ["moved"]);
+        assert!(kinds(&mut view, login(2)).is_empty());
+        assert!(kinds(&mut view, here()).is_empty());
+        let (lines, _) = view.observe(BotEvent::Reconfigured { entity_id: 2 });
+        assert_eq!(lines[0].0, "switched");
+        assert_eq!(lines[0].1["entity"], 2);
+        assert_eq!(kinds(&mut view, here()), ["moved"]);
+    }
+
+    #[test]
+    fn a_window_prints_its_filled_slots_and_keeps_the_state_for_clicks() {
+        let mut view = View::new(HashMap::new(), "decline");
+        let open = WindowPacket::Open {
+            window: 3,
+            kind: 2,
+            title: "Shop".into(),
+        };
+        assert!(kinds(&mut view, BotEvent::Window(open)).is_empty());
+        let item = WindowStack {
+            item: "paper".into(),
+            count: 1,
+            name: Some("Info".into()),
+        };
+        let content = |state| {
+            BotEvent::Window(WindowPacket::Content {
+                window: 3,
+                state,
+                slots: vec![None, Some(item.clone())],
+                carried: None,
+            })
+        };
+        let (lines, _) = view.observe(content(7));
+        assert_eq!(
+            lines[0].1,
+            json!({"id": 3, "kind": "generic_9x3", "title": "Shop", "slots": [
+                {"slot": 1, "item": "paper", "count": 1, "name": "Info"}]})
+        );
+        assert!(kinds(&mut view, content(8)).is_empty());
+        assert_eq!((view.window, view.state(3)), (Some(3), 8));
+        let close = BotEvent::Window(WindowPacket::Close(3));
+        assert_eq!(kinds(&mut view, close), ["closed"]);
+        assert_eq!(view.window, None);
+    }
+
+    #[test]
+    fn overlay_text_is_an_action_bar_and_repeats_are_dropped() {
+        let mut view = View::new(HashMap::new(), "decline");
+        for expected in [&["actionbar"][..], &[]] {
+            view.observe(BotEvent::Player(PlayerPacket::Overlay("Hi".into())));
+            let text = BotEvent::SystemMessage("Hi".into());
+            assert_eq!(kinds(&mut view, text), expected);
+        }
+        let text = BotEvent::SystemMessage("Hi".into());
+        assert_eq!(kinds(&mut view, text), ["system"]);
+    }
+}
