@@ -44,22 +44,81 @@ Discord destinations keep the signature headers, retries with backoff, the
 24-hour age limit, dead letters and pause-after-three-failures of every other
 destination. A rate-limit answer (429) is retried like any other failure.
 
-A Discord webhook URL contains its token. For `format: "discord"` the URL is
-sealed with a node-local key file (`webhook-urls.key`) and only a masked form
-(`https://host/…`) is stored in the view. `webhook.get`, `webhook.list`, plans,
-previews, review copies and receipts show the masked form and a digest; the
-worker unseals the URL only to send.
+A Discord webhook URL contains its token. As with every destination, whatever
+its format, the address is sealed and shown only as scheme and host; see
+[webhooks.md](webhooks.md#the-address-is-a-secret). A failed attempt records a
+fixed word such as `connect` or `timeout`, never the text of the transport
+error.
+
+When all attempts fail, the delivery is marked `failed`, an audit row and an
+outbox fact `webhook.delivery.failed` are written, and the case stays as it was.
 
 ## Linking a Minecraft player to Discord
 
 | Step | Operation | Caller | Rule |
 | --- | --- | --- | --- |
 | 1 | `discord.link.request` | The player, from a linked session | Returns an 8-character code once. It expires after 10 minutes and replaces any earlier code of that player. Only a keyed digest is stored. |
-| 2 | `discord.link.confirm` | The network's Discord integration (grant `discord.link`) | Submits the code, the player it was given to and the numeric Discord account ID. A used, expired, unknown or foreign code gets the same refusal. One Discord account links to at most one player per network. |
+| 2 | `discord.link.confirm` | The network's Discord integration, with an API token (grant `discord.link`) | Submits the code, the player it was given to and the numeric Discord account ID. A used, expired, unknown or foreign code gets the same refusal. One Discord account links to at most one player per network. |
 | – | `discord.link.remove` | The player | Deletes the link and any open code. |
 
 Links and codes are registered with the privacy registry: export contains the
 link, erasure removes link and code, and retention deletes expired codes.
+
+### Who may confirm a link
+
+Only an API token with `discord.link` may call `discord.link.confirm`. Every
+signed-in session is refused, the owner's included, and so is every agent
+token. The operation checks that the code belongs to the player. It cannot
+check that the caller speaks for the Discord account: it takes the account ID
+as given. Whoever confirms with a code they learned can therefore bind any
+Discord account to that player. For this reason the staff roles `supporter`
+and `moderator`, every `duty.*` role and `admin` do not hold the grant.
+
+| Role | Holds `discord.link` | Meant for |
+| --- | --- | --- |
+| `integration.discord` | yes | The account that issues the integration's API token. It is not a staff role; do not assign it to a team member. Beyond the grants every role has, it can do nothing else. |
+| `owner` | yes | Delegation. `role.assign` and `token.create` hand on only what the acting account holds, so without this grant nobody could set up the integration. |
+
+Atoll has no service accounts. An API token has no role of its own: its
+grants are the ones it names, limited at every request by the current roles of
+the account that issued it. To give the integration its token:
+
+1. As the owner, create an account that nobody else uses with
+   `account.create`.
+2. Assign the role **without a scope**:
+   `role.assign {account_id, role: "integration.discord"}`. Issuing a token
+   needs `auth.tokens` in an installation-wide session, and an assignment with
+   a scope never carries `auth.*` grants. An account that holds the role only
+   for one network can neither issue the token nor confirm a link.
+3. Sign in once as that account, installation-wide, and issue the token for
+   one network:
+   `token.create {kind: "api", label: "Discord integration", capabilities: ["discord.link"], scope: {"network": "<id>"}, expires_at}`.
+4. Give the integration only the token. Removing the role or disabling the
+   account ends the token's access at once.
+
+No role can be marked as "not for a person", so `role.assign` warns in its plan
+but does **not** refuse `integration.discord` for a team member's account. Until the verified
+path below exists, whoever can sign in as the owner or as an account that
+holds the role installation-wide can still issue a token and confirm with it.
+That takes a separate step, which the audit log records. The owner can also
+put `discord.link` into a custom role.
+
+Installations that used an earlier version: `supporter` and `moderator` lose
+the grant with the update, without a migration, and so do the tokens such an
+account issued. An integration that ran on one needs the steps above. Custom
+roles that name `discord.link` keep it. Stored links stay, but none of them
+proves control over the Discord account; do not base access decisions on them.
+
+### Open parts of step 88
+
+1. **One verified linking path.** Discord becomes a provider of the external
+   links in [`players/links.rs`](../../crates/atoll-auth/src/players/links.rs),
+   with proof of control over the Discord account. It replaces the code flow
+   above and decides what happens to links stored by it.
+2. **`Retry-After`.** A 429 answer is retried with the normal backoff; the
+   delay Discord asks for is ignored.
+3. **Delivery failures in Studio.** They are visible through `webhook.list`,
+   `webhook.history` and the audit log, but no Studio page shows them.
 
 ## AI moderation assist
 
@@ -85,7 +144,10 @@ Limits and guarantees:
   callers holding `moderation.evidence`, the preserved chat lines. Players
   appear as roles (`subject`, `reporter 1`, `other player`) and every text
   passes the same scrubber as notifications. A remote provider additionally needs
-  `allow_remote_evidence` (AI-038).
+  `allow_remote_evidence` (AI-038). The provider is shared with Tern: when
+  `assistant.configure` changes its kind, scheme, host or port, or removes it, that
+  approval is withdrawn and must be given again. The preview names the host,
+  and a planned approval is refused if the provider changed since.
 - **Strict answers.** The model must answer with exactly `score`, `labels`
   (a fixed set), `summary`, `uncertainty` and `sources` ([`atoll-ai/src/triage.rs`](../../crates/atoll-ai/src/triage.rs)).
   Player text is sent as quoted JSON data; an answer with any other field is
@@ -113,7 +175,7 @@ All three return numbers only.
 
 | Grant | Roles | Why |
 | --- | --- | --- |
-| `discord.link` | supporter, moderator | Confirming a link is a support task and reveals no case data. |
+| `discord.link` | integration.discord | Never a staff role: see [who may confirm a link](#who-may-confirm-a-link). |
 | `moderation.assist` | moderator, duty.evidence | Triage reads case material and, with the evidence duty, preserved chat. Supporters have no case access. |
 | `moderation.assist.manage` | admin | Turning the assist on decides what leaves the network, like other integration settings. |
 | `moderation.read` | moderator | Reads status and the support summary. |

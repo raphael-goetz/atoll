@@ -55,7 +55,11 @@ pub struct Item {
     /// Base item from the vanilla registry.
     pub material: Key,
     /// Static Java model or rigid Blockbench project for the pack compiler.
-    pub model: AssetRef,
+    /// Without one the item looks like its base material on every client and
+    /// takes no part in the pack's model overrides; it keeps its identity,
+    /// name, lore and behaviors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<AssetRef>,
     /// Overrides applied to the base material.
     #[serde(default)]
     pub components: Box<ItemComponents>,
@@ -371,7 +375,9 @@ impl Item {
                 "Use a namespace:node permission of at most 128 lowercase characters",
             );
         }
-        cx.asset("/model", &self.model);
+        if let Some(model) = &self.model {
+            cx.asset("/model", model);
+        }
         cx.at("/components", |cx| self.components.inspect(cx));
     }
 }

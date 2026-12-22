@@ -13,7 +13,7 @@ use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
     Registry, WriteServices,
 };
-use atoll_store::{Storage, Store, WriteTx};
+use atoll_store::{EventStream, ReadTransaction, Storage, Store, WriteTx};
 use atoll_types::{
     AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp, TokenId, moderation::Explanation,
     players::PlayerRef,
@@ -305,6 +305,72 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
         ["reported", "appeal_filed", "claimed", "appeal_decided"]
     );
     assert_eq!(case["case"]["status"], "resolved");
+
+    // A second case is closed with a note.
+    let other = host
+        .run(
+            &by_issuer,
+            "moderation.case.open",
+            json!({"subject": PlayerRef::generate(), "reason": "Another violation"}),
+        )
+        .await
+        .unwrap()["case_id"]
+        .clone();
+    host.run(
+        &by_reviewer,
+        "moderation.case.claim",
+        json!({"id": other, "expected_revision": 1, "change": "claim"}),
+    )
+    .await
+    .unwrap();
+    let resolve = json!({"id": other, "expected_revision": 2, "change": {"resolve":
+        {"resolution": "no_action", "note": "Brothers sharing a computer"}}});
+    let (plan, call) = host
+        .plan(&by_reviewer, "moderation.case.resolve", resolve)
+        .await
+        .unwrap();
+    let confirmed = by_reviewer
+        .fresh()
+        .with_approval(&plan, &by_reviewer.principal);
+    let closed = host
+        .registry
+        .dispatch(&confirmed, "moderation.case.resolve", call)
+        .await
+        .unwrap();
+    assert!(closed.to_string().contains("Brothers sharing a computer"));
+
+    // Notifications are made from outbox facts only. Filing and deciding the
+    // appeal left one each, and no fact carries a text anybody wrote.
+    let tail = host.store.read(|tx| tx.outbox_tail()).unwrap();
+    let mut stream = host.store.subscribe_from(0);
+    let mut facts = Vec::new();
+    for _ in 0..tail {
+        facts.push(stream.recv().await.unwrap().unwrap());
+    }
+    let appeals = facts
+        .iter()
+        .filter(|fact| fact.topic == atoll_moderation::notify::APPEAL_TOPIC)
+        .count();
+    assert_eq!(appeals, 2);
+    assert!(
+        facts
+            .iter()
+            .any(|fact| fact.payload["operation"] == "moderation.case.resolve")
+    );
+    for fact in &facts {
+        let payload = fact.payload.to_string();
+        for text in [
+            "Wrong account",
+            "Shared device",
+            "The ban is lifted",
+            "Suspended",
+            "Synthetic violation",
+            "Another violation",
+            "Brothers sharing a computer",
+        ] {
+            assert!(!payload.contains(text), "{text} in {}", fact.topic);
+        }
+    }
     let audited = host.audit.0.lock().unwrap().clone();
     assert!(audited.contains(&("moderation.appeal.file".into(), None)));
     assert!(audited.contains(&("moderation.appeal.decide".into(), Some(second.to_string()))));

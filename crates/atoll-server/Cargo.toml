@@ -17,11 +17,13 @@ dev = ["atoll-pumpkin/full"]
 
 [dependencies]
 anyhow.workspace = true
+blake3.workspace = true
 atoll-content.workspace = true
 atoll-control.workspace = true
 atoll-game-host = { path = "../atoll-game-host" }
 atoll-kraken = { workspace = true, features = ["client"] }
 atoll-model.workspace = true
+atoll-moderation.workspace = true
 atoll-node.workspace = true
 atoll-ops.workspace = true
 atoll-pack.workspace = true
@@ -37,6 +39,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 atoll-game-host = { path = "../atoll-game-host", features = ["testing"] }
@@ -46,6 +49,7 @@ zrip.workspace = true
 atoll-api.workspace = true
 atoll-auth.workspace = true
 atoll-client.workspace = true
+atoll-proxy.workspace = true
 atoll-testkit = { path = "../atoll-testkit", default-features = false }
 atoll-wire.workspace = true
 atoll-world.workspace = true
@@ -55,6 +59,11 @@ png.workspace = true
 sysinfo.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process", "time"] }
 uuid.workspace = true
+
+[[test]]
+name = "managed_games"
+harness = false
+required-features = ["arena"]
 
 [[test]]
 name = "runtime_link"

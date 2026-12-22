@@ -24,11 +24,13 @@ pub enum Capability {
     Stats,
     /// `atoll:game/results`: the durable result of a round.
     Results,
+    /// `atoll:game/positions`: where players of the match are.
+    Positions,
 }
 
 impl Capability {
     /// Every capability, in interface order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Messages,
         Self::Teleport,
         Self::Blocks,
@@ -37,6 +39,7 @@ impl Capability {
         Self::Kits,
         Self::Stats,
         Self::Results,
+        Self::Positions,
     ];
 
     /// The WIT interface name without package or version.
@@ -50,6 +53,7 @@ impl Capability {
             Self::Kits => "kits",
             Self::Stats => "stats",
             Self::Results => "results",
+            Self::Positions => "positions",
         }
     }
 

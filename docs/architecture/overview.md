@@ -178,7 +178,7 @@ sequenceDiagram
 | Content update is missed or corrupt | Replay after the last generation or fetch a fresh snapshot. Keep the last compatible cache and show its age. Withhold readiness if required policy or content is unavailable. | KR-021–029 |
 | Audit commit or event delivery fails | Abort the mutation on audit failure. After commit, retry outbox delivery by stable event ID. | [ADR-0004](../adr/0004-storage.md), [ADR-0013](../adr/0013-security-and-privacy.md) |
 | Guest traps or exceeds its budget | Stop that match, release its resources and keep sibling matches running. | [ADR-0009](../adr/0009-game-authoring.md) |
-| Telemetry falls behind | Bound queues, report gaps and keep simulation running. `atoll-observe` exposes local tracing and metrics plus a Prometheus text endpoint. | [ADR-0014](../adr/0014-observability.md) |
+| Telemetry falls behind | Bound queues, report gaps and keep simulation running. `atoll-observe` provides local tracing and metrics and can render them as Prometheus text. No process serves that text over the network yet. | [ADR-0014](../adr/0014-observability.md) |
 
 Requirement IDs above refer to the linked [network](../requirements/network.md), [cloud](../requirements/cloud.md) and [Kraken](../requirements/cms.md) contracts.
 

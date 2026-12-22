@@ -51,7 +51,10 @@ use wasmtime::{
 pub use game_match::{GameMatch, MatchStatus};
 pub use manifest::{Capability, GameManifest, ReloadPolicy};
 pub use policy::{Budget, HostPolicy};
-pub use progress::{KitSlot, Loadout, Placement, ProgressSink, RoundRecord, RoundResult};
+pub use progress::{
+    KitSlot, Loadout, MAX_PLACEMENTS, MAX_ROUND_STATS, Placement, ProgressSink, RoundRecord,
+    RoundResult,
+};
 
 use state::MatchState;
 
@@ -128,6 +131,15 @@ pub enum Effect {
         pos: [i32; 3],
         /// Vanilla block state ID.
         state: u16,
+    },
+    /// Replace a player's inventory with a kit.
+    Equip {
+        /// Player.
+        player: Uuid,
+        /// Kit identifier.
+        kit: String,
+        /// Filled slots in slot order; every other slot is cleared.
+        slots: Vec<KitSlot>,
     },
     /// A player's score for an objective changed.
     Score {

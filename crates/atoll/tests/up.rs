@@ -1024,32 +1024,204 @@ async fn a_console_command_runs_on_the_lobby_and_its_output_is_followed() -> Res
         .output;
     assert_eq!(tail["generation"], lobby["generation"]);
     let mut cursor = tail["next"].clone();
-    let mut command = target.clone();
-    command["generation"] = lobby["generation"].clone();
-    command["command"] = json!("/list");
-    let receipt = change(&owner, "instance.console.send", command).await?;
-    assert_eq!(receipt["sequence"], 1);
-    let answer = timeout(WAIT, async {
+    let mut answer = String::new();
+    // A normal answer, an announcement and a refusal must all be visible.
+    for (sequence, line, expected) in [
+        (1, "/definitely-not-a-command", "nknown"),
+        (2, "say audit-marker-42", "audit-marker-42"),
+        (3, "/list", "players online"),
+    ] {
+        let mut command = target.clone();
+        command["generation"] = lobby["generation"].clone();
+        command["command"] = json!(line);
+        let receipt = change(&owner, "instance.console.send", command).await?;
+        assert_eq!(receipt["sequence"], sequence);
+        answer = timeout(WAIT, async {
+            loop {
+                let page = owner
+                    .read::<Value>("instance.logs", &logs(&cursor))
+                    .await?
+                    .output;
+                cursor = page["next"].clone();
+                let lines = page["lines"].as_array().cloned().unwrap_or_default();
+                if let Some(text) = lines
+                    .iter()
+                    .filter_map(|line| line["text"].as_str())
+                    .find(|text| text.contains(expected))
+                {
+                    return anyhow::Ok(text.to_owned());
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await
+        .with_context(|| format!("waiting for the answer to {line}"))??;
+    }
+    assert!(answer.contains("There are 0 of a max of"), "{answer}");
+    network.shutdown().await
+}
+
+async fn located(staff: &Client, name: &str) -> Result<Value> {
+    timeout(WAIT, async {
         loop {
-            let page = owner
-                .read::<Value>("instance.logs", &logs(&cursor))
+            let page = staff
+                .read::<Value>("player.directory", &json!({"limit":50,"query":name}))
                 .await?
                 .output;
-            cursor = page["next"].clone();
-            let lines = page["lines"].as_array().cloned().unwrap_or_default();
-            if let Some(text) = lines
-                .iter()
-                .filter_map(|line| line["text"].as_str())
-                .find(|text| text.contains("players online"))
+            let row = page["players"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["name"] == name));
+            if let Some(row) = row
+                && row["session"]["destination"]["world"] != "atoll:holding"
             {
-                return anyhow::Ok(text.to_owned());
+                return anyhow::Ok(row.clone());
             }
-            sleep(Duration::from_millis(250)).await;
+            sleep(Duration::from_millis(100)).await;
         }
     })
     .await
-    .context("waiting for the console answer in the followed log")??;
-    assert!(answer.contains("There are 0 of a max of"), "{answer}");
+    .with_context(|| format!("waiting for {name} in the directory"))?
+}
+
+/// Read events until one matches, and return everything seen up to it.
+async fn until(bot: &mut Bot, wanted: impl Fn(&[BotEvent]) -> bool) -> Result<Vec<BotEvent>> {
+    let mut seen = Vec::new();
+    let done = timeout(WAIT, async {
+        while !wanted(&seen) {
+            seen.push(bot.events().recv().await?);
+        }
+        anyhow::Ok(())
+    })
+    .await;
+    match done {
+        Ok(result) => result?,
+        Err(_) => anyhow::bail!("staff client timed out after {seen:?}"),
+    }
+    Ok(seen)
+}
+
+fn told(seen: &[BotEvent], text: &str) -> bool {
+    seen.iter()
+        .any(|event| matches!(event, BotEvent::SystemMessage(line) if line.contains(text)))
+}
+
+// MD-035, MD-036: the whole path on a deployed network. The proxy worker
+// drives two supervised lobbies. No part of the handoff is simulated.
+#[tokio::test]
+async fn a_staff_member_links_a_character_and_spectates_across_deployed_servers() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let owner = ready.studio(&password).await?;
+    ready.scale(&owner, 2).await?;
+    let input = json!({"network_id":ready.network_id});
+    timeout(WAIT, async {
+        loop {
+            let rows = owner
+                .read::<Vec<Value>>("instance.list", &input)
+                .await?
+                .output;
+            if rows.iter().filter(|row| row["phase"] == "ready").count() == 2 {
+                return anyhow::Ok(());
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .context("waiting for two lobbies")??;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+
+    let mut warden = Bot::connect(ready.public, BotOptions::named("Warden")).await?;
+    let home = located(&staff, "Warden").await?["server"].clone();
+    // Placement spreads players over the lobbies. Find one on the other.
+    let mut suspects = Vec::new();
+    let mut found = None;
+    for index in 0..4 {
+        let name = format!("Suspect{index}");
+        suspects.push(Bot::connect(ready.public, BotOptions::named(&name)).await?);
+        let row = located(&staff, &name).await?;
+        if row["server"] != home {
+            found = Some(row);
+            break;
+        }
+    }
+    let target = found.context("every player joined the same lobby")?;
+    let away = target["server"].clone();
+    let request = |mode: &str| {
+        json!({"mode":mode, "target":{
+            "reference":target["reference"],
+            "epoch":target["session"]["epoch"],
+            "destination":target["session"]["destination"],
+        }})
+    };
+
+    // Without a linked character the request is refused.
+    let refused = staff.plan("observe.start", &request("spectate")).await;
+    assert!(matches!(refused, Err(error) if error.code == ErrorCode::Conflict));
+    let code = change(&staff, "observe.link", json!({})).await?;
+    let command = code["command"].as_str().context("no link command")?;
+    warden.command(command).await?;
+    until(&mut warden, |seen| told(seen, "/link confirm only if")).await?;
+    warden.command("link confirm").await?;
+    until(&mut warden, |seen| told(seen, "now linked")).await?;
+    let before = warden.position();
+
+    for (mode, ending) in [("spectate", "Observation ended"), ("teleport", "left")] {
+        let own = warden.entity_id();
+        change(&staff, "observe.start", request(mode)).await?;
+        let seen = until(&mut warden, |seen| {
+            told(seen, "Observation started")
+                && (mode == "teleport" || seen.iter().any(|e| matches!(e, BotEvent::Camera(_))))
+        })
+        .await?;
+        let arrived = seen
+            .iter()
+            .position(|e| matches!(e, BotEvent::Reconfigured { .. }))
+            .context("the staff character did not change servers")?;
+        assert!(
+            !seen[..arrived]
+                .iter()
+                .any(|e| matches!(e, BotEvent::GameMode(3))
+                    || matches!(e, BotEvent::Camera(id) if *id != own)
+                    || matches!(e, BotEvent::SystemMessage(text) if text.contains("started"))),
+            "changed before the destination answered: {seen:?}"
+        );
+        assert_eq!(located(&staff, "Warden").await?["server"], away);
+        let view = staff.read::<Value>("observe.get", &json!({})).await?.output;
+        assert_eq!(view["stage"], "active");
+        if mode == "spectate" {
+            change(&staff, "observe.stop", json!({})).await?;
+        } else {
+            // The target leaves the network, which ends the observation.
+            suspects
+                .pop()
+                .context("target client missing")?
+                .disconnect()
+                .await?;
+        }
+        let seen = until(&mut warden, |seen| told(seen, "You are back")).await?;
+        assert!(told(&seen, ending), "{seen:?}");
+        assert_eq!(located(&staff, "Warden").await?["server"], home);
+        let view = staff.read::<Value>("observe.get", &json!({})).await?.output;
+        assert_eq!(view["stage"]["closed"]["restored"], true);
+        let last = seen.iter().rev().find_map(|e| match e {
+            BotEvent::GameMode(mode) => Some(*mode),
+            _ => None,
+        });
+        assert_ne!(last, Some(3), "left in spectator mode: {seen:?}");
+        // The restoring teleport can still be on its way to the client.
+        timeout(WAIT, async {
+            while (0..3).any(|axis| (warden.position()[axis] - before[axis]).abs() > 0.1) {
+                warden.events().recv().await?;
+            }
+            anyhow::Ok(())
+        })
+        .await
+        .with_context(|| format!("{:?} is not {before:?}", warden.position()))??;
+    }
     network.shutdown().await
 }
 

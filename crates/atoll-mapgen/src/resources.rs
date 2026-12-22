@@ -144,6 +144,14 @@ impl Inventory {
         };
         (self.assets.get(path) == Some(hash)).then_some(*hash)
     }
+
+    /// Is this a live item? One without a model uses the look of its base
+    /// material; a model that is set must be an asset of this registry.
+    fn represents(&self, id: ContentId) -> bool {
+        self.entries.get(&id).is_some_and(|binding| {
+            binding.kind == "item" && !self.retired.contains(&id) && binding.data.model.is_none()
+        }) || self.resolve(id, &["item"]).is_some()
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -435,11 +443,7 @@ impl<'a> Builder<'a> {
         if registry.content.resolve(id, &["rig", "furniture"]) != Some(placement.revision) {
             return Err(Fault::Missing(id.to_string()));
         }
-        if registry
-            .content
-            .resolve(placement.item, &["item"])
-            .is_none()
-        {
+        if !registry.content.represents(placement.item) {
             return Err(Fault::Missing(placement.item.to_string()));
         }
         if let Some(rig) = registry.rigs.get(&id) {

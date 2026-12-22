@@ -200,7 +200,11 @@ fn window(
                 item: stack
                     .as_ref()
                     .map_or_else(|| "minecraft:paper".to_owned(), |s| s.material.to_string()),
-                model: stack.as_ref().map(|s| s.item_model.to_string()),
+                // An item without a model shows as its base material.
+                model: stack
+                    .as_ref()
+                    .and_then(|s| s.item_model.as_ref())
+                    .map(ToString::to_string),
                 count: 1,
                 name: slot.label.component.clone(),
                 action: slot.action.is_some().then_some(u32::from(slot.index)),
@@ -1341,6 +1345,50 @@ mod tests {
         }
         bot.disconnect().await?;
         engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_button_whose_item_has_no_model_shows_the_vanilla_item() -> Result<()> {
+        let (plain, modeled) = (ContentId::generate(), ContentId::generate());
+        let set: atoll_content::ContentSet = serde_json::from_value(json!({
+            "assets": {"demo:coin.json": "a".repeat(64)},
+            "entries": [
+                {"id": plain, "key": "demo:blade", "schema_version": 1,
+                    "definition": {"kind": "item", "data": {
+                        "display_name": [{"text": "Blade"}], "material": "minecraft:iron_sword"}}},
+                {"id": modeled, "key": "demo:coin", "schema_version": 1,
+                    "definition": {"kind": "item", "data": {
+                        "display_name": [{"text": "Coin"}], "material": "minecraft:paper",
+                        "model": {"path": "demo:coin.json", "hash": "a".repeat(64)}}}},
+            ]
+        }))?;
+        let selectors = BTreeMap::from([(modeled, "demo:coin".parse()?)]);
+        let items = ItemRegistry::compile(&set, &selectors)
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        let text = |packaged: &str| json!({"translations": {}, "packaged": packaged});
+        let menu: Menu = serde_json::from_value(json!({
+            "locales": {"network_default": "en", "required": [], "fallbacks": {}},
+            "pages": [{"title": text("Shop"), "rows": 1, "slots": [
+                {"index": 0, "item": plain, "label": text("Buy blade")},
+                {"index": 1, "item": modeled, "label": text("Buy coin")}]}],
+        }))?;
+        let page = menu
+            .render_page(0, "en", &Values::new())
+            .map_err(|p| anyhow::anyhow!("{}: {}", p.path, p.message))?;
+        let view = window(&page, Some(&items), None, "en");
+        let shown: Vec<_> = view
+            .slots
+            .iter()
+            .map(|slot| (slot.item.as_str(), slot.model.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("minecraft:iron_sword", None),
+                ("minecraft:paper", Some("demo:coin")),
+            ]
+        );
         Ok(())
     }
 
