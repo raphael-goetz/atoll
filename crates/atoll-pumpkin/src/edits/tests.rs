@@ -303,8 +303,10 @@ async fn a_display_is_added_once_read_back_and_removed() -> Result {
             position: [-0.5, 80.25, 0.5],
             rotation: [270.0, 12.0],
             nbt: encode(&nbt).ok_or("encodable data")?,
+            untransformed: true,
         })
         .ok_or("a display")?;
+    assert!(display.untransformed);
     assert_eq!(display.rotation, [270.0, 12.0]);
     assert_eq!(engine.canonical_display(&display), Some(display.clone()));
     let slices = Arc::default();

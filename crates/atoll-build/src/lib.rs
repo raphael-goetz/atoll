@@ -3,6 +3,7 @@
 //! Call Project::evict_idle periodically, including after the last visit.
 
 pub mod apply;
+mod bulk;
 pub mod edit;
 mod host;
 pub mod journal;
@@ -17,6 +18,7 @@ use atoll_store::{Storage, Store};
 use atoll_world::{WorkspaceGrant, WorldError};
 use uuid::Uuid;
 
+pub use atoll_pumpkin::state_from_name;
 pub use host::Project;
 
 /// Independent project settings. Terrain capabilities are fixed while the
@@ -144,6 +146,7 @@ pub struct Visit {
     roster: Arc<host::Roster>,
     id: Uuid,
     access: Arc<Access>,
+    bulk: Arc<bulk::Bulk>,
 }
 
 impl Visit {
@@ -169,6 +172,7 @@ impl Visit {
         Ok(Edit {
             engine: self.engine.clone(),
             access: self.access.clone(),
+            bulk: self.bulk.clone(),
         })
     }
 }
@@ -184,6 +188,7 @@ impl Drop for Visit {
 pub struct Edit {
     engine: Arc<RunningEngine>,
     access: Arc<Access>,
+    bulk: Arc<bulk::Bulk>,
 }
 
 impl Edit {

@@ -60,6 +60,9 @@ pub struct EditDisplay {
     /// Unnamed NBT with sorted keys, without UUID, position, rotation and
     /// what only describes the moment.
     pub nbt: Vec<u8>,
+    /// Whether the display has no translation or rotation of its own, which a
+    /// mirror image would have to change. Read from `nbt`, ignored on writes.
+    pub untransformed: bool,
 }
 
 /// One block to write.
@@ -341,8 +344,27 @@ fn display_of(entity: &dyn EntityBase) -> Option<EditDisplay> {
         id: base.entity_uuid,
         position: [position.x, position.y, position.z],
         rotation: [base.yaw.load().rem_euclid(360.0), base.pitch.load()],
+        untransformed: untransformed(&nbt),
         nbt: encode(&nbt)?,
     })
+}
+
+fn untransformed(nbt: &NbtCompound) -> bool {
+    let Some(transformation) = nbt.get_compound("transformation") else {
+        return true;
+    };
+    let is = |name: &str, expected: &[f32]| {
+        transformation.get_list(name).is_none_or(|list| {
+            list.len() == expected.len()
+                && list
+                    .iter()
+                    .zip(expected)
+                    .all(|(tag, n)| tag.extract_float() == Some(*n))
+        })
+    };
+    is("translation", &[0.0; 3])
+        && is("left_rotation", &[0.0, 0.0, 0.0, 1.0])
+        && is("right_rotation", &[0.0, 0.0, 0.0, 1.0])
 }
 
 fn display_entity(world: &Arc<World>, display: &EditDisplay) -> Option<Arc<dyn EntityBase>> {
