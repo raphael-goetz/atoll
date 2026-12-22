@@ -817,10 +817,18 @@ async fn scope_lists_are_bounded_unique_and_well_formed() {
     let network = NetworkId::generate();
     let owner = team.session(&token, network);
     let first = team.moderator(network, "first").await;
+    let entry = |scopes: Vec<Value>| {
+        json!({"account_id":first.principal.id, "limits":{"rank":5,
+            "max_duration_secs":600, "scopes":scopes, "address_ranges":false}})
+    };
     let set = async |scopes: Vec<Value>| {
-        let input = json!({"account_id":first.principal.id, "limits":{"rank":5,
-            "max_duration_secs":600, "scopes":scopes, "address_ranges":false}});
-        confirmed(&team.registry, &owner, "moderation.staff.set", input).await
+        confirmed(
+            &team.registry,
+            &owner,
+            "moderation.staff.set",
+            entry(scopes),
+        )
+        .await
     };
     let channels = |count: usize| -> Vec<Value> {
         (0..count)
@@ -833,11 +841,17 @@ async fn scope_lists_are_bounded_unique_and_well_formed() {
         (vec![json!({"channel":"Team Chat"})], "channel name"),
         (vec![json!({"channel":""})], "channel name"),
     ] {
-        refused(
-            &set(scopes).await.unwrap_err(),
-            ErrorCode::InvalidInput,
-            needle,
-        );
+        // Already the plan is refused, so nobody reviews it.
+        let call = Call {
+            mode: Mode::Plan,
+            input: entry(scopes),
+            plan_id: None,
+        };
+        let planned = team
+            .registry
+            .dispatch(&owner.fresh(), "moderation.staff.set", call)
+            .await;
+        refused(&planned.unwrap_err(), ErrorCode::InvalidInput, needle);
     }
     let listed = read(&team.registry, &owner, "moderation.staff.list", json!({})).await;
     assert_eq!(listed.unwrap()["entries"], json!([]));

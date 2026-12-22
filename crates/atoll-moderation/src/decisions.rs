@@ -832,7 +832,9 @@ pub fn set_staff(
     configure(tx, network, &policy, record.version)
 }
 
-fn check_scopes(scopes: &[SanctionScope]) -> Result<(), ApiError> {
+/// Check the scope list of a directory entry: at most [MAX_SCOPES], each
+/// once, channel names as sanctions accept them.
+pub fn check_scopes(scopes: &[SanctionScope]) -> Result<(), ApiError> {
     if scopes.len() > MAX_SCOPES {
         return Err(ApiError::new(
             ErrorCode::InvalidInput,

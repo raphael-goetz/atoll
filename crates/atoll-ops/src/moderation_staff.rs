@@ -216,6 +216,7 @@ impl Mutation for Set {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let (_, directory) = check(ctx, tx, input.account_id, Some(&input.limits))?;
+        decisions::check_scopes(&input.limits.scopes)?;
         if let Ok(accounts) = ctx.service::<Arc<dyn StaffAccounts>>()
             && !accounts.known(input.account_id)?
         {
