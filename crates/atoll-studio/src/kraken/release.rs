@@ -518,14 +518,14 @@ fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) ->
         .start_at
         .as_ref()
         .is_some_and(|at| *at > Timestamp::now());
-    let action = if pending {
-        "Cancel guard"
+    let (action, effect) = if pending {
+        ("Cancel guard", "cancel")
     } else if gate.halted {
-        "Resume delivery"
+        ("Resume delivery", "deliver")
     } else if early {
-        "Withdraw release"
+        ("Withdraw release", "withdraw")
     } else {
-        "Expand rollout"
+        ("Expand rollout", "deliver")
     };
     rsx! {
         div { class: "ui-stack",
@@ -544,7 +544,7 @@ fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) ->
             if blocked {
                 p { "Publish a verified replacement before resuming delivery." }
             } else {
-                Confirm { action: Action::Finish { generation: plan.generation, label: action, gate: gate.clone() }, target: env,
+                Confirm { action: Action::Finish { generation: plan.generation, label: action, effect, gate: gate.clone() }, target: env,
                     on_done: move |_| on_change.call("Rollout guard removed.".into()) }
             }
         }

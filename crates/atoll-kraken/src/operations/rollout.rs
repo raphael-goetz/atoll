@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Environment, ReleaseManifest,
-    distribution::{Rollout, SettleReason, Settled, rollout::Policy, settle},
+    distribution::{FinishEffect, Rollout, SettleReason, Settled, rollout::Policy, settle},
     history::Attribution,
 };
 use atoll_types::{ReleaseId, Timestamp};
@@ -114,13 +114,18 @@ impl Change for ScheduleRollout {
 }
 
 /// Cancel a gate before publication, widen a successful canary, or release
-/// untouched groups onto the verified recovery generation. Before the start
-/// time of a published release, withdraw it and publish the baseline again.
+/// untouched groups onto the verified recovery generation. With the effect
+/// `withdraw`, take back a published release before its start time.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FinishRollout {
     environment: String,
     generation: u64,
+    /// Intended effect. Refused if the gate has moved on and only another one
+    /// is possible. Without it an unpublished gate is cancelled and a started
+    /// release delivered, but a release before its start is never withdrawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effect: Option<FinishEffect>,
 }
 
 impl Change for FinishRollout {
@@ -137,7 +142,12 @@ impl Change for FinishRollout {
         let env = release::environment(tx, scope.0, &scope.1)?;
         let mut policy = Policy::load(tx, &scope)?;
         let before = policy.clone();
-        let withdrawn = policy.finish(self.generation, env.generation)?;
+        let withdrawn = policy.finish(
+            self.generation,
+            env.generation,
+            self.effect,
+            Timestamp::now(),
+        )?;
         // Reaching the start between the plan and its use changes the effect
         // from a withdrawal to a delivery. Such a plan must not apply.
         let observed = json!((&env, &before, withdrawn));

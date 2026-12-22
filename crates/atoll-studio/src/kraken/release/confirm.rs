@@ -31,6 +31,8 @@ pub(super) enum Action {
     Finish {
         generation: u64,
         label: &'static str,
+        /// What the pressed button promises. The operation refuses another effect.
+        effect: &'static str,
         gate: Gate,
     },
     Policy {
@@ -122,9 +124,9 @@ impl Action {
                 "plan":{"generation":schedule.generation,"groups":schedule.groups,
                     "reject_at":schedule.reject_at,"start_at":schedule.start_at}
             }),
-            Self::Finish { generation, .. } => {
-                json!({"environment":environment,"generation":generation})
-            }
+            Self::Finish {
+                generation, effect, ..
+            } => json!({"environment":environment,"generation":generation,"effect":effect}),
             Self::Policy { version, review } => json!({
                 "environment":environment,"expected_version":version,
                 "required_approvals":review.required_approvals,"exclude_author":review.exclude_author
@@ -171,15 +173,18 @@ impl Action {
                 p { "Authorize automatic recovery to the current release if the threshold is reached." }
             },
             Self::Finish {
-                generation, gate, ..
+                generation,
+                effect,
+                gate,
+                ..
             } => rsx! {
                 p { "Remove the guard on generation {generation}." }
                 if let Some(schedule) = &gate.plan {
                     p { "Current guard · " {schedule.audience()} }
                 }
-                if *generation > gate.generation {
+                if *effect == "cancel" {
                     p { "The unpublished candidate will no longer have an automatic recovery rule." }
-                } else if gate.plan.as_ref().and_then(|p| p.start_at.as_ref()).is_some_and(|at| *at > Timestamp::now()) {
+                } else if *effect == "withdraw" {
                     p { "The release has not started. This withdraws it and publishes the baseline again." }
                 } else {
                     p { "All eligible groups can receive the current release." }

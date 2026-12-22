@@ -22,7 +22,7 @@ use futures_util::future::BoxFuture;
 
 pub use grant::{EntryRule, Grant};
 pub use protocol::*;
-pub use rollout::{ConsumerStatus, Recovery, Rollout, RolloutStatus};
+pub use rollout::{ConsumerStatus, FinishEffect, Recovery, Rollout, RolloutStatus};
 pub(crate) use rollout::{
     check_backup, check_rollout, check_settings, projected_release, raise_floor,
     retained_generations,

@@ -31,6 +31,19 @@ pub struct Rollout {
     pub reject_at: NonZeroU32,
 }
 
+/// What finishing a gate does to its release. Only one is possible at a time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FinishEffect {
+    /// Remove the gate of a candidate that is not published yet.
+    Cancel,
+    /// Take back a published release before its start time and publish the
+    /// baseline again.
+    Withdraw,
+    /// Deliver the current release to every consumer.
+    Deliver,
+}
+
 /// A staff decision restricted to this reviewed candidate and its exact parent.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Recovery {
@@ -215,27 +228,54 @@ impl Policy {
         Ok(baseline)
     }
 
-    /// Remove the gate. Returns the baseline instead, and keeps the gate, if
-    /// this cancels a published release before its start. The caller then
-    /// restores that baseline with [`super::settle::revert`].
-    pub(crate) fn finish(&mut self, generation: u64, head: u64) -> Result<Option<ReleaseId>> {
+    /// Remove the gate. For a withdrawal it returns the baseline instead and
+    /// keeps the gate. The caller then restores that baseline with
+    /// [`super::settle::revert`]. The start time decides which effect is
+    /// possible, so a stated intent is refused once the other one is true.
+    pub(crate) fn finish(
+        &mut self,
+        generation: u64,
+        head: u64,
+        intent: Option<FinishEffect>,
+        now: Timestamp,
+    ) -> Result<Option<ReleaseId>> {
         let gate = self
             .rollout
             .as_ref()
             .filter(|r| r.plan.generation == generation)
             .ok_or_else(|| conflict("rollout changed"))?;
+        let effect = if head < generation {
+            FinishEffect::Cancel
+        } else if !gate.halted() && gate.plan.start_at.is_some_and(|at| at > now) {
+            FinishEffect::Withdraw
+        } else {
+            FinishEffect::Deliver
+        };
+        // Without an intent a release never disappears before its start.
+        if intent.map_or(effect == FinishEffect::Withdraw, |wanted| wanted != effect) {
+            return Err(conflict(match effect {
+                FinishEffect::Cancel => {
+                    "the guarded release is not published yet. Only the effect cancel is possible"
+                }
+                FinishEffect::Withdraw => {
+                    "the release has not started. Wait until the scheduled start, or set effect to withdraw to publish the baseline again"
+                }
+                FinishEffect::Deliver => {
+                    "the release has started or was halted. Only the effect deliver is possible. Restore an earlier release to take it back"
+                }
+            }));
+        }
+        if effect == FinishEffect::Withdraw {
+            let recovery = gate.recovery.as_ref().ok_or_else(|| {
+                conflict("this gate has no baseline. Wait until the scheduled start")
+            })?;
+            return Ok(Some(recovery.baseline));
+        }
         if gate.halted() {
             if head <= generation {
                 return Err(conflict("supersede the halted release before resuming"));
             }
             self.floor = self.floor.max(generation + 1);
-        } else if head >= generation && gate.plan.start_at.is_some_and(|at| at > Timestamp::now()) {
-            return match &gate.recovery {
-                Some(recovery) => Ok(Some(recovery.baseline)),
-                None => Err(conflict(
-                    "wait until the scheduled start before expanding the rollout",
-                )),
-            };
         }
         self.rollout = None;
         Ok(None)
@@ -550,48 +590,19 @@ impl<S: Storage> Hub<S> {
     }
 
     /// Expand a successful canary, cancel an unpublished gate or acknowledge
-    /// recovery. Never replay a failed generation when widening delivery.
-    /// Before its start, a published release is withdrawn and the baseline
-    /// published again.
+    /// recovery. Never replay a failed generation when widening delivery. The
+    /// `kraken.rollout.finish` operation can also withdraw a published release
+    /// before its start.
     pub fn finish_rollout(&self, generation: u64) -> Result<()> {
-        let scope = self.scope();
-        let withdrawn = self.cms.store.read(|tx| {
-            let head = environment(tx, scope.0, &scope.1)?.generation;
-            Ok(Policy::load(tx, &scope)?.finish(generation, head)?)
-        })?;
-        let base = withdrawn.map(|id| self.cms.release(id)).transpose()?;
-        if let Some(base) = &base {
-            self.cms.verify(base)?;
-        }
-        let who = self.cms.attribution.clone();
-        Ok(self.cms.store.write(|tx| {
-            let before = Policy::load(tx, &scope)?;
-            let mut policy = before.clone();
-            let head = environment(tx, scope.0, &scope.1)?.generation;
-            match (policy.finish(generation, head)?, &base) {
-                (None, None) => {}
-                (Some(id), Some(base)) if id == base.release => super::settle::revert(
-                    tx,
-                    &scope,
-                    &mut policy,
-                    base,
-                    (super::SettleReason::Cancelled, Timestamp::now()),
-                    who.clone(),
-                )?,
-                _ => return Err(conflict("rollout changed").into()),
-            }
-            policy.save(tx, &scope)?;
-            history::record(
-                tx,
-                scope.0,
-                who.clone(),
-                "kraken.rollout.finish",
-                &scope.1,
-                &before,
-                &policy,
-            )?;
-            Ok(())
-        })?)
+        self.edit_policy(
+            self.cms.attribution.clone(),
+            "kraken.rollout.finish",
+            |tx, policy| {
+                let head = environment(tx, self.cms.network, &self.environment)?.generation;
+                policy.finish(generation, head, None, Timestamp::now())?;
+                Ok(())
+            },
+        )
     }
 
     /// Look up the latest desired, downloaded, staged, active and rejected
@@ -797,4 +808,64 @@ fn reject(
         &policy,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gated(start_at: Timestamp) -> Policy {
+        Policy {
+            rollout: Some(RolloutStatus {
+                plan: Rollout {
+                    generation: 2,
+                    start_at: Some(start_at),
+                    groups: BTreeSet::new(),
+                    reject_at: NonZeroU32::MIN,
+                },
+                rejected: BTreeSet::new(),
+                recovery: Some(Recovery {
+                    candidate: BlobId::digest(b"candidate"),
+                    draft: None,
+                    baseline: ReleaseId::generate(),
+                    authorized_by: AccountId::generate(),
+                    authorized_at: Some(start_at),
+                    restored: None,
+                }),
+                stopped: false,
+            }),
+            ..Policy::default()
+        }
+    }
+
+    #[test]
+    fn a_finish_never_does_the_opposite_of_its_intent() -> Result<()> {
+        use FinishEffect::{Cancel, Deliver, Withdraw};
+        let start = Timestamp::now();
+        let before = start
+            .checked_sub(Duration::from_millis(1))
+            .ok_or_else(|| invalid("time"))?;
+        let policy = gated(start);
+        let finish = |head, intent, now| policy.clone().finish(2, head, intent, now);
+
+        // Published, one moment before the start.
+        assert!(finish(2, Some(Withdraw), before)?.is_some());
+        for intent in [None, Some(Deliver), Some(Cancel)] {
+            assert!(finish(2, intent, before).is_err(), "{intent:?}");
+        }
+        // Published, exactly at the start.
+        for intent in [None, Some(Deliver)] {
+            assert!(finish(2, intent, start)?.is_none(), "{intent:?}");
+        }
+        for intent in [Withdraw, Cancel] {
+            assert!(finish(2, Some(intent), start).is_err(), "{intent:?}");
+        }
+        // Not published yet. A caller without an intent still cancels.
+        for intent in [None, Some(Cancel)] {
+            assert!(finish(1, intent, before)?.is_none(), "{intent:?}");
+        }
+        assert!(finish(1, Some(Withdraw), before).is_err());
+        assert!(finish(1, Some(Deliver), before).is_err());
+        Ok(())
+    }
 }

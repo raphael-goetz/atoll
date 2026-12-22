@@ -715,8 +715,10 @@ async fn a_mistyped_start_can_be_cancelled_after_the_publication() -> TestResult
     assert!(bench.publish("blocked").is_err());
 
     let finish: FinishRollout = serde_json::from_value(json!({
-        "environment": "dev", "generation": release.generation
+        "environment": "dev", "generation": release.generation, "effect": "withdraw"
     }))?;
+    // Without the intent a release before its start stays.
+    assert!(bench.hub.finish_rollout(release.generation).is_err());
     let staff = Actor {
         account: bench.actor,
         agent: None,

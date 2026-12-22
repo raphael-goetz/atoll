@@ -116,8 +116,10 @@ resuming delivery.
 
 Apply `kraken.rollout.finish` with the environment and gated generation to
 expand a healthy release, acknowledge recovery or cancel an unpublished gate.
-Before the start time of a published release, it withdraws that release and
-publishes the baseline again.
+Before the start time of a published release, `"effect": "withdraw"` takes that
+release back and publishes the baseline again. State the intended `effect`
+(`cancel`, `withdraw` or `deliver`), and the operation refuses if the time has
+made another one true. Without it a release before its start is refused.
 
 A gate also ends without a decision, so it never blocks later publications for
 good. `kraken.rollout.get` shows when (`completes_at`), and afterwards why

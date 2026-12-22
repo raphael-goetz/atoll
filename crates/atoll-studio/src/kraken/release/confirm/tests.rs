@@ -237,6 +237,28 @@ fn an_expired_guard_is_dropped_only_by_a_labelled_decision() {
 }
 
 #[test]
+fn a_finish_sends_the_effect_of_its_button() {
+    let gate: Gate = serde_json::from_value(json!({
+        "generation":2, "plan":null, "candidate":null, "baseline":null,
+        "rejections":0, "halted":false, "restored":null
+    }))
+    .unwrap();
+    let action = Action::Finish {
+        generation: 2,
+        label: "Withdraw release",
+        effect: "withdraw",
+        gate,
+    };
+    assert_eq!(
+        action.input("dev"),
+        json!({"environment":"dev","generation":2,"effect":"withdraw"})
+    );
+    let mut dom = VirtualDom::new_with_props(|action: Action| action.description(), action);
+    dom.rebuild_in_place();
+    assert!(dioxus::ssr::render(&dom).contains("withdraws it"));
+}
+
+#[test]
 fn a_policy_change_binds_the_reviewed_settings_version() {
     let mut review = promotion();
     let policy = Policy {
