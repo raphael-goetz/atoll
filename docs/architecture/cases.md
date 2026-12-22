@@ -72,7 +72,7 @@ address-range opt-in.
   kind, no address ranges. Assigning the `moderator` role is therefore the
   only step; no directory write follows it.
 - An account that holds `moderation.staff` (built-in `admin` and `owner`)
-  acts with the manager limits (rank 1000, no duration limit, address
+  acts with the manager limits (rank 1000, no duration limit, no address
   ranges). The directory cannot narrow a manager. The owner who creates a
   network holds both grants there, so a creator has authority at once.
   `atoll up` writes no directory entry.
@@ -83,6 +83,9 @@ address-range opt-in.
   can never allow more than the manager holds. `set` refuses an account
   that does not exist. Removing an entry returns the account to the role
   default and drops its character bindings.
+- Address ranges are opt-in for everyone. An entry has to grant them, also
+  to a manager, and another manager writes that entry. Managers can grant
+  them without holding them.
 - Every directory change bumps the policy revision, which invalidates
   pending sanction plans.
 

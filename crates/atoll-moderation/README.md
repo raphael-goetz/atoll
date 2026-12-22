@@ -35,7 +35,9 @@ checks the epoch again at delivery.
   or higher rank deny the decision. A timed action
   must fit the role's duration ceiling. Open-ended bans, mutes and confinement
   require `moderation.permanent` for both parties, including on review.
-- A role must opt in to address selectors. Generate a selector using
+- Address selectors are opt-in: no default allows them, not even the manager
+  limits. An account needs a directory entry with `address_ranges`, and
+  nobody writes their own entry. Generate a selector using
   `policy::address_range` with the network, a protected installation key,
   the verified peer and a prefix length. Full width matches one address.
   Prefixes use the canonical address family, including mapped IPv4 peers.

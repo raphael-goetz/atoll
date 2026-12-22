@@ -282,7 +282,9 @@ pub(super) async fn provision(
     let network_id = network.id;
     // The owner holds moderation.staff, so it moderates and manages the staff
     // directory in every network without an entry. Further staff get their
-    // limits through moderation.staff.set; nothing is written here.
+    // limits through moderation.staff.set; nothing is written here. Never
+    // replace a reviewed staff directory or enable address-wide actions by
+    // default.
     let owner = auth.bootstrap_owner()?;
     let (credential_id, node_token) = auth.bind_local_node(network_id, &key)?;
     let node_id = local_node(registry, &setup, network_id, credential_id).await?;

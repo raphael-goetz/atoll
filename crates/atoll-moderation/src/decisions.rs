@@ -117,12 +117,10 @@ impl RoleLimits {
         Self::network(DEFAULT_RANK, DEFAULT_MAX_DURATION_SECS)
     }
 
-    /// Limits of an account with the live directory management grant.
+    /// Limits of an account with the live directory management grant. Address
+    /// ranges stay off until the manager's own entry grants them.
     pub fn manager() -> Self {
-        Self {
-            address_ranges: true,
-            ..Self::network(MANAGER_RANK, u64::MAX)
-        }
+        Self::network(MANAGER_RANK, u64::MAX)
     }
 
     fn allows_kind(&self, kind: KindName) -> bool {
@@ -257,10 +255,17 @@ fn next(value: u64) -> Result<u64, ApiError> {
 
 impl NetworkPolicy {
     /// Effective limits: managers act with [`RoleLimits::manager`], other staff
-    /// with their entry or [`RoleLimits::role_default`].
+    /// with their entry or [`RoleLimits::role_default`]. An entry never narrows
+    /// a manager, but only an entry gives one authority over address ranges.
     pub fn limits(&self, actor: Actor) -> Cow<'_, RoleLimits> {
         if actor.manages {
-            Cow::Owned(RoleLimits::manager())
+            Cow::Owned(RoleLimits {
+                address_ranges: self
+                    .staff
+                    .get(&actor.account)
+                    .is_some_and(|entry| entry.address_ranges),
+                ..RoleLimits::manager()
+            })
         } else {
             self.staff
                 .get(&actor.account)
@@ -802,9 +807,15 @@ pub fn set_staff(
             ),
         ));
     }
-    if !own.includes(&limits) {
+    // Address ranges are an explicit opt-in for someone else. Managers may
+    // grant them without holding them, or nobody could ever give the first.
+    let grantable = RoleLimits {
+        address_ranges: true,
+        ..own
+    };
+    if !grantable.includes(&limits) {
         return Err(refused(
-            "the entry would allow more than your own limits (kinds, scopes, duration or address ranges)",
+            "the entry would allow more than your own limits (kinds, scopes or duration)",
         ));
     }
     if limits.kinds.as_ref().is_some_and(BTreeSet::is_empty) || limits.scopes.is_empty() {

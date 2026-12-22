@@ -295,7 +295,7 @@ pub(crate) fn Panel(
                         }
                         Button { label: "Review entry", submit: true, disabled: busy }
                         p { class: "ui-caption",
-                            "Nobody changes their own entry or grants more than they hold. You review the change before it applies."
+                            "Nobody changes their own entry or grants more than they hold, except address ranges, which nobody has by default. You review the change before it applies."
                         }
                     }
                 }
@@ -322,7 +322,7 @@ mod tests {
             "role_default": {"rank": 1, "max_duration_secs": 2_592_000, "scopes": ["network"],
                 "address_ranges": false},
             "manager": {"rank": 1000, "max_duration_secs": u64::MAX, "scopes": ["network"],
-                "address_ranges": true},
+                "address_ranges": false},
             "revision": 3
         }))
         .unwrap()

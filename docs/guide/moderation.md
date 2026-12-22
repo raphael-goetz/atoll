@@ -56,7 +56,10 @@ staff directory, in Studio on the Support page or with operations:
   default. To end moderation entirely, remove the role: repeat
   `role.assign` with `remove: true`.
 
-Nobody changes their own entry or grants more than they hold.
+Nobody changes their own entry or grants more than they hold. The one
+exception is `address_ranges`: nobody has it by default, managers included,
+and a manager can grant it to someone else without holding it. A network with
+a single manager therefore needs a second one to give that manager the right.
 
 ## Appeals
 

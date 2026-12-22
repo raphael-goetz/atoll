@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use atoll_auth::{Authenticator, Scope, players::Subject};
-use atoll_moderation::appeals;
+use atoll_moderation::{appeals, policy::address_range};
 use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
 use atoll_store::{Storage, Store};
 use atoll_types::{
@@ -768,4 +768,45 @@ async fn a_sanction_planned_under_an_open_case_is_refused_once_it_is_resolved() 
     let query = json!({"subject":subject});
     let listed = read(&team.registry, &first, "sanction.list", query).await;
     assert_eq!(listed.unwrap()["items"], json!([]));
+}
+
+#[tokio::test]
+async fn nobody_acts_on_address_ranges_until_an_entry_grants_it() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let duties = ["moderator", "admin"];
+    let manager = team.staff(network, "manager", &duties).await;
+    let subject = team.player(network);
+    let registry = &team.registry;
+    let case = team.open_case(&owner, subject).await;
+    let peer = std::net::Ipv4Addr::LOCALHOST.into();
+    let mut input = ban(subject, case, 0, 3600);
+    input["address"] = json!(address_range(&[0; 32], network, peer, 24).unwrap());
+
+    let listed = read(registry, &owner, "moderation.staff.list", json!({})).await;
+    let listed = listed.unwrap();
+    for default in ["manager", "role_default"] {
+        assert_eq!(listed[default]["address_ranges"], false, "{default}");
+    }
+    for actor in [&owner, &manager] {
+        let error = confirmed(registry, actor, "sanction.issue", input.clone())
+            .await
+            .unwrap_err();
+        refused(&error, ErrorCode::Forbidden, "address");
+    }
+
+    // The entry opts the manager in without narrowing the manager limits.
+    let set = json!({"account_id":manager.principal.id, "limits":{"rank":5,
+        "max_duration_secs":600, "scopes":["network"], "address_ranges":true}});
+    confirmed(registry, &owner, "moderation.staff.set", set)
+        .await
+        .unwrap();
+    let error = confirmed(registry, &owner, "sanction.issue", input.clone())
+        .await
+        .unwrap_err();
+    refused(&error, ErrorCode::Forbidden, "address");
+    confirmed(registry, &manager, "sanction.issue", input)
+        .await
+        .unwrap();
 }
