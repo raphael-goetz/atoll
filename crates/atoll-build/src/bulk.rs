@@ -368,10 +368,3 @@ impl Edit {
         .await?
     }
 }
-
-#[cfg(test)]
-impl Bulk {
-    pub(crate) fn journal(&self) -> &Journal {
-        &self.journal
-    }
-}

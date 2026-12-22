@@ -19,7 +19,8 @@ use pumpkin_core::{
     world::{BlockFlags, World},
 };
 use pumpkin_data::{
-    Block, BlockStateId,
+    Block, BlockStateId, Property,
+    block_properties::{ChestType, SideChainPart, StairsShape},
     block_rotation::{Mirror, Rotation},
 };
 use pumpkin_nbt::{
@@ -133,11 +134,54 @@ pub fn state_from_name(name: &str) -> Option<u16> {
     crate::blocks::resolve_state(block, selector).map(BlockStateId::as_u16)
 }
 
+/// The mirror image along X. The registry follows the game, which leaves the
+/// corners of most stairs, the halves of double chests and shelves as they are. In an
+/// image, left and right always change places.
+fn mirror_state(state: BlockStateId) -> Option<BlockStateId> {
+    let block = Block::from_state_id(state);
+    let image = state.mirror(Mirror::FrontBack).id;
+    let Some(before) = block.properties(state) else {
+        return Some(image);
+    };
+    let swapped = before.to_props().into_iter().find_map(|property| {
+        Some(match property {
+            Property::StairsShape(shape) => Property::StairsShape(match shape {
+                StairsShape::Straight => StairsShape::Straight,
+                StairsShape::InnerLeft => StairsShape::InnerRight,
+                StairsShape::InnerRight => StairsShape::InnerLeft,
+                StairsShape::OuterLeft => StairsShape::OuterRight,
+                StairsShape::OuterRight => StairsShape::OuterLeft,
+            }),
+            Property::ChestType(kind) => Property::ChestType(match kind {
+                ChestType::Single => ChestType::Single,
+                ChestType::Left => ChestType::Right,
+                ChestType::Right => ChestType::Left,
+            }),
+            Property::SideChain(part) => Property::SideChain(match part {
+                SideChainPart::Left => SideChainPart::Right,
+                SideChainPart::Right => SideChainPart::Left,
+                part => part,
+            }),
+            _ => return None,
+        })
+    });
+    let Some(swapped) = swapped else {
+        return Some(image);
+    };
+    let mut properties = block.properties(image)?.to_props();
+    for property in &mut properties {
+        if std::mem::discriminant(property) == std::mem::discriminant(&swapped) {
+            *property = swapped;
+        }
+    }
+    Some(block.state_from_properties(&properties)?.id)
+}
+
 /// Mirror a state along X, then turn it clockwise.
 pub fn turn_state(state: u16, mirrored: bool, quarters: u8) -> Option<u16> {
     let mut state = BlockStateId::new(state)?;
     if mirrored {
-        state = state.mirror(Mirror::FrontBack).id;
+        state = mirror_state(state)?;
     }
     let rotation = match quarters % 4 {
         0 => return Some(state.as_u16()),

@@ -61,6 +61,33 @@ fn states_resolve_and_turn_with_the_registry() {
         turn_state(stairs("east", "inner_left"), true, 1),
         Some(stairs("north", "inner_right"))
     );
+    // Left and right change places whatever the direction, also along Z,
+    // which is the image along X turned by half.
+    for (facing, x, z) in [
+        ("north", "north", "south"),
+        ("east", "west", "east"),
+        ("south", "south", "north"),
+        ("west", "east", "west"),
+    ] {
+        for (shape, image) in [
+            ("straight", "straight"),
+            ("inner_left", "inner_right"),
+            ("outer_right", "outer_left"),
+        ] {
+            let state = stairs(facing, shape);
+            assert_eq!(turn_state(state, true, 0), Some(stairs(x, image)));
+            assert_eq!(turn_state(state, true, 2), Some(stairs(z, image)));
+        }
+    }
+    let chest = |facing: &str, kind: &str| {
+        state(&format!(
+            "minecraft:chest[facing={facing},type={kind},waterlogged=false]"
+        ))
+    };
+    assert_eq!(
+        turn_state(chest("north", "left"), true, 0),
+        Some(chest("north", "right"))
+    );
     assert_eq!(
         block_of_state(start),
         block_of_state(stairs("east", "straight"))
