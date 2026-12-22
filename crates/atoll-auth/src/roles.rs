@@ -133,6 +133,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "secrets.read",
             "secrets.manage",
             "moderation.assist.manage",
+            "moderation.staff",
         ],
     );
 

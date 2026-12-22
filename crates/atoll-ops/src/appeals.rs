@@ -228,7 +228,8 @@ fn inspect(
     tx: &impl ReadTransaction,
 ) -> Result<appeals::Review, ApiError> {
     let (network, requester) = staff(ctx)?;
-    let review = appeals::inspect(tx, network, requester, input, Timestamp::now())?;
+    let actor = crate::moderation_staff::requester(ctx, requester);
+    let review = appeals::inspect_by(tx, network, actor, input, Timestamp::now())?;
     if review.permanent && !ctx.principal.allows(PERMANENT) {
         return Err(ApiError::new(
             ErrorCode::Forbidden,
@@ -306,8 +307,9 @@ impl Mutation for DecideAppeal {
             reviewer: verified.reviewer.parse().map_err(|_| denied())?,
             permanent: verified.grants.iter().any(|g| g == PERMANENT),
         };
+        let managers = crate::moderation_staff::managers(ctx, tx, &verified.reviewer);
         let now = Timestamp::now();
-        let decided = appeals::decide(tx, network, confirmation, &input, now)?;
+        let decided = appeals::decide_by(tx, network, confirmation, managers, &input, now)?;
         let mut sanction = None;
         if let Some((amendment, receipt)) = decided.amendment {
             crate::hooks::events::sanction_decided(

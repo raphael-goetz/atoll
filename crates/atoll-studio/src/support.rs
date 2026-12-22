@@ -4,9 +4,12 @@
 //! shows only what the moderation registry records. It reads one aggregate
 //! operation that returns numbers, never text or identities. With a `case`
 //! parameter, as in the links of Discord notifications, the page also shows
-//! that case's AI moderation assist annotations ([assist]).
+//! that case's AI moderation assist annotations ([assist]). Accounts that may
+//! manage the moderation staff directory ([staff]) also list and edit it here,
+//! even without access to the cases themselves.
 
 mod assist;
+mod staff;
 
 use atoll_ui::{
     Alert, AlertTone, Card, Chart, ChartKind, ChartSeries, EmptyKind, EmptyState, SeriesSlot,
@@ -54,13 +57,28 @@ pub(crate) fn Support(network: Option<String>, case: Option<String>) -> Element 
                 guidance: "Select a network to see its support workload." }
         };
     }
-    if !session.catalog.read().iter().any(|op| op.name == SUMMARY) {
+    let allowed = |name: &str| session.catalog.read().iter().any(|op| op.name == name);
+    let (counts, directory) = (allowed(SUMMARY), allowed(staff::LIST));
+    if !counts && !directory {
         return rsx! {
             EmptyState { title: "Support dashboard unavailable", kind: EmptyKind::MissingAccess,
                 guidance: "Ask an administrator for moderation read access." }
         };
     }
-    let client = session.client;
+    rsx! {
+        if counts {
+            Board { case }
+        }
+        if directory {
+            staff::StaffDirectory {}
+        }
+    }
+}
+
+/// Workload counts, and the assist annotations of a linked case.
+#[component]
+fn Board(case: Option<String>) -> Element {
+    let client = use_context::<Session>().client;
     let summary =
         use_resource(move || async move { read::<Summary>(&client(), SUMMARY, &json!({})).await });
     match &*summary.read() {
@@ -91,7 +109,11 @@ pub(crate) fn navigation(
     catalog: &[atoll_types::OperationDescriptor],
     links: &mut Vec<atoll_ui::Destination>,
 ) {
-    if network.is_some() && catalog.iter().any(|op| op.name == SUMMARY) {
+    if network.is_some()
+        && catalog
+            .iter()
+            .any(|op| op.name == SUMMARY || op.name == staff::LIST)
+    {
         links.insert(
             links.len().saturating_sub(1),
             atoll_ui::Destination {
@@ -212,6 +234,28 @@ mod tests {
         }
         assert!(html.contains(&duration(7200)), "oldest age");
         assert!(html.contains(&duration(86400)), "oldest appeal");
+    }
+
+    #[test]
+    fn directory_managers_without_case_access_find_the_page() {
+        let network = Some(atoll_types::NetworkId::generate());
+        let links = |name: &str| {
+            let descriptor = serde_json::from_value(json!({
+                "name": name, "version": 1, "summary": "", "description": "", "risk": "read",
+                "capability": "test", "idempotent": true, "supports_plan": false,
+                "input_schema": {}, "output_schema": {}
+            }))
+            .unwrap();
+            let mut links = vec![];
+            navigation(network, &[descriptor], &mut links);
+            links
+        };
+        assert!(links("network.list").is_empty());
+        for operation in [SUMMARY, staff::LIST] {
+            let found = links(operation);
+            assert_eq!(found[0].name, "Support");
+            assert!(found[0].href.starts_with("/support"));
+        }
     }
 
     #[test]

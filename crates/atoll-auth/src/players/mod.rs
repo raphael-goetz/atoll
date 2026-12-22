@@ -118,6 +118,14 @@ impl atoll_ops::social::Directory for crate::Service {
     }
 }
 
+impl atoll_ops::social::PlayerReferences for crate::Authenticator {
+    fn known(&self, network: NetworkId, player: PlayerRef) -> Result<bool, ApiError> {
+        Ok(self
+            .store
+            .read(|tx| Ok(tx.get(REFERENCES, &(network, player))?.is_some()))?)
+    }
+}
+
 fn random<const N: usize>() -> Result<[u8; N], ApiError> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes)
