@@ -468,6 +468,28 @@ async fn only_the_integration_credential_confirms_a_discord_link() {
         );
     }
 
+    // A session that holds the grant is told to use a token: the owner's, and
+    // that of somebody who was given the integration's role.
+    for (who, session) in [("owner", &f.owner), ("integration.discord", bridge)] {
+        let ctx = f.staff(session, Some(f.network));
+        assert!(ctx.principal.allows("discord.link"), "{who}");
+        let refused = f
+            .registry
+            .dispatch(
+                &ctx,
+                CONFIRM,
+                Call {
+                    input: input.clone(),
+                    mode: Mode::Plan,
+                    plan_id: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Forbidden, "{who}");
+        assert!(refused.message.contains("token.create"), "{who}");
+    }
+
     let expires_at = atoll_types::Timestamp::now()
         .checked_add(std::time::Duration::from_secs(3600))
         .unwrap();

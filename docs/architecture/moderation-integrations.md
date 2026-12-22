@@ -61,7 +61,7 @@ outbox fact `webhook.delivery.failed` are written, and the case stays as it was.
 | Step | Operation | Caller | Rule |
 | --- | --- | --- | --- |
 | 1 | `discord.link.request` | The player, from a linked session | Returns an 8-character code once. It expires after 10 minutes and replaces any earlier code of that player. Only a keyed digest is stored. |
-| 2 | `discord.link.confirm` | The network's Discord integration (grant `discord.link`) | Submits the code, the player it was given to and the numeric Discord account ID. A used, expired, unknown or foreign code gets the same refusal. One Discord account links to at most one player per network. |
+| 2 | `discord.link.confirm` | The network's Discord integration, with an API token (grant `discord.link`) | Submits the code, the player it was given to and the numeric Discord account ID. A used, expired, unknown or foreign code gets the same refusal. One Discord account links to at most one player per network. |
 | – | `discord.link.remove` | The player | Deletes the link and any open code. |
 
 Links and codes are registered with the privacy registry: export contains the
@@ -69,40 +69,42 @@ link, erasure removes link and code, and retention deletes expired codes.
 
 ### Who may confirm a link
 
-Only the network's own Discord integration may call `discord.link.confirm`.
-The operation checks that the code belongs to the player. It cannot check that
-the caller speaks for the Discord account: it takes the account ID as given.
-Whoever holds `discord.link` and learns a player's code can therefore bind any
+Only an API token with `discord.link` may call `discord.link.confirm`. Every
+signed-in session is refused, the owner's included, and so is every agent
+token. The operation checks that the code belongs to the player. It cannot
+check that the caller speaks for the Discord account: it takes the account ID
+as given. Whoever confirms with a code they learned can therefore bind any
 Discord account to that player. For this reason the staff roles `supporter`
-and `moderator`, every `duty.*` role and `admin` are refused.
+and `moderator`, every `duty.*` role and `admin` do not hold the grant.
 
 | Role | Holds `discord.link` | Meant for |
 | --- | --- | --- |
-| `integration.discord` | yes | The account behind the integration's API token. It is not a staff role; do not assign it to a team member. Beyond the grants every role has, it can do nothing else. |
+| `integration.discord` | yes | The account that issues the integration's API token. It is not a staff role; do not assign it to a team member. Beyond the grants every role has, it can do nothing else. |
 | `owner` | yes | Delegation. `role.assign` and `token.create` hand on only what the acting account holds, so without this grant nobody could set up the integration. |
 
 Atoll has no service accounts. An API token has no role of its own: its
 grants are the ones it names, limited at every request by the current roles of
-the account that issued it. No role can be marked as "not for a person", so
-`role.assign` does **not** refuse `integration.discord` for a team member's
-account. Three gaps follow from that until the verified path below exists:
+the account that issued it. To give the integration its token:
 
-- The owner decides who gets the role, and nothing but this page and the
-  role's name warns against giving it to a person.
-- The owner can also put `discord.link` into a custom role.
-- Whoever can sign in to the integration's account, or as the owner, can
-  confirm a code by hand.
-
-To set the integration up:
-
-1. As the owner, create an account used by nobody else with `account.create`.
-2. Assign the role without a scope:
-   `role.assign {account_id, role: "integration.discord"}`. Only an
-   installation-wide session can issue tokens.
-3. Sign in once as that account and issue the token for one network:
+1. As the owner, create an account that nobody else uses with
+   `account.create`.
+2. Assign the role **without a scope**:
+   `role.assign {account_id, role: "integration.discord"}`. Issuing a token
+   needs `auth.tokens` in an installation-wide session, and an assignment with
+   a scope never carries `auth.*` grants. An account that holds the role only
+   for one network can neither issue the token nor confirm a link.
+3. Sign in once as that account, installation-wide, and issue the token for
+   one network:
    `token.create {kind: "api", label: "Discord integration", capabilities: ["discord.link"], scope: {"network": "<id>"}, expires_at}`.
 4. Give the integration only the token. Removing the role or disabling the
    account ends the token's access at once.
+
+No role can be marked as "not for a person", so `role.assign` does **not**
+refuse `integration.discord` for a team member's account. Until the verified
+path below exists, whoever can sign in as the owner or as an account that
+holds the role installation-wide can still issue a token and confirm with it.
+That takes a separate step, which the audit log records. The owner can also
+put `discord.link` into a custom role.
 
 Installations that used an earlier version: `supporter` and `moderator` lose
 the grant with the update, without a migration, and so do the tokens such an
