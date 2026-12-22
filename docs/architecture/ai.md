@@ -130,7 +130,7 @@ transaction boundaries.
 | `atoll://v1/networks`, `nodes`, `groups`, `instances`, `templates`, `environments`, `queues` | Network state. Views of one network use the network of the session scope |
 | `atoll://v1/groups/{group_id}` | Desired state of one group |
 | `atoll://v1/maps`, `atoll://v1/maps/{map}/releases`, `atoll://v1/maps/{map}/releases/{release}` | Maps, candidates, channels and releases |
-| `atoll://v1/content/packs` and `atoll://v1/content/releases/{environment}` | Pack builds and Kraken release history |
+| `atoll://v1/content/packs` and `atoll://v1/content/releases/{environment}` | Pack builds and content release history |
 | `atoll://v1/plans/{plan_id}` | Pending plan, expiry, effects and approval status |
 | `atoll://v1/jobs` and `atoll://v1/jobs/{job_id}` | Authorized jobs, progress and terminal diagnostics |
 | `atoll://v1/reads/{operation}{?input}` | Any visible read, with URL-encoded JSON input |

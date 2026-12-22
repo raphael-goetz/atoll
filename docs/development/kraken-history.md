@@ -116,13 +116,27 @@ resuming delivery.
 
 Apply `kraken.rollout.finish` with the environment and gated generation to
 expand a healthy release, acknowledge recovery or cancel an unpublished gate.
+A gate also ends without a decision, so it never blocks later publications
+for good. `kraken.rollout.get` shows when (`completes_at`), and afterwards why
+(`completed`):
+
+| Reason | When | Result |
+| --- | --- | --- |
+| `no_consumer` | 30 seconds after publication, if no server or proxy ever followed the environment | Nobody could reject the content release. It is open to everyone. |
+| `timed_out` | 30 minutes after publication, below the rejection threshold | The content release is open to everyone. |
+| `not_published` | 24 hours after scheduling, without a publication | The gate is gone. The candidate can still be published. |
+
+A later `start_at` moves these times. A halted gate stays until a person
+decides, and it does not block a replacement. The host ends gates every five
+seconds and records `kraken.rollout.settle` in the history.
+
 Use `Hub::schedule_guarded` for the same automatic behavior in Rust.
 The earlier `Hub::schedule` API retains its manual halt behavior.
 
 ## Inspect evidence and collect history
 
 `kraken.history.audit` pages through accepted mutations. It requires
-`audit.read` in addition to `content.read`. The
+`cms.audit` in addition to `content.read`. Owners and admins hold it. The
 [portable audit](../../crates/atoll-kraken/src/history.rs) stores network,
 commit sequence, actor, optional delegation, action, hashed target, UTC time,
 reason or plan reference, request correlation, before and after digests,
