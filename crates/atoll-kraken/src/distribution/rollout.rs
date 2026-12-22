@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Longest time between scheduling a gate and its delivery start.
-pub const MAX_START_DELAY: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const MAX_START_DELAY: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Gate the next committed generation. A schedule and group filter can be
 /// combined. Use [Hub::schedule_guarded] for automatic forward recovery.

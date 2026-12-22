@@ -435,7 +435,9 @@ fn icon(store: &Store, network: NetworkId, hash: &str) -> Result<Option<String>,
 
 fn icon_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let header = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?.get(4..16)?;
-    let number = |range| Some(u32::from_be_bytes(header.get(range)?.try_into().ok()?));
+    let number = |range: std::ops::Range<usize>| {
+        Some(u32::from_be_bytes(header.get(range)?.try_into().ok()?))
+    };
     (&header[..4] == b"IHDR")
         .then(|| Some((number(4..8)?, number(8..12)?)))
         .flatten()

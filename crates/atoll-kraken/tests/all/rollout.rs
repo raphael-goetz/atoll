@@ -664,7 +664,7 @@ async fn discarding_a_draft_ends_its_expired_guard() -> TestResult {
     bench.pass_at(&mut Controller::new(), 0, hours(25))?;
     assert_eq!(bench.state()?["expired"], json!([next.draft]));
     // An archive has no guards, so it must not carry this draft.
-    let refused = bench.cms.export_history().unwrap_err();
+    let refused = bench.cms.export_history().err().unwrap();
     assert_eq!(refused.code, ErrorCode::Conflict);
     assert!(refused.message.contains(&next.draft.to_string()));
     let version = bench.cms.draft(next.draft)?.edit_version;
