@@ -315,7 +315,9 @@ delegated or put in a custom role. Link-local and cloud metadata addresses
 are always refused. The name of a `remote` provider must resolve to public
 addresses only. Each request resolves the name once, checks every answer
 with the [same rules as webhooks](../../crates/atoll-ops/src/hooks/transport.rs)
-and connects to the checked address, without a proxy. A private provider saved
+and connects only to the checked addresses, in order until one accepts the
+connection, without a proxy. For a private target link-local answers are left
+out; any other refused answer refuses the whole set. A private provider saved
 before this grant existed stops working until an owner saves it again. For a
 private address or a name that leads to one, `assistant.test` and a turn only
 say whether a usable provider answered.

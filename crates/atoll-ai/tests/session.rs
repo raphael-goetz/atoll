@@ -281,7 +281,7 @@ async fn a_missing_usage_report_keeps_the_reservation_charged() {
 }
 
 #[tokio::test]
-async fn a_pinned_client_connects_to_the_checked_address_without_a_lookup() {
+async fn a_pinned_client_tries_every_checked_address_without_a_lookup() {
     let fake = FakeProvider::start([Reply::Answer(r#"{"ok":true}"#.into())])
         .await
         .unwrap();
@@ -293,7 +293,10 @@ async fn a_pinned_client_connects_to_the_checked_address_without_a_lookup() {
         .unwrap()
         .parse()
         .unwrap();
-    // The name does not exist, so only the pinned address can answer.
+    // The fake listens on IPv4 only, so the first address refuses, as with a
+    // `localhost` that gives `::1` first.
+    let refusing = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, address.port()));
+    // The name does not exist, so only the pinned addresses can answer.
     let endpoint = fake
         .endpoint()
         .replace("127.0.0.1", "models.atoll-test.internal");
@@ -305,7 +308,7 @@ async fn a_pinned_client_connects_to_the_checked_address_without_a_lookup() {
         },
         None,
         Duration::from_secs(5),
-        address,
+        &[refusing, address],
     )
     .unwrap();
     let request = atoll_ai::ChatRequest {

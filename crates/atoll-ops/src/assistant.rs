@@ -34,7 +34,7 @@ use url::{Host, Url};
 use crate::{
     Call, Context, Mode, Mutation, Operation, Preview, PrincipalKind, ReadOperation,
     RegistrationError, Registry, Risk, WriteServices, assist,
-    hooks::{self, Reach},
+    hooks::{self, Answer, Reach},
     kraken, sealing,
 };
 
@@ -82,12 +82,17 @@ impl Settings {
         self.provider.kind == ProviderKind::Local || self.share_library
     }
 
-    /// May a request go to this resolved address?
-    fn permits(&self, ip: IpAddr) -> bool {
+    /// May a request go to this resolved address? A private target may also
+    /// resolve to link-local addresses, as `.local` names do; those are left
+    /// out. Any other address that is not allowed refuses the whole set.
+    fn judge(&self, ip: IpAddr) -> Answer {
         match hooks::reach(ip) {
-            Reach::Public => !self.private_target && self.provider.kind == ProviderKind::Remote,
-            Reach::Private => self.private_target,
-            Reach::Refused => false,
+            Reach::Public if !self.private_target && self.provider.kind == ProviderKind::Remote => {
+                Answer::Use
+            }
+            Reach::Private if self.private_target => Answer::Use,
+            Reach::LinkLocal if self.private_target => Answer::Skip,
+            _ => Answer::Refuse,
         }
     }
 }
@@ -107,7 +112,7 @@ fn private_target(provider: &ProviderSettings, url: &Url) -> Result<bool, ApiErr
     match hooks::reach(ip) {
         Reach::Public => Ok(false),
         Reach::Private => Ok(true),
-        Reach::Refused => Err(invalid(
+        Reach::LinkLocal | Reach::Refused => Err(invalid(
             "/provider",
             "This address cannot be used for a provider",
         )),
@@ -595,7 +600,7 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// provider. Tern and AI moderation assist both use this, never a copy.
 ///
 /// The provider's name is resolved once and the client is bound to the
-/// checked address. `None` means no permitted address was found; callers
+/// checked addresses. `None` means no permitted address was found; callers
 /// must not say more than that.
 pub(crate) async fn connect(
     store: &Store,
@@ -607,8 +612,8 @@ pub(crate) async fn connect(
         .provider
         .validate()
         .map_err(|_| unavailable("The assistant provider settings are invalid"))?;
-    let lookup = hooks::resolve(&url, |ip| settings.permits(ip));
-    let Ok(Ok(address)) = tokio::time::timeout(timeout.min(RESOLVE_TIMEOUT), lookup).await else {
+    let lookup = hooks::resolve(&url, |ip| settings.judge(ip));
+    let Ok(Ok(addresses)) = tokio::time::timeout(timeout.min(RESOLVE_TIMEOUT), lookup).await else {
         return Ok(None);
     };
     let key = match &settings.key {
@@ -620,7 +625,7 @@ pub(crate) async fn connect(
         }
         None => None,
     };
-    let provider = OpenAiCompatible::pinned(settings.provider.clone(), key, timeout, address)
+    let provider = OpenAiCompatible::pinned(settings.provider.clone(), key, timeout, &addresses)
         .map_err(|_| unavailable("The assistant provider settings are invalid"))?;
     let meter = StoreMeter {
         store: store.clone(),
@@ -1345,14 +1350,21 @@ mod tests {
         let remote = settings(ProviderKind::Remote, false);
         let granted = settings(ProviderKind::Local, true);
         // A remote name that starts to point inside is not contacted.
-        assert!(remote.permits(ip("8.8.8.8")));
-        assert!(!remote.permits(ip("10.0.0.5")) && !remote.permits(ip("127.0.0.1")));
+        assert_eq!(remote.judge(ip("8.8.8.8")), Answer::Use);
+        for inside in ["10.0.0.5", "127.0.0.1", "169.254.169.254", "fe80::1"] {
+            assert_eq!(remote.judge(ip(inside)), Answer::Refuse, "{inside}");
+        }
         // A local name must stay on the private network.
-        assert!(granted.permits(ip("10.0.0.5")) && !granted.permits(ip("8.8.8.8")));
+        assert_eq!(granted.judge(ip("10.0.0.5")), Answer::Use);
+        assert_eq!(granted.judge(ip("8.8.8.8")), Answer::Refuse);
         // Settings from before the grant existed fail closed.
-        assert!(!settings(ProviderKind::Local, false).permits(ip("127.0.0.1")));
-        for metadata in ["169.254.169.254", "fd00:ec2::254", "fe80::1"] {
-            assert!(!remote.permits(ip(metadata)) && !granted.permits(ip(metadata)));
+        let unmarked = settings(ProviderKind::Local, false);
+        assert_eq!(unmarked.judge(ip("127.0.0.1")), Answer::Refuse);
+        // Metadata addresses are never used. A link-local answer next to a
+        // private one is left out, as for a `.local` name.
+        assert_eq!(granted.judge(ip("fd00:ec2::254")), Answer::Refuse);
+        for skipped in ["169.254.169.254", "fe80::1"] {
+            assert_eq!(granted.judge(ip(skipped)), Answer::Skip, "{skipped}");
         }
     }
 

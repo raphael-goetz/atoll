@@ -21,7 +21,10 @@ fn pin(
     private: bool,
     plaintext: bool,
 ) -> Result<Pinned, Failure> {
-    select(answers, |ip| permitted(ip, private, plaintext)).map(Pinned)
+    select(answers, |ip| {
+        Answer::allow(permitted(ip, private, plaintext))
+    })
+    .map(|addresses| Pinned(addresses[0]))
 }
 
 #[tokio::test]
@@ -41,16 +44,16 @@ async fn link_local_and_metadata_addresses_are_never_private_targets() {
     ] {
         assert_eq!(reach(ip(address)), Reach::Private, "{address}");
     }
+    for address in ["169.254.169.254", "::ffff:169.254.169.254", "fe80::1"] {
+        assert_eq!(reach(ip(address)), Reach::LinkLocal, "{address}");
+    }
     for address in [
-        "169.254.169.254",
-        "::ffff:169.254.169.254",
         "168.63.129.16",
         "100.100.100.200",
         "192.0.0.192",
         "0.0.0.0",
         "224.0.0.1",
         "::",
-        "fe80::1",
         "fd00:ec2::254",
         "fd20:ce::254",
         "64:ff9b::a9fe:a9fe",
@@ -59,11 +62,11 @@ async fn link_local_and_metadata_addresses_are_never_private_targets() {
     }
     let url = Url::parse("http://10.0.0.5:8080/v1").unwrap();
     assert_eq!(
-        resolve(&url, |ip| reach(ip) == Reach::Private).await,
-        Ok(SocketAddr::from(([10, 0, 0, 5], 8080)))
+        resolve(&url, |ip| Answer::allow(reach(ip) == Reach::Private)).await,
+        Ok(vec![SocketAddr::from(([10, 0, 0, 5], 8080))])
     );
     assert_eq!(
-        resolve(&url, |ip| reach(ip) == Reach::Public).await,
+        resolve(&url, |ip| Answer::allow(reach(ip) == Reach::Public)).await,
         Err(Failure::Denied)
     );
 }
@@ -213,4 +216,28 @@ async fn refuses_redirects_and_bounds_untrusted_receiver_diagnostics() {
     assert!(!result.excerpt.contains("later"));
     assert!(result.excerpt.len() <= EXCERPT_BYTES);
     receiver.abort();
+}
+
+#[test]
+fn every_usable_answer_is_kept_in_order_and_skipped_ones_are_left_out() {
+    let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 11434);
+    let judge = |ip: IpAddr| match reach(ip) {
+        Reach::Private => Answer::Use,
+        Reach::LinkLocal => Answer::Skip,
+        _ => Answer::Refuse,
+    };
+    assert_eq!(
+        select([at("::1"), at("127.0.0.1"), at("::1")], judge),
+        Ok(vec![at("::1"), at("127.0.0.1")])
+    );
+    assert_eq!(
+        select([at("fe80::1"), at("192.168.1.4")], judge),
+        Ok(vec![at("192.168.1.4")])
+    );
+    assert_eq!(select([at("fe80::1")], judge), Err(Failure::Denied));
+    assert_eq!(
+        select([at("192.168.1.4"), at("8.8.8.8")], judge),
+        Err(Failure::Denied)
+    );
+    assert_eq!(select([], judge), Err(Failure::Dns));
 }

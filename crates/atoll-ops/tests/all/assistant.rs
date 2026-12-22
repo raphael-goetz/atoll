@@ -887,3 +887,20 @@ async fn library_files_are_named_to_a_remote_provider_only_with_permission() {
     let prompt = fake.requests()[1].body.to_string();
     assert!(prompt.contains("demo:models/ember.json") && prompt.contains(hash));
 }
+
+#[tokio::test]
+async fn a_provider_named_localhost_answers_on_ipv4_only() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([Reply::Answer(json!({"answer":"Hello."}).to_string())])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    let endpoint = fake.endpoint().replace("127.0.0.1", "localhost");
+    user.configure(json!({"provider":{"kind":"local","endpoint":endpoint,"model":"m"}}))
+        .await;
+    let turn = user
+        .turn(json!({"mode":"ask","prompt":"Hi"}))
+        .await
+        .unwrap();
+    assert_eq!(turn["answer"], "Hello.");
+}

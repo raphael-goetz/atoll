@@ -294,23 +294,24 @@ impl OpenAiCompatible {
         Self::build(settings, key, timeout, None)
     }
 
-    /// Build a client that connects only to `address`, which the caller
-    /// resolved and checked. The host name stays in the request for the
+    /// Build a client that connects only to `addresses`, which the caller
+    /// resolved and checked. They are tried in order until one accepts the
+    /// connection. The host name stays in the request for the
     /// Host header and certificate verification, and is never looked up again.
     pub fn pinned(
         settings: ProviderSettings,
         key: Option<ApiKey>,
         timeout: Duration,
-        address: SocketAddr,
+        addresses: &[SocketAddr],
     ) -> Result<Self, SettingsError> {
-        Self::build(settings, key, timeout, Some(address))
+        Self::build(settings, key, timeout, Some(addresses))
     }
 
     fn build(
         settings: ProviderSettings,
         key: Option<ApiKey>,
         timeout: Duration,
-        address: Option<SocketAddr>,
+        addresses: Option<&[SocketAddr]>,
     ) -> Result<Self, SettingsError> {
         let url = settings.validate()?;
         match (settings.kind, &key) {
@@ -327,8 +328,8 @@ impl OpenAiCompatible {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(timeout);
-        if let (Some(address), Some(Host::Domain(name))) = (address, url.host()) {
-            http = http.resolve(name, address);
+        if let (Some(addresses), Some(Host::Domain(name))) = (addresses, url.host()) {
+            http = http.resolve_to_addrs(name, addresses);
         }
         let http = http
             .build()
