@@ -27,6 +27,7 @@
 - [Replica scaling](architecture/autoscaling.md)
 - [Rollouts](architecture/rollouts.md)
 - [Performance](architecture/performance.md)
+- [Benchmarks per distro](architecture/benchmarks.md)
 - [Actor runtime](architecture/actor-runtime.md)
 - [Chat dispatch and evidence](architecture/chat.md)
 - [Player privacy and audit retention](architecture/privacy.md)
