@@ -23,6 +23,7 @@ fluids = ["pumpkin-core/fluids"]
 [dependencies]
 atoll-content.workspace = true
 atoll-chat.workspace = true
+atoll-moderation.workspace = true
 atoll-model.workspace = true
 atoll-observe.workspace = true
 atoll-types.workspace = true

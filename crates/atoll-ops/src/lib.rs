@@ -12,7 +12,7 @@ pub mod audit;
 pub mod auth;
 mod blocks;
 mod cases;
-mod chat;
+pub mod chat;
 mod context;
 pub mod control;
 mod hooks;

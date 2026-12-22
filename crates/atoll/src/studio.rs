@@ -161,6 +161,7 @@ pub(super) fn router(
                 "/",
                 "/overview",
                 "/queues",
+                "/chat",
                 "/groups",
                 "/groups/{group}",
                 "/groups/{group}/instances/{instance}",

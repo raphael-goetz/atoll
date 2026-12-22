@@ -848,6 +848,7 @@ dependencies = [
  "atoll-chat",
  "atoll-content",
  "atoll-model",
+ "atoll-moderation",
  "atoll-observe",
  "atoll-types",
  "atoll-wire",
@@ -957,6 +958,7 @@ version = "0.0.0"
 dependencies = [
  "atoll-api",
  "atoll-auth",
+ "atoll-chat",
  "atoll-client",
  "atoll-content",
  "atoll-kraken",

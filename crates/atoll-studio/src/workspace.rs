@@ -35,7 +35,7 @@ pub(super) struct Session {
 }
 
 impl Session {
-    fn scope(self) -> Scope {
+    pub(super) fn scope(self) -> Scope {
         // Keep the exact network ID in a plan even if a display name changes.
         #[cfg(target_arch = "wasm32")]
         let environment = web_sys::window()
@@ -104,6 +104,28 @@ fn destinations(
                 name: "Queues and matches".into(),
                 href: Route::queues(network).to_string(),
                 icon: Glyph::Clock,
+                count: None,
+            },
+        );
+    }
+    if network.is_some() && crate::staff::directory_available(catalog) {
+        links.insert(
+            links.len() - 1,
+            Destination {
+                name: "Players".into(),
+                href: Route::players(network).to_string(),
+                icon: Glyph::Players,
+                count: None,
+            },
+        );
+    }
+    if network.is_some() && crate::staff::chat_available(catalog) {
+        links.insert(
+            links.len() - 1,
+            Destination {
+                name: "Chat".into(),
+                href: Route::chat(network).to_string(),
+                icon: Glyph::Chat,
                 count: None,
             },
         );
@@ -233,6 +255,8 @@ pub(super) fn Workspace(
     let (title, current) = match &route {
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
         Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
+        Route::Players { .. } => ("Players", Route::players(network)),
+        Route::Chat { .. } => ("Chat", Route::chat(network)),
         Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
         Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
         Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => {
@@ -263,6 +287,8 @@ pub(super) fn Workspace(
         Route::Overview { .. }
             | Route::Maps { .. }
             | Route::Queues { .. }
+            | Route::Players { .. }
+            | Route::Chat { .. }
             | Route::Groups { .. }
             | Route::Group { .. }
     );

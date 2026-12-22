@@ -1,0 +1,784 @@
+//! Staff observation with bots on two real servers behind a real proxy.
+//! The control plane's session authority and observation state machine
+//! decide every step; the engines carry it out at the tick boundary. The
+//! test plays the proxy's session reports (transfer, disconnect, login)
+//! into the authority after the real proxy finished each move.
+#![cfg(test)]
+
+use std::{collections::VecDeque, net::Ipv4Addr, sync::Arc, time::Duration};
+
+use atoll_auth::{
+    Authenticator, Issued, Scope,
+    players::{PlayerSession, Subject},
+};
+use atoll_moderation::observe::{Effect, GameMode, Notice, Outcome, Signal, Snapshot, Stage};
+use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
+use atoll_proxy::{Backend, Proxy, StaticDirectory};
+use atoll_pumpkin::RunningEngine;
+use atoll_store::Store;
+use atoll_testkit::{Bot, BotEvent, BotOptions};
+use atoll_types::{
+    InstanceId, NetworkId, OperationId, Timestamp,
+    players::{Destination, PlayerRef, Profile},
+};
+use serde_json::{Value, json};
+use tokio::{
+    net::TcpListener,
+    time::{sleep, timeout},
+};
+use uuid::Uuid;
+
+use super::{Edge, Result, Sessions, WAIT, forwarded_engine, launch, offline, secret};
+
+const LOBBY: usize = 0;
+const GAME: usize = 1;
+
+struct Server {
+    id: InstanceId,
+    name: &'static str,
+    engine: RunningEngine,
+}
+
+/// What the staff client received, with a marker where control accepted
+/// the destination's acknowledgement.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Event(BotEvent),
+    Ready,
+}
+
+struct Rig {
+    servers: Vec<Server>,
+    edge: Edge,
+    auth: Authenticator,
+    registry: Registry,
+    network: NetworkId,
+    proxy: InstanceId,
+    admin: Context,
+    moderator: Context,
+    staff: Option<Bot>,
+    target: Bot,
+    staff_session: PlayerSession,
+    target_session: PlayerSession,
+    staff_ref: PlayerRef,
+    target_ref: PlayerRef,
+    staff_on: usize,
+    spectate: bool,
+    seen: Vec<Seen>,
+    notices: Vec<Notice>,
+    _dirs: Vec<tempfile::TempDir>,
+}
+
+fn login(
+    auth: &Authenticator,
+    network: NetworkId,
+    proxy: InstanceId,
+    backend: InstanceId,
+    player: Uuid,
+    name: &str,
+) -> Result<PlayerSession> {
+    Ok(auth.player_login(
+        Subject {
+            network,
+            player: player.to_string().parse()?,
+        },
+        Profile {
+            name: name.into(),
+            skin: None,
+        },
+        Destination {
+            proxy,
+            backend,
+            world: "minecraft:overworld".into(),
+        },
+    )?)
+}
+
+fn context(auth: &Authenticator, session: &Issued, scope: Option<Scope>) -> Result<Context> {
+    Ok(auth.context(auth.authenticate(&session.token, PrincipalKind::Staff, scope)?))
+}
+
+fn apply_call(plan: &Plan, input: Value) -> Call {
+    Call {
+        mode: Mode::Apply,
+        input,
+        plan_id: Some(plan.plan_id),
+    }
+}
+
+impl Rig {
+    async fn new() -> Result<Self> {
+        let key = secret()?;
+        let mut dirs = Vec::new();
+        let mut servers = Vec::new();
+        for name in ["lobby", "game"] {
+            let dir = tempfile::tempdir()?;
+            let engine = forwarded_engine(dir.path(), &key, Ipv4Addr::LOCALHOST.into()).await?;
+            dirs.push(dir);
+            servers.push(Server {
+                id: InstanceId::generate(),
+                name,
+                engine,
+            });
+        }
+        let directory = StaticDirectory::new(vec![
+            Backend::ready("lobby", 1, servers[LOBBY].engine.local_addr(), 20),
+            Backend {
+                lobby: false,
+                ..Backend::ready("game", 1, servers[GAME].engine.local_addr(), 20)
+            },
+        ])?;
+        let config = offline();
+        let listener = TcpListener::bind(config.listen).await?;
+        let proxy = Proxy::new(
+            config,
+            key,
+            Arc::new(directory),
+            Arc::new(Sessions::default()),
+        )
+        .await?;
+        let edge = launch(listener, proxy)?;
+
+        // Control plane: an owner, a moderator with a linked staff character.
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        dirs.push(dir);
+        let auth = Authenticator::new(store);
+        let registry = atoll_auth::registry()?;
+        let network = NetworkId::generate();
+        let password = OperationId::generate().to_string();
+        auth.bootstrap("owner", "Owner", &password)?;
+        let owner = auth.login("owner", &password, "fixture")?;
+        let admin = context(&auth, &owner, None)?;
+        let owner = context(&auth, &owner, Some(Scope::Network(network)))?;
+
+        let mut staff = Bot::connect(edge.addr, BotOptions::named("Warden")).await?;
+        let target = Bot::connect(edge.addr, BotOptions::named("Suspect")).await?;
+        staff
+            .wait_for(|e| matches!(e, BotEvent::PositionSync { .. }), WAIT)
+            .await?;
+        let proxy = InstanceId::generate();
+        let lobby = servers[LOBBY].id;
+        let staff_session = login(&auth, network, proxy, lobby, staff.uuid(), "Warden")?;
+        let target_session = login(&auth, network, proxy, lobby, target.uuid(), "Suspect")?;
+        let mut rig = Self {
+            servers,
+            edge,
+            auth,
+            registry,
+            network,
+            proxy,
+            admin,
+            moderator: owner.clone(),
+            staff_session,
+            target_session,
+            staff: Some(staff),
+            target,
+            staff_ref: PlayerRef::generate(),
+            target_ref: PlayerRef::generate(),
+            staff_on: LOBBY,
+            spectate: true,
+            seen: Vec::new(),
+            notices: Vec::new(),
+            _dirs: dirs,
+        };
+        rig.move_target(GAME).await?;
+        let warden = rig.account("warden", "moderator").await?;
+        rig.moderator = context(&rig.auth, &warden, Some(Scope::Network(network)))?;
+        rig.staff_ref = rig.lookup("Warden").await?;
+        rig.target_ref = rig.lookup("Suspect").await?;
+        rig.link(&owner, &warden).await?;
+        Ok(rig)
+    }
+
+    fn bot(&mut self) -> &mut Bot {
+        self.staff.as_mut().expect("staff client connected")
+    }
+
+    fn uuid(&self) -> Uuid {
+        self.staff.as_ref().expect("staff client connected").uuid()
+    }
+
+    fn entity(&self) -> i32 {
+        self.staff
+            .as_ref()
+            .expect("staff client connected")
+            .entity_id()
+    }
+
+    fn destination(&self, server: usize) -> Destination {
+        Destination {
+            proxy: self.proxy,
+            backend: self.servers[server].id,
+            world: "minecraft:overworld".into(),
+        }
+    }
+
+    fn login(&self, player: Uuid, name: &str, server: usize) -> Result<PlayerSession> {
+        login(
+            &self.auth,
+            self.network,
+            self.proxy,
+            self.servers[server].id,
+            player,
+            name,
+        )
+    }
+
+    async fn call(&self, ctx: &Context, op: &str, input: Value) -> Result<Value> {
+        let call = Call {
+            input,
+            ..Call::default()
+        };
+        Ok(self.registry.dispatch(&ctx.fresh(), op, call).await?)
+    }
+
+    async fn change(&self, ctx: &Context, op: &str, input: Value) -> Result<Value> {
+        let call = Call {
+            mode: Mode::Plan,
+            input: input.clone(),
+            plan_id: None,
+        };
+        let plan: Plan =
+            serde_json::from_value(self.registry.dispatch(&ctx.fresh(), op, call).await?)?;
+        let request = ctx.fresh().with_approval(&plan, &ctx.principal);
+        Ok(self
+            .registry
+            .dispatch(&request, op, apply_call(&plan, input))
+            .await?)
+    }
+
+    async fn account(&self, handle: &str, role: &str) -> Result<Issued> {
+        let password = OperationId::generate().to_string();
+        let id = self
+            .change(
+                &self.admin,
+                "account.create",
+                json!({"handle":handle, "display_name":handle, "password":password}),
+            )
+            .await?;
+        self.change(
+            &self.admin,
+            "role.assign",
+            json!({"account_id":id, "role":role, "scope":{"network":self.network}}),
+        )
+        .await?;
+        Ok(self.auth.login(handle, &password, "fixture")?)
+    }
+
+    async fn lookup(&self, name: &str) -> Result<PlayerRef> {
+        let found = self
+            .call(&self.moderator, "player.lookup", json!({"name":name}))
+            .await?;
+        Ok(serde_json::from_value(found)?)
+    }
+
+    async fn link(&self, owner: &Context, warden: &Issued) -> Result {
+        let proof = self
+            .auth
+            .verify_external(self.network, "atoll", &warden.token)?;
+        let start = owner.fresh().with_service(proof);
+        let challenge = self
+            .change(
+                &start,
+                "player.link.start",
+                json!({"reference":self.staff_ref, "provider":"atoll"}),
+            )
+            .await?;
+        let code = challenge["confirmation"].as_str().ok_or("no code")?;
+        let confirm = owner
+            .fresh()
+            .with_service(self.staff_session.link_decision(code, true));
+        self.change(
+            &confirm,
+            "player.link.confirm",
+            json!({"reference":self.staff_ref, "confirmation":code, "accept":true}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    fn record(&mut self) {
+        while let Ok(event) = self.bot().events().try_recv() {
+            self.seen.push(Seen::Event(event));
+        }
+    }
+
+    // Wait for a staff client event, keeping everything it saw in order.
+    async fn staff_wait(&mut self, wanted: impl Fn(&BotEvent) -> bool) -> Result {
+        timeout(WAIT, async {
+            loop {
+                let event = self.bot().events().recv().await?;
+                let done = wanted(&event);
+                self.seen.push(Seen::Event(event));
+                if done {
+                    return Ok::<_, Box<dyn std::error::Error>>(());
+                }
+            }
+        })
+        .await??;
+        Ok(())
+    }
+
+    async fn loaded(&self, server: usize, player: Uuid) -> Result {
+        let id = self.servers[server].id;
+        timeout(WAIT, async {
+            loop {
+                let found = self.servers[server]
+                    .engine
+                    .commands()
+                    .try_enqueue(move |ctx| ctx.observer_snapshot(player, id).is_some())?
+                    .wait()
+                    .await?
+                    .1;
+                if found {
+                    return Ok::<_, Box<dyn std::error::Error>>(());
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await??;
+        Ok(())
+    }
+
+    // The real proxy moves the staff client, then reports to the authority.
+    async fn move_staff(&mut self, server: usize) -> Result {
+        let name = self.servers[server].name;
+        self.edge.switches.switch(self.uuid(), name).await?;
+        self.staff_wait(|e| matches!(e, BotEvent::Reconfigured { .. }))
+            .await?;
+        self.loaded(server, self.uuid()).await?;
+        self.staff_session = self
+            .auth
+            .player_transfer(&self.staff_session, self.destination(server))?;
+        self.staff_on = server;
+        Ok(())
+    }
+
+    async fn move_target(&mut self, server: usize) -> Result {
+        let name = self.servers[server].name;
+        self.edge.switches.switch(self.target.uuid(), name).await?;
+        self.target
+            .wait_for(|e| matches!(e, BotEvent::Reconfigured { .. }), WAIT)
+            .await?;
+        self.loaded(server, self.target.uuid()).await?;
+        self.target_session = self
+            .auth
+            .player_transfer(&self.target_session, self.destination(server))?;
+        Ok(())
+    }
+
+    fn server(&self, id: InstanceId) -> usize {
+        self.servers
+            .iter()
+            .position(|s| s.id == id)
+            .unwrap_or(usize::MAX)
+    }
+
+    async fn snapshot(&self, server: usize) -> Result<Option<Snapshot>> {
+        let (staff, id) = (self.uuid(), self.servers[server].id);
+        Ok(self.servers[server]
+            .engine
+            .commands()
+            .try_enqueue(move |ctx| ctx.observer_snapshot(staff, id))?
+            .wait()
+            .await?
+            .1)
+    }
+
+    fn report(&self, signal: Signal) -> Result<Vec<Effect>> {
+        Ok(self
+            .auth
+            .observation_report(self.network, self.staff_ref, signal)?
+            .map(|(_, effects)| effects)
+            .unwrap_or_default())
+    }
+
+    fn pending(&self) -> Result<Vec<Effect>> {
+        Ok(self
+            .auth
+            .observation(self.network, self.staff_ref)?
+            .and_then(|o| o.pending())
+            .into_iter()
+            .collect())
+    }
+
+    fn stage(&self) -> Result<Stage> {
+        Ok(self
+            .auth
+            .observation(self.network, self.staff_ref)?
+            .ok_or("no observation")?
+            .stage)
+    }
+
+    async fn start(&mut self, spectate: bool) -> Result<Vec<Effect>> {
+        self.spectate = spectate;
+        self.record();
+        self.seen.clear();
+        self.notices.clear();
+        let session = self.target_session.session();
+        let target = json!({
+            "reference": self.target_ref,
+            "epoch": session.epoch,
+            "destination": session.destination,
+        });
+        let mode = if spectate { "spectate" } else { "teleport" };
+        let view = self
+            .change(
+                &self.moderator,
+                "observe.start",
+                json!({"target":target, "mode":mode}),
+            )
+            .await?;
+        assert_eq!(view["applied"], false);
+        self.pending()
+    }
+
+    /// Carry out one effect on the real servers and return what follows.
+    async fn perform(&mut self, effect: Effect) -> Result<Vec<Effect>> {
+        let (staff, target) = (self.uuid(), self.target.uuid());
+        match effect {
+            Effect::CaptureSnapshot { server } => {
+                let index = self.server(server);
+                match self.snapshot(index).await? {
+                    Some(taken) => self.report(Signal::Snapshot(taken)),
+                    None => self.report(Signal::TransferFailed),
+                }
+            }
+            Effect::Transfer { server } => {
+                let index = self.server(server);
+                if index == usize::MAX {
+                    return self.report(Signal::TransferFailed);
+                }
+                // The session hook advances the observation to the prepare step.
+                self.move_staff(index).await?;
+                self.pending()
+            }
+            Effect::Prepare { server } => {
+                let index = self.server(server);
+                let ready = self.servers[index]
+                    .engine
+                    .commands()
+                    .try_enqueue(move |ctx| ctx.observation_ready(staff, target))?
+                    .wait()
+                    .await?
+                    .1;
+                if !ready {
+                    return self.report(Signal::TargetMoved);
+                }
+                // The destination saw the target's session the authority holds now.
+                let epoch = self.target_session.session().epoch;
+                self.record();
+                self.seen.push(Seen::Ready);
+                self.report(Signal::Ready {
+                    server,
+                    target: epoch,
+                })
+            }
+            Effect::Apply { server } => {
+                let index = self.server(server);
+                let spectate = self.spectate;
+                let applied = self.servers[index]
+                    .engine
+                    .commands()
+                    .try_enqueue(move |ctx| ctx.apply_observation(staff, target, spectate))?
+                    .wait()
+                    .await?
+                    .1;
+                if applied {
+                    Ok(Vec::new())
+                } else {
+                    self.report(Signal::Rejected)
+                }
+            }
+            Effect::Restore(snapshot) => {
+                let home = self.server(snapshot.server);
+                if self.staff_on != home {
+                    self.move_staff(home).await?;
+                }
+                let restored = self.servers[home]
+                    .engine
+                    .commands()
+                    .try_enqueue(move |ctx| ctx.restore_observer(staff, &snapshot))?
+                    .wait()
+                    .await?
+                    .1;
+                if restored {
+                    self.report(Signal::Restored)
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+            Effect::Notify(notice) => {
+                self.notices.push(notice);
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    /// Run effects until none are left or the next one matches `hold`.
+    async fn run(
+        &mut self,
+        effects: Vec<Effect>,
+        hold: impl Fn(&Effect) -> bool,
+    ) -> Result<Option<Effect>> {
+        let mut queue: VecDeque<Effect> = effects.into();
+        while let Some(effect) = queue.pop_front() {
+            if hold(&effect) {
+                return Ok(Some(effect));
+            }
+            queue.extend(self.perform(effect).await?);
+        }
+        Ok(None)
+    }
+
+    /// The staff character is back exactly as the snapshot recorded, on the
+    /// snapshot's server, and the client never saw a camera or mode change
+    /// before the acknowledgement.
+    async fn assert_restored(&mut self, before: &Snapshot, outcome: Outcome) -> Result {
+        assert_eq!(
+            self.stage()?,
+            Stage::Closed {
+                outcome,
+                restored: true
+            }
+        );
+        assert_eq!(self.notices.last(), Some(&Notice::Restored(outcome)));
+        let home = self.server(before.server);
+        assert_eq!(self.staff_on, home);
+        // Give the last packets time to arrive, then compare.
+        sleep(Duration::from_millis(200)).await;
+        self.record();
+        let now = self.snapshot(home).await?.ok_or("staff missing")?;
+        assert_eq!(now.game_mode, before.game_mode);
+        assert_eq!(now.visible, before.visible);
+        assert_eq!(now.own_camera, before.own_camera);
+        assert_eq!(now.world, before.world);
+        for axis in 0..3 {
+            assert!(
+                (now.position[axis] - before.position[axis]).abs() < 0.01,
+                "{now:?} {before:?}"
+            );
+            assert!((self.bot().position()[axis] - before.position[axis]).abs() < 0.01);
+        }
+        let ready = self.seen.iter().position(|s| *s == Seen::Ready);
+        let own = self.entity();
+        let first_change = self.seen.iter().position(|s| {
+            matches!(s, Seen::Event(BotEvent::GameMode(3)))
+                || matches!(s, Seen::Event(BotEvent::Camera(id)) if *id != own)
+        });
+        if let Some(change) = first_change {
+            assert!(
+                ready.is_some_and(|r| r < change),
+                "premature change {:?}",
+                self.seen
+            );
+        }
+        let started = self.notices.iter().position(|n| *n == Notice::Started);
+        assert!(
+            started.is_none() || ready.is_some(),
+            "success before acknowledgement"
+        );
+        // The client's last mode and camera are its own again. A server
+        // switch starts over, so only what followed the last one counts.
+        let rejoined = self
+            .seen
+            .iter()
+            .rposition(|s| matches!(s, Seen::Event(BotEvent::Reconfigured { .. })))
+            .map_or(0, |at| at + 1);
+        let mode = self.seen[rejoined..].iter().rev().find_map(|s| match s {
+            Seen::Event(BotEvent::GameMode(mode)) => Some(*mode),
+            _ => None,
+        });
+        assert!(
+            mode.is_none_or(|m| m == before.game_mode as u8),
+            "{:?}",
+            self.seen
+        );
+        let camera = self.seen[rejoined..].iter().rev().find_map(|s| match s {
+            Seen::Event(BotEvent::Camera(id)) => Some(*id),
+            _ => None,
+        });
+        assert!(camera.is_none_or(|id| id == own));
+        Ok(())
+    }
+
+    /// Give the staff character a distinct place and mode in the lobby, so
+    /// a restore has to put back more than the spawn defaults.
+    async fn settle(&mut self) -> Result<Snapshot> {
+        let wanted = Snapshot {
+            server: self.servers[LOBBY].id,
+            world: "minecraft:overworld".into(),
+            position: [12.5, 200.0, -4.5],
+            rotation: [90.0, 10.0],
+            game_mode: GameMode::Creative,
+            own_camera: true,
+            visible: true,
+        };
+        let (staff, placed) = (self.uuid(), wanted.clone());
+        let done = self.servers[LOBBY]
+            .engine
+            .commands()
+            .try_enqueue(move |ctx| ctx.restore_observer(staff, &placed))?
+            .wait()
+            .await?
+            .1;
+        assert!(done);
+        self.staff_wait(|e| matches!(e, BotEvent::GameMode(1)))
+            .await?;
+        self.staff_wait(
+            |e| matches!(e, BotEvent::PositionSync { position, .. } if position[0] > 12.0),
+        )
+        .await?;
+        sleep(Duration::from_millis(100)).await;
+        let before = self.snapshot(LOBBY).await?.ok_or("staff missing")?;
+        assert_eq!(before.game_mode, GameMode::Creative);
+        assert!((before.position[0] - 12.5).abs() < 0.01, "{before:?}");
+        Ok(before)
+    }
+
+    async fn audited(&self, operation: &str) -> Result<usize> {
+        let rows = self
+            .call(
+                &self.admin,
+                "audit.query",
+                json!({"limit":50, "operation":operation}),
+            )
+            .await?;
+        Ok(rows["items"].as_array().map_or(0, Vec::len))
+    }
+
+    async fn shutdown(self) -> Result {
+        for server in self.servers {
+            timeout(Duration::from_secs(10), server.engine.shutdown()).await??;
+        }
+        Ok(())
+    }
+}
+
+fn is_prepare(effect: &Effect) -> bool {
+    matches!(effect, Effect::Prepare { .. })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn spectate_across_servers_applies_after_acknowledgement_and_always_restores() -> Result {
+    let mut rig = Rig::new().await?;
+    let before = rig.settle().await?;
+
+    // 1. Spectate a player on another server, then stop.
+    let effects = rig.start(true).await?;
+    assert_eq!(rig.run(effects, |_| false).await?, None);
+    assert_eq!(rig.stage()?, Stage::Active);
+    assert_eq!(rig.staff_on, GAME);
+    // Mode, then camera, both after the acknowledgement marker.
+    rig.staff_wait(|e| matches!(e, BotEvent::Camera(_))).await?;
+    assert!(rig.seen.contains(&Seen::Event(BotEvent::GameMode(3))));
+    let ready = rig.seen.iter().position(|s| *s == Seen::Ready);
+    let mode = rig
+        .seen
+        .iter()
+        .position(|s| *s == Seen::Event(BotEvent::GameMode(3)));
+    assert!(ready < mode, "{:?}", rig.seen);
+    assert_eq!(rig.notices, [Notice::Started]);
+    let stop = rig
+        .change(&rig.moderator, "observe.stop", json!({}))
+        .await?;
+    assert_eq!(stop["stage"]["restoring"]["outcome"], "ended");
+    let effects = rig.pending()?;
+    rig.run(effects, |_| false).await?;
+    rig.assert_restored(&before, Outcome::Ended).await?;
+    assert_eq!(rig.audited("observe.restored").await?, 1);
+
+    // 2. Race: the target transfers while the staff character is handed over.
+    let effects = rig.start(true).await?;
+    let held = rig.run(effects, is_prepare).await?.ok_or("no prepare")?;
+    rig.move_target(LOBBY).await?;
+    let effects = rig.perform(held).await?;
+    assert_eq!(
+        rig.stage()?,
+        Stage::Restoring {
+            outcome: Outcome::TargetMoved
+        }
+    );
+    rig.run(effects, |_| false).await?;
+    rig.assert_restored(&before, Outcome::TargetMoved).await?;
+    rig.move_target(GAME).await?;
+
+    // 3. The destination never becomes ready: the clock ends the handoff.
+    let effects = rig.start(true).await?;
+    rig.run(effects, is_prepare).await?.ok_or("no prepare")?;
+    let later = Timestamp::now()
+        .checked_add(Duration::from_secs(16))
+        .ok_or("clock")?;
+    let work = rig.auth.observation_tick(rig.network, later)?;
+    let (_, effects) = work.into_iter().next().ok_or("no timeout")?;
+    rig.run(effects, |_| false).await?;
+    rig.assert_restored(&before, Outcome::TimedOut).await?;
+
+    // 4. The destination rejects a teleport.
+    let effects = rig.start(false).await?;
+    rig.run(effects, is_prepare).await?.ok_or("no prepare")?;
+    let effects = rig.report(Signal::Rejected)?;
+    rig.run(effects, |_| false).await?;
+    rig.assert_restored(&before, Outcome::Rejected).await?;
+    assert_eq!(rig.audited("observe.interrupted").await?, 3);
+    rig.shutdown().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupting_each_handoff_stage_restores_the_saved_snapshot() -> Result {
+    let mut rig = Rig::new().await?;
+    let before = rig.settle().await?;
+
+    // Failure: the transfer to the destination fails before anything moved.
+    let effects = rig.start(true).await?;
+    let held = rig
+        .run(effects, |e| matches!(e, Effect::Transfer { .. }))
+        .await?
+        .ok_or("no transfer")?;
+    assert!(matches!(held, Effect::Transfer { .. }));
+    let effects = rig.report(Signal::TransferFailed)?;
+    rig.run(effects, |_| false).await?;
+    rig.assert_restored(&before, Outcome::Failed).await?;
+
+    // Disconnect while waiting for the destination, then reconnect: the
+    // snapshot survived the server switch and the reconnect.
+    let effects = rig.start(true).await?;
+    rig.run(effects, is_prepare).await?.ok_or("no prepare")?;
+    assert_eq!(rig.staff_on, GAME);
+    let epoch = rig.staff_session.session().epoch;
+    let subject = rig.staff_session.subject();
+    rig.staff
+        .take()
+        .ok_or("no staff client")?
+        .disconnect()
+        .await?;
+    rig.auth.player_disconnect(subject, epoch)?;
+    assert_eq!(
+        rig.stage()?,
+        Stage::Restoring {
+            outcome: Outcome::Disconnected
+        }
+    );
+    timeout(WAIT, async {
+        while rig
+            .servers
+            .iter()
+            .any(|s| s.engine.online_players().iter().any(|p| p.name == "Warden"))
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    rig.staff = Some(Bot::connect(rig.edge.addr, BotOptions::named("Warden")).await?);
+    rig.loaded(LOBBY, rig.uuid()).await?;
+    rig.staff_on = LOBBY;
+    rig.staff_session = rig.login(rig.uuid(), "Warden", LOBBY)?;
+    rig.seen.clear();
+    let effects = rig.pending()?;
+    assert!(matches!(effects[..], [Effect::Restore(_)]));
+    rig.run(effects, |_| false).await?;
+    rig.assert_restored(&before, Outcome::Disconnected).await?;
+    assert_eq!(rig.audited("observe.interrupted").await?, 2);
+    rig.shutdown().await
+}

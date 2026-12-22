@@ -1,0 +1,80 @@
+# Live staff console
+
+Step 86 gives staff a live view of the network and a safe way to watch a
+player. It covers
+[MD-002 and MD-033 to MD-036](../requirements/moderation.md#staff-console-and-live-support).
+Studio shows it on two pages, **Players** and **Chat**, both in the
+network navigation.
+
+## Player directory
+
+`player.directory` (capability `players.read`) lists online players with
+their name, server and time online, sorted by name, with a search and a
+server filter. The [directory](../../crates/atoll-auth/src/players/console.rs)
+reads the session authority, so it shows what the proxy last reported.
+
+| Field or action | Needs |
+| --- | --- |
+| Name, server, online since | `players.read` |
+| Session (epoch, proxy, world), proxy and world filters | `players.sessions` |
+| Spectate and Teleport actions | `players.sessions` and `moderation.observe` |
+
+Supporters see the first row; moderators see all three. Every login,
+transfer and disconnect appends a `player.directory.changed` event. The
+Players page subscribes to `player.directory` on the event socket and
+reloads on each event, so a join, a move or a leave appears without a
+manual reload. Pausing keeps the list and counts missed changes.
+
+Each row action is bound to the exact session it showed: the player, the
+session epoch and the destination. Studio reviews that scope before
+confirming. If the player moved or logged in again, the epoch no longer
+matches and the action is refused without changing anything.
+
+## Chat stream
+
+`chat.stream` (capability `moderation.chat`) pages through delivered
+public chat after a cursor. Only channels whose retention is public can
+be read; filtering by any other channel is refused. Cursors only grow.
+When history was evicted between the cursor and the oldest entry, the
+page says so (`gap`).
+
+The Chat page catches up from its saved cursor over REST, then follows
+the live channel. The socket rechecks the grant every 250 ms. When access
+is revoked, the stream ends with a refusal and a resume from the saved
+cursor is refused on REST and on the socket alike. Each read is audited
+without its content.
+
+## Spectate and teleport
+
+An observation moves the linked staff character to the target. The
+[state machine](../../crates/atoll-moderation/src/observe.rs) decides
+each step; the [engine hooks](../../crates/atoll-pumpkin/src/tick/observe.rs)
+carry them out at the tick boundary.
+
+1. **Snapshot.** The current server records the staff character's
+   server, world, position, rotation, game mode, camera and visibility.
+2. **Transfer.** The proxy moves the character to the target's server.
+3. **Await readiness.** The destination confirms that both players are
+   loaded and reports the target's session epoch. Nothing changes on the
+   client before this acknowledgement.
+4. **Active.** Spectate switches to spectator mode, hides the character
+   and attaches the camera to the target. Teleport hides the character and
+   moves it next to the target.
+5. **Restore.** On stop, rejection, failure, timeout (15 seconds per
+   stage, 30 minutes in total), a disconnect or a target that moved, the
+   character returns to the snapshot: same server, position, rotation,
+   game mode, camera and visibility.
+
+Only an acknowledgement from the destination with the current target
+epoch activates the observation. A different server counts as a failure
+and a different epoch as a moved target. Without a snapshot there is
+nothing to restore, so the observation closes as cancelled. A
+disconnected character is restored when it next arrives; a restore that
+does not complete is repeated each stage timeout.
+
+Observations are stored in `moderation.observations`, keyed by network
+and staff character. The audit log records each end as
+`observe.restored`, `observe.interrupted` or `observe.cancelled`.
+
+The built-in moderator role grants `moderation.chat` and
+`moderation.observe`.

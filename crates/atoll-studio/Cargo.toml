@@ -35,6 +35,7 @@ web-sys = { workspace = true, features = [
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 atoll-api.workspace = true
 atoll-auth.workspace = true
+atoll-chat.workspace = true
 atoll-kraken.workspace = true
 atoll-world.workspace = true
 atoll-ops.workspace = true

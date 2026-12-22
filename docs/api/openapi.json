@@ -8897,6 +8897,176 @@
         "title": "FilterSet",
         "type": "object"
       },
+      "chat.stream.Input": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Staff stream query. Resume with the previous page's `next`.",
+        "properties": {
+          "after": {
+            "default": 0,
+            "description": "Exclusive cursor. Zero starts at the oldest retained message.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "channel": {
+            "default": null,
+            "description": "Only this channel. It must be a channel with public retention.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "Page size.",
+            "format": "uint16",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "player": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/chat.stream.Input/$defs/PlayerRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only this sender."
+          },
+          "server": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/chat.stream.Input/$defs/InstanceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only senders whose live session is on this server."
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "title": "StreamQuery",
+        "type": "object"
+      },
+      "chat.stream.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MessageId": {
+            "pattern": "^msg_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "StreamMessage": {
+            "description": "One approved public message.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/chat.stream.Output/$defs/Timestamp",
+                "description": "Capture time."
+              },
+              "channel": {
+                "description": "Canonical channel.",
+                "type": "string"
+              },
+              "cursor": {
+                "description": "Resume after this cursor.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "$ref": "#/components/schemas/chat.stream.Output/$defs/MessageId",
+                "description": "Source reference for evidence and reports."
+              },
+              "sender": {
+                "$ref": "#/components/schemas/chat.stream.Output/$defs/PlayerRef",
+                "description": "Opaque sender reference."
+              },
+              "server": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/chat.stream.Output/$defs/InstanceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Sender's current server at read time, if online."
+              },
+              "texts": {
+                "description": "Distinct approved texts as delivered. Never held or withheld text.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "cursor",
+              "id",
+              "at",
+              "sender",
+              "channel",
+              "texts",
+              "server"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A page of the stream.",
+        "properties": {
+          "gap": {
+            "description": "Messages after the requested cursor expired before this read.",
+            "type": "boolean"
+          },
+          "messages": {
+            "description": "Matching messages, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/chat.stream.Output/$defs/StreamMessage"
+            },
+            "type": "array"
+          },
+          "next": {
+            "description": "Cursor for the next request, also past skipped messages.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "messages",
+          "next",
+          "gap"
+        ],
+        "title": "StreamPage",
+        "type": "object"
+      },
       "environment.create.Input": {
         "$defs": {
           "NetworkId": {
@@ -55453,6 +55623,640 @@
         "title": "Transition",
         "type": "object"
       },
+      "observe.get.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "observe.get.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Mode": {
+            "description": "What the staff member asked for.",
+            "oneOf": [
+              {
+                "const": "spectate",
+                "description": "Invisible spectator camera attached to the target.",
+                "type": "string"
+              },
+              {
+                "const": "teleport",
+                "description": "Move the staff character next to the target, hidden from players.",
+                "type": "string"
+              }
+            ]
+          },
+          "Outcome": {
+            "description": "Why an observation ended.",
+            "oneOf": [
+              {
+                "const": "ended",
+                "description": "The staff member stopped it.",
+                "type": "string"
+              },
+              {
+                "const": "rejected",
+                "description": "The destination refused the teleport or spectate.",
+                "type": "string"
+              },
+              {
+                "const": "timed_out",
+                "description": "A stage did not finish in time.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Transfer, snapshot or server failure.",
+                "type": "string"
+              },
+              {
+                "const": "disconnected",
+                "description": "The staff character disconnected.",
+                "type": "string"
+              },
+              {
+                "const": "target_moved",
+                "description": "The target's session changed during the handoff or the observation.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Stage": {
+            "description": "Where the observation is.",
+            "oneOf": [
+              {
+                "const": "snapshotting",
+                "description": "Waiting for the staff character's server to report the snapshot.",
+                "type": "string"
+              },
+              {
+                "const": "transferring",
+                "description": "Waiting for the approved transfer of the staff character.",
+                "type": "string"
+              },
+              {
+                "const": "awaiting_ready",
+                "description": "Waiting for the destination to confirm it is ready.",
+                "type": "string"
+              },
+              {
+                "const": "active",
+                "description": "Camera and visibility changed after the acknowledgement.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waiting for the server to confirm the snapshot is restored.",
+                "properties": {
+                  "restoring": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.get.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      }
+                    },
+                    "required": [
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "restoring"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Finished. Restored is false only when nothing had changed yet.",
+                "properties": {
+                  "closed": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.get.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      },
+                      "restored": {
+                        "description": "The snapshot was restored and confirmed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "outcome",
+                      "restored"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "closed"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "View": {
+            "description": "Current observation of the calling staff member.",
+            "properties": {
+              "applied": {
+                "description": "The camera or position currently differs from the snapshot.",
+                "type": "boolean"
+              },
+              "destination": {
+                "$ref": "#/components/schemas/observe.get.Output/$defs/InstanceId"
+              },
+              "mode": {
+                "$ref": "#/components/schemas/observe.get.Output/$defs/Mode"
+              },
+              "player": {
+                "$ref": "#/components/schemas/observe.get.Output/$defs/PlayerRef"
+              },
+              "stage": {
+                "$ref": "#/components/schemas/observe.get.Output/$defs/Stage"
+              },
+              "started": {
+                "$ref": "#/components/schemas/observe.get.Output/$defs/Timestamp"
+              }
+            },
+            "required": [
+              "mode",
+              "player",
+              "stage",
+              "destination",
+              "started",
+              "applied"
+            ],
+            "type": "object"
+          }
+        },
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/observe.get.Output/$defs/View"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Nullable_View"
+      },
+      "observe.start.Input": {
+        "$defs": {
+          "Destination": {
+            "additionalProperties": false,
+            "description": "The exact route a staff action targets.",
+            "properties": {
+              "backend": {
+                "$ref": "#/components/schemas/observe.start.Input/$defs/InstanceId",
+                "description": "Game server instance."
+              },
+              "proxy": {
+                "$ref": "#/components/schemas/observe.start.Input/$defs/InstanceId",
+                "description": "Owning proxy instance."
+              },
+              "world": {
+                "description": "World on that server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "proxy",
+              "backend",
+              "world"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Mode": {
+            "description": "What the staff member asked for.",
+            "oneOf": [
+              {
+                "const": "spectate",
+                "description": "Invisible spectator camera attached to the target.",
+                "type": "string"
+              },
+              {
+                "const": "teleport",
+                "description": "Move the staff character next to the target, hidden from players.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SessionTarget": {
+            "additionalProperties": false,
+            "description": "Required target for an action on a live player. The network comes from\nthe authenticated staff request. No UUID or name is needed to act.",
+            "properties": {
+              "destination": {
+                "$ref": "#/components/schemas/observe.start.Input/$defs/Destination",
+                "description": "Expected proxy, backend and world."
+              },
+              "epoch": {
+                "$ref": "#/components/schemas/observe.start.Input/$defs/SessionEpoch",
+                "description": "Generation selected when the staff member reviewed the action."
+              },
+              "reference": {
+                "$ref": "#/components/schemas/observe.start.Input/$defs/PlayerRef",
+                "description": "Opaque player reference in the staff member's network."
+              }
+            },
+            "required": [
+              "reference",
+              "epoch",
+              "destination"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/observe.start.Input/$defs/Mode"
+          },
+          "target": {
+            "$ref": "#/components/schemas/observe.start.Input/$defs/SessionTarget",
+            "description": "The exact session shown in the directory. A replaced session refuses."
+          }
+        },
+        "required": [
+          "target",
+          "mode"
+        ],
+        "title": "Start",
+        "type": "object"
+      },
+      "observe.start.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Mode": {
+            "description": "What the staff member asked for.",
+            "oneOf": [
+              {
+                "const": "spectate",
+                "description": "Invisible spectator camera attached to the target.",
+                "type": "string"
+              },
+              {
+                "const": "teleport",
+                "description": "Move the staff character next to the target, hidden from players.",
+                "type": "string"
+              }
+            ]
+          },
+          "Outcome": {
+            "description": "Why an observation ended.",
+            "oneOf": [
+              {
+                "const": "ended",
+                "description": "The staff member stopped it.",
+                "type": "string"
+              },
+              {
+                "const": "rejected",
+                "description": "The destination refused the teleport or spectate.",
+                "type": "string"
+              },
+              {
+                "const": "timed_out",
+                "description": "A stage did not finish in time.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Transfer, snapshot or server failure.",
+                "type": "string"
+              },
+              {
+                "const": "disconnected",
+                "description": "The staff character disconnected.",
+                "type": "string"
+              },
+              {
+                "const": "target_moved",
+                "description": "The target's session changed during the handoff or the observation.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Stage": {
+            "description": "Where the observation is.",
+            "oneOf": [
+              {
+                "const": "snapshotting",
+                "description": "Waiting for the staff character's server to report the snapshot.",
+                "type": "string"
+              },
+              {
+                "const": "transferring",
+                "description": "Waiting for the approved transfer of the staff character.",
+                "type": "string"
+              },
+              {
+                "const": "awaiting_ready",
+                "description": "Waiting for the destination to confirm it is ready.",
+                "type": "string"
+              },
+              {
+                "const": "active",
+                "description": "Camera and visibility changed after the acknowledgement.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waiting for the server to confirm the snapshot is restored.",
+                "properties": {
+                  "restoring": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.start.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      }
+                    },
+                    "required": [
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "restoring"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Finished. Restored is false only when nothing had changed yet.",
+                "properties": {
+                  "closed": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.start.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      },
+                      "restored": {
+                        "description": "The snapshot was restored and confirmed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "outcome",
+                      "restored"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "closed"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Current observation of the calling staff member.",
+        "properties": {
+          "applied": {
+            "description": "The camera or position currently differs from the snapshot.",
+            "type": "boolean"
+          },
+          "destination": {
+            "$ref": "#/components/schemas/observe.start.Output/$defs/InstanceId"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/observe.start.Output/$defs/Mode"
+          },
+          "player": {
+            "$ref": "#/components/schemas/observe.start.Output/$defs/PlayerRef"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/observe.start.Output/$defs/Stage"
+          },
+          "started": {
+            "$ref": "#/components/schemas/observe.start.Output/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "mode",
+          "player",
+          "stage",
+          "destination",
+          "started",
+          "applied"
+        ],
+        "title": "View",
+        "type": "object"
+      },
+      "observe.stop.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "observe.stop.Output": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Mode": {
+            "description": "What the staff member asked for.",
+            "oneOf": [
+              {
+                "const": "spectate",
+                "description": "Invisible spectator camera attached to the target.",
+                "type": "string"
+              },
+              {
+                "const": "teleport",
+                "description": "Move the staff character next to the target, hidden from players.",
+                "type": "string"
+              }
+            ]
+          },
+          "Outcome": {
+            "description": "Why an observation ended.",
+            "oneOf": [
+              {
+                "const": "ended",
+                "description": "The staff member stopped it.",
+                "type": "string"
+              },
+              {
+                "const": "rejected",
+                "description": "The destination refused the teleport or spectate.",
+                "type": "string"
+              },
+              {
+                "const": "timed_out",
+                "description": "A stage did not finish in time.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Transfer, snapshot or server failure.",
+                "type": "string"
+              },
+              {
+                "const": "disconnected",
+                "description": "The staff character disconnected.",
+                "type": "string"
+              },
+              {
+                "const": "target_moved",
+                "description": "The target's session changed during the handoff or the observation.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Stage": {
+            "description": "Where the observation is.",
+            "oneOf": [
+              {
+                "const": "snapshotting",
+                "description": "Waiting for the staff character's server to report the snapshot.",
+                "type": "string"
+              },
+              {
+                "const": "transferring",
+                "description": "Waiting for the approved transfer of the staff character.",
+                "type": "string"
+              },
+              {
+                "const": "awaiting_ready",
+                "description": "Waiting for the destination to confirm it is ready.",
+                "type": "string"
+              },
+              {
+                "const": "active",
+                "description": "Camera and visibility changed after the acknowledgement.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waiting for the server to confirm the snapshot is restored.",
+                "properties": {
+                  "restoring": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.stop.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      }
+                    },
+                    "required": [
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "restoring"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Finished. Restored is false only when nothing had changed yet.",
+                "properties": {
+                  "closed": {
+                    "properties": {
+                      "outcome": {
+                        "$ref": "#/components/schemas/observe.stop.Output/$defs/Outcome",
+                        "description": "Reason for ending."
+                      },
+                      "restored": {
+                        "description": "The snapshot was restored and confirmed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "outcome",
+                      "restored"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "closed"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Current observation of the calling staff member.",
+        "properties": {
+          "applied": {
+            "description": "The camera or position currently differs from the snapshot.",
+            "type": "boolean"
+          },
+          "destination": {
+            "$ref": "#/components/schemas/observe.stop.Output/$defs/InstanceId"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/observe.stop.Output/$defs/Mode"
+          },
+          "player": {
+            "$ref": "#/components/schemas/observe.stop.Output/$defs/PlayerRef"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/observe.stop.Output/$defs/Stage"
+          },
+          "started": {
+            "$ref": "#/components/schemas/observe.stop.Output/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "mode",
+          "player",
+          "stage",
+          "destination",
+          "started",
+          "applied"
+        ],
+        "title": "View",
+        "type": "object"
+      },
       "pack.build.Input": {
         "$defs": {
           "ReleaseId": {
@@ -56902,6 +57706,232 @@
           "approval"
         ],
         "title": "View",
+        "type": "object"
+      },
+      "player.directory.Input": {
+        "$defs": {
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "format": "uint16",
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "proxy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/player.directory.Input/$defs/InstanceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only players on this proxy. Requires `players.sessions`."
+          },
+          "query": {
+            "default": null,
+            "description": "Case-insensitive part of the current name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/player.directory.Input/$defs/InstanceId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only players on this server."
+          },
+          "world": {
+            "default": null,
+            "description": "Only players in this world. Requires `players.sessions`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "title": "DirectoryQuery",
+        "type": "object"
+      },
+      "player.directory.Output": {
+        "$defs": {
+          "Destination": {
+            "additionalProperties": false,
+            "description": "The exact route a staff action targets.",
+            "properties": {
+              "backend": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/InstanceId",
+                "description": "Game server instance."
+              },
+              "proxy": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/InstanceId",
+                "description": "Owning proxy instance."
+              },
+              "world": {
+                "description": "World on that server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "proxy",
+              "backend",
+              "world"
+            ],
+            "type": "object"
+          },
+          "DirectoryEntry": {
+            "description": "One online player as the caller may see them.",
+            "properties": {
+              "actions": {
+                "description": "Staff actions this caller may start from this row. Each targets the\nexact session shown, so they are offered only with the session.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "online_since": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp"
+              },
+              "reference": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/PlayerRef"
+              },
+              "server": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/InstanceId",
+                "description": "Current game server."
+              },
+              "session": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.directory.Output/$defs/Session"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Exact session, with proxy, world and confirmation times.\nPresent only with `players.sessions`."
+              }
+            },
+            "required": [
+              "reference",
+              "name",
+              "server",
+              "online_since",
+              "session",
+              "actions"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Session": {
+            "description": "Presence for one generation. An epoch is a concurrency guard, never a credential.",
+            "properties": {
+              "backend_confirmed_at": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp",
+                "description": "Last confirmed server attachment."
+              },
+              "destination": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Destination",
+                "description": "Route confirmed for this generation."
+              },
+              "ended_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Transfer, replacement or disconnection time."
+              },
+              "epoch": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/SessionEpoch",
+                "description": "Replaced on every login or move."
+              },
+              "proxy_confirmed_at": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp",
+                "description": "Last confirmed proxy ownership."
+              },
+              "started_at": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp",
+                "description": "Start of this generation."
+              },
+              "world_confirmed_at": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp",
+                "description": "Last confirmed world."
+              }
+            },
+            "required": [
+              "epoch",
+              "destination",
+              "proxy_confirmed_at",
+              "backend_confirmed_at",
+              "world_confirmed_at",
+              "started_at",
+              "ended_at"
+            ],
+            "type": "object"
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "as_of": {
+            "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp"
+          },
+          "players": {
+            "items": {
+              "$ref": "#/components/schemas/player.directory.Output/$defs/DirectoryEntry"
+            },
+            "type": "array"
+          },
+          "total": {
+            "description": "Matching players, including those beyond the limit.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "players",
+          "total",
+          "as_of"
+        ],
+        "title": "Directory",
         "type": "object"
       },
       "player.history.Input": {
@@ -72745,6 +73775,92 @@
         "x-version": 1
       }
     },
+    "/v1/operations/chat.stream": {
+      "post": {
+        "description": "Approved public messages after a cursor, filtered by channel, server and sender. Access is checked on every page and every live delivery; a revoked grant cannot resume from a saved cursor. The audit records the read, never the bodies.",
+        "operationId": "chat.stream",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/chat.stream.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/chat.stream.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Follow approved public chat with a resumable cursor",
+        "x-capability": "moderation.chat",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/environment.create": {
       "post": {
         "description": "Add a deployment environment",
@@ -87670,6 +88786,352 @@
         "x-version": 1
       }
     },
+    "/v1/operations/observe.get": {
+      "post": {
+        "description": "Stage of your observation. Success means stage active, never before the destination acknowledged.",
+        "operationId": "observe.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/observe.get.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/observe.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show your current or last observation",
+        "x-capability": "moderation.observe",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/observe.start": {
+      "post": {
+        "description": "Requires a linked, online staff character and the target session shown to you. Applying only requests the observation: the camera changes and success is reported after the destination server acknowledged. Every exit restores your previous location, game mode, camera and visibility.",
+        "operationId": "observe.start",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/observe.start.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/observe.start.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Spectate or teleport to a player's exact live session",
+        "x-capability": "moderation.observe",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/observe.stop": {
+      "post": {
+        "description": "Restores the location, game mode, camera and visibility saved before the observation started.",
+        "operationId": "observe.stop",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/observe.stop.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/observe.stop.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "End your observation and restore your staff character",
+        "x-capability": "moderation.observe",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/pack.build": {
       "post": {
         "description": "Verify the frozen release, target and predecessor allocations. Publication of downloadable ZIPs is a separate action.",
@@ -88623,6 +90085,92 @@
         ],
         "summary": "Read a pending plan and its approval status",
         "x-capability": "plans.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.directory": {
+      "post": {
+        "description": "Online players of the network with name search and server, proxy and world filters. Session epochs, proxies, worlds and confirmation times need players.sessions. Subscribe for live changes.",
+        "operationId": "player.directory",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/player.directory.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/player.directory.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List online players with their current server",
+        "x-capability": "players.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,

@@ -244,6 +244,12 @@ pub enum BotEvent {
     },
     /// The server released these entity IDs.
     EntitiesRemoved(Vec<i32>),
+    /// The server changed this client's game mode (0 survival, 1 creative,
+    /// 2 adventure, 3 spectator).
+    GameMode(u8),
+    /// The server attached the camera to this entity ID. The bot's own ID
+    /// means its own view.
+    Camera(i32),
     /// The server disconnected the bot or the transport failed.
     Disconnect {
         /// Server-supplied plain text or a transport diagnostic.

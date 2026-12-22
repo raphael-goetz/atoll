@@ -10,5 +10,6 @@ pub mod cases;
 pub mod decisions;
 pub mod edge;
 pub mod feed;
+pub mod observe;
 pub mod policy;
 pub use decisions::privacy;
