@@ -18,7 +18,7 @@ mod writes;
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError, Weak},
 };
@@ -101,7 +101,8 @@ pub(crate) struct BlockRuntime {
     content: BlockContent,
     /// Use policy and events of the items that place blocks.
     items: Arc<ItemRuntime>,
-    /// The release's own items, while the engine has no item registry.
+    /// The items that this release's blocks place or drop, while the engine has
+    /// no item registry.
     fallback: Arc<Installed>,
     world: Weak<World>,
     min_y: i32,
@@ -140,9 +141,22 @@ impl BlockRuntime {
         world: &Arc<World>,
         path: PathBuf,
     ) -> Result<Self, EngineError> {
-        let fallback =
-            Installed::prepare(content.release, Arc::clone(&content.items), &content.locale)
-                .map_err(|error| EngineError::Setup(Box::new(error)))?;
+        // Blocks must not depend on items that they neither place nor drop.
+        let used: BTreeSet<ContentId> = content
+            .registry
+            .iter()
+            .flat_map(|block| {
+                let drops = block.block.drops.iter().map(|drop| drop.item);
+                block.block.item.into_iter().chain(drops)
+            })
+            .collect();
+        let fallback = Installed::prepare_only(
+            content.release,
+            Arc::clone(&content.items),
+            &content.locale,
+            |item| used.contains(&item),
+        )
+        .map_err(|error| EngineError::Setup(Box::new(error)))?;
         let mut to_engine = BTreeMap::new();
         let mut from_engine = HashMap::new();
         let mut map = |state: CarrierState| -> Result<BlockStateId, EngineError> {

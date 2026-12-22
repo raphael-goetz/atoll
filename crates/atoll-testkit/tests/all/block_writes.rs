@@ -16,11 +16,11 @@ use atoll_content::{
 use atoll_pack::compiler::{Target, carrier_state};
 use atoll_pumpkin::{
     BlockContent, BlockEditError, Engine, EngineConfig, RunningEngine, WorldKind,
-    items::{ItemActionKind, ItemEvent, ItemListener, Refusal},
+    items::{ItemActionKind, ItemError, ItemEvent, ItemListener, Refusal},
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions};
 use atoll_wire::items::{ItemPacket, SlotStack};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -28,6 +28,7 @@ const ITEM: usize = 1;
 const LAMP: usize = 2;
 const CLICK: usize = 3;
 const PEARL: usize = 4;
+const BROKEN: usize = 5;
 const NODE: &str = "port:item.lamp";
 /// Protocol state of `minecraft:stone`.
 const STONE: u16 = 1;
@@ -42,6 +43,11 @@ fn id(n: usize) -> Result<ContentId> {
 /// ender pearl is there to be thrown at it.
 /// With `policy` the item has a permission and a long cooldown.
 fn content(policy: bool) -> Result<BlockContent> {
+    content_with(policy, None)
+}
+
+/// The same content with one more item that no block uses.
+fn content_with(policy: bool, unused: Option<Value>) -> Result<BlockContent> {
     let hash = "a".repeat(64);
     let model = json!({"path": "port:models/lamp.json", "hash": hash});
     let mut item = json!({
@@ -52,7 +58,7 @@ fn content(policy: bool) -> Result<BlockContent> {
         item["permission"] = json!(NODE);
         item["components"]["use_cooldown"] = json!({"seconds": 60.0});
     }
-    let set: ContentSet = serde_json::from_value(json!({
+    let mut set = json!({
         "assets": {"port:models/lamp.json": hash, "port:sounds/click.ogg": hash},
         "entries": [
             {"id": id(ITEM)?, "key": "port:lamp_item", "schema_version": 1,
@@ -77,17 +83,31 @@ fn content(policy: bool) -> Result<BlockContent> {
                         "interact": id(CLICK)?}
                 }}},
         ]
-    }))?;
+    });
+    let mut selectors = BTreeMap::from([
+        (id(ITEM)?, "port:lamp_item".parse::<Key>()?),
+        (id(PEARL)?, "port:pearl".parse::<Key>()?),
+    ]);
+    if let Some(components) = unused {
+        set["entries"]
+            .as_array_mut()
+            .context("no entries")?
+            .push(json!({
+                "id": id(BROKEN)?, "key": "port:broken", "schema_version": 1,
+                "definition": {"kind": "item", "data": {
+                    "display_name": [{"text": "Broken"}], "model": model,
+                    "material": "minecraft:paper", "components": components
+                }}
+            }));
+        selectors.insert(id(BROKEN)?, "port:broken".parse()?);
+    }
+    let set: ContentSet = serde_json::from_value(set)?;
     let pools = Target::Java26_4_1.carrier_pools();
     let plan = set
         .plan_carriers(&pools, &AllocationManifest::default())
         .map_err(|errors| anyhow!("{errors:?}"))?;
     let registry =
         BlockRegistry::compile(&set, &pools, &plan).map_err(|error| anyhow!("{error:?}"))?;
-    let selectors = BTreeMap::from([
-        (id(ITEM)?, "port:lamp_item".parse::<Key>()?),
-        (id(PEARL)?, "port:pearl".parse::<Key>()?),
-    ]);
     let items = ItemRegistry::compile(&set, &selectors).map_err(|error| anyhow!("{error:?}"))?;
     Ok(BlockContent {
         registry: Arc::new(registry),
@@ -516,6 +536,33 @@ async fn a_forged_stack_places_no_block() -> Result<()> {
         assert_eq!(engine.placed_blocks().len(), blocks);
     }
     assert!(engine.inventory(site.builder.uuid())?.is_empty());
+    site.finish().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+/// An item that the engine cannot encode keeps a release of items from being
+/// installed, but not the blocks that have nothing to do with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_unused_item_that_cannot_be_encoded_does_not_stop_the_blocks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let tool = json!({"tool": {"default_mining_speed": 1.0, "damage_per_block": 1, "rules": [
+        {"block_tag": "port:unknown", "speed": 2.0, "correct_for_drops": false}
+    ]}});
+    let content = content_with(false, Some(tool))?;
+    let items = Arc::clone(&content.items);
+    let engine = start(dir.path(), content).await?;
+    let refused = engine.install_items(items, "en").await;
+    ensure!(
+        matches!(refused, Err(ItemError::Unsupported("minecraft:tool"))),
+        "{refused:?}"
+    );
+
+    let mut site = Site::new(&engine).await?;
+    engine.give_block_item(site.builder.uuid(), id(LAMP)?, 1)?;
+    let clicked = site.click(2).await?;
+    assert_eq!(clicked.uses, [(ItemActionKind::Use, None)]);
+    assert_eq!(engine.placed_blocks().len(), 1);
     site.finish().await?;
     engine.shutdown().await?;
     Ok(())

@@ -526,11 +526,22 @@ impl Installed {
         registry: Arc<ItemRegistry>,
         locale: &str,
     ) -> Result<Self, ItemError> {
+        Self::prepare_only(release, registry, locale, |_| true)
+    }
+
+    /// Encode only the `wanted` definitions. Every other item stays unknown, so
+    /// one that the engine cannot encode does not fail the ones in use.
+    pub(crate) fn prepare_only(
+        release: Option<ReleaseId>,
+        registry: Arc<ItemRegistry>,
+        locale: &str,
+        wanted: impl Fn(ContentId) -> bool,
+    ) -> Result<Self, ItemError> {
         let locale =
             atoll_content::rich_text::normalize_locale(locale).ok_or(StackError::InvalidLocale)?;
         let mut templates = BTreeMap::new();
         let mut selectors = BTreeSet::new();
-        for item in registry.iter() {
+        for item in registry.iter().filter(|item| wanted(item.id)) {
             let stack = registry.stack(item.id, 1, &locale)?;
             templates.insert(item.id, encode_inner(&registry, &locale, &stack, 0)?);
             selectors.insert(item.item_model.to_string());
