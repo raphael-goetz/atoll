@@ -94,11 +94,16 @@ policy outside Pumpkin.
 - A use checks the authored cooldown group or the retained model selector.
   The server sends the Java cooldown packet. An accepted use performs the
   ordinary use of the carrier, such as throwing an ender pearl, and then
-  starts the cooldown. A consumable starts its cooldown on completion.
+  starts the cooldown. A consumable starts its cooldown on completion, or at
+  once if a click on a block does not lead to eating. A cooldown is counted in
+  whole ticks and a started tick is cut off, so 1.03 seconds are 20 ticks.
 - One right click is one use. A stock client sends “use on block” and, if it
   predicts no result, “use” right after it with the next sequence number. The
   first packet decides and reports the use; the second one only performs what
-  is left of it. Each packet also counts when it arrives alone.
+  is left of it. It must arrive before the end of the next tick. Each packet
+  also counts when it arrives alone.
+- A use without a target works while the player looks at a custom block, for
+  custom and ordinary items. The block answers only a click on itself.
 - Placing a custom block is a use of its item. It needs the complete, unforged
   stack, the permission and a finished cooldown. The event and the cooldown
   follow once the block is placed. If the block cannot be placed, for example
@@ -135,7 +140,11 @@ only the carrier. A dispenser refuses to run a carrier's vanilla behavior for
 a custom stack and keeps it. Droppers and hoppers move the server's stack
 unchanged, and a later pickup is checked as above.
 
-Wear is the only mutable state of a custom stack. The engine accepts a
+Wear and the load of a crossbow are the only mutable state of a custom stack.
+The adapter accepts one arrow or firework rocket that the server loaded into
+an item built on a crossbow. Loading and shooting are two uses. A refresh
+keeps the load while the definition is active; a retired crossbow loses it.
+The engine accepts a
 `minecraft:damage` value below the stack's durability that the server itself
 recorded. Clients cannot write one, because creative input of custom stacks
 is refused. A refresh, restart or release switch keeps the wear, so none of
@@ -145,7 +154,7 @@ recorded wear, the stack becomes the retired fallback with its wear intact.
 ### Behavior matrix
 
 The [behavior tests](../../crates/atoll-testkit/tests/all/item_behaviors.rs)
-drive every cell with stock protocol packets. Each case compares the events,
+drive the matrix with stock protocol packets. Each case compares the events,
 the cooldown packets, the inventory and what a second player receives. The
 tests for a row cover its cells, except that no test here places a vanilla
 block. “Repeated” means again while the cooldown of the same item runs, or
@@ -158,10 +167,17 @@ directly after the first time for actions without one.
 | Hit | Refused, no damage, no wear | Accepted, damage and wear | Accepted, also during a cooldown | Sword damages and wears, no event |
 | Consume | Refused as a use, nothing eaten | One item eaten, cooldown starts at the end | Refused as a use, nothing eaten | Golden apple is eaten, no event |
 | Equip | Refused, piece stays in the inventory | Worn and announced | Accepted, also during a cooldown | Helmet is worn and announced, no event |
+| Right-click on a player, animal or other entity | Not checked, no test | Plain item's effect, no event, no test | Only a cooldown that already runs refuses it, no test | Pumpkin handles it, no test |
+
+Known limit: right-clicking an entity uses a custom item like the plain item
+it is built on. A custom item made from a dye still dyes a sheep, one made from
+a name tag still names a pet, and it is used up, even if the player lacks the
+permission. The server is not told about it. Until the engine offers a hook
+there, do not build a protected item on a plain item that works on entities.
 
 | Action | Test |
 | --- | --- |
-| Use | `use_is_denied_allowed_cooled_down_and_left_alone_for_vanilla`, `a_use_with_a_cooldown_performs_the_use_of_its_carrier` and `one_click_on_a_block_is_one_use` |
+| Use | `use_is_denied_allowed_cooled_down_and_left_alone_for_vanilla`, `a_use_with_a_cooldown_performs_the_use_of_its_carrier`, `one_click_on_a_block_is_one_use`, `a_use_after_a_finished_click_is_a_new_use` and `a_crossbow_loads_shoots_and_loads_again`; `a_pearl_is_thrown_while_looking_at_a_custom_block` in the [block tests](../../crates/atoll-testkit/tests/all/block_writes.rs) |
 | Use that places a block | `placing_a_block_obeys_the_permission_of_its_item` and `a_forged_stack_places_no_block` in the [block tests](../../crates/atoll-testkit/tests/all/block_writes.rs) |
 | Hit | `hit_is_denied_allowed_and_repeated_without_any_cooldown` |
 | Consume | `consume_is_denied_allowed_cooled_down_and_left_alone_for_vanilla`, and `consume_is_denied_when_the_permission_ends_while_eating` for a permission revoked after the use |
@@ -189,6 +205,13 @@ lands in between.
 
 ### Known limits
 
+- Right-clicking an entity is not checked, see the matrix above.
+- A bow without arrows still counts as a use: it reports the event and starts
+  its cooldown, although nothing is drawn. The same holds for an unloaded
+  crossbow without ammunition.
+- Starting to eat counts as a use, but the cooldown starts only when the meal
+  is finished. A player who starts and stops reports a use each time. Reward
+  the completed consumption, not the use.
 - Right-clicking a block with a custom item performs no block use of the plain
   item, such as lighting a fire with a flint and steel carrier. The host
   receives the use instead.
