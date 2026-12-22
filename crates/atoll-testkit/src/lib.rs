@@ -65,12 +65,15 @@ pub struct BotOptions {
     /// Include decoded chunk coordinates and the original packet in the event stream.
     /// Off for load tests so idle bots do not retain terrain.
     pub observe_chunks: bool,
+    /// Include block changes in the event stream without the terrain packets.
+    pub observe_blocks: bool,
     /// One sequence of replies per resource pack push, in wire order across
     /// all phases and switches. Empty or exhausted scripts leave pushes
     /// unanswered. For a cached pack use `vec![vec![Status::Loaded]]`.
     pub pack_responses: Vec<Vec<packs::Status>>,
     /// Treat play packets that fail to decode as unobserved instead of
-    /// closing the connection. Load runs against other servers use this.
+    /// closing the connection. Load runs against other servers use this and
+    /// watch [`Reception::undecoded`].
     pub lenient: bool,
 }
 
@@ -81,6 +84,7 @@ impl Default for BotOptions {
             protocol: PROTOCOL_VERSION,
             connect_timeout: Duration::from_secs(10),
             observe_chunks: false,
+            observe_blocks: false,
             pack_responses: Vec::new(),
             lenient: false,
         }
@@ -127,6 +131,17 @@ pub enum BotError {
     /// The background socket task failed to join.
     #[error("bot task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
+}
+
+/// What one connection received in play so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reception {
+    /// Play packets of any kind.
+    pub packets: u64,
+    /// Packets that a [`BotOptions::lenient`] bot could not decode.
+    pub undecoded: u64,
+    /// Positions sent by the server that the bot confirmed.
+    pub confirmed: u64,
 }
 
 /// Client observations in wire order. Positions are absolute X, Y, Z in blocks.
@@ -186,7 +201,7 @@ pub enum BotEvent {
     },
     /// The server processed block actions up through this sequence number.
     BlockAck(i32),
-    /// Block states as sent, when chunk observation is enabled.
+    /// Block states as sent, when chunk or block observation is enabled.
     BlocksChanged {
         /// True for a section update, false for a single block update.
         section: bool,
@@ -200,6 +215,8 @@ pub enum BotEvent {
         /// Source position in blocks.
         position: [f64; 3],
     },
+    /// The bot died and asked to respawn. The next position is its respawn.
+    Died,
     /// Initial spawn or a server-initiated position correction.
     PositionSync {
         /// Position after applying relative coordinates.
@@ -268,6 +285,7 @@ pub struct Bot {
     first_batch: watch::Receiver<Option<std::time::Instant>>,
     actions: mpsc::Sender<Action>,
     events: broadcast::Receiver<BotEvent>,
+    received: std::sync::Arc<session::Received>,
     task: JoinHandle<Result<(), BotError>>,
 }
 
@@ -351,6 +369,11 @@ impl Bot {
     /// Most recent local move or server correction. Use the engine for authoritative checks.
     pub fn position(&self) -> [f64; 3] {
         *self.position.borrow()
+    }
+
+    /// Packet and teleport counts, including those of the login and every switch.
+    pub fn reception(&self) -> Reception {
+        self.received.read()
     }
 
     /// Read the buffered event stream directly. A slow reader receives a lag error.

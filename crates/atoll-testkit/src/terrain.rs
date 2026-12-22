@@ -17,7 +17,11 @@ const SOUND: i32 = 120;
 const PLAYER_ACTION: u8 = 41;
 const USE_ITEM_ON: u8 = 66;
 
-pub(super) fn observe(bytes: &[u8], chunks: bool) -> Result<Option<BotEvent>, WireError> {
+pub(super) fn observe(
+    bytes: &[u8],
+    chunks: bool,
+    blocks: bool,
+) -> Result<Option<BotEvent>, WireError> {
     let mut body = bytes;
     Ok(match read_varint(&mut body)? {
         BLOCK_CHANGED_ACK => Some(BotEvent::BlockAck(read_varint(&mut body)?)),
@@ -31,14 +35,14 @@ pub(super) fn observe(bytes: &[u8], chunks: bool) -> Result<Option<BotEvent>, Wi
                 packet: bytes.into(),
             })
         }
-        BLOCK_UPDATE if chunks => {
+        BLOCK_UPDATE if blocks => {
             let (position, state) = atoll_wire::blocks::decode_block_update(body)?;
             Some(BotEvent::BlocksChanged {
                 section: false,
                 states: vec![(position, state)],
             })
         }
-        SECTION_BLOCKS_UPDATE if chunks => Some(BotEvent::BlocksChanged {
+        SECTION_BLOCKS_UPDATE if blocks => Some(BotEvent::BlocksChanged {
             section: true,
             states: atoll_wire::blocks::decode_section_update(body)?,
         }),

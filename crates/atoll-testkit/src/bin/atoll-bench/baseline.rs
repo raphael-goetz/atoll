@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Version of the record and baseline layout. A check refuses any other.
-pub(crate) const SCHEMA: u32 = 1;
+pub(crate) const SCHEMA: u32 = 2;
 
 /// A metric whose runs spread wider than this does not reproduce. It is
 /// reported and never gated.
@@ -207,27 +207,130 @@ pub(crate) fn metrics(record: &Value) -> Result<Vec<(Key, Class, f64)>> {
 /// window. Ordinary time synchronisation stays far below it.
 const CLOCK_STEP_MS: f64 = 100.0;
 
-/// Why a record cannot be compared: a load that fell apart looks cheap, and
-/// times from a machine whose clock jumps mean nothing.
-pub(crate) fn incomplete(record: &Value) -> Option<String> {
-    let bots = record["bots"].as_u64().unwrap_or(0);
-    let step = record["clock_step_ms"].as_f64().unwrap_or(f64::INFINITY);
+/// Corrections per position report above which the bots walked somewhere else
+/// than the server saw them.
+const CORRECTIONS: f64 = 0.02;
+
+/// Failed share of all switches of a session.
+const SWITCH_FAILURES: f64 = 0.02;
+
+/// Share of play packets that did not decode.
+const UNDECODED: f64 = 0.001;
+
+/// Slowest tick rate of a server that keeps up. A slower one does less work.
+const TICK_RATE: f64 = 19.5;
+
+/// Share of the bots' own ticks that the driver was too late for.
+const SKIPPED: f64 = 0.02;
+
+/// Busy share of the driver's threads above which it slows the load.
+const DRIVER_BUSY: f64 = 0.8;
+
+/// Every reason why a record cannot be compared: a load that did not happen
+/// looks cheap, and times from a machine whose clock jumps mean nothing. A
+/// missing value is a reason too.
+pub(crate) fn faults(record: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    let high = |value: &Value| value.as_f64().unwrap_or(f64::INFINITY);
+    let low = |value: &Value| value.as_f64().unwrap_or(f64::NEG_INFINITY);
+    let step = high(&record["clock_step_ms"]);
     if step.abs() > CLOCK_STEP_MS {
-        return Some(format!(
-            "{} with {bots} bots, round {}: the system clock moved by {step:.0} ms during the window",
-            record["scenario"].as_str().unwrap_or("?"),
-            record["round"],
+        found.push(format!(
+            "the system clock moved by {step:.0} ms during the window"
         ));
     }
-    let count = |value: &Value| value.as_u64().unwrap_or(u64::MAX);
+    let bots = record["bots"].as_u64().unwrap_or(0);
     let online = record["connected_min"].as_u64().unwrap_or(0);
-    let failed = count(&record["failed_joins"]);
-    let lost = count(&record["actions"]["disconnects"]);
-    (bots == 0 || online < bots || failed > 0 || lost > 0).then(|| {
+    let failed = high(&record["failed_joins"]);
+    let lost = high(&record["disconnects"]);
+    if bots == 0 || online < bots || failed > 0.0 || lost > 0.0 {
+        found.push(format!(
+            "at least {online} online, {failed} failed joins, {lost} lost connections"
+        ));
+    }
+    let unconfirmed = high(&record["unconfirmed"]);
+    if unconfirmed > 0.0 {
+        found.push(format!(
+            "{unconfirmed} joins or switches without a confirmed position"
+        ));
+    }
+    let actions = &record["actions"];
+    for name in ["moves", "attacks", "edits_done", "switches"] {
+        let expected = &record["expected"][name];
+        let (done, least) = (low(&actions[name]), high(&expected["least"]));
+        if done < least {
+            found.push(format!(
+                "{done:.0} {name}, the load should give {:.0} and at least {least:.0}",
+                high(&expected["mean"])
+            ));
+        }
+    }
+    // Standing bots repeat their position once a second.
+    let reports = low(&actions["moves"]).max(low(&record["player_seconds"]));
+    let corrections = high(&actions["corrections"]);
+    if corrections > reports * CORRECTIONS {
+        found.push(format!(
+            "{corrections:.0} position corrections for {reports:.0} reported positions"
+        ));
+    }
+    let failures = high(&record["session_switch_failures"]);
+    let switches = low(&record["session_switches"]).max(0.0);
+    if failures > (failures + switches) * SWITCH_FAILURES {
+        found.push(format!(
+            "{failures:.0} failed and {switches:.0} good switches"
+        ));
+    }
+    let undecoded = high(&actions["undecoded"]);
+    let packets = low(&actions["packets"]);
+    if packets <= 0.0 || undecoded > packets * UNDECODED {
+        found.push(format!(
+            "{undecoded:.0} of {packets:.0} play packets did not decode"
+        ));
+    }
+    let mut servers = 0;
+    for process in record["processes"].as_array().into_iter().flatten() {
+        let Some(rate) = process.get("ticks_per_second") else {
+            continue;
+        };
+        servers += 1;
+        let name = process["name"].as_str().unwrap_or("?");
+        match rate.as_f64() {
+            Some(rate) if rate >= TICK_RATE => {}
+            Some(rate) => found.push(format!("{name} ran {rate:.1} ticks per second")),
+            None => found.push(format!("{name} reported no tick rate")),
+        }
+    }
+    if servers == 0 {
+        found.push("no server reported a tick rate".into());
+    }
+    let skipped = high(&actions["skipped_ticks"]);
+    let ticks = low(&actions["ticks"]).max(0.0);
+    if skipped > (ticks + skipped) * SKIPPED {
+        found.push(format!(
+            "the driver was too slow for {skipped:.0} of {:.0} bot ticks",
+            ticks + skipped
+        ));
+    }
+    let cores = high(&record["driver"]["cores"]);
+    let threads = low(&record["driver"]["threads"]).min(low(&record["machine"]["threads"]));
+    if cores > threads * DRIVER_BUSY {
+        found.push(format!(
+            "the driver used {cores:.1} cores, which nears its {threads:.0} threads"
+        ));
+    }
+    found
+}
+
+/// Why a record cannot be compared, in one line.
+pub(crate) fn incomplete(record: &Value) -> Option<String> {
+    let faults = faults(record);
+    (!faults.is_empty()).then(|| {
         format!(
-            "{} with {bots} bots, round {}: at least {online} online, {failed} failed joins, {lost} lost connections",
+            "{} with {} bots, round {}: {}",
             record["scenario"].as_str().unwrap_or("?"),
+            record["bots"],
             record["round"],
+            faults.join("; ")
         )
     })
 }
@@ -469,6 +572,64 @@ fn cell(samples: &Samples, key: &Key, digits: usize) -> Option<String> {
     })
 }
 
+/// What the bots did, over all rounds: sums of the actions, and the worst value
+/// of everything that must stay small.
+fn load_table(records: &[Value]) -> String {
+    let mut rows: BTreeMap<(&str, u64), Vec<&Value>> = BTreeMap::new();
+    for record in records {
+        let scenario = record["scenario"].as_str().unwrap_or("?");
+        let bots = record["bots"].as_u64().unwrap_or(0);
+        rows.entry((scenario, bots)).or_default().push(record);
+    }
+    let mut text = String::from(
+        "What the bots did, summed over the rounds, and what the load should give:\n\n\
+         | Scenario | Bots | Moves | Attacks | Edits done (sent) | Switches (failed) | Corrections | Unconfirmed | Undecoded packets | Lowest ticks/s | Skipped bot ticks | Driver cores, most |\n\
+         |---|---|---|---|---|---|---|---|---|---|---|---|\n",
+    );
+    for ((scenario, bots), records) in rows {
+        let sum = |value: &dyn Fn(&Value) -> Option<f64>| -> f64 {
+            records.iter().filter_map(|record| value(record)).sum()
+        };
+        let action = |name: &str| sum(&|record| record["actions"][name].as_f64());
+        let expected = |name: &str| sum(&|record| record["expected"][name]["mean"].as_f64());
+        let top = |field: &str| sum(&|record| record[field].as_f64());
+        let share = |part: f64, whole: f64| part / whole.max(1.0) * 100.0;
+        let slowest = records
+            .iter()
+            .flat_map(|record| record["processes"].as_array().into_iter().flatten())
+            .filter_map(|process| process.get("ticks_per_second"))
+            .map(|rate| rate.as_f64().unwrap_or(0.0))
+            .fold(f64::INFINITY, f64::min);
+        let busiest = records
+            .iter()
+            .filter_map(|record| record["driver"]["cores"].as_f64())
+            .fold(0.0, f64::max);
+        let _ = writeln!(
+            text,
+            "| {scenario} | {bots} | {:.0} of {:.0} | {:.0} of {:.0} | {:.0} of {:.0} ({:.0}) | {:.0} of {:.0} ({:.0}) | {:.0} | {:.0} | {:.3} % | {slowest:.1} | {:.2} % | {busiest:.2} |",
+            action("moves"),
+            expected("moves"),
+            action("attacks"),
+            expected("attacks"),
+            action("edits_done"),
+            expected("edits_done"),
+            action("edits"),
+            action("switches"),
+            expected("switches"),
+            action("switch_failures"),
+            action("corrections"),
+            top("unconfirmed"),
+            share(action("undecoded"), action("packets")),
+            share(
+                action("skipped_ticks"),
+                action("ticks") + action("skipped_ticks")
+            ),
+        );
+    }
+    text.push('\n');
+    text
+}
+
 /// Markdown tables of a run: processes, then traffic, then how far each
 /// metric spread.
 pub(crate) fn summary(records: &[Value]) -> Result<String> {
@@ -549,6 +710,7 @@ pub(crate) fn summary(records: &[Value]) -> Result<String> {
             ("Backend bytes in", "backend_bytes_in_per_ps", 0),
         ],
     );
+    text.push_str(&load_table(records));
     let mut metrics: BTreeMap<(Class, &str), Spreads> = BTreeMap::new();
     for (key, (class, runs)) in &samples {
         let all: Vec<f64> = runs.values().flatten().copied().collect();
@@ -609,25 +771,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    fn record(run: &str, round: u32, cpu: f64, packets: u64) -> Value {
-        json!({
-            "schema": SCHEMA, "run": run, "round": round,
-            "scenario": "lobby", "bots": 20, "player_seconds": 300.0,
-            "connected_min": 20, "failed_joins": 0, "clock_step_ms": 0.4,
-            "machine": {"cpu": "Example", "threads": 8, "os": "linux", "arch": "x86_64"},
-            "settings": {"warmup_s": 10},
-            "actions": {"disconnects": 0},
-            "processes": [{
-                "name": "server", "rss_mib": 100.0,
-                "idle": {"rss_mib": 80.0, "cores": 0.02},
-                "cpu_ms_per_player_second": cpu,
-                "ticks": {"p50_ms": 1.0, "p95_ms": 2.0, "p99_ms": cpu * cpu},
-                "missed_deadlines": 0.0,
-            }],
-            "bots_read": {"packets": packets, "wire_bytes": 9000, "inflated_packets": 0, "inflated_bytes": 0},
-        })
-    }
+    use crate::record::sample::record;
 
     fn runs() -> Vec<Value> {
         vec![
@@ -654,13 +798,14 @@ mod tests {
         let mut baseline = Baseline::from_records(&runs())?;
         assert_eq!(baseline.rounds, 3);
         let cpu = find(&mut baseline, "cpu_ms_per_player_second")?;
-        assert_eq!((cpu.median, cpu.class), (2.1, Class::Timing));
-        assert_eq!(cpu.run_medians, [2.1, 2.1]);
+        assert_eq!(cpu.class, Class::Timing);
+        assert!((cpu.median - 2.1).abs() < 1e-9);
+        assert!(cpu.run_medians.iter().all(|m| (m - 2.1).abs() < 1e-9));
         assert!((cpu.tolerance - 0.2 / 2.1 * RESERVE).abs() < 1e-9);
         // A steady counter keeps the floor of its class.
         let packets = find(&mut baseline, "packets_per_ps")?;
         assert_eq!((packets.median, packets.tolerance), (100.0, 0.05));
-        // 4.0 to 4.84 is within a third, so even p99 is gated here.
+        // About 4.0 to 4.8 is within a third, so even p99 is gated here.
         assert!(find(&mut baseline, "tick_p99_ms")?.gated);
         Ok(())
     }
@@ -668,10 +813,11 @@ mod tests {
     #[test]
     fn metrics_that_do_not_reproduce_are_reported_but_not_gated() -> Result<()> {
         let mut records = runs();
-        records.push(record("b", 2, 4.0, 30_000));
+        records.push(record("b", 2, 2.5, 30_000));
         let mut baseline = Baseline::from_records(&records)?;
         assert!(!find(&mut baseline, "tick_p99_ms")?.gated);
-        let worse = [record("c", 1, 90.0, 30_000)];
+        let mut worse = [record("c", 1, 2.2, 30_000)];
+        worse[0]["processes"][0]["ticks"]["p99_ms"] = json!(40.0);
         let outcome = check(&baseline, &worse, &Class::ALL, &expected())?;
         assert!(outcome.failures.is_empty() && outcome.ungated >= 2);
         Ok(())
@@ -728,6 +874,55 @@ mod tests {
         Ok(())
     }
 
+    /// Every rule on its own: the record is good except for one value.
+    #[test]
+    fn each_broken_rule_refuses_the_record() {
+        let good = || record("a", 1, 2.0, 30_000);
+        assert_eq!(faults(&good()), Vec::<String>::new());
+        type Broken = (&'static str, Value, &'static str);
+        let cases: Vec<Broken> = vec![
+            ("/clock_step_ms", json!(-101.0), "clock moved by -101 ms"),
+            ("/connected_min", json!(19), "at least 19 online"),
+            ("/failed_joins", json!(1), "1 failed joins"),
+            ("/disconnects", json!(1), "1 lost connections"),
+            ("/unconfirmed", json!(1), "without a confirmed position"),
+            ("/actions/moves", json!(1500), "1500 moves"),
+            ("/actions/attacks", json!(100), "100 attacks"),
+            ("/actions/edits_done", json!(0), "0 edits_done"),
+            ("/actions/switches", json!(5), "5 switches"),
+            (
+                "/actions/corrections",
+                json!(200),
+                "200 position corrections",
+            ),
+            ("/session_switch_failures", json!(4), "4 failed and"),
+            ("/actions/undecoded", json!(40), "40 of 30000 play packets"),
+            (
+                "/processes/0/ticks_per_second",
+                json!(19.4),
+                "server ran 19.4 ticks",
+            ),
+            (
+                "/processes/0/ticks_per_second",
+                Value::Null,
+                "server reported no tick rate",
+            ),
+            ("/actions/skipped_ticks", json!(200), "too slow for 200"),
+            ("/driver/cores", json!(3.3), "the driver used 3.3 cores"),
+        ];
+        for (field, value, reason) in cases {
+            let mut bad = good();
+            let Some(place) = bad.pointer_mut(field) else {
+                panic!("a record has no {field}");
+            };
+            *place = value;
+            let faults = faults(&bad);
+            assert_eq!(faults.len(), 1, "{field}: {faults:?}");
+            assert!(faults[0].contains(reason), "{field}: {faults:?}");
+            assert!(Baseline::from_records(&[bad]).is_err());
+        }
+    }
+
     #[test]
     fn timing_is_only_gated_on_the_same_hardware() -> Result<()> {
         let baseline = Baseline::from_records(&runs())?;
@@ -742,7 +937,7 @@ mod tests {
         let baseline = Baseline::from_records(&runs())?;
         let text = serde_json::to_string_pretty(&baseline)?;
         assert_eq!(Baseline::parse(&text)?, baseline);
-        let newer = text.replacen("\"schema\": 1", "\"schema\": 2", 1);
+        let newer = text.replacen("\"schema\": 2", "\"schema\": 3", 1);
         assert!(Baseline::parse(&newer).is_err());
         let mut old = record("a", 1, 2.0, 30_000);
         old["schema"] = Value::Null;
@@ -781,6 +976,10 @@ mod tests {
         );
         assert!(text.contains("| lobby | 20 | bots | 100 (100–101) |"));
         assert!(text.contains("| cpu_ms_per_player_second | timing |"));
+        assert!(
+            text.contains("| lobby | 20 | 9000 of 9000 | 1500 of 1500 | 900 of 900 (900) |"),
+            "{text}"
+        );
         Ok(())
     }
 }

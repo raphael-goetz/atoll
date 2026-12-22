@@ -16,6 +16,7 @@
 mod baseline;
 mod bots;
 mod procs;
+mod record;
 mod suite;
 
 use std::{
@@ -28,10 +29,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use atoll_wire::stats::{self, WireStats};
+use atoll_wire::stats;
 use baseline::{Baseline, Class};
 use bots::{Load, Role, Tally};
-use procs::{Proc, Usage};
+use procs::Proc;
+use record::{Idle, Observation, Players, Process, Snapshot, Step, Ticks};
 use serde_json::{Value, json};
 use tokio::{
     sync::watch,
@@ -390,13 +392,15 @@ fn atoll_server(
     if let Some(distro) = distro {
         argv.extend(["--distro".into(), distro.into()]);
     }
-    Proc::spawn(
+    let mut proc = Proc::spawn(
         name,
         &args.bin_dir.join("atoll-server"),
         &argv,
         dir,
         Some(dir.join(format!("{name}.prom"))),
-    )
+    )?;
+    proc.server = true;
+    Ok(proc)
 }
 
 fn java_flags(heap: &str) -> Vec<String> {
@@ -438,6 +442,7 @@ fn paper(args: &Args, dir: &Path, name: &str, rcon_port: u16) -> Result<Proc> {
     let mut argv = java_flags(&args.paper_heap);
     argv.extend(["-jar".into(), "paper.jar".into(), "--nogui".into()]);
     let mut proc = Proc::spawn(name, java, &argv, dir, None)?;
+    proc.server = true;
     proc.rcon = Some((
         (Ipv4Addr::LOCALHOST, rcon_port).into(),
         args.rcon_password.clone(),
@@ -591,89 +596,16 @@ async fn start(args: &Args, scenario: &str, dir: &Path, floor: Option<&Path>) ->
     }
 }
 
-/// Everything read at one instant of a run.
-struct Snapshot {
-    at: Instant,
-    wall: SystemTime,
-    usage: Vec<Usage>,
-    metrics: Vec<BTreeMap<String, f64>>,
-    wire: WireStats,
-}
-
-fn snapshot(procs: &[Proc]) -> Result<Snapshot> {
+fn snapshot(procs: &[Proc], tally: &Tally) -> Result<Snapshot> {
     Ok(Snapshot {
         at: Instant::now(),
         wall: SystemTime::now(),
         usage: procs.iter().map(Proc::usage).collect::<Result<_>>()?,
         metrics: procs.iter().map(Proc::metrics).collect(),
         wire: stats::snapshot(),
+        driver: procs::own_usage()?,
+        actions: tally.counts(),
     })
-}
-
-/// How far the wall clock moved away from the monotonic clock. A machine whose
-/// clocks disagree cannot time anything.
-fn clock_step_ms(first: &Snapshot, last: &Snapshot) -> f64 {
-    let wall = match last.wall.duration_since(first.wall) {
-        Ok(forward) => forward.as_secs_f64(),
-        Err(back) => -back.duration().as_secs_f64(),
-    };
-    (wall - last.at.duration_since(first.at).as_secs_f64()) * 1000.0
-}
-
-fn delta(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, key: &str) -> f64 {
-    b.get(key).copied().unwrap_or(0.0) - a.get(key).copied().unwrap_or(0.0)
-}
-
-/// Quantiles of a cumulative histogram's change between two scrapes.
-fn quantiles(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, name: &str) -> Option<Value> {
-    let prefix = format!("{name}_bucket{{le=\"");
-    let mut buckets: Vec<(f64, f64)> = b
-        .iter()
-        .filter_map(|(key, value)| {
-            let bound = key.strip_prefix(&prefix)?.strip_suffix("\"}")?;
-            let bound = if bound == "+Inf" {
-                f64::INFINITY
-            } else {
-                bound.parse().ok()?
-            };
-            Some((bound, value - a.get(key).copied().unwrap_or(0.0)))
-        })
-        .collect();
-    buckets.sort_by(|x, y| x.0.total_cmp(&y.0));
-    let total = buckets.last()?.1;
-    if total <= 0.0 {
-        return None;
-    }
-    let at = |q: f64| {
-        let goal = q * total;
-        let mut previous = (0.0, 0.0);
-        for &(bound, count) in &buckets {
-            if count >= goal {
-                if !bound.is_finite() {
-                    return previous.0 * 1000.0;
-                }
-                let span = (count - previous.1).max(1.0);
-                return (previous.0 + (bound - previous.0) * (goal - previous.1) / span) * 1000.0;
-            }
-            previous = (bound, count);
-        }
-        previous.0 * 1000.0
-    };
-    let sum = delta(a, b, &format!("{name}_sum"));
-    Some(json!({
-        "ticks": total,
-        "mean_ms": sum / total * 1000.0,
-        "p50_ms": at(0.50),
-        "p95_ms": at(0.95),
-        "p99_ms": at(0.99),
-    }))
-}
-
-/// Processes without players over the idle window.
-struct Idle {
-    seconds: f64,
-    first: Snapshot,
-    last: Snapshot,
 }
 
 /// One start of a scenario's processes, with its bot counts as rising steps.
@@ -705,12 +637,13 @@ async fn steps(
     topology: &mut Topology,
     save: &mut dyn FnMut(Value) -> Result<()>,
 ) -> Result<()> {
+    let tally = Arc::new(Tally::default());
     let idle = if args.idle > 0 {
         // Startup work ends before the idle window begins.
         sleep(Duration::from_secs(1)).await;
-        let first = snapshot(&topology.procs)?;
+        let first = snapshot(&topology.procs, &tally)?;
         sleep(Duration::from_secs(args.idle)).await;
-        let last = snapshot(&topology.procs)?;
+        let last = snapshot(&topology.procs, &tally)?;
         Some(Idle {
             seconds: last.at.duration_since(first.at).as_secs_f64(),
             first,
@@ -740,7 +673,7 @@ async fn steps(
         Some(profile) => parse_mix(profile.mix)?,
         None => args.mix.clone(),
     };
-    let tally = Arc::new(Tally::default());
+    let roles: Vec<Role> = (0..most).map(|index| role(&mix, index)).collect();
     let (stop, halt) = watch::channel(false);
     let mut players = JoinSet::new();
     let mut present = 0;
@@ -752,9 +685,10 @@ async fn steps(
             let mut logins = JoinSet::new();
             for &index in wave {
                 let entry = topology.entry;
-                let lenient = load.lenient;
+                let (role, lenient) = (roles[index], load.lenient);
                 logins.spawn(async move {
-                    (index, bots::connect(entry, bot_name(index), lenient).await)
+                    let bot = bots::connect(entry, bot_name(index), role, lenient).await;
+                    (index, bot)
                 });
             }
             while let Some(login) = logins.join_next().await {
@@ -763,7 +697,7 @@ async fn steps(
                         players.spawn(bots::play(
                             index,
                             bot,
-                            role(&mix, index),
+                            roles[index],
                             load.clone(),
                             tally.clone(),
                             halt.clone(),
@@ -784,7 +718,17 @@ async fn steps(
             round,
             join_seconds,
         };
-        result = match measure(args, &step, idle.as_ref(), topology, &tally).await {
+        result = match measure(
+            args,
+            &step,
+            idle.as_ref(),
+            topology,
+            &roles[..bots],
+            &load,
+            &tally,
+        )
+        .await
+        {
             Ok(record) => save(record),
             Err(error) => Err(error),
         };
@@ -802,33 +746,13 @@ async fn steps(
     result
 }
 
-/// One bot count of a session.
-struct Step<'a> {
-    scenario: &'a str,
-    bots: usize,
-    round: usize,
-    join_seconds: f64,
-}
-
-/// Actions of all bots so far.
-fn actions(tally: &Tally) -> [(&'static str, u64); 8] {
-    [
-        ("moves", tally.moves.load(Relaxed)),
-        ("attacks", tally.attacks.load(Relaxed)),
-        ("edits", tally.edits.load(Relaxed)),
-        ("edit_acks", tally.edit_acks.load(Relaxed)),
-        ("chats", tally.chats.load(Relaxed)),
-        ("switches", tally.switches.load(Relaxed)),
-        ("switch_failures", tally.switch_failures.load(Relaxed)),
-        ("corrections", tally.corrections.load(Relaxed)),
-    ]
-}
-
 async fn measure(
     args: &Args,
     step: &Step<'_>,
     idle: Option<&Idle>,
     topology: &mut Topology,
+    roles: &[Role],
+    load: &Load,
     tally: &Tally,
 ) -> Result<Value> {
     let Step { scenario, bots, .. } = *step;
@@ -848,8 +772,7 @@ async fn measure(
             bail!("{} exited during warm-up, see its log", proc.name);
         }
     }
-    let first = snapshot(&topology.procs)?;
-    let before = actions(tally);
+    let first = snapshot(&topology.procs, tally)?;
     let mut profiles = Vec::new();
     if args.profile {
         std::fs::create_dir_all(&args.out)?;
@@ -878,8 +801,7 @@ async fn measure(
         minimum = minimum.min(online);
         player_seconds += online as f64;
     }
-    let last = snapshot(&topology.procs)?;
-    let after = actions(tally);
+    let last = snapshot(&topology.procs, tally)?;
     let mut reports = BTreeMap::new();
     for proc in &topology.procs {
         if let Some((addr, password)) = &proc.rcon {
@@ -901,100 +823,44 @@ async fn measure(
         }
     }
     let seconds = last.at.duration_since(first.at).as_secs_f64();
-    let mut processes = Vec::new();
-    for (i, proc) in topology.procs.iter().enumerate() {
-        let (a, b) = (&first.metrics[i], &last.metrics[i]);
-        let user = last.usage[i].user - first.usage[i].user;
-        let system = last.usage[i].system - first.usage[i].system;
-        let mut entry = json!({
-            "name": proc.name,
-            "cpu_user_s": user,
-            "cpu_system_s": system,
-            "cpu_ms_per_player_second": (user + system) * 1000.0 / player_seconds.max(1.0),
-            "cores": (user + system) / seconds,
-            "rss_mib": last.usage[i].rss_kib as f64 / 1024.0,
-            "peak_rss_mib": last.usage[i].peak_kib.map(|kib| kib as f64 / 1024.0),
-        });
-        if let Some(idle) = idle {
-            let (from, to) = (idle.first.usage[i], idle.last.usage[i]);
-            entry["idle"] = json!({
-                "rss_mib": to.rss_kib as f64 / 1024.0,
-                "cores": (to.user + to.system - from.user - from.system).max(0.0) / idle.seconds,
-            });
-        }
-        if let Some(ticks) = quantiles(a, b, "atoll_tick_work_seconds") {
-            entry["ticks"] = ticks;
-            entry["missed_deadlines"] = json!(delta(a, b, "atoll_tick_missed_deadlines_total"));
-        }
-        if a.contains_key("atoll_proxy_client_packets_out_total") {
-            let d = |key: &str| delta(a, b, key);
-            let delivered = d("atoll_proxy_client_packets_out_total")
-                + d("atoll_proxy_backend_packets_out_total");
-            entry["traffic"] = json!({
-                "client_bytes_in": d("atoll_proxy_client_bytes_in_total"),
-                "client_bytes_out": d("atoll_proxy_client_bytes_out_total"),
-                "backend_bytes_in": d("atoll_proxy_backend_bytes_in_total"),
-                "backend_bytes_out": d("atoll_proxy_backend_bytes_out_total"),
-                "client_packets_out": d("atoll_proxy_client_packets_out_total"),
-                "backend_packets_in": d("atoll_proxy_backend_packets_in_total"),
-            });
-            entry["work"] = json!({
-                "packets_encoded": d("atoll_wire_frames_written_total"),
-                "compressions": d("atoll_wire_compressions_total"),
-                "bytes_compressed": d("atoll_wire_compress_in_bytes_total"),
-                "decompressions": d("atoll_wire_decompressions_total"),
-                "bytes_decompressed": d("atoll_wire_decompress_out_bytes_total"),
-                "bytes_encrypted": d("atoll_wire_encrypted_bytes_total"),
-                "socket_writes": d("atoll_wire_socket_writes_total"),
-                "compressions_per_delivered_packet": d("atoll_wire_compressions_total") / delivered.max(1.0),
-                "decompressions_per_delivered_packet": d("atoll_wire_decompressions_total") / delivered.max(1.0),
-                "socket_writes_per_delivered_packet": d("atoll_wire_socket_writes_total") / delivered.max(1.0),
-            });
-            entry["switches"] = json!(d("atoll_proxy_switches_total"));
-        }
-        processes.push(entry);
-    }
-    // The bots are the far end of every direct connection: what they read
-    // the server encoded, compressed and wrote.
-    let bots_read = json!({
-        "packets": last.wire.frames_read - first.wire.frames_read,
-        "wire_bytes": last.wire.wire_bytes_read - first.wire.wire_bytes_read,
-        "inflated_packets": last.wire.decompressions - first.wire.decompressions,
-        "inflated_bytes": last.wire.decompress_out_bytes - first.wire.decompress_out_bytes,
-    });
-    let bots_written = json!({
-        "packets": last.wire.frames_written - first.wire.frames_written,
-        "wire_bytes": last.wire.wire_bytes_written - first.wire.wire_bytes_written,
-    });
-    let total_cpu: f64 = processes
+    let processes = topology
+        .procs
         .iter()
-        .filter_map(|p| p["cpu_ms_per_player_second"].as_f64())
-        .sum();
-    let mut acted = json!({ "disconnects": tally.disconnected.load(Relaxed) });
-    for ((name, before), (_, after)) in before.into_iter().zip(after) {
-        acted[name] = json!(after - before);
-    }
-    Ok(json!({
-        "schema": baseline::SCHEMA,
-        "run": args.run.as_deref().unwrap_or("1"),
-        "machine": procs::machine(),
-        "settings": args.settings(),
-        "scenario": scenario,
-        "bots": bots,
-        "round": step.round,
-        "join_seconds": step.join_seconds,
-        "window_s": seconds,
-        "clock_step_ms": clock_step_ms(&first, &last),
-        "player_seconds": player_seconds,
-        "connected_min": if minimum == usize::MAX { 0 } else { minimum },
-        "failed_joins": tally.failed.load(Relaxed),
-        "total_cpu_ms_per_player_second": total_cpu,
-        "processes": processes,
-        "bots_read": bots_read,
-        "bots_written": bots_written,
-        "actions": acted,
-        "reports": reports,
-        "profiled": profiled,
+        .map(|proc| Process {
+            name: proc.name.clone(),
+            ticks: match (&proc.rcon, proc.server) {
+                (_, false) => Ticks::None,
+                (None, true) => Ticks::Counted,
+                (Some(_), true) => Ticks::Reported(
+                    reports
+                        .get(&format!("{}:tps", proc.name))
+                        .and_then(|report| procs::tps(report)),
+                ),
+            },
+        })
+        .collect();
+    let players = Players {
+        seconds: player_seconds,
+        fewest: if minimum == usize::MAX { 0 } else { minimum },
+        failed_joins: tally.failed.load(Relaxed),
+        disconnects: tally.disconnected.load(Relaxed),
+        unconfirmed: tally.unconfirmed.load(Relaxed),
+        switches: tally.switches.load(Relaxed),
+        switch_failures: tally.switch_failures.load(Relaxed),
+    };
+    Ok(record::build(&Observation {
+        run: args.run.as_deref().unwrap_or("1"),
+        machine: procs::machine(),
+        settings: args.settings(),
+        step,
+        processes,
+        first: &first,
+        last: &last,
+        idle,
+        players,
+        expected: bots::expected(roles, load, seconds).to_vec(),
+        reports,
+        profiled,
     }))
 }
 
@@ -1071,8 +937,19 @@ async fn measure_all(args: &Args) -> Result<(Vec<Value>, usize)> {
     Ok((records, failed))
 }
 
-#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
-async fn main() -> Result<()> {
+/// Threads that run the bots. A record holds how busy they were.
+const DRIVER_THREADS: usize = 4;
+
+fn main() -> Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(DRIVER_THREADS)
+        .enable_all()
+        .build()
+        .context("starting the driver")?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     let args = Args::parse(std::env::args().skip(1))?;
     // Read it first: a wrong path should not cost a whole run.
     let committed = match &args.check {

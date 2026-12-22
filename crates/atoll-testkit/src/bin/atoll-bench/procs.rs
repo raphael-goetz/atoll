@@ -21,6 +21,8 @@ pub(crate) struct Proc {
     pub(crate) pid: u32,
     pub(crate) stats: Option<PathBuf>,
     pub(crate) rcon: Option<(SocketAddr, String)>,
+    /// A game server with ticks, not a proxy.
+    pub(crate) server: bool,
     child: Child,
 }
 
@@ -64,6 +66,7 @@ impl Proc {
             pid,
             stats,
             rcon: None,
+            server: false,
             child,
         })
     }
@@ -116,6 +119,11 @@ fn usage(pid: u32) -> Result<Usage> {
         .args(["-o", "utime=,stime=,rss=", "-p", &pid.to_string()])
         .output()?;
     parse_ps(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// This process, which runs the bots.
+pub(crate) fn own_usage() -> Result<Usage> {
+    usage(std::process::id()).context("reading the driver's own CPU time")
 }
 
 /// Kernel clock ticks per second, the unit of the CPU times in `/proc/<pid>/stat`.
@@ -259,6 +267,15 @@ pub(crate) fn rcon(addr: SocketAddr, password: &str, command: &str) -> Result<St
     Ok(plain)
 }
 
+/// The most recent average in the answer to Paper's `tps`, for example
+/// `TPS from last 1m, 5m, 15m: 20.0, *20.0, 19.8`.
+pub(crate) fn tps(report: &str) -> Option<f64> {
+    let (_, answer) = report.split_once("TPS from last")?;
+    let (_, values) = answer.split_once(':')?;
+    let newest = values.split(',').next()?.trim().trim_start_matches('*');
+    newest.parse().ok().filter(|rate: &f64| rate.is_finite())
+}
+
 /// Start a sampling profile of `pid` into `file`: macOS `sample`, or `perf` on
 /// Linux if it is installed and allowed without root. `Err` says why there is none.
 pub(crate) fn profile(pid: u32, seconds: u64, file: &Path) -> Result<std::process::Child> {
@@ -349,6 +366,21 @@ mod tests {
         assert!(parse_proc("7 (x) S 1 7", STATUS, 100.0).is_err());
         assert!(parse_proc("", STATUS, 100.0).is_err());
         assert!(parse_ps("").is_err());
+    }
+
+    #[test]
+    fn paper_reports_its_tick_rate() {
+        assert_eq!(
+            tps("TPS from last 1m, 5m, 15m: *20.0, 19.9, 18.0\n"),
+            Some(20.0)
+        );
+        assert_eq!(
+            tps("TPS from last 5s, 1m, 5m, 15m: 8.3, 9, 9, 9"),
+            Some(8.3)
+        );
+        for missing in ["", "error: RCON login refused", "TPS from last 1m: ?"] {
+            assert_eq!(tps(missing), None, "{missing}");
+        }
     }
 
     #[test]

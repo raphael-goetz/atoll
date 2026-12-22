@@ -29,7 +29,7 @@ async fn a_creative_bot_places_and_breaks_a_block() -> Result<(), Box<dyn Error>
     })
     .await?;
     let options = BotOptions {
-        observe_chunks: true,
+        observe_blocks: true,
         ..BotOptions::named("Builder")
     };
     let mut bot = Bot::connect(engine.local_addr(), options).await?;

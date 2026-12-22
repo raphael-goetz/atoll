@@ -1,0 +1,407 @@
+//! One measured window as a JSON record.
+//!
+//! [`build`] only computes, so tests can give it made-up snapshots.
+
+use std::{collections::BTreeMap, time::SystemTime};
+
+use atoll_wire::stats::WireStats;
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
+use crate::{
+    baseline,
+    bots::{Counts, Expected},
+    procs::Usage,
+};
+
+/// Everything read at one instant of a run.
+pub(crate) struct Snapshot {
+    pub(crate) at: Instant,
+    pub(crate) wall: SystemTime,
+    pub(crate) usage: Vec<Usage>,
+    pub(crate) metrics: Vec<BTreeMap<String, f64>>,
+    pub(crate) wire: WireStats,
+    /// The driver itself, which runs all bots.
+    pub(crate) driver: Usage,
+    pub(crate) actions: Counts,
+}
+
+/// How far the wall clock moved away from the monotonic clock. A machine whose
+/// clocks disagree cannot time anything.
+fn clock_step_ms(first: &Snapshot, last: &Snapshot) -> f64 {
+    let wall = match last.wall.duration_since(first.wall) {
+        Ok(forward) => forward.as_secs_f64(),
+        Err(back) => -back.duration().as_secs_f64(),
+    };
+    (wall - last.at.duration_since(first.at).as_secs_f64()) * 1000.0
+}
+
+fn delta(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, key: &str) -> f64 {
+    b.get(key).copied().unwrap_or(0.0) - a.get(key).copied().unwrap_or(0.0)
+}
+
+/// Quantiles of a cumulative histogram's change between two scrapes.
+fn quantiles(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>, name: &str) -> Option<Value> {
+    let prefix = format!("{name}_bucket{{le=\"");
+    let mut buckets: Vec<(f64, f64)> = b
+        .iter()
+        .filter_map(|(key, value)| {
+            let bound = key.strip_prefix(&prefix)?.strip_suffix("\"}")?;
+            let bound = if bound == "+Inf" {
+                f64::INFINITY
+            } else {
+                bound.parse().ok()?
+            };
+            Some((bound, value - a.get(key).copied().unwrap_or(0.0)))
+        })
+        .collect();
+    buckets.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let total = buckets.last()?.1;
+    if total <= 0.0 {
+        return None;
+    }
+    let at = |q: f64| {
+        let goal = q * total;
+        let mut previous = (0.0, 0.0);
+        for &(bound, count) in &buckets {
+            if count >= goal {
+                if !bound.is_finite() {
+                    return previous.0 * 1000.0;
+                }
+                let span = (count - previous.1).max(1.0);
+                return (previous.0 + (bound - previous.0) * (goal - previous.1) / span) * 1000.0;
+            }
+            previous = (bound, count);
+        }
+        previous.0 * 1000.0
+    };
+    let sum = delta(a, b, &format!("{name}_sum"));
+    Some(json!({
+        "ticks": total,
+        "mean_ms": sum / total * 1000.0,
+        "p50_ms": at(0.50),
+        "p95_ms": at(0.95),
+        "p99_ms": at(0.99),
+    }))
+}
+
+/// Processes without players over the idle window.
+pub(crate) struct Idle {
+    pub(crate) seconds: f64,
+    pub(crate) first: Snapshot,
+    pub(crate) last: Snapshot,
+}
+
+/// One bot count of a session.
+pub(crate) struct Step<'a> {
+    pub(crate) scenario: &'a str,
+    pub(crate) bots: usize,
+    pub(crate) round: usize,
+    pub(crate) join_seconds: f64,
+}
+
+/// Where the tick rate of a process comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Ticks {
+    /// A proxy has no ticks.
+    None,
+    /// Atoll counts its ticks in the stats file.
+    Counted,
+    /// Paper reports ticks per second on request. `None` without an answer.
+    Reported(Option<f64>),
+}
+
+/// One measured process.
+pub(crate) struct Process {
+    pub(crate) name: String,
+    pub(crate) ticks: Ticks,
+}
+
+/// The bots over a window, and what went wrong since the session began.
+pub(crate) struct Players {
+    /// Connected bots, summed over the seconds of the window.
+    pub(crate) seconds: f64,
+    pub(crate) fewest: usize,
+    pub(crate) failed_joins: usize,
+    pub(crate) disconnects: usize,
+    pub(crate) unconfirmed: usize,
+    pub(crate) switches: u64,
+    pub(crate) switch_failures: u64,
+}
+
+/// Everything known about one window.
+pub(crate) struct Observation<'a> {
+    pub(crate) run: &'a str,
+    pub(crate) machine: Value,
+    pub(crate) settings: Value,
+    pub(crate) step: &'a Step<'a>,
+    /// In the order of the snapshots' usage and metrics.
+    pub(crate) processes: Vec<Process>,
+    pub(crate) first: &'a Snapshot,
+    pub(crate) last: &'a Snapshot,
+    pub(crate) idle: Option<&'a Idle>,
+    pub(crate) players: Players,
+    pub(crate) expected: Vec<(&'static str, Expected)>,
+    pub(crate) reports: BTreeMap<String, String>,
+    pub(crate) profiled: bool,
+}
+
+/// The record of a window. [`baseline`] reads the same field names.
+pub(crate) fn build(seen: &Observation<'_>) -> Value {
+    let Observation {
+        step,
+        first,
+        last,
+        players,
+        ..
+    } = seen;
+    let seconds = last.at.duration_since(first.at).as_secs_f64();
+    let player_seconds = players.seconds;
+    let mut processes = Vec::new();
+    for (i, proc) in seen.processes.iter().enumerate() {
+        let (a, b) = (&first.metrics[i], &last.metrics[i]);
+        let user = last.usage[i].user - first.usage[i].user;
+        let system = last.usage[i].system - first.usage[i].system;
+        let mut entry = json!({
+            "name": proc.name,
+            "cpu_user_s": user,
+            "cpu_system_s": system,
+            "cpu_ms_per_player_second": (user + system) * 1000.0 / player_seconds.max(1.0),
+            "cores": (user + system) / seconds,
+            "rss_mib": last.usage[i].rss_kib as f64 / 1024.0,
+            "peak_rss_mib": last.usage[i].peak_kib.map(|kib| kib as f64 / 1024.0),
+        });
+        if let Some(idle) = seen.idle {
+            let (from, to) = (idle.first.usage[i], idle.last.usage[i]);
+            entry["idle"] = json!({
+                "rss_mib": to.rss_kib as f64 / 1024.0,
+                "cores": (to.user + to.system - from.user - from.system).max(0.0) / idle.seconds,
+            });
+        }
+        // A server always has this field. Without an answer it stays null.
+        match proc.ticks {
+            Ticks::None => {}
+            Ticks::Counted => entry["ticks_per_second"] = Value::Null,
+            Ticks::Reported(rate) => entry["ticks_per_second"] = json!(rate),
+        }
+        if let Some(ticks) = quantiles(a, b, "atoll_tick_work_seconds") {
+            if proc.ticks == Ticks::Counted {
+                entry["ticks_per_second"] = json!(ticks["ticks"].as_f64().map(|n| n / seconds));
+            }
+            entry["ticks"] = ticks;
+            entry["missed_deadlines"] = json!(delta(a, b, "atoll_tick_missed_deadlines_total"));
+        }
+        if a.contains_key("atoll_proxy_client_packets_out_total") {
+            let d = |key: &str| delta(a, b, key);
+            let delivered = d("atoll_proxy_client_packets_out_total")
+                + d("atoll_proxy_backend_packets_out_total");
+            entry["traffic"] = json!({
+                "client_bytes_in": d("atoll_proxy_client_bytes_in_total"),
+                "client_bytes_out": d("atoll_proxy_client_bytes_out_total"),
+                "backend_bytes_in": d("atoll_proxy_backend_bytes_in_total"),
+                "backend_bytes_out": d("atoll_proxy_backend_bytes_out_total"),
+                "client_packets_out": d("atoll_proxy_client_packets_out_total"),
+                "backend_packets_in": d("atoll_proxy_backend_packets_in_total"),
+            });
+            entry["work"] = json!({
+                "packets_encoded": d("atoll_wire_frames_written_total"),
+                "compressions": d("atoll_wire_compressions_total"),
+                "bytes_compressed": d("atoll_wire_compress_in_bytes_total"),
+                "decompressions": d("atoll_wire_decompressions_total"),
+                "bytes_decompressed": d("atoll_wire_decompress_out_bytes_total"),
+                "bytes_encrypted": d("atoll_wire_encrypted_bytes_total"),
+                "socket_writes": d("atoll_wire_socket_writes_total"),
+                "compressions_per_delivered_packet": d("atoll_wire_compressions_total") / delivered.max(1.0),
+                "decompressions_per_delivered_packet": d("atoll_wire_decompressions_total") / delivered.max(1.0),
+                "socket_writes_per_delivered_packet": d("atoll_wire_socket_writes_total") / delivered.max(1.0),
+            });
+            entry["switches"] = json!(d("atoll_proxy_switches_total"));
+        }
+        processes.push(entry);
+    }
+    // The bots are the far end of every direct connection: what they read
+    // the server encoded, compressed and wrote.
+    let bots_read = json!({
+        "packets": last.wire.frames_read - first.wire.frames_read,
+        "wire_bytes": last.wire.wire_bytes_read - first.wire.wire_bytes_read,
+        "inflated_packets": last.wire.decompressions - first.wire.decompressions,
+        "inflated_bytes": last.wire.decompress_out_bytes - first.wire.decompress_out_bytes,
+    });
+    let bots_written = json!({
+        "packets": last.wire.frames_written - first.wire.frames_written,
+        "wire_bytes": last.wire.wire_bytes_written - first.wire.wire_bytes_written,
+    });
+    let total_cpu: f64 = processes
+        .iter()
+        .filter_map(|p| p["cpu_ms_per_player_second"].as_f64())
+        .sum();
+    let acted: BTreeMap<&str, u64> = last
+        .actions
+        .iter()
+        .map(|(name, after)| {
+            let before = first.actions.get(name).copied().unwrap_or(0);
+            (*name, after.saturating_sub(before))
+        })
+        .collect();
+    let expected: BTreeMap<&str, Value> = seen
+        .expected
+        .iter()
+        .map(|(name, expected)| {
+            let bounds = json!({ "mean": expected.mean, "least": expected.least() });
+            (*name, bounds)
+        })
+        .collect();
+    let driver = last.driver.user + last.driver.system - first.driver.user - first.driver.system;
+    json!({
+        "schema": baseline::SCHEMA,
+        "run": seen.run,
+        "machine": seen.machine,
+        "settings": seen.settings,
+        "scenario": step.scenario,
+        "bots": step.bots,
+        "round": step.round,
+        "join_seconds": step.join_seconds,
+        "window_s": seconds,
+        "clock_step_ms": clock_step_ms(first, last),
+        "player_seconds": player_seconds,
+        "connected_min": players.fewest,
+        // Over the whole session, because a bot that is gone stays gone.
+        "failed_joins": players.failed_joins,
+        "disconnects": players.disconnects,
+        "unconfirmed": players.unconfirmed,
+        "session_switches": players.switches,
+        "session_switch_failures": players.switch_failures,
+        "driver": { "cores": driver / seconds, "threads": crate::DRIVER_THREADS },
+        "total_cpu_ms_per_player_second": total_cpu,
+        "processes": processes,
+        "bots_read": bots_read,
+        "bots_written": bots_written,
+        "actions": acted,
+        "expected": expected,
+        "reports": seen.reports,
+        "profiled": seen.profiled,
+    })
+}
+
+/// Made-up windows that go through the same [`build`] as measured ones.
+#[cfg(test)]
+pub(crate) mod sample {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::procs::parse_prometheus;
+
+    /// Two snapshots 15 s apart, with 20 bots and one server.
+    pub(crate) fn window(cpu: f64, packets: u64) -> [Snapshot; 2] {
+        let (at, wall) = (Instant::now(), SystemTime::now());
+        let snapshot = |last: bool| {
+            let elapsed = Duration::from_secs(if last { 15 } else { 0 });
+            let scale = u64::from(last);
+            // Half of the 300 ticks end within 1.5 ms, the others within `cpu` squared.
+            let ticks = 300 * scale;
+            Snapshot {
+                at: at + elapsed,
+                wall: wall + elapsed,
+                usage: vec![Usage {
+                    user: 1.0 + scale as f64 * cpu * 0.3,
+                    system: 1.0,
+                    rss_kib: 100 * 1024,
+                    peak_kib: None,
+                }],
+                metrics: vec![parse_prometheus(&format!(
+                    "atoll_tick_work_seconds_bucket{{le=\"0.0015\"}} {}\n\
+                     atoll_tick_work_seconds_bucket{{le=\"{}\"}} {ticks}\n\
+                     atoll_tick_work_seconds_bucket{{le=\"+Inf\"}} {ticks}\n\
+                     atoll_tick_work_seconds_sum {}\n\
+                     atoll_tick_missed_deadlines_total 0\n",
+                    ticks / 2,
+                    cpu * cpu / 1000.0,
+                    0.6 * scale as f64,
+                ))],
+                wire: WireStats {
+                    frames_read: packets * scale,
+                    wire_bytes_read: 9000 * scale,
+                    ..WireStats::default()
+                },
+                driver: Usage {
+                    user: scale as f64 * 7.5,
+                    ..Usage::default()
+                },
+                actions: [
+                    ("moves", 3000),
+                    ("attacks", 500),
+                    ("edits", 300),
+                    ("edit_acks", 300),
+                    ("edits_done", 300),
+                    ("chats", 10),
+                    ("switches", 60),
+                    ("switch_failures", 0),
+                    ("corrections", 0),
+                    ("deaths", 0),
+                    ("ticks", 6000),
+                    ("skipped_ticks", 0),
+                    ("packets", packets),
+                    ("undecoded", 0),
+                ]
+                .into_iter()
+                .map(|(name, count)| (name, count * scale))
+                .collect(),
+            }
+        };
+        [snapshot(false), snapshot(true)]
+    }
+
+    /// The record of a good window.
+    pub(crate) fn record(run: &str, round: usize, cpu: f64, packets: u64) -> Value {
+        let [first, last] = window(cpu, packets);
+        let mut quiet = window(cpu, packets);
+        for snapshot in &mut quiet {
+            snapshot.usage[0].rss_kib = 80 * 1024;
+            snapshot.usage[0].user = 0.0;
+        }
+        let [from, to] = quiet;
+        let idle = Idle {
+            seconds: 15.0,
+            first: from,
+            last: to,
+        };
+        let step = Step {
+            scenario: "lobby",
+            bots: 20,
+            round,
+            join_seconds: 1.0,
+        };
+        build(&Observation {
+            run,
+            machine: json!({"cpu": "Example", "threads": 8, "os": "linux", "arch": "x86_64"}),
+            settings: json!({"warmup_s": 10}),
+            step: &step,
+            processes: vec![Process {
+                name: "server".into(),
+                ticks: Ticks::Counted,
+            }],
+            first: &first,
+            last: &last,
+            idle: Some(&idle),
+            players: Players {
+                seconds: 300.0,
+                fewest: 20,
+                failed_joins: 0,
+                disconnects: 0,
+                unconfirmed: 0,
+                switches: 60,
+                switch_failures: 0,
+            },
+            expected: [
+                ("moves", 3000.0),
+                ("attacks", 500.0),
+                ("edits_done", 300.0),
+                ("switches", 60.0),
+            ]
+            .map(|(name, mean)| (name, Expected::independent(mean)))
+            .to_vec(),
+            reports: BTreeMap::new(),
+            profiled: false,
+        })
+    }
+}

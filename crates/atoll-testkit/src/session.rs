@@ -1,4 +1,12 @@
-use std::{collections::HashMap, net::SocketAddr, time::Duration};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
 
 use atoll_wire::{
     ConfigPacket, FrameReader, FrameWriter, LoginPacket, PlayPacket, WireError, decode_config,
@@ -12,12 +20,30 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION};
+use crate::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION, Reception};
 
 type Input = Box<dyn AsyncRead + Send + Sync + Unpin>;
 type Output = Box<dyn AsyncWrite + Send + Sync + Unpin>;
 type Reader = FrameReader<BufReader<Input>>;
 type Writer = FrameWriter<Output>;
+
+/// Shared with the bot handle, which reads it while the socket task counts.
+#[derive(Default)]
+pub(super) struct Received {
+    packets: AtomicU64,
+    undecoded: AtomicU64,
+    confirmed: AtomicU64,
+}
+
+impl Received {
+    pub(super) fn read(&self) -> Reception {
+        Reception {
+            packets: self.packets.load(Relaxed),
+            undecoded: self.undecoded.load(Relaxed),
+            confirmed: self.confirmed.load(Relaxed),
+        }
+    }
+}
 
 async fn encrypt(
     reader: &mut Reader,
@@ -148,9 +174,11 @@ pub(super) async fn connect(
     let (location, position) = watch::channel([0.0; 3]);
     let mut play = Play::new(writer, updates, location);
     play.observe_chunks = options.observe_chunks;
+    play.observe_blocks = options.observe_blocks;
     play.pack_responses = options.pack_responses.into_iter();
     play.lenient = options.lenient;
     let first_batch = play.first_batch.subscribe();
+    let received = play.received.clone();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
 
     let (actions, requests) = mpsc::channel(16);
@@ -174,6 +202,7 @@ pub(super) async fn connect(
         first_batch,
         actions,
         events,
+        received,
         task,
     })
 }
@@ -207,6 +236,8 @@ struct Play {
     pitch: f32,
     loaded: bool,
     observe_chunks: bool,
+    observe_blocks: bool,
+    received: Arc<Received>,
     pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
     lenient: bool,
     first_batch: watch::Sender<Option<std::time::Instant>>,
@@ -227,6 +258,8 @@ impl Play {
             pitch: 0.0,
             loaded: false,
             observe_chunks: false,
+            observe_blocks: false,
+            received: Arc::default(),
             pack_responses: Default::default(),
             lenient: false,
             first_batch: watch::Sender::new(None),
@@ -391,6 +424,17 @@ impl Play {
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
+        self.received.packets.fetch_add(1, Relaxed);
+        match self.interpret(bytes) {
+            Err(_) if self.lenient => {
+                self.received.undecoded.fetch_add(1, Relaxed);
+                Ok(PlayPacket::Other)
+            }
+            result => result,
+        }
+    }
+
+    fn interpret(&self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
         use atoll_wire::migration::{Notice, observe};
         if let Some(notice) = observe(bytes)? {
             self.emit(match notice {
@@ -402,22 +446,16 @@ impl Play {
             });
             return Ok(PlayPacket::Other);
         }
-        match atoll_wire::hud::decode(bytes) {
-            Ok(Some(hud)) => self.emit(BotEvent::Hud(hud)),
-            Err(error) if !self.lenient => return Err(error),
-            _ => {}
+        if let Some(hud) = atoll_wire::hud::decode(bytes)? {
+            self.emit(BotEvent::Hud(hud));
         }
-        match atoll_wire::menus::decode(bytes) {
-            Ok(Some(window)) => self.emit(BotEvent::Window(window)),
-            Err(error) if !self.lenient => return Err(error),
-            _ => {}
+        if let Some(window) = atoll_wire::menus::decode(bytes)? {
+            self.emit(BotEvent::Window(window));
         }
-        let packet = match decode_play(bytes) {
-            Err(_) if self.lenient => PlayPacket::Other,
-            result => result?,
-        };
+        let packet = decode_play(bytes)?;
+        let blocks = self.observe_chunks || self.observe_blocks;
         if matches!(packet, PlayPacket::Other)
-            && let Some(event) = super::terrain::observe(bytes, self.observe_chunks)?
+            && let Some(event) = super::terrain::observe(bytes, self.observe_chunks, blocks)?
         {
             self.emit(event);
         }
@@ -461,6 +499,7 @@ impl Play {
                         pitch,
                     )?)
                     .await?;
+                self.received.confirmed.fetch_add(1, Relaxed);
                 if !self.loaded {
                     self.writer.write(serverbound::player_loaded()?).await?;
                     self.loaded = true;
@@ -480,6 +519,7 @@ impl Play {
             PlayPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
             PlayPacket::Health(health) if health <= 0.0 => {
                 // Respawn at once. The respawn teleport sends a fresh "loaded".
+                self.emit(BotEvent::Died);
                 self.writer.write(serverbound::respawn()?).await?;
                 self.loaded = false;
             }
@@ -635,6 +675,26 @@ mod tests {
             }
         }
         assert_eq!(events.try_recv()?, BotEvent::KeepAlive);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_lenient_bot_counts_what_it_cannot_decode() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (client, _peer) = tokio::io::duplex(4096);
+        let (updates, _events) = broadcast::channel(8);
+        let mut play = Play::new(
+            Writer::new(Box::new(client)),
+            updates,
+            watch::Sender::new([0.0; 3]),
+        );
+        // An acknowledgement (5) without its sequence number.
+        assert!(play.decode(&[5]).is_err());
+        play.lenient = true;
+        assert!(matches!(play.decode(&[5])?, PlayPacket::Other));
+        assert!(matches!(play.decode(&[5, 1])?, PlayPacket::Other));
+        let seen = play.received.read();
+        assert_eq!((seen.packets, seen.undecoded, seen.confirmed), (3, 1, 0));
         Ok(())
     }
 

@@ -2,7 +2,7 @@
 //! position and rotation packets, ends the tick, and acts on its role.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     net::SocketAddr,
     sync::{
         Arc, Mutex, PoisonError,
@@ -11,9 +11,12 @@ use std::{
     time::Duration,
 };
 
-use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
+use atoll_testkit::{Bot, BotError, BotEvent, BotOptions, Reception};
 use tokio::{
-    sync::{broadcast::error::TryRecvError, watch},
+    sync::{
+        broadcast::error::{RecvError, TryRecvError},
+        watch,
+    },
     time::{Instant, MissedTickBehavior, interval, sleep, timeout},
 };
 
@@ -27,7 +30,7 @@ pub(crate) enum Role {
     Fight,
     /// Fly long straight lines as a spectator does.
     Fly,
-    /// Place a block and break it again, twice a second. Needs creative mode.
+    /// Place a block and break it again, two edits a second. Needs creative mode.
     Build,
     Idle,
 }
@@ -71,28 +74,82 @@ pub(crate) struct Load {
     pub(crate) lenient: bool,
 }
 
+impl Load {
+    /// The arena a bot belongs to.
+    fn arena(&self, index: usize) -> usize {
+        (index / self.arena_size.max(1)) % self.arenas.max(1)
+    }
+}
+
 /// Counters shared by all bots of one run.
 #[derive(Default)]
 pub(crate) struct Tally {
     pub(crate) connected: AtomicUsize,
     pub(crate) failed: AtomicUsize,
     pub(crate) disconnected: AtomicUsize,
+    /// Joins and switches after which the bot had confirmed no position.
+    pub(crate) unconfirmed: AtomicUsize,
     pub(crate) moves: AtomicU64,
     pub(crate) attacks: AtomicU64,
     pub(crate) edits: AtomicU64,
     /// Edits the server answered. Every place and every break has its own sequence.
+    /// The answer comes for a refused edit as well.
     pub(crate) edit_acks: AtomicU64,
+    /// Edits after which the server reported the changed block.
+    pub(crate) edits_done: AtomicU64,
     pub(crate) chats: AtomicU64,
     pub(crate) switches: AtomicU64,
     pub(crate) switch_failures: AtomicU64,
+    /// Positions the server forced on a bot outside a join, switch or respawn.
     pub(crate) corrections: AtomicU64,
+    pub(crate) deaths: AtomicU64,
+    /// Client ticks the bots ran, and those the driver was too slow for.
+    pub(crate) ticks: AtomicU64,
+    pub(crate) skipped_ticks: AtomicU64,
+    /// Play packets received, and those that did not decode.
+    pub(crate) packets: AtomicU64,
+    pub(crate) undecoded: AtomicU64,
     /// Fighters by (server, arena): bot index and world-local entity ID.
     targets: Mutex<Arenas>,
 }
 
 type Arenas = HashMap<(String, usize), Vec<(usize, i32)>>;
 
+/// Everything the bots did so far, by the name it has in a record.
+pub(crate) type Counts = BTreeMap<&'static str, u64>;
+
 impl Tally {
+    pub(crate) fn counts(&self) -> Counts {
+        [
+            ("moves", &self.moves),
+            ("attacks", &self.attacks),
+            ("edits", &self.edits),
+            ("edit_acks", &self.edit_acks),
+            ("edits_done", &self.edits_done),
+            ("chats", &self.chats),
+            ("switches", &self.switches),
+            ("switch_failures", &self.switch_failures),
+            ("corrections", &self.corrections),
+            ("deaths", &self.deaths),
+            ("ticks", &self.ticks),
+            ("skipped_ticks", &self.skipped_ticks),
+            ("packets", &self.packets),
+            ("undecoded", &self.undecoded),
+        ]
+        .into_iter()
+        .map(|(name, counter)| (name, counter.load(Relaxed)))
+        .collect()
+    }
+
+    /// Add what one connection received since `seen`.
+    fn receive(&self, bot: &Bot, seen: &mut Reception) {
+        let now = bot.reception();
+        self.packets.fetch_add(now.packets - seen.packets, Relaxed);
+        self.undecoded
+            .fetch_add(now.undecoded - seen.undecoded, Relaxed);
+        *seen = now;
+    }
+
     fn register(&self, key: (String, usize), index: usize, entity: i32) {
         let mut targets = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
         for list in targets.values_mut() {
@@ -147,17 +204,142 @@ const FLY: f64 = 0.5;
 /// this height above their spawn, so the terrain in view settles.
 const FLY_RANGE: f64 = 64.0;
 const FLY_HEIGHT: f64 = 8.0;
+/// Client ticks per second.
+const TICKS: f64 = 20.0;
+const TICK: Duration = Duration::from_millis(50);
+/// Walking bots pick waypoints in a square of this half width.
+const ROAM: f64 = 4.0;
+/// They rest for less than this many ticks at each.
+const REST: u64 = 30;
+/// A jumper on the ground jumps after this many seconds on average.
+const JUMP_EVERY: f64 = 1.5;
+const JUMP_SPEED: f64 = 0.42;
+/// A fighter with an opponent strikes in one of this many ticks.
+const ATTACK_ONE_IN: u64 = 12;
+/// A builder waits this many ticks after an edit, so that the server reports
+/// each one, and then edits in one of `EDIT_ONE_IN` ticks.
+const EDIT_PAUSE: u32 = 4;
+const EDIT_ONE_IN: u64 = 6;
 const FORWARD: i8 = 1;
 const JUMP_FLAG: i8 = 16;
 const SPRINT_FLAG: i8 = 64;
+
+/// Next vertical speed of a falling player.
+fn gravity(vertical: f64) -> f64 {
+    (vertical - 0.08) * 0.98
+}
+
+/// Share of its ticks in which a bot of this role moves, from the constants
+/// that drive [`act`].
+fn moving(role: Role) -> f64 {
+    // Mean distance between two random points of a unit square.
+    let trip = 0.521_405 * 2.0 * ROAM;
+    let roaming = |speed: f64| {
+        // The last step is a part of one, and one tick notices the arrival.
+        let ticks = trip / speed + 0.5;
+        ticks / (ticks + 1.0 + (REST - 1) as f64 / 2.0)
+    };
+    match role {
+        Role::Walk => roaming(WALK),
+        Role::Sprint => roaming(SPRINT),
+        Role::Jump => {
+            let (mut height, mut speed, mut air) = (0.0, JUMP_SPEED, 0.0);
+            loop {
+                height += speed;
+                speed = gravity(speed);
+                air += 1.0;
+                if height <= 0.0 {
+                    break;
+                }
+            }
+            let airborne = air / (air + JUMP_EVERY * TICKS);
+            1.0 - (1.0 - roaming(WALK)) * (1.0 - airborne)
+        }
+        Role::Fight | Role::Fly => 1.0,
+        Role::Build | Role::Idle => 0.0,
+    }
+}
+
+/// How often an action should happen in a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Expected {
+    pub(crate) mean: f64,
+    variance: f64,
+}
+
+/// Share of the expected actions below which the load did not happen.
+const LOAD_SHARE: f64 = 0.7;
+
+/// Chance alone stays within this many standard deviations.
+const DEVIATIONS: f64 = 3.5;
+
+impl Expected {
+    /// Actions that do not depend on each other.
+    pub(crate) fn independent(mean: f64) -> Self {
+        Self {
+            mean,
+            variance: mean,
+        }
+    }
+
+    /// The fewest actions that still count as the load. It is zero when so few
+    /// are expected that chance alone can leave all of them out.
+    pub(crate) fn least(self) -> f64 {
+        (self.mean * LOAD_SHARE)
+            .min(self.mean - DEVIATIONS * self.variance.sqrt())
+            .max(0.0)
+    }
+}
+
+/// What bots of these roles should do in `seconds`, by the name in [`Counts`].
+pub(crate) fn expected(roles: &[Role], load: &Load, seconds: f64) -> [(&'static str, Expected); 4] {
+    let ticks = seconds * TICKS;
+    let moves: f64 = roles.iter().map(|role| moving(*role) * ticks).sum();
+    let builders = roles.iter().filter(|role| **role == Role::Build).count() as f64;
+    let edits = builders * ticks / (f64::from(EDIT_PAUSE) + EDIT_ONE_IN as f64);
+    let mut fighters: BTreeMap<usize, i32> = BTreeMap::new();
+    for (index, _) in roles.iter().enumerate().filter(|(_, r)| **r == Role::Fight) {
+        *fighters.entry(load.arena(index)).or_default() += 1;
+    }
+    let servers = load.servers.len().max(1) as f64;
+    let mut attacks = Expected::default();
+    for count in fighters.into_values() {
+        // Switches spread an arena over the servers, and a fighter needs an
+        // opponent on its own. Who is where changes slowly, so it adds variance.
+        let together = 1.0 - (1.0 - 1.0 / servers).powi(count - 1);
+        let most = f64::from(count) * ticks / ATTACK_ONE_IN as f64;
+        attacks.mean += most * together;
+        attacks.variance += most * together + most * most * together * (1.0 - together);
+    }
+    let switches = if load.servers.len() > 1 && load.switch_every > 0.0 {
+        roles.len() as f64 * seconds / load.switch_every
+    } else {
+        0.0
+    };
+    [
+        // Trips and rests last about ten ticks, so moves come in groups.
+        (
+            "moves",
+            Expected {
+                mean: moves,
+                variance: moves * 10.0,
+            },
+        ),
+        ("attacks", attacks),
+        ("edits_done", Expected::independent(edits)),
+        ("switches", Expected::independent(switches)),
+    ]
+}
 
 /// Connect one bot, retrying a refused login a few times while the server warms up.
 pub(crate) async fn connect(
     addr: SocketAddr,
     name: String,
+    role: Role,
     lenient: bool,
 ) -> Result<Bot, BotError> {
     let options = BotOptions {
+        observe_blocks: role == Role::Build,
         connect_timeout: Duration::from_secs(30),
         lenient,
         ..BotOptions::named(name)
@@ -188,6 +370,29 @@ struct Motion {
     sprinting: bool,
     /// Edit sequence sent last. Odd ones place, even ones break.
     sequence: i32,
+    edit_pause: u32,
+    /// The block this builder edits, and whether the server last reported one there.
+    block: Option<([i32; 3], bool)>,
+    /// The next position from the server is a respawn, not a correction.
+    respawning: bool,
+}
+
+impl Motion {
+    /// Whether the server reported that the builder's own block changed.
+    fn edited(&mut self, states: &[([i32; 3], u16)]) -> u64 {
+        let Some((at, present)) = &mut self.block else {
+            return 0;
+        };
+        let mut changes = 0;
+        for (_, state) in states.iter().filter(|(position, _)| position == at) {
+            // A refused edit is answered with the unchanged block.
+            if (*state != 0) != *present {
+                *present = !*present;
+                changes += 1;
+            }
+        }
+        changes
+    }
 }
 
 /// Drive one connected bot until `stop` turns true or the connection ends.
@@ -200,7 +405,7 @@ pub(crate) async fn play(
     mut stop: watch::Receiver<bool>,
 ) {
     let mut rng = Rng::new(index as u64 + 1);
-    let arena = (index / load.arena_size.max(1)) % load.arenas.max(1);
+    let arena = load.arena(index);
     let side = (load.arenas as f64).sqrt().ceil().max(1.0) as usize;
     let mut server = load
         .servers
@@ -226,7 +431,22 @@ pub(crate) async fn play(
         idle_ticks: 0,
         sprinting: false,
         sequence: 0,
+        edit_pause: 0,
+        block: None,
+        respawning: false,
     };
+    // Everything up to here belongs to the login.
+    let mut seen = Reception::default();
+    if bot.reception().confirmed == 0 {
+        tally.unconfirmed.fetch_add(1, Relaxed);
+    }
+    tally.receive(&bot, &mut seen);
+    while let Ok(event) = bot.events().try_recv() {
+        if let BotEvent::Disconnect { .. } = event {
+            tally.disconnected.fetch_add(1, Relaxed);
+            return;
+        }
+    }
     tally.connected.fetch_add(1, Relaxed);
     if role == Role::Fight {
         if let Some(target) = &load.arena_server
@@ -250,19 +470,28 @@ pub(crate) async fn play(
         tally.connected.fetch_sub(1, Relaxed);
         return;
     }
-    let mut ticker = interval(Duration::from_millis(50));
+    let mut ticker = interval(TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // When the previous tick was due. A switch starts the count anew.
+    let mut previous: Option<Instant> = None;
     let mut tick: u64 = 0;
     let mut messages = 0u64;
     loop {
-        tokio::select! {
-            _ = ticker.tick() => {}
+        let due = tokio::select! {
+            due = ticker.tick() => due,
             _ = stop.changed() => break,
-        }
+        };
         if *stop.borrow() {
             break;
         }
         tick += 1;
+        tally.ticks.fetch_add(1, Relaxed);
+        if let Some(previous) = previous.replace(due) {
+            tally
+                .skipped_ticks
+                .fetch_add(skipped(due.duration_since(previous)), Relaxed);
+        }
+        tally.receive(&bot, &mut seen);
         // Consume observations so the event buffer never holds the bot back.
         loop {
             match bot.events().try_recv() {
@@ -275,7 +504,16 @@ pub(crate) async fn play(
                     motion.position = position;
                     motion.ground = position[1];
                     motion.airborne = false;
-                    tally.corrections.fetch_add(1, Relaxed);
+                    if !std::mem::take(&mut motion.respawning) {
+                        tally.corrections.fetch_add(1, Relaxed);
+                    }
+                }
+                Ok(BotEvent::Died) => {
+                    motion.respawning = true;
+                    tally.deaths.fetch_add(1, Relaxed);
+                }
+                Ok(BotEvent::BlocksChanged { states, .. }) => {
+                    tally.edits_done.fetch_add(motion.edited(&states), Relaxed);
                 }
                 Ok(BotEvent::BlockAck(_)) => {
                     tally.edit_acks.fetch_add(1, Relaxed);
@@ -322,6 +560,7 @@ pub(crate) async fn play(
                 motion.sprinting = false;
                 let _ = bot.sprint(false).await;
             }
+            previous = None;
             if switch(&mut bot, &target, &tally).await {
                 server = target;
                 let here = bot.position();
@@ -334,24 +573,42 @@ pub(crate) async fn play(
                     tally.register((server.clone(), arena), index, bot.entity_id());
                 }
             }
+            ticker.reset();
         }
     }
     tally.connected.fetch_sub(1, Relaxed);
     let _ = timeout(Duration::from_secs(2), bot.disconnect()).await;
 }
 
+/// Client ticks that fell out between two ticks this far apart.
+fn skipped(between: Duration) -> u64 {
+    let ticks = (between.as_secs_f64() / TICK.as_secs_f64()).round() as u64;
+    ticks.saturating_sub(1)
+}
+
 async fn switch(bot: &mut Bot, target: &str, tally: &Tally) -> bool {
+    let confirmed = bot.reception().confirmed;
     if bot.command(&format!("/server {target}")).await.is_err() {
         return false;
     }
-    let done = bot
-        .wait_for(
-            |event| matches!(event, BotEvent::Reconfigured { .. }),
-            Duration::from_secs(15),
-        )
-        .await;
-    if done.is_ok() {
+    let arrived = async {
+        loop {
+            match bot.events().recv().await {
+                Ok(BotEvent::Reconfigured { .. }) => return true,
+                // A crowded server can fill the buffer. The arrival comes last.
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return false,
+            }
+        }
+    };
+    if timeout(Duration::from_secs(15), arrived)
+        .await
+        .unwrap_or(false)
+    {
         tally.switches.fetch_add(1, Relaxed);
+        if bot.reception().confirmed == confirmed {
+            tally.unconfirmed.fetch_add(1, Relaxed);
+        }
         true
     } else {
         tally.switch_failures.fetch_add(1, Relaxed);
@@ -371,7 +628,6 @@ async fn act(
     arena: usize,
     tally: &Tally,
 ) -> Result<(), BotError> {
-    let half = 4.0;
     let mut moved = false;
     match role {
         Role::Idle => {
@@ -388,7 +644,7 @@ async fn act(
             let goal = [middle[0] + 1.5 * angle.cos(), middle[1] + 1.5 * angle.sin()];
             moved = walk_toward(motion, goal, WALK);
             if let Some(entity) = target
-                && rng.next().is_multiple_of(12)
+                && rng.next().is_multiple_of(ATTACK_ONE_IN)
             {
                 bot.attack(entity).await?;
                 tally.attacks.fetch_add(1, Relaxed);
@@ -412,18 +668,22 @@ async fn act(
             // Each builder has a column beside the arena, where nobody walks.
             let lane = (index % 8) as f64 - 3.5;
             moved = walk_toward(motion, [middle[0] + 5.5, middle[1] + lane], WALK);
-            if !moved && rng.next().is_multiple_of(10) {
+            if motion.edit_pause > 0 {
+                motion.edit_pause -= 1;
+            } else if !moved && rng.next().is_multiple_of(EDIT_ONE_IN) {
                 let below = [
                     (middle[0] + 7.5).floor() as i32,
                     motion.ground.floor() as i32 - 1,
                     (middle[1] + lane).floor() as i32,
                 ];
+                let above = [below[0], below[1] + 1, below[2]];
+                motion.block.get_or_insert((above, false));
+                motion.edit_pause = EDIT_PAUSE;
                 motion.sequence += 1;
                 if motion.sequence % 2 == 1 {
                     bot.use_item_on(below, motion.sequence).await?;
                 } else {
-                    let placed = [below[0], below[1] + 1, below[2]];
-                    bot.break_block(placed, motion.sequence).await?;
+                    bot.break_block(above, motion.sequence).await?;
                 }
                 tally.edits.fetch_add(1, Relaxed);
             }
@@ -434,8 +694,8 @@ async fn act(
             } else {
                 let goal = *motion.waypoint.get_or_insert_with(|| {
                     [
-                        middle[0] + (rng.unit() * 2.0 - 1.0) * half,
-                        middle[1] + (rng.unit() * 2.0 - 1.0) * half,
+                        middle[0] + (rng.unit() * 2.0 - 1.0) * ROAM,
+                        middle[1] + (rng.unit() * 2.0 - 1.0) * ROAM,
                     ]
                 });
                 let speed = if role == Role::Sprint { SPRINT } else { WALK };
@@ -447,7 +707,7 @@ async fn act(
                 moved = walk_toward(motion, goal, speed);
                 if !moved {
                     motion.waypoint = None;
-                    motion.rest = (rng.next() % 30) as u32;
+                    motion.rest = (rng.next() % REST) as u32;
                     if motion.sprinting {
                         motion.sprinting = false;
                         bot.sprint(false).await?;
@@ -455,16 +715,16 @@ async fn act(
                     }
                 }
             }
-            if role == Role::Jump && !motion.airborne && rng.chance(1.5) {
+            if role == Role::Jump && !motion.airborne && rng.chance(JUMP_EVERY) {
                 motion.airborne = true;
-                motion.vertical = 0.42;
+                motion.vertical = JUMP_SPEED;
                 bot.input(FORWARD | JUMP_FLAG).await?;
             }
         }
     }
     if motion.airborne {
         motion.position[1] += motion.vertical;
-        motion.vertical = (motion.vertical - 0.08) * 0.98;
+        motion.vertical = gravity(motion.vertical);
         if motion.position[1] <= motion.ground {
             motion.position[1] = motion.ground;
             motion.airborne = false;
@@ -520,4 +780,86 @@ pub(crate) async fn settle(limit: Duration, mut done: impl FnMut() -> bool) -> b
         sleep(Duration::from_millis(100)).await;
     }
     done()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(servers: &[&str]) -> Load {
+        Load {
+            chat_every: 30.0,
+            switch_every: 60.0,
+            servers: servers.iter().map(|name| (*name).to_owned()).collect(),
+            arena_server: None,
+            arena_size: 8,
+            arena_spacing: 16.0,
+            arenas: 13,
+            lenient: false,
+        }
+    }
+
+    fn mean(roles: &[Role], load: &Load, name: &str) -> f64 {
+        expected(roles, load, 60.0)
+            .into_iter()
+            .find_map(|(action, expected)| (action == name).then_some(expected.mean))
+            .unwrap_or(f64::NAN)
+    }
+
+    #[test]
+    fn expected_actions_follow_from_the_roles() {
+        let alone = load(&[]);
+        // A trip of 4.17 blocks takes about 20 ticks, the rest 15.5.
+        let walked = mean(&[Role::Walk], &alone, "moves") / 1200.0;
+        assert!((0.55..0.58).contains(&walked), "{walked}");
+        assert!(moving(Role::Sprint) < walked && moving(Role::Jump) > walked);
+        assert_eq!(mean(&[Role::Fight, Role::Idle], &alone, "moves"), 1200.0);
+        // One fighter has nobody to hit. Two strike 1.67 times a second each.
+        assert_eq!(mean(&[Role::Fight], &alone, "attacks"), 0.0);
+        let both = [Role::Fight, Role::Fight];
+        assert_eq!(mean(&both, &alone, "attacks"), 200.0);
+        assert_eq!(mean(&both, &load(&["a", "b"]), "attacks"), 100.0);
+        assert_eq!(mean(&[Role::Build], &alone, "edits_done"), 120.0);
+        assert_eq!(mean(&both, &alone, "switches"), 0.0);
+        assert_eq!(mean(&both, &load(&["a", "b"]), "switches"), 2.0);
+    }
+
+    #[test]
+    fn few_expected_actions_leave_room_for_chance() {
+        assert_eq!(Expected::independent(4.0).least(), 0.0);
+        let many = Expected::independent(10_000.0);
+        assert_eq!(many.least(), 7000.0);
+    }
+
+    #[test]
+    fn only_a_reported_change_completes_an_edit() {
+        let at = [7, -60, 0];
+        let mut motion = Motion {
+            ground: -60.0,
+            position: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            waypoint: None,
+            rest: 0,
+            vertical: 0.0,
+            airborne: false,
+            idle_ticks: 0,
+            sprinting: false,
+            sequence: 0,
+            edit_pause: 0,
+            block: Some((at, false)),
+            respawning: false,
+        };
+        // Refused: the server repeats the air that was there.
+        assert_eq!(motion.edited(&[(at, 0)]), 0);
+        assert_eq!(motion.edited(&[([8, -60, 0], 14)]), 0);
+        assert_eq!(motion.edited(&[(at, 14)]), 1);
+        assert_eq!(motion.edited(&[(at, 14), (at, 0)]), 1);
+    }
+
+    #[test]
+    fn late_ticks_are_counted() {
+        let after = |ms| skipped(Duration::from_millis(ms));
+        assert_eq!([after(0), after(50), after(51), after(150)], [0, 0, 0, 2]);
+    }
 }

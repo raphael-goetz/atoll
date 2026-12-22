@@ -97,8 +97,27 @@ read-only, the way they serve a real map. The flight check is unchanged.
 - **Clock.** Every record holds how far the wall clock moved away from the
   monotonic clock during the window. More than 100 ms makes the run incomplete,
   because a machine whose clock jumps cannot time anything.
-- A run in which a bot could not join, was kicked or lost its connection is
-  incomplete. The command fails, and neither a check nor a baseline accepts it.
+- **Refused records.** A record counts only if the load happened. Otherwise the
+  command fails, and neither a check nor a baseline accepts the record. It is
+  refused if
+  - a bot could not join, was kicked or lost its connection, or had confirmed no
+    position after a join or a switch;
+  - the bots did less than 70 % of the moves, attacks, finished edits or
+    switches that their roles and tick rate should give. The driver derives that
+    number from the constants the bots run with. Where only a few actions are
+    expected, chance gets room: 3.5 standard deviations. An edit is finished
+    when the server reports the changed block, because the server acknowledges a
+    refused edit too;
+  - the server corrected more than 2 % of the reported positions, or more than
+    2 % of the switches of the session failed;
+  - more than 0.1 % of the play packets did not decode;
+  - a server ran fewer than 19.5 ticks per second. Atoll counts its ticks in the
+    window. Paper answers `tps` over RCON, whose shortest average covers the
+    last minute. Without an answer the record is refused;
+  - the driver was too late for more than 2 % of the bots' ticks, or used more
+    than 80 % of its four threads.
+
+  The summary shows these values for every scenario and bot count.
 
 `--profile` adds a sampling profile per process, with `sample` on macOS or `perf`
 on Linux. Without a usable profiler it says so and measures as usual. Do not
