@@ -73,5 +73,5 @@ drop a port that a running instance uses.
 
 Servers run with the settings of their template's
 [distro](../architecture/distros.md). The lobby and arena distros register
-no built-in game commands, so `/list` in the console of a lobby answers
-that the command is unknown.
+no built-in game commands. Their console still answers `list` and
+`say <message>`; any other command is unknown there.

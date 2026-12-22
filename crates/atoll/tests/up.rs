@@ -1004,6 +1004,60 @@ async fn the_controller_expires_a_lobby_override_and_returns_to_policy() -> Resu
     network.shutdown().await
 }
 
+// The lobby distro registers no game commands. Its console still answers
+// `list` and `say`, and refuses every other built-in command.
+#[tokio::test]
+async fn a_lobby_console_keeps_list_and_say_and_refuses_other_commands() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let owner = ready.studio(&password).await?;
+    let mut bot = Bot::connect(ready.public, BotOptions::named("Listener")).await?;
+    ready.occupied(&owner).await?;
+    let lobby = ready
+        .until(&owner, "the player in the status", |row, _| {
+            row["phase"] == "allocated" && row["runtime"]["connections"] == 1
+        })
+        .await?;
+    let target = json!({
+        "network_id": ready.network_id, "group_id": ready.group_id, "instance_id": lobby["id"]
+    });
+    for (line, expected) in [
+        ("/list", "players online: Listener"),
+        ("say Doors open soon", "[Server] Doors open soon"),
+        ("time set day", "Unknown or incomplete command"),
+    ] {
+        let mut command = target.clone();
+        command["generation"] = lobby["generation"].clone();
+        command["command"] = json!(line);
+        change(&owner, "instance.console.send", command).await?;
+        timeout(WAIT, async {
+            loop {
+                let page = owner.read::<Value>("instance.logs", &target).await?.output;
+                let lines = page["lines"].as_array().cloned().unwrap_or_default();
+                if lines
+                    .iter()
+                    .filter_map(|line| line["text"].as_str())
+                    .any(|text| text.contains(expected))
+                {
+                    return anyhow::Ok(());
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await
+        .with_context(|| format!("waiting for the answer to {line}"))??;
+    }
+    // Players see the announcement, not only the console.
+    bot.wait_for(
+        |event| matches!(event, BotEvent::Chat { text, .. } if text.contains("Doors open soon")),
+        WAIT,
+    )
+    .await?;
+    bot.disconnect().await?;
+    network.shutdown().await
+}
+
 // CL-045: a console line sent through control reaches the bundled lobby's
 // command dispatcher over the runtime link, and the server's answer appears
 // in the instance log that Studio follows.
@@ -1044,7 +1098,7 @@ async fn a_console_command_runs_on_the_lobby_and_its_output_is_followed() -> Res
             if let Some(text) = lines
                 .iter()
                 .filter_map(|line| line["text"].as_str())
-                .find(|text| text.contains("Unknown or incomplete command"))
+                .find(|text| text.contains("players online"))
             {
                 return anyhow::Ok(text.to_owned());
             }
@@ -1053,8 +1107,7 @@ async fn a_console_command_runs_on_the_lobby_and_its_output_is_followed() -> Res
     })
     .await
     .context("waiting for the console answer in the followed log")??;
-    // The lobby distro registers no game commands, so the engine refuses one.
-    assert!(answer.contains("command"), "{answer}");
+    assert!(answer.contains("There are 0 of a max of"), "{answer}");
     network.shutdown().await
 }
 
@@ -1351,6 +1404,27 @@ fn collector(name: &str) -> BotOptions {
     options
 }
 
+/// The controller's own build and publication of a release each leave one
+/// audit entry with the account that published or rolled back to it.
+async fn automatic_audit(owner: &Client, release: &str) -> Result<()> {
+    let audit = async |filter: Value| -> Result<Vec<Value>> {
+        let page = owner.read::<Value>("audit.query", &filter).await?.output;
+        Ok(page["items"].as_array().cloned().unwrap_or_default())
+    };
+    let own = audit(json!({"kind": "staff"})).await?;
+    let account = &own.first().context("staff audit entries")?["actor"];
+    for operation in ["pack.build", "pack.publish"] {
+        let rows = audit(json!({"operation": operation, "target": release})).await?;
+        ensure!(rows.len() == 1, "{rows:?}");
+        ensure!(&rows[0]["actor"] == account, "{rows:?}");
+        ensure!(rows[0]["kind"] == "local", "{rows:?}");
+        let request = &rows[0]["metadata"]["request"];
+        ensure!(request["surface"] == "automatic", "{rows:?}");
+        ensure!(request["params"]["release"] == release, "{rows:?}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_published_item_reaches_the_lobby_and_a_rollback_follows() -> Result<()> {
     use atoll_wire::items::ItemPacket;
@@ -1381,27 +1455,13 @@ async fn a_published_item_reaches_the_lobby_and_a_rollback_follows() -> Result<(
     // and replaces the lobby.
     let first = publish_font(&staff).await?;
     ready.serving_release(&staff, &first).await?;
-    // The automatic build and publication name the account that published.
-    let audit = async |filter: Value| -> Result<Vec<Value>> {
-        let page = owner.read::<Value>("audit.query", &filter).await?.output;
-        Ok(page["items"].as_array().cloned().unwrap_or_default())
-    };
-    let own = audit(json!({"kind": "staff"})).await?;
-    let account = &own.first().context("staff audit entries")?["actor"];
-    for operation in ["pack.build", "pack.publish"] {
-        let rows = audit(json!({"operation": operation, "target": first})).await?;
-        ensure!(rows.len() == 1, "{rows:?}");
-        ensure!(&rows[0]["actor"] == account, "{rows:?}");
-        ensure!(rows[0]["kind"] == "local", "{rows:?}");
-        let request = &rows[0]["metadata"]["request"];
-        ensure!(request["surface"] == "automatic", "{rows:?}");
-        ensure!(request["params"]["release"] == first.as_str(), "{rows:?}");
-    }
+    automatic_audit(&owner, &first).await?;
     network.shutdown().await?;
 
     let (items, coin) = publish_item(data, ready.network_id, "coin")?;
     let (network, ready) = Network::start(data, true).await?;
-    let staff = ready.studio(&password).await?.with_scope(scope);
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(scope);
     let row = ready.serving_release(&staff, &items).await?;
     ensure!(capable(&row, "items"), "{row}");
     let installed = staff
@@ -1498,6 +1558,7 @@ async fn a_published_item_reaches_the_lobby_and_a_rollback_follows() -> Result<(
     .await?;
     let restored = release_submission(&staff, &restore["draft_id"], &restore).await?;
     let row = ready.serving_release(&staff, &restored).await?;
+    automatic_audit(&owner, &restored).await?;
     let installed = staff
         .read::<Vec<Value>>("item.engine.list", &engine(&ready, &row, &restored))
         .await?
