@@ -79,7 +79,8 @@ pub enum HitboxEvent {
     Hit(ActorHit),
 }
 
-/// Runs like [`super::Listener`]: on the ticker, outside the runtime lock.
+/// Runs like [`super::Listener`]: on the ticker, outside the runtime lock. It
+/// has to return at once, see [`super::Actors::subscribe_hitboxes`].
 pub type HitboxListener = Arc<dyn Fn(&HitboxEvent) + Send + Sync>;
 
 /// An untrusted click, resolved to the actor that owned the ID on arrival.

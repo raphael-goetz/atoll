@@ -570,6 +570,11 @@ impl Actors {
 
     /// Receive every later pairing, removal and accepted click of every
     /// actor's hitboxes, once, at the tick boundary. Clicks come first.
+    ///
+    /// The listener runs on the tick, so the whole instance waits for it. It
+    /// must return at once and must not block, lock for long or do I/O. Hand
+    /// the event to a bounded queue with a non-blocking send, and decide what
+    /// to do when that queue is full.
     pub fn subscribe_hitboxes(&self, listener: HitboxListener) -> Subscription {
         let id = self.inner.next_listener.fetch_add(1, Relaxed);
         lock(&self.inner.hitbox_listeners).push((id, listener));

@@ -6,12 +6,15 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use atoll_model::rig::{Audience, HitboxShape, Tracking};
 use atoll_pumpkin::{
     Distro, Engine, MatchTemplate, RunningEngine,
-    actors::{ActorHit, ActorId, ActorSpec, ActorStats, HitboxEvent, HitboxId, Interaction},
+    actors::{
+        ActorHit, ActorId, ActorSpec, ActorStats, Actors, HitboxEvent, HitboxId, Interaction,
+        Subscription,
+    },
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions, InteractionChange, run_scenario};
 use atoll_types::PlayerId;
 use tokio::{
-    sync::mpsc::{self, UnboundedReceiver},
+    sync::mpsc::{self, Receiver},
     time::{sleep, timeout},
 };
 
@@ -31,11 +34,22 @@ fn ahead(z: f64) -> HitboxShape {
     }
 }
 
-async fn next(events: &mut UnboundedReceiver<HitboxEvent>) -> Result<HitboxEvent> {
+/// The listener runs on the tick, so it only hands the event to a bounded
+/// queue. No scenario leaves this many unread, and a lost event would break
+/// the exact sequence each one expects.
+fn subscribe(actors: &Actors) -> (Subscription, Receiver<HitboxEvent>) {
+    let (send, events) = mpsc::channel(64);
+    let subscription = actors.subscribe_hitboxes(Arc::new(move |event| {
+        let _ = send.try_send(*event);
+    }));
+    (subscription, events)
+}
+
+async fn next(events: &mut Receiver<HitboxEvent>) -> Result<HitboxEvent> {
     Ok(timeout(WAIT, events.recv()).await?.ok_or("closed")?)
 }
 
-async fn next_hit(events: &mut UnboundedReceiver<HitboxEvent>) -> Result<ActorHit> {
+async fn next_hit(events: &mut Receiver<HitboxEvent>) -> Result<ActorHit> {
     match next(events).await? {
         HitboxEvent::Hit(hit) => Ok(hit),
         other => Err(format!("expected a hit, got {other:?}").into()),
@@ -44,7 +58,7 @@ async fn next_hit(events: &mut UnboundedReceiver<HitboxEvent>) -> Result<ActorHi
 
 /// The boxes of one actor, which report in order and without gaps.
 async fn trace(
-    events: &mut UnboundedReceiver<HitboxEvent>,
+    events: &mut Receiver<HitboxEvent>,
     actor: ActorId,
     boxes: usize,
     event: impl Fn(HitboxId) -> HitboxEvent,
@@ -109,10 +123,7 @@ async fn scenario(server: &RunningEngine) -> Result {
     far.look(0., 0.).await?;
 
     let actors = server.actors();
-    let (send, mut events) = mpsc::unbounded_channel();
-    let _subscription = actors.subscribe_hitboxes(Arc::new(move |event| {
-        let _ = send.send(*event);
-    }));
+    let (_subscription, mut events) = subscribe(&actors);
     let rig = rig()?;
     let spec = |hitboxes| {
         let mut spec = ActorSpec::new(Arc::clone(&rig), vec![wave()], start);
@@ -371,10 +382,7 @@ async fn other_world(server: &RunningEngine) -> Result {
 
     // Same coordinates, but actors live in the instance's default world.
     let actors = server.actors();
-    let (send, mut events) = mpsc::unbounded_channel();
-    let _subscription = actors.subscribe_hitboxes(Arc::new(move |event| {
-        let _ = send.send(*event);
-    }));
+    let (_subscription, mut events) = subscribe(&actors);
     let mut spec = ActorSpec::new(rig()?, vec![], bot.position());
     spec.hitboxes = vec![ahead(1.)];
     let id = actors.spawn(spec)?;
