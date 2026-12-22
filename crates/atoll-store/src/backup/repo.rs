@@ -681,16 +681,43 @@ impl Repository {
         Ok(Inventory { generations })
     }
 
+    /// Delete exactly these generations, as far as they still exist, then the
+    /// objects no other generation references.
+    pub fn remove(
+        &self,
+        ids: &BTreeSet<String>,
+        policy: &Retention,
+    ) -> Result<PruneReport, BackupError> {
+        self.delete(policy, |manifests| {
+            manifests
+                .iter()
+                .map(|m| m.id.as_str())
+                .filter(|id| !ids.contains(*id))
+                .collect()
+        })
+    }
+
     fn prune_for(
         &self,
         policy: &Retention,
         expire_before: Option<u64>,
         incoming: Option<u64>,
     ) -> Result<PruneReport, BackupError> {
+        self.delete(policy, |manifests| {
+            let pairs = manifests.iter().map(|m| (m.id.as_str(), m.created_at));
+            kept(pairs, policy, expire_before, incoming)
+        })
+    }
+
+    /// Delete every generation `select` does not keep.
+    fn delete(
+        &self,
+        policy: &Retention,
+        select: impl for<'a> FnOnce(&'a [Manifest]) -> BTreeSet<&'a str>,
+    ) -> Result<PruneReport, BackupError> {
         let _lock = self.lock()?;
         let manifests = self.manifests()?;
-        let pairs = manifests.iter().map(|m| (m.id.as_str(), m.created_at));
-        let keep = kept(pairs, policy, expire_before, incoming);
+        let keep = select(&manifests);
         let mut report = PruneReport::default();
         let mut referenced = BTreeSet::new();
         for manifest in &manifests {

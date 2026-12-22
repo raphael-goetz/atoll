@@ -14,6 +14,7 @@
 //! repository, the recipient and retention, and requests pruning.
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -164,6 +165,9 @@ pub struct PruneSummary {
 struct BackupState {
     requested: bool,
     prune_requested: bool,
+    /// The generations the requested prune may delete, as its plan listed.
+    #[serde(default)]
+    prune_planned: Option<BTreeSet<String>>,
     last_attempt: Option<u64>,
     last_success: Option<GenerationSummary>,
     last_failure: Option<Failure>,
@@ -751,8 +755,16 @@ impl Mutation for Prune {
         })
     }
 
-    fn apply(&self, _: &Context, _: Empty, tx: &mut WriteTx) -> Result<Requested, ApiError> {
-        request(tx, |state| state.prune_requested = true)
+    fn apply(&self, ctx: &Context, _: Empty, tx: &mut WriteTx) -> Result<Requested, ApiError> {
+        let config = tx.get(CONFIG, &())?.ok_or_else(not_configured)?.value;
+        // The same staged list and the same moment as the preview that was
+        // just compared with the approved plan.
+        let plan = retention_plan(ctx, tx, &config)?;
+        let planned = plan.removed.into_iter().map(|g| g.id).collect();
+        request(tx, |state| {
+            state.prune_requested = true;
+            state.prune_planned = Some(planned);
+        })
     }
 }
 
@@ -777,20 +789,57 @@ fn clean(
     now: u64,
 ) -> Result<(), ApiError> {
     let cutoff = store.read(|tx| expire_before(tx, now))?;
-    let result: Result<PruneReport, String> =
-        repo.as_ref().map_err(ToString::to_string).and_then(|repo| {
-            repo.prune(&config.retention, cutoff)
-                .map_err(|e| e.to_string())
-        });
-    if let Err(error) = &result {
+    let result = attempt(repo, |repo| repo.prune(&config.retention, cutoff));
+    record(store, now, &result, |s| {
+        s.next_cleanup = Some(
+            now + if result.is_ok() {
+                CLEANUP
+            } else {
+                CLEANUP_RETRY
+            },
+        );
+        if result.is_ok() {
+            s.expired_before = s.expired_before.max(cutoff);
+        }
+    })
+}
+
+/// Delete what an approved prune plan listed and nothing else.
+fn prune_planned(
+    store: &Store,
+    config: &BackupConfig,
+    repo: &Result<Repository, BackupError>,
+    planned: &BTreeSet<String>,
+    now: u64,
+) -> Result<(), ApiError> {
+    let result = attempt(repo, |repo| repo.remove(planned, &config.retention));
+    record(store, now, &result, |s| {
+        s.prune_requested = false;
+        s.prune_planned = None;
+    })
+}
+
+fn attempt<T>(
+    repo: &Result<Repository, BackupError>,
+    run: impl FnOnce(&Repository) -> Result<T, BackupError>,
+) -> Result<T, String> {
+    let repo = repo.as_ref().map_err(ToString::to_string)?;
+    run(repo).map_err(|e| e.to_string())
+}
+
+fn record(
+    store: &Store,
+    now: u64,
+    result: &Result<PruneReport, String>,
+    change: impl FnOnce(&mut BackupState),
+) -> Result<(), ApiError> {
+    if let Err(error) = result {
         tracing::warn!(%error, "backup retention failed");
     }
     update(store, |s| {
-        s.prune_requested = false;
+        change(s);
         match result {
             Ok(report) => {
-                s.next_cleanup = Some(now + CLEANUP);
-                s.expired_before = s.expired_before.max(cutoff);
                 s.last_prune = Some(PruneSummary {
                     at: now,
                     removed: report.removed.len(),
@@ -800,7 +849,6 @@ fn clean(
                 });
             }
             Err(error) => {
-                s.next_cleanup = Some(now + CLEANUP_RETRY);
                 s.last_failure = Some(Failure {
                     at: now,
                     message: format!("retention: {error}"),
@@ -866,11 +914,17 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
     let backup_due = config.enabled
         && (state.requested || state.last_attempt.is_none_or(|t| now >= t + interval));
     // A disabled or failing backup must not keep old generations alive.
-    let cleanup_due = state.prune_requested || state.next_cleanup.is_none_or(|at| now >= at);
-    if !backup_due && !cleanup_due {
+    let cleanup_due = state.next_cleanup.is_none_or(|at| now >= at);
+    if !backup_due && !cleanup_due && !state.prune_requested {
         return Ok(false);
     }
     let repo = Repository::open(&config.repository);
+    if state.prune_requested {
+        // An older version requested a prune without recording its plan. It
+        // meant the policy, which the hourly run applies.
+        let planned = state.prune_planned.unwrap_or_default();
+        prune_planned(store, &config, &repo, &planned, now)?;
+    }
     if cleanup_due {
         clean(store, &config, &repo, now)?;
     }

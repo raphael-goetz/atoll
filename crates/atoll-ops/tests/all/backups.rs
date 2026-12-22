@@ -551,3 +551,77 @@ async fn a_configuration_that_deletes_generations_says_so_and_needs_approval() {
         .collect();
     assert_eq!(left, expected);
 }
+
+// Fails without the fix: applying the plan only set a flag, and the scheduler
+// deleted by the policy of that later moment, here the first generation too.
+#[tokio::test]
+async fn a_prune_deletes_only_what_its_plan_listed_and_a_stale_plan_is_refused() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    let config = json!({
+        "repository": path,
+        "recipient": key.recipient().to_string(),
+        "retention": {"hourly": 3, "daily": 0, "weekly": 0, "max_bytes": null},
+    });
+    host.change(&owner, "backup.configure", config)
+        .await
+        .unwrap();
+    let start = unix_now() / 3600 * 3600 - 4 * 3600;
+    let repo = Repository::open(&path).unwrap();
+    // Taken outside the scheduler, so that no retention runs in between.
+    let backup = |created_at: u64| {
+        let options = BackupOptions {
+            dedup_key: [7; 32].into(),
+            max_bytes: None,
+            created_at: Some(created_at),
+        };
+        host.store.backup(&repo, &options).unwrap().id
+    };
+    assert!(atoll_ops::backups::tick(&host.store, start).unwrap());
+    let first = repo.latest().unwrap().id;
+    let second = backup(start + 100);
+    let third = backup(start + 3600);
+    let plan = planned(&host, &owner, "backup.prune", json!({})).await;
+    assert_eq!(ids(&plan.impact.changes["removed"]), [first.clone()]);
+
+    // Another backup in the hour of the third one changes what goes.
+    let fourth = backup(start + 3700);
+    let apply = |plan: &Plan| {
+        let ctx = owner.fresh().with_approval(plan, &owner.principal);
+        let call = Call {
+            mode: Mode::Apply,
+            input: json!({}),
+            plan_id: Some(plan.plan_id),
+        };
+        (ctx, call)
+    };
+    let (ctx, call) = apply(&plan);
+    let stale = host.registry.dispatch(&ctx, "backup.prune", call).await;
+    assert_eq!(stale.err().map(|e| e.code), Some(ErrorCode::Conflict));
+
+    let plan = planned(&host, &owner, "backup.prune", json!({})).await;
+    assert_eq!(
+        ids(&plan.impact.changes["removed"]),
+        [first.clone(), third.clone()]
+    );
+    let (ctx, call) = apply(&plan);
+    host.registry
+        .dispatch(&ctx, "backup.prune", call)
+        .await
+        .unwrap();
+    // A backup that finishes after the approval makes more generations
+    // redundant. They wait for the next retention run.
+    let fifth = backup(start + 3800);
+    // Neither a backup nor the hourly run is due yet.
+    assert!(atoll_ops::backups::tick(&host.store, start + 60).unwrap());
+    let left: Vec<_> = repo
+        .generations()
+        .unwrap()
+        .into_iter()
+        .map(|g| g.id)
+        .collect();
+    assert_eq!(left, [second, fourth, fifth]);
+}
