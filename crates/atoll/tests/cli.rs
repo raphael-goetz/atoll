@@ -791,7 +791,7 @@ fn a_sign_in_serves_later_commands_until_logout() {
     let overridden = command()
         .env("HOME", home.path())
         .env("ATOLL_SESSION", OperationId::generate().to_string())
-        .args(["--json", "ops", "list"])
+        .args(["--json", "ops", "list", "--server", &base])
         .output()
         .unwrap();
     refused(&overridden, 3);
@@ -903,4 +903,106 @@ fn an_option_is_refused_where_it_would_do_nothing() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let leading = run(&["--server", "http://127.0.0.1:21700", "auth", "bootstrap"]);
     assert!(!leading.status.success());
+}
+
+/// Count the requests that reach a local port, and answer each with 401.
+struct Listener {
+    base: String,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Listener {
+    fn start() -> Self {
+        use std::io::Read;
+        let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        // The thread ends with the test process.
+        std::thread::spawn(move || {
+            for stream in socket.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buffer = [0; 4096];
+                let length = stream.read(&mut buffer).unwrap_or_default();
+                let text = String::from_utf8_lossy(&buffer[..length]).into_owned();
+                seen.lock().unwrap().push(text);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                );
+            }
+        });
+        Self { base, requests }
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[test]
+fn a_credential_from_a_variable_goes_only_to_the_named_server() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let session = signed_in(home.path(), &base, &password);
+    // The saved sign-in now belongs to another host than the variables.
+    let other = Listener::start();
+    let path = home.path().join(".atoll/sessions.json");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, saved.replace(&base, &other.base)).unwrap();
+
+    for name in ["ATOLL_SESSION", "ATOLL_TOKEN"] {
+        for action in ["status", "logout"] {
+            // Logout ends sessions only and does not look at a token.
+            if (name, action) == ("ATOLL_TOKEN", "logout") {
+                continue;
+            }
+            let output = command()
+                .env("HOME", home.path())
+                .env(name, &session)
+                .args(["--json", "auth", action])
+                .output()
+                .unwrap();
+            let error = refused(&output, 7);
+            assert!(error.message.contains(name), "{error}");
+            assert!(error.message.contains("--server"), "{error}");
+            assert!(!json_text(&error).contains(&session));
+        }
+    }
+    assert!(other.seen().is_empty(), "a secret went to the saved host");
+
+    let with = |action: &str, server: &str| {
+        command()
+            .env("HOME", home.path())
+            .env("ATOLL_SESSION", &session)
+            .args(["--json", "auth", action, "--server", server])
+            .output()
+            .unwrap()
+    };
+    // A 401 for a credential from outside is an error, not "ended".
+    let error = refused(&with("logout", &other.base), 3);
+    assert!(error.message.contains("does not accept"), "{error}");
+    assert_eq!(
+        printed(&with("status", &base))["credential"],
+        "ATOLL_SESSION"
+    );
+    assert_eq!(printed(&with("logout", &base))["ended_on_host"], true);
+    refused(&with("logout", &base), 3);
+}
+
+fn json_text(error: &ApiError) -> String {
+    serde_json::to_string(error).unwrap()
+}
+
+/// Sign in and return the saved session secret.
+fn signed_in(home: &std::path::Path, base: &str, password: &str) -> String {
+    let login = ["auth", "login", "--server", base];
+    printed(&person(home, &format!("{password}\n"), &login));
+    let saved = std::fs::read(home.join(".atoll/sessions.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    saved["sessions"][base]["token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }

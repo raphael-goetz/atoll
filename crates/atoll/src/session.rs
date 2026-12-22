@@ -147,11 +147,28 @@ fn variable(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-fn server(matches: &ArgMatches, saved: &Saved) -> Result<String, ApiError> {
+/// The server that the command or its environment names.
+fn named(matches: &ArgMatches) -> Result<Option<String>, ApiError> {
     remote::option(matches, "server")
         .or_else(|| variable("ATOLL_SERVER"))
-        .or_else(|| saved.current.clone())
-        .map_or_else(|| Ok(DEFAULT_SERVER.into()), |server| origin(&server))
+        .map(|server| origin(&server))
+        .transpose()
+}
+
+/// The server for a sign-in and for the session it saves. A credential from
+/// a variable never goes here: see [`owner_of`].
+fn server(matches: &ArgMatches, saved: &Saved) -> Result<String, ApiError> {
+    match (named(matches)?, &saved.current) {
+        (Some(server), _) => Ok(server),
+        (None, Some(server)) => origin(server),
+        (None, None) => Ok(DEFAULT_SERVER.into()),
+    }
+}
+
+/// The server for the credential in the variable `name`. Only the caller
+/// knows which host issued it, so no other address may be guessed.
+fn owner_of(name: &str, matches: &ArgMatches) -> Result<String, ApiError> {
+    named(matches)?.ok_or_else(|| remote::unnamed_server(name))
 }
 
 fn overriding() -> Option<&'static str> {
@@ -234,78 +251,106 @@ fn signed_out(server: &str) -> ApiError {
 }
 
 async fn logout(matches: &ArgMatches) -> Result<Value, ApiError> {
+    // The variable wins here as in every other command.
+    if let Some(token) = variable("ATOLL_SESSION") {
+        let server = owner_of("ATOLL_SESSION", matches)?;
+        end(&server, token)
+            .await
+            .map_err(|error| rejected(error, &server, "ATOLL_SESSION"))?;
+        return Ok(json!({"signed_out": true, "server": server, "ended_on_host": true}));
+    }
     let mut saved = Saved::load()?;
     let server = server(matches, &saved)?;
-    // The variable wins here as in every other command.
-    let token = match variable("ATOLL_SESSION") {
-        Some(token) => token,
-        None => {
-            let session = saved
-                .sessions
-                .remove(&server)
-                .ok_or_else(|| signed_out(&server))?;
-            if saved.current.as_ref() == Some(&server) {
-                saved.current = None;
-            }
-            // Forget the secret first, so it is gone even if the host is away.
-            saved.write(&file()?)?;
-            session.token
-        }
-    };
-    let client = Client::new(&server)?.cookie(token);
-    let ended = async {
-        let plan = client.plan("auth.logout", &json!({})).await?;
-        client
-            .apply::<Value>("auth.logout", &json!({}), plan.plan_id, None)
-            .await
+    let session = saved
+        .sessions
+        .remove(&server)
+        .ok_or_else(|| signed_out(&server))?;
+    if saved.current.as_ref() == Some(&server) {
+        saved.current = None;
     }
-    .await;
-    let revoked = match ended {
-        Ok(_) => true,
-        // The host had already ended it.
-        Err(error) if error.code == ErrorCode::Unauthorized => true,
-        Err(error) if variable("ATOLL_SESSION").is_some() => return Err(error),
-        Err(_) => false,
+    // Forget the secret first, so it is gone even if the host is away.
+    saved.write(&file()?)?;
+    let ended = match end(&server, session.token).await {
+        Ok(()) => true,
+        // This host issued the session and had already ended it.
+        Err(error) => error.code == ErrorCode::Unauthorized,
     };
     Ok(report(json!({
-        "signed_out": true, "server": server, "ended_on_host": revoked,
-        "note": (!revoked).then_some("The host did not answer. The session is forgotten here and ends there after 30 minutes without use."),
+        "signed_out": true, "server": server, "ended_on_host": ended,
+        "note": (!ended).then_some("The host did not answer. The session is forgotten here and ends there after 30 minutes without use."),
     })))
 }
 
+/// End one session on the host that issued it.
+async fn end(server: &str, token: String) -> Result<(), ApiError> {
+    let client = Client::new(server)?.cookie(token);
+    let plan = client.plan("auth.logout", &json!({})).await?;
+    client
+        .apply::<Value>("auth.logout", &json!({}), plan.plan_id, None)
+        .await?;
+    Ok(())
+}
+
+/// Say which credential the host refused, without naming its value.
+fn rejected(error: ApiError, server: &str, source: &str) -> ApiError {
+    if error.code != ErrorCode::Unauthorized {
+        return error;
+    }
+    let mut error = signed_out(server);
+    error.message = format!("{server} does not accept the {source}");
+    error
+}
+
 async fn status(matches: &ArgMatches) -> Result<Value, ApiError> {
-    let saved = Saved::load()?;
-    let server = server(matches, &saved)?;
-    let client = Client::new(&server)?;
-    let session = saved.sessions.get(&server);
-    let (client, source, session) =
-        match (variable("ATOLL_TOKEN"), variable("ATOLL_SESSION"), session) {
-            (Some(_), Some(_), _) => {
+    let saved;
+    let (server, token, source, session) =
+        match (variable("ATOLL_TOKEN"), variable("ATOLL_SESSION")) {
+            (Some(_), Some(_)) => {
                 return Err(invalid(
                     "ATOLL_TOKEN and ATOLL_SESSION are both set. Unset one of them",
                 ));
             }
-            (Some(token), ..) => (client.bearer(token), "ATOLL_TOKEN", None),
-            (None, Some(token), _) => (client.cookie(token), "ATOLL_SESSION", None),
-            (None, None, Some(session)) => (
-                client.cookie(session.token.as_str()),
-                "saved session",
-                Some(session),
+            (Some(token), None) => (
+                owner_of("ATOLL_TOKEN", matches)?,
+                token,
+                "ATOLL_TOKEN",
+                None,
             ),
-            (None, None, None) => return Err(signed_out(&server)),
+            (None, Some(token)) => (
+                owner_of("ATOLL_SESSION", matches)?,
+                token,
+                "ATOLL_SESSION",
+                None,
+            ),
+            (None, None) => {
+                saved = Saved::load()?;
+                let server = server(matches, &saved)?;
+                let session = saved
+                    .sessions
+                    .get(&server)
+                    .ok_or_else(|| signed_out(&server))?;
+                (
+                    server,
+                    session.token.clone(),
+                    "saved session",
+                    Some(session),
+                )
+            }
         };
-    match client.discover_page(None).await {
-        Ok(_) => Ok(report(json!({
-            "signed_in": true, "server": server, "credential": source,
-            "handle": session.map(|s| &s.handle), "account_id": session.map(|s| &s.account_id),
-        }))),
-        Err(error) if error.code == ErrorCode::Unauthorized => {
-            let mut error = signed_out(&server);
-            error.message = format!("{server} no longer accepts the {source}");
-            Err(error)
-        }
-        Err(error) => Err(error),
-    }
+    let client = Client::new(&server)?;
+    let client = if source == "ATOLL_TOKEN" {
+        client.bearer(token)
+    } else {
+        client.cookie(token)
+    };
+    client
+        .discover_page(None)
+        .await
+        .map_err(|error| rejected(error, &server, source))?;
+    Ok(report(json!({
+        "signed_in": true, "server": server, "credential": source,
+        "handle": session.map(|s| &s.handle), "account_id": session.map(|s| &s.account_id),
+    })))
 }
 
 /// Ask for one secret on the terminal without echo.

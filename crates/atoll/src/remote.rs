@@ -76,6 +76,14 @@ pub(super) fn option(mut args: &ArgMatches, id: &str) -> Option<String> {
     found
 }
 
+/// A credential from a variable or option belongs to one server, and it is
+/// not sent to the server of the saved sign-in or to a default address.
+pub(super) fn unnamed_server(credential: &str) -> ApiError {
+    invalid(&format!(
+        "{credential} is set, but not the server it belongs to. Name it with --server or ATOLL_SERVER, or drop {credential} to use the sign-in of atoll auth login"
+    ))
+}
+
 /// Tell a rejected caller how to sign in again.
 pub(super) fn sign_in_advice(error: ApiError) -> ApiError {
     if error.code == ErrorCode::Unauthorized {
@@ -108,7 +116,17 @@ impl Remote {
         };
         let Some(server) = setting("server", "ATOLL_SERVER").or_else(|| saved.current.clone())
         else {
-            if token.is_some() || session.is_some() || scope.is_some() {
+            if session.is_some() {
+                return Err(unnamed_server("ATOLL_SESSION"));
+            }
+            if token.is_some() {
+                return Err(unnamed_server(if option(args, "token").is_some() {
+                    "--token"
+                } else {
+                    "ATOLL_TOKEN"
+                }));
+            }
+            if scope.is_some() {
                 return Err(invalid(
                     "Supply --server or ATOLL_SERVER, or run atoll auth login",
                 ));
