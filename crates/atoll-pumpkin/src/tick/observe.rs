@@ -134,11 +134,14 @@ impl TickContext<'_> {
     }
 
     // The engine stops waiting for a client's report after three seconds. A
-    // client that never sends one must not hold up a restore.
+    // client that never sends one must not hold up a restore. That also runs
+    // out on the death screen, where a respawn would undo every step, so the
+    // dead are not present. A respawn asks for the report before it revives.
     fn present(&self, uuid: Uuid) -> Option<Arc<Player>> {
         self.server
             .get_player_by_uuid(uuid)
             .filter(|p| !p.client.closed() && p.has_client_loaded())
+            .filter(|p| !p.living_entity.is_dead_or_dying())
     }
 
     /// Capture the staff character's state on this server before anything
