@@ -28,7 +28,7 @@ impl Round<'_> {
     pub(super) fn start(
         &self,
         tx: &mut WriteTx,
-        book: &Book,
+        book: &mut Book,
         ledger: &Ledger,
         roster: Vec<Participant>,
     ) -> Result<Option<Lease>, ApiError> {
@@ -40,6 +40,7 @@ impl Round<'_> {
             return Ok(None);
         }
         let mut targets = Vec::new();
+        let mut unplayable = None;
         let pressure = ledger.pressure(&[], self.now);
         let snapshot = Snapshot::load(tx, self.network)?;
         for instance in self.instances {
@@ -56,6 +57,17 @@ impl Round<'_> {
             let Some(runtime) = instance.serving_runtime(self.now) else {
                 continue;
             };
+            // Only arena matches have a game host. Say so instead of leaving
+            // the players to wait for a match that would run no game.
+            if !(instance.group_kind == Some(GroupKind::Arena)
+                && runtime.capabilities.contains(crate::ARENA_CAPABILITY))
+                && let Some(build) = crate::maps::assigned_manifest(tx, &snapshot.desired, a)?.game
+            {
+                unplayable = Some(format!(
+                    "Game build {build} needs an arena: a group of kind arena with distro arena"
+                ));
+                continue;
+            }
             let target = instance.routing_replica(self.now);
             let mut projected = target.clone();
             pressure.apply(&mut projected, true);
@@ -107,6 +119,9 @@ impl Round<'_> {
         }
         targets.sort_by_key(|(priority, id, _)| (*priority, *id));
         let Some((_, _, instance)) = targets.first() else {
+            if let Some(reason) = unplayable {
+                book.fail(self.room.group, reason, self.now);
+            }
             return Ok(None);
         };
         let a = &instance.assignment;
@@ -134,6 +149,9 @@ impl Round<'_> {
         } else {
             None
         };
+        if game.is_none() {
+            book.failures.remove(&self.room.group);
+        }
         Ok(Some(Lease {
             game,
             game_sequence: None,

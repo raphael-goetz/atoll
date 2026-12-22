@@ -55638,6 +55638,24 @@
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "MatchFailure": {
+            "description": "Why the matches of a group do not get their game.",
+            "properties": {
+              "reason": {
+                "description": "What the arena or the allocator refused.",
+                "type": "string"
+              },
+              "since": {
+                "$ref": "#/components/schemas/queue.inspect.Output/$defs/Timestamp",
+                "description": "First match that failed for this reason."
+              }
+            },
+            "required": [
+              "reason",
+              "since"
+            ],
+            "type": "object"
+          },
           "MatchPhase": {
             "description": "Match state is advanced only under the queue writer.",
             "oneOf": [
@@ -55826,6 +55844,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "failures": {
+            "additionalProperties": false,
+            "description": "Groups whose matches cannot run their game, until one does. Kept after\nthe refused match and its waiting players are gone.",
+            "patternProperties": {
+              "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$": {
+                "$ref": "#/components/schemas/queue.inspect.Output/$defs/MatchFailure"
+              }
+            },
+            "type": "object"
+          },
           "matches": {
             "description": "Generation-pinned match leases with no player identifiers.",
             "items": {
@@ -55883,6 +55911,7 @@
           "oldest_seconds",
           "rankings",
           "rooms",
+          "failures",
           "tickets"
         ],
         "title": "QueueView",

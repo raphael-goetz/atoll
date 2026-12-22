@@ -47,6 +47,7 @@ zrip.workspace = true
 atoll-api.workspace = true
 atoll-auth.workspace = true
 atoll-client.workspace = true
+atoll-proxy.workspace = true
 atoll-testkit = { path = "../atoll-testkit", default-features = false }
 atoll-wire.workspace = true
 atoll-world.workspace = true

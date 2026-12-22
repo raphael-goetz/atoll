@@ -346,6 +346,9 @@ async fn supervise(
                             _ = interval.tick() => sample(engine, link, report, actors).await?,
                         }
                     };
+                    if let Err(error) = &result {
+                        warn!("arena command refused: {error:#}");
+                    }
                     if let Some(arena) = &mut report.arena {
                         arena.last_command = Some(ArenaAck {
                             sequence: command.sequence,

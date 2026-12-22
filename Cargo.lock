@@ -886,6 +886,7 @@ dependencies = [
  "atoll-node",
  "atoll-ops",
  "atoll-pack",
+ "atoll-proxy",
  "atoll-pumpkin",
  "atoll-store",
  "atoll-testkit",

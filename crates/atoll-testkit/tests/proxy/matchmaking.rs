@@ -15,7 +15,7 @@ use atoll_proxy::{
 };
 use atoll_pumpkin::{Distro, Engine, ManagedArrival, MatchId, MatchTemplate, RunningEngine};
 use atoll_store::{Storage, Store};
-use atoll_testkit::{Bot, BotOptions};
+use atoll_testkit::{Bot, BotEvent, BotOptions};
 use atoll_types::{InstanceId, NetworkId, NodeId, Timestamp, TokenId};
 use serde_json::{Value, json};
 use tokio::{
@@ -352,6 +352,13 @@ async fn queued_match(game_ok: bool) -> Result {
                     .is_some_and(|r| r.contains("refused to run game")),
                 "{queues:?}"
             );
+            assert_eq!(queues.failures.len(), 1, "{queues:?}");
+            // The waiting player reads it in the proxy's limbo.
+            bot.wait_for(
+                |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Game unavailable")),
+                super::WAIT,
+            )
+            .await?;
             assert_eq!(server.match_info(slot)?.players, 0);
             bot.disconnect().await?;
             return Result::Ok(());

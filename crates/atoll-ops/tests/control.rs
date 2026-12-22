@@ -330,6 +330,17 @@ impl Fixture {
     }
 
     async fn with_replicas(host: &Host, capacity: Value, distro: &str, replicas: u32) -> Self {
+        Self::with_game(host, capacity, distro, replicas, None).await
+    }
+
+    /// A template that pins `game`, or none.
+    async fn with_game(
+        host: &Host,
+        capacity: Value,
+        distro: &str,
+        replicas: u32,
+        game: Option<atoll_store::BlobId>,
+    ) -> Self {
         let op = host.operator();
         let created = op
             .change(
@@ -358,7 +369,7 @@ impl Fixture {
                 "runtime_digest":host.store.blobs().put(b"runtime").unwrap(),
                 "configuration":host.store.blobs().put(b"config").unwrap(),
                 "content_release":release(&host.store, network),
-                "protocol":779,"distro":distro,"capacity":capacity,
+                "protocol":779,"distro":distro,"game":game,"capacity":capacity,
                 "resources":{
                     "steady":{"cpu_millis":200,"memory_mib":256},
                     "startup":{"cpu_millis":300,"memory_mib":512}

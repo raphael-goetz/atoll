@@ -190,10 +190,36 @@ of a matchmaking room creates a match on an arena whose template revision
 has `manifest.game`, the lease sends `ArenaAction::Game` with that build
 after the creation acknowledgement and seats nobody until the arena
 acknowledged it; then the usual handoff and `ArenaAction::Start` follow, and
-the start begins the game's round. If the arena refuses the build, the lease
-records the reason on its match (`reason` in `queue.inspect`), closes the
-match and returns the tickets with `Preparation`, which the proxy shows as
-"Game unavailable. Retrying."
+the start begins the game's round. If the arena refuses the build, or does
+not answer within the room's `prepare_seconds`, the lease records the reason
+on its match (`matches[].reason` in `queue.inspect`), closes the match and
+returns the tickets with `Preparation`, which the proxy shows as "Game
+unavailable. Retrying." The queue tries again; `failures` in `queue.inspect`
+keeps the reason per group, with the time it first occurred, until an arena
+of the group runs the game. A game pinned by a template whose group is not an
+arena never gets a match and is reported the same way. The server logs why it
+refused a command.
+
+To run a game from a queue:
+
+1. Put the component, its `GameManifest` JSON and the arena's server
+   configuration (TOML) into the control blob store.
+   No operation, command or Studio page does this yet.
+2. `template.create`, then `template.publish` with `distro = "arena"`,
+   `game`, `game_manifest` and `capacity.matches` of at least 1. A `game`
+   without `game_manifest` publishes, but the arena stages no build and
+   refuses it. The configuration needs `[server.arena]` and
+   `[server.forwarding]`. A remote node reads the proxy's forwarding key from
+   `forwarding.secret` in the instance's data directory.
+3. `group.create` with `kind = "arena"` and that template revision. A later
+   revision reaches the group like any other template change.
+4. `queue.settings.set` with a room that maps a public host name to the group
+   and has `matchmaking` rules (teams, team size, time limits). Read the
+   current revision with `queue.settings.get` first.
+
+Players who join through that host name wait in the proxy until the roster is
+complete and are then handed over to the match. The room names the group, not
+the game: the group's template decides which game it plays.
 
 Operator console lines (`instance.console.send`) control matches of a
 managed arena that has no proxy in front: `game place <match> <uuid>...`

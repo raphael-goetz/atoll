@@ -4,7 +4,9 @@
 //! durable storage and are read back through operations.
 //!
 //! Scenarios: `capture` (hold the hill), `ring` (team elimination, best of
-//! three) and `parkour` (timed runs, best time across a server restart).
+//! three), `parkour` (timed runs, best time across a server restart) and
+//! `queue` (players join through the proxy and its queue; no console line and
+//! no arena command is sent by hand).
 //! Pass a scenario name to run only that one; all run by default.
 //!
 //! Every wait is bounded by an event the game produces. The bounds are far
@@ -15,6 +17,7 @@ use std::{
     env, fs,
     net::{Ipv4Addr, SocketAddr, TcpListener},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -22,12 +25,20 @@ use anyhow::{Context, Result, bail, ensure};
 use atoll_api::{Api, Limits};
 use atoll_auth::Authenticator;
 use atoll_client::Client;
-use atoll_control::{Assignment, GameBest, Instance, Phase, StoredResult};
+use atoll_control::{
+    Assignment, GameBest, Instance, Phase, StoredResult,
+    admission::Authority,
+    queues::{MatchPhase, MatchView},
+};
 use atoll_game_host::{Capability, GameManifest, testing};
 use atoll_node::Agent;
+use atoll_proxy::{
+    Backend, DirectoryPublisher, MojangVerifier, Proxy, ProxyConfig, Snapshot,
+    sanctions::{EdgeConfig, local_authority},
+};
 use atoll_store::{BlobId, Storage, Store};
 use atoll_testkit::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION};
-use atoll_types::{NetworkId, OperationId, Scope, Timestamp};
+use atoll_types::{InstanceId, NetworkId, OperationId, Scope, Timestamp};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
@@ -60,6 +71,10 @@ async fn main() -> Result<()> {
     if wanted("parkour") {
         timeout(Duration::from_secs(300), parkour_runs()).await??;
         println!("parkour: best time survived a restart");
+    }
+    if wanted("queue") {
+        timeout(Duration::from_secs(300), queued_ring()).await??;
+        println!("queue: a queued match ran its game through the proxy");
     }
     Ok(())
 }
@@ -119,7 +134,26 @@ impl Drop for Attempt {
     }
 }
 
+/// The public listener: a proxy with the network's admission authority and a
+/// directory that follows the instances, wired as `atoll up` does.
+struct Edge {
+    address: SocketAddr,
+    publisher: DirectoryPublisher,
+    revision: u64,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Edge {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
 struct Host {
+    store: Store,
+    edge: Option<Edge>,
     owner: Client,
     agent: Agent,
     group: Value,
@@ -138,6 +172,114 @@ impl Drop for Host {
 }
 
 impl Host {
+    /// One round of the node agent. With a proxy, its directory follows the
+    /// reported instances.
+    async fn tick(&mut self) -> Result<()> {
+        self.agent.tick().await?;
+        if self.edge.is_some() {
+            let now = Timestamp::now();
+            let backends = self
+                .instances()
+                .await?
+                .iter()
+                .map(|instance| {
+                    let a = &instance.assignment;
+                    let mut backend = Backend::from_replica(
+                        instance.routing_replica(now),
+                        (Ipv4Addr::LOCALHOST, a.port).into(),
+                    );
+                    backend.group = Some(a.group_id);
+                    backend.instance = Some(a.id);
+                    backend
+                })
+                .collect();
+            if let Some(edge) = &mut self.edge {
+                edge.revision += 1;
+                edge.publisher
+                    .replace(Snapshot::new(edge.revision, backends)?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Open the public listener.
+    async fn open_edge(&mut self) -> Result<SocketAddr> {
+        let (authority, token) =
+            local_authority(self.store.clone(), self.network, InstanceId::generate());
+        let control = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let endpoint = format!("http://{}", control.local_addr()?);
+        let api = tokio::spawn(async move {
+            let _ = axum::serve(control, authority).await;
+        });
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let address = listener.local_addr()?;
+        let (publisher, directory) = DirectoryPublisher::new(Snapshot::new(0, vec![])?);
+        let proxy = Proxy::new(
+            ProxyConfig {
+                listen: address,
+                online_mode: false,
+                ..ProxyConfig::default()
+            },
+            FORWARDING.into(),
+            Arc::new(directory),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?
+        .with_authority(Authority::managed(self.store.clone(), self.network))
+        .with_sanctions(EdgeConfig {
+            network: self.network,
+            endpoint,
+            token,
+            data_dir: self.data.path().join("edge"),
+            freshness: Duration::from_secs(10),
+            address_key: [31; 32],
+            channels: Default::default(),
+        })
+        .await?;
+        let java = tokio::spawn(async move {
+            let _ = proxy.serve(listener).await;
+        });
+        self.edge = Some(Edge {
+            address,
+            publisher,
+            revision: 0,
+            tasks: vec![api, java],
+        });
+        self.tick().await?;
+        Ok(address)
+    }
+
+    /// Read `queue.inspect`, as an operator does.
+    async fn queue(&self) -> Result<Value> {
+        Ok(self
+            .owner
+            .read("queue.inspect", &json!({"network_id":self.network}))
+            .await?
+            .output)
+    }
+
+    /// Wait until the proxy handed `bot` over to the arena.
+    async fn handed_over(&mut self, bot: &mut Bot) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.tick().await?;
+            match bot
+                .wait_for(
+                    |event| matches!(event, BotEvent::Reconfigured { .. }),
+                    Duration::from_millis(100),
+                )
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(BotError::Timeout(_)) => {}
+                Err(error) => return Err(error.into()),
+            }
+            if Instant::now() >= deadline {
+                bail!("no handoff; queue: {}", self.queue().await?);
+            }
+        }
+    }
+
     async fn instances(&self) -> Result<Vec<Instance>> {
         Ok(self
             .owner
@@ -167,7 +309,7 @@ impl Host {
             .push(Attempt(root.join(assignment.generation.to_string())));
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            self.agent.tick().await?;
+            self.tick().await?;
             let ready = self.instances().await?.into_iter().find(|i| {
                 i.assignment.id == assignment.id && i.assignment.generation == assignment.generation
             });
@@ -197,7 +339,7 @@ impl Host {
         let sequence = receipt["sequence"].as_u64().context("no sequence")?;
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            self.agent.tick().await?;
+            self.tick().await?;
             if let Some(ack) = self
                 .instance()
                 .await?
@@ -223,7 +365,7 @@ impl Host {
     /// Keep the node agent working for a while.
     async fn settle(&mut self) -> Result<()> {
         for _ in 0..20 {
-            self.agent.tick().await?;
+            self.tick().await?;
             sleep(Duration::from_millis(100)).await;
         }
         Ok(())
@@ -239,7 +381,7 @@ impl Host {
     ) -> Result<String> {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            self.agent.tick().await?;
+            self.tick().await?;
             if let Ok(Ok(BotEvent::SystemMessage(body))) = timeout(
                 Duration::from_millis(250),
                 bot.wait_for(
@@ -268,7 +410,7 @@ impl Host {
     async fn moved_to(&mut self, bot: &mut Bot, at: [f64; 3]) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(30);
         while (0..3).any(|i| (bot.position()[i] - at[i]).abs() > 0.1) {
-            self.agent.tick().await?;
+            self.tick().await?;
             let _ = timeout(Duration::from_millis(200), bot.events().recv()).await;
             ensure!(
                 Instant::now() < deadline,
@@ -285,7 +427,7 @@ impl Host {
         let deadline = Instant::now() + Duration::from_secs(30);
         let outbox = self.instance_root(assignment).join("data/results");
         let stored = loop {
-            self.agent.tick().await?;
+            self.tick().await?;
             let results: Vec<StoredResult> = self
                 .owner
                 .read(
@@ -350,7 +492,7 @@ impl Host {
         apply(&self.owner, "instance.drain", self.target(assignment)).await?;
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            self.agent.tick().await?;
+            self.tick().await?;
             let phase = self
                 .instances()
                 .await?
@@ -369,9 +511,30 @@ impl Host {
     }
 }
 
+/// Key shared by the proxy and the arena in this test only.
+const FORWARDING: &str = "test-only-forwarding-key-0123456789abcdef";
+const TRUST_PROXY: &str = r#"
+        [server.forwarding]
+        secret_file = "forwarding.secret"
+        trusted_proxies = ["localhost"]
+"#;
+
+/// How players reach the arena.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Access {
+    /// Bots connect to the arena's own port.
+    Direct,
+    /// Only players a proxy forwards.
+    Proxy,
+}
+
 /// Control, a node and one arena replica running `component` with `manifest`.
 #[allow(clippy::too_many_lines)]
-async fn launch(component: &[u8], manifest: &GameManifest) -> Result<(Host, Assignment)> {
+async fn launch(
+    component: &[u8],
+    manifest: &GameManifest,
+    access: Access,
+) -> Result<(Host, Assignment)> {
     let root = tempfile::tempdir()?;
     let data = root.path();
     #[cfg(unix)]
@@ -481,8 +644,7 @@ async fn launch(component: &[u8], manifest: &GameManifest) -> Result<(Host, Assi
     // The build and its manifest are ordinary content-addressed pins.
     let game = store.blobs().put(component)?;
     let pinned = store.blobs().put(&serde_json::to_vec(manifest)?)?;
-    let config = store.blobs().put(
-        br#"
+    let config = r#"
         [server]
         distro = "arena"
         online_mode = false
@@ -492,7 +654,13 @@ async fn launch(component: &[u8], manifest: &GameManifest) -> Result<(Host, Assi
         [server.arena]
         matches = 1
         pinned_radius = 1
-    "#,
+    "#;
+    let config = store.blobs().put(
+        match access {
+            Access::Direct => config.to_owned(),
+            Access::Proxy => format!("{config}\n{TRUST_PROXY}"),
+        }
+        .as_bytes(),
     )?;
     let template = apply(
         &owner,
@@ -518,6 +686,8 @@ async fn launch(component: &[u8], manifest: &GameManifest) -> Result<(Host, Assi
     )
     .await?;
     let mut host = Host {
+        store,
+        edge: None,
         owner,
         agent,
         group: json!({"network_id":network, "group_id":group["id"]}),
@@ -528,6 +698,12 @@ async fn launch(component: &[u8], manifest: &GameManifest) -> Result<(Host, Assi
         attempts: Vec::new(),
     };
     let assignment = host.instance().await?.assignment;
+    if access == Access::Proxy {
+        // The operator of a remote node places the key once per instance.
+        let private = host.instance_root(&assignment).join("data");
+        fs::create_dir_all(&private)?;
+        fs::write(private.join("forwarding.secret"), FORWARDING)?;
+    }
     host.ready(&assignment).await?;
     Ok((host, assignment))
 }
@@ -589,7 +765,7 @@ async fn capture_round() -> Result<()> {
             ("text.win", "{team} captured the hill"),
         ],
     );
-    let (mut host, assignment) = launch(&component, &manifest).await?;
+    let (mut host, assignment) = launch(&component, &manifest, Access::Direct).await?;
     let mut bots = host
         .play(&assignment, &["Red1", "Red2", "Blue1", "Blue2"])
         .await?;
@@ -633,12 +809,8 @@ async fn capture_round() -> Result<()> {
 const RED_BASE: [f64; 3] = [0.5, 150.0, 0.5];
 const BLUE_BASE: [f64; 3] = [8.5, 150.0, 8.5];
 
-/// Two rounds of the elimination match: in each, both blue players leave
-/// the ring (round 1 sideways, round 2 below the floor) and red wins 2-0.
-#[allow(clippy::too_many_lines)]
-async fn ring_match() -> Result<()> {
-    let component = fs::read(fixtures()?.ring)?;
-    let manifest = manifest(
+fn ring_manifest(rounds: &str) -> GameManifest {
+    manifest(
         "ring",
         &[
             Capability::Messages,
@@ -654,7 +826,7 @@ async fn ring_match() -> Result<()> {
             ("base.red", "0.5 150 0.5"),
             ("base.blue", "8.5 150 8.5"),
             ("spectate", "4.5 170 4.5"),
-            ("rounds", "3"),
+            ("rounds", rounds),
             ("countdown", "40"),
             ("time_limit", "6000"),
             ("kit.red", "sword=minecraft:stone_sword@0"),
@@ -666,8 +838,16 @@ async fn ring_match() -> Result<()> {
             ("text.round", "{team} wins round {round}"),
             ("text.win", "{team} wins the match"),
         ],
-    );
-    let (mut host, assignment) = launch(&component, &manifest).await?;
+    )
+}
+
+/// Two rounds of the elimination match: in each, both blue players leave
+/// the ring (round 1 sideways, round 2 below the floor) and red wins 2-0.
+#[allow(clippy::too_many_lines)]
+async fn ring_match() -> Result<()> {
+    let component = fs::read(fixtures()?.ring)?;
+    let manifest = ring_manifest("3");
+    let (mut host, assignment) = launch(&component, &manifest, Access::Direct).await?;
     let names = ["Ring1", "Ring2", "Ring3", "Ring4"];
     let mut bots = host.play(&assignment, &names).await?;
     let red = teams(&mut host, &mut bots, "red").await?;
@@ -734,6 +914,77 @@ async fn ring_match() -> Result<()> {
         .await
 }
 
+/// Players join the public address, wait in the proxy's queue and are handed
+/// over once the queue created a match and assigned the template's game to it.
+/// The start begins the round: one player per team, blue walks out, red wins.
+async fn queued_ring() -> Result<()> {
+    let component = fs::read(fixtures()?.ring)?;
+    let manifest = ring_manifest("1");
+    let (mut host, assignment) = launch(&component, &manifest, Access::Proxy).await?;
+    // The room binds the public host to the arena group. The group's template
+    // names the game.
+    apply(
+        &host.owner,
+        "queue.settings.set",
+        json!({
+            "network_id":host.network, "expected_revision":0, "policy":{"rooms":[{
+                "host":"127.0.0.1", "group":assignment.group_id, "minimum":2, "shorten_at":2,
+                "capacity":2, "countdown_seconds":0, "short_seconds":0,
+                "matchmaking":{"revision":1, "teams":2, "team_size":1, "prepare_seconds":60,
+                    "round_seconds":600}
+            }]}
+        }),
+    )
+    .await?;
+    let address = host.open_edge().await?;
+    let names = ["Queued1", "Queued2"];
+    let mut bots = Vec::new();
+    for name in names {
+        bots.push(Bot::connect(address, BotOptions::named(name)).await?);
+    }
+    for bot in &mut bots {
+        host.handed_over(bot).await?;
+    }
+    let red = teams(&mut host, &mut bots, "red").await?;
+    ensure!(red.len() == 1, "one player per team, red: {red:?}");
+    let blue = bots
+        .iter_mut()
+        .find(|bot| !red.contains(&bot.uuid()))
+        .context("no blue bot")?;
+    host.message(blue, "Round 1: go").await?;
+    host.moved_to(blue, BLUE_BASE).await?;
+    walk(blue, 8.5, 150.0, 14.5).await?;
+    host.message(blue, "is out").await?;
+    host.message(blue, "red wins the match").await?;
+
+    let stored = host.result("ring", &assignment).await?;
+    let record = &stored.record;
+    ensure!(record.winner.as_deref() == Some("red"), "{record:?}");
+    ensure!(
+        record.round == 1 && record.placements.len() == 2,
+        "{record:?}"
+    );
+    let won: Vec<GameBest> = bests(&host, "ring", "rounds_won").await?;
+    ensure!(
+        won.iter()
+            .any(|best| best.value == 1 && best.player == red[0].to_string()),
+        "{won:?}"
+    );
+    // The lease that owns this match ran it: nothing else created or started it.
+    let queue = host.queue().await?;
+    let leases: Vec<MatchView> = serde_json::from_value(queue["matches"].clone())?;
+    ensure!(
+        leases.len() == 1
+            && leases[0].phase == MatchPhase::Running
+            && leases[0].instance == assignment.id
+            && leases[0].slot == Some(record.match_id)
+            && leases[0].reason.is_none(),
+        "{queue}"
+    );
+    ensure!(queue["failures"] == json!({}), "{queue}");
+    host.finish(bots, &assignment).await
+}
+
 const SPAWN: [f64; 3] = [0.5, 150.0, 0.5];
 /// Ticks the first run waits at checkpoint 1, read from the game's timer.
 const SLOW_RUN: u64 = 200;
@@ -777,7 +1028,7 @@ async fn parkour_runs() -> Result<()> {
             ("text.best", "New best: {ticks} ticks"),
         ],
     );
-    let (mut host, assignment) = launch(&component, &manifest).await?;
+    let (mut host, assignment) = launch(&component, &manifest, Access::Direct).await?;
     let mut bots = host.play(&assignment, &["Runner"]).await?;
     let bot = bots.first_mut().context("no bot")?;
     host.message(bot, "Go when ready").await?;
@@ -834,7 +1085,7 @@ async fn parkour_runs() -> Result<()> {
     apply(&host.owner, "instance.stop", host.target(&assignment)).await?;
     let deadline = Instant::now() + Duration::from_secs(90);
     let next = loop {
-        host.agent.tick().await?;
+        host.tick().await?;
         let instances = host.instances().await?;
         if let Some(next) = instances.iter().find(|i| {
             (i.assignment.id, i.assignment.generation) != (assignment.id, assignment.generation)
