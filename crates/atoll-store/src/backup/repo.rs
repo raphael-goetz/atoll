@@ -186,19 +186,30 @@ pub struct Inventory {
 }
 
 impl Inventory {
-    /// Whether an expiry would delete every generation there is.
+    /// Whether an expiry would delete every generation that can be restored.
+    /// An unreadable one cannot, so it does not count.
     pub fn emptied_by(&self, expiry: Expiry) -> bool {
         !self.generations.is_empty()
-            && self.unreadable.is_empty()
             && self
                 .generations
                 .iter()
                 .all(|g| expiry.covers(g.summary.created_at))
     }
 
-    /// Whether there is no generation, not even an unreadable one.
+    /// Whether there is no generation that can be restored. There may still be
+    /// unreadable ones.
     pub fn is_empty(&self) -> bool {
-        self.generations.is_empty() && self.unreadable.is_empty()
+        self.generations.is_empty()
+    }
+
+    /// How many generations can be read.
+    pub fn len(&self) -> usize {
+        self.generations.len()
+    }
+
+    /// The generations whose manifest cannot be read.
+    pub fn unreadable(&self) -> &[String] {
+        &self.unreadable
     }
 
     /// What [`Repository::prune`] would remove and keep.

@@ -365,15 +365,28 @@ fn unsatisfied(config: Option<&BackupConfig>, state: &BackupState, now: u64) -> 
     if state.last_prune.as_ref().is_some_and(|p| p.over_limit) {
         problems.push("Retained generations exceed the storage limit".into());
     }
-    let unreadable = state
-        .last_prune
-        .as_ref()
-        .map_or(&[][..], |p| p.unreadable.as_slice());
+    problems
+}
+
+/// What stands in the way of a restore, now or after an erasure deadline.
+/// `expiry` covers the erasures whose deadline is near.
+fn unrestorable(inventory: &Inventory, state: &BackupState, expiry: Option<Expiry>) -> Vec<String> {
+    let mut problems = Vec::new();
+    let unreadable = inventory.unreadable();
     if !unreadable.is_empty() {
         problems.push(format!(
             "Backup generations cannot be read: {}. They are not deleted, not even after a privacy erasure, and no space is freed until they are repaired or removed by hand",
             unreadable.join(", ")
         ));
+    }
+    if inventory.is_empty() && (state.last_success.is_some() || !unreadable.is_empty()) {
+        problems.push(
+            "The repository holds no generation that can be read, so nothing can be restored"
+                .into(),
+        );
+    }
+    if expiry.is_some_and(|expiry| inventory.emptied_by(expiry)) {
+        problems.push("Every generation that can be read is from before a privacy erasure and is deleted within the next days. Without a new backup nothing can be restored".into());
     }
     problems
 }
@@ -395,29 +408,18 @@ impl ReadOperation for Status {
             let repo = config
                 .as_ref()
                 .and_then(|c| Repository::open(&c.repository).ok());
-            let generations = repo
-                .as_ref()
-                .and_then(|r| r.generations().ok())
-                .map_or(0, |g| g.len());
+            let inventory = repo.as_ref().and_then(|r| r.inventory().ok());
             let bytes_held = repo.as_ref().and_then(|r| r.usage().ok());
             let mut unsatisfied = unsatisfied(config.as_ref(), &state, now);
-            if let Some(inventory) = repo.as_ref().and_then(|r| r.inventory().ok()) {
-                if inventory.is_empty() && state.last_success.is_some() {
-                    unsatisfied.push(
-                        "The repository holds no generation, so nothing can be restored".into(),
-                    );
-                }
-                if expiring
-                    .is_some_and(|before| inventory.emptied_by(Expiry { before, now }))
-                {
-                    unsatisfied.push("Every generation is from before a privacy erasure and is deleted within the next days. Without a new backup nothing can be restored".into());
-                }
+            if let Some(inventory) = &inventory {
+                let expiry = expiring.map(|before| Expiry { before, now });
+                unsatisfied.extend(unrestorable(inventory, &state, expiry));
             }
             Ok(StatusOutput {
                 unsatisfied,
                 pending: state.requested || state.prune_requested,
                 config,
-                generations,
+                generations: inventory.map_or(0, |i| i.len()),
                 bytes_held,
                 last_success: state.last_success,
                 last_failure: state.last_failure,

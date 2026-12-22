@@ -733,7 +733,7 @@ async fn expiry_takes_a_backup_before_it_deletes_the_last_generation() {
     assert!(
         status["unsatisfied"]
             .to_string()
-            .contains("holds no generation"),
+            .contains("holds no generation that can be read"),
         "{status}"
     );
 }
@@ -796,4 +796,59 @@ async fn leaving_a_repository_names_it_and_its_open_erasures() {
     erased(&host.store, unix_now(), unix_now() + 30 * 24 * 3600);
     let moved = warnings(planned(&host, &owner, "backup.configure", config("new")).await);
     assert!(moved.contains("erased players"), "{moved}");
+}
+
+// Fails without the fix: with one unreadable generation the others no longer
+// counted as the last ones, so they went a day before the deadline without a
+// word in the status, although the backup kept failing.
+#[tokio::test]
+async fn an_unreadable_generation_does_not_expose_the_last_readable_one() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    let config = |max: Option<u64>| {
+        json!({
+            "repository": path,
+            "recipient": key.recipient().to_string(),
+            "retention": {"hourly": 24, "daily": 7, "weekly": 4, "max_bytes": max},
+        })
+    };
+    host.change(&owner, "backup.configure", config(None))
+        .await
+        .unwrap();
+    let start = unix_now() / 3600 * 3600;
+    for (hour, letter) in ["a", "b"].into_iter().enumerate() {
+        fill(&host.store, letter);
+        assert!(atoll_ops::backups::tick(&host.store, start + hour as u64 * 3600).unwrap());
+    }
+    let repo = Repository::open(&path).unwrap();
+    let before = repo.generations().unwrap();
+    let manifest = |id: &str| path.join("generations").join(format!("{id}.json"));
+    std::fs::write(manifest(&before[0].id), b"{ damaged").unwrap();
+    // From now on every backup fails.
+    host.change(&owner, "backup.configure", config(Some(1)))
+        .await
+        .unwrap();
+    let day = 24 * 3600;
+    let erased_at = start + 3700;
+    erased(&host.store, erased_at, start + 5 * day);
+    let status = async || {
+        host.read(&owner, "backup.status", json!({})).await.unwrap()["unsatisfied"].to_string()
+    };
+    let text = status().await;
+    assert!(text.contains(&before[0].id), "{text}");
+    assert!(text.contains("from before a privacy erasure"), "{text}");
+
+    // Within the day before the deadline, but the last readable one waits.
+    assert!(atoll_ops::backups::tick(&host.store, start + 4 * day + 3600).unwrap());
+    assert!(manifest(&before[1].id).is_file());
+    // Shortly before the deadline it goes, and the status says what is left.
+    assert!(atoll_ops::backups::tick(&host.store, start + 5 * day - 3600).unwrap());
+    assert!(!manifest(&before[1].id).is_file());
+    assert!(manifest(&before[0].id).is_file());
+    let text = status().await;
+    assert!(text.contains(&before[0].id), "{text}");
+    assert!(text.contains("nothing can be restored"), "{text}");
 }
