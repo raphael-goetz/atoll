@@ -333,8 +333,7 @@ async fn operated(data_dir: PathBuf, name: &str) -> Result<RunningEngine> {
         data_dir.join("data/ops.json"),
         json!([{"uuid": id, "name": name, "level": 4}]).to_string(),
     )?;
-    let engine = engine(data_dir, 20).await?;
-    Ok(engine)
+    engine(data_dir, 20).await
 }
 
 async fn command(bot: &mut Bot, text: &str, answer: &str) -> Result {
@@ -406,11 +405,9 @@ async fn nothing_is_kept_for_viewers_who_closed_or_left() -> Result {
     }
     assert_eq!(menus.viewer_count(), 100);
     // Half of them close the window first, the others leave with it open.
-    for (i, bot) in bots.iter_mut().enumerate() {
-        if i % 2 == 0 {
-            let shop = opened(bot, "Shop").await?;
-            bot.close_window(shop.id).await?;
-        }
+    // The first window of a player always has ID 1.
+    for bot in bots.iter().step_by(2) {
+        bot.close_window(1).await?;
     }
     let started = Instant::now();
     while menus.viewer_count() != 50 && started.elapsed() < WAIT {
@@ -426,6 +423,75 @@ async fn nothing_is_kept_for_viewers_who_closed_or_left() -> Result {
         sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(menus.viewer_count(), 0);
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_menu_never_takes_the_players_own_items() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = operated(dir.path().to_owned(), "Shopper").await?;
+    let (menus, mut events) = engine.install_menus();
+    let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Shopper")).await?;
+    let viewer = PlayerId(bot.uuid());
+    online(&engine, 1).await;
+    // Diamonds in the first hotbar slot, stone in the rest and beyond it.
+    command(&mut bot, "give Shopper diamond 5", "Gave 5").await?;
+    command(&mut bot, "give Shopper stone 640", "Gave 640").await?;
+    let before = engine.inventory(viewer.0)?;
+    assert_eq!(before.len(), 11);
+
+    menus.open(viewer, &page("Shop", "Gold", 5))?;
+    let mut window = opened(&mut bot, "Shop").await?;
+    // The menu row is 0 to 8, the main inventory 9 to 35, the hotbar 36 to 44.
+    let clicks: [(i16, i8, ClickMode); 22] = [
+        (36, 0, ClickMode::Pickup),
+        (0, 1, ClickMode::Pickup),
+        (36, 1, ClickMode::Pickup),
+        (-999, 0, ClickMode::Pickup),
+        (36, 0, ClickMode::QuickMove),
+        (9, 0, ClickMode::QuickMove),
+        (0, 0, ClickMode::QuickMove),
+        (0, 0, ClickMode::Swap),
+        (1, 0, ClickMode::Swap),
+        (37, 0, ClickMode::Swap),
+        (0, 40, ClickMode::Swap),
+        (36, 40, ClickMode::Swap),
+        (36, 0, ClickMode::Throw),
+        (36, 1, ClickMode::Throw),
+        (0, 1, ClickMode::Throw),
+        (36, 2, ClickMode::Clone),
+        (36, 0, ClickMode::PickupAll),
+        (0, 0, ClickMode::PickupAll),
+        (-999, 0, ClickMode::QuickCraft),
+        (36, 1, ClickMode::QuickCraft),
+        (1, 1, ClickMode::QuickCraft),
+        (-999, 2, ClickMode::QuickCraft),
+    ];
+    for (slot, button, mode) in clicks {
+        bot.click_window(window.id, window.state, slot, button, mode)
+            .await?;
+        let seen = event(&mut events).await?;
+        assert_eq!(
+            seen.kind,
+            MenuEventKind::Refused,
+            "{slot} {button} {mode:?}"
+        );
+        window = contents(&mut bot, window.id).await?;
+        assert!(window.carried.is_none(), "{slot} {button} {mode:?}");
+        assert_eq!(name(&window, 0), Some("Gold 5"));
+        assert_eq!(window.slots.iter().flatten().count(), 3 + 11);
+        assert_eq!(
+            engine.inventory(viewer.0)?,
+            before,
+            "{slot} {button} {mode:?}"
+        );
+    }
+    bot.close_window(window.id).await?;
+    assert_eq!(event(&mut events).await?.kind, MenuEventKind::Closed);
+    assert_eq!(engine.inventory(viewer.0)?, before);
+    assert!(engine.item_entities().is_empty());
+    bot.disconnect().await?;
     engine.shutdown().await?;
     Ok(())
 }
