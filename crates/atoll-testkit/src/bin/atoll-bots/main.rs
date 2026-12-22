@@ -154,6 +154,11 @@ fn lock(view: &Mutex<View>) -> MutexGuard<'_, View> {
     view.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Profile ID of this name on an offline-mode server.
+fn offline_uuid(name: &str) -> Uuid {
+    uuid::Builder::from_md5_bytes(md5::compute(format!("OfflinePlayer:{name}")).0).into_uuid()
+}
+
 /// A connected bot and the task that prints what it sees.
 struct Live {
     bot: Bot,
@@ -174,6 +179,7 @@ struct House {
     host: String,
     accept: bool,
     seats: BTreeMap<String, Option<(u64, Live)>>,
+    /// Names of the bots by profile ID.
     names: HashMap<Uuid, String>,
     connections: u64,
     notes: mpsc::UnboundedReceiver<Note>,
@@ -222,7 +228,11 @@ impl House {
             host: args.host.clone(),
             accept: args.accept,
             seats: args.names.iter().map(|name| (name.clone(), None)).collect(),
-            names: HashMap::new(),
+            names: args
+                .names
+                .iter()
+                .map(|name| (offline_uuid(name), name.clone()))
+                .collect(),
             connections: 0,
             notes,
             note,
@@ -253,7 +263,7 @@ impl House {
         }
     }
 
-    async fn connect(&mut self, name: &str, host: &str) -> Result<Live> {
+    async fn connect(&self, name: &str, host: &str) -> Result<Live> {
         let address: SocketAddr = tokio::net::lookup_host(host)
             .await
             .context("the host is not an address with a port")?
@@ -272,7 +282,6 @@ impl House {
             ..BotOptions::named(name)
         };
         let mut bot = Bot::connect(address, options).await?;
-        self.names.insert(bot.uuid(), name.to_owned());
         let packs = if self.accept { "accept" } else { "decline" };
         let view = Arc::new(Mutex::new(View::new(self.names.clone(), packs)));
         // Take the receiver that holds the events of the login.
@@ -344,7 +353,7 @@ impl House {
             while let Ok(note) = self.notes.try_recv() {
                 self.note(note).await;
             }
-            let Some(line) = tail.next().context("cannot read the command file")? else {
+            let Some(line) = tail.line().context("cannot read the command file")? else {
                 self.idle(Instant::now() + POLL).await;
                 continue;
             };
@@ -466,7 +475,10 @@ impl Live {
                 self.bot.use_item_facing(0, self.uses, yaw, pitch).await?;
             }
             Action::Attack(entity) => self.bot.attack(*entity).await?,
-            Action::Respawn => self.bot.respawn().await?,
+            Action::Respawn => {
+                ensure!(lock(&self.view).dead, "the bot is not dead");
+                self.bot.respawn().await?;
+            }
             Action::Join | Action::Leave => bail!("not an action of a connected bot"),
         }
         Ok(())

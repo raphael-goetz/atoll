@@ -49,7 +49,8 @@ pub struct View {
     overlay: bool,
     bars: HashMap<Uuid, String>,
     players: HashMap<i32, Uuid>,
-    dead: bool,
+    /// On the death screen.
+    pub dead: bool,
 }
 
 #[derive(Default)]

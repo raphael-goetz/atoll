@@ -33,8 +33,9 @@ got shorter is read from its start again. Lines run one after another: a walk
 or a `wait` holds up the lines after it.
 
 `--packs accept` answers resource pack offers as loaded, without downloading
-them; the default is `decline`. `--stay SECS` ends the run after that time. The bots also leave
-on `quit`, Ctrl-C and SIGTERM. The exit code is 0 unless no bot could join.
+them; the default is `decline`. `--stay SECS` ends the run after that time.
+The bots also leave on `quit`, Ctrl-C and SIGTERM. The exit code is 0 unless
+no bot could join.
 
 ## Commands
 

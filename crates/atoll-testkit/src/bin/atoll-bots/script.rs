@@ -98,7 +98,7 @@ pub fn parse(line: &str) -> Result<Option<Line>, String> {
                     Action::Walk(dx, dz)
                 }
                 "click" => {
-                    let slot = number(words.next(), "the slot")?;
+                    let slot: i16 = number(words.next(), "the slot")?;
                     let (button, mode) = match words.next() {
                         None | Some("left") => (0, ClickMode::Pickup),
                         Some("right") => (1, ClickMode::Pickup),
@@ -108,7 +108,7 @@ pub fn parse(line: &str) -> Result<Option<Line>, String> {
                     Action::Click(slot, button, mode)
                 }
                 "hotbar" => {
-                    let slot = number(words.next(), "the slot")?;
+                    let slot: i16 = number(words.next(), "the slot")?;
                     if !(0..9).contains(&slot) {
                         return Err("the slot must be from 0 to 8".into());
                     }
@@ -157,7 +157,7 @@ impl Tail {
 
     /// The next complete line. A missing file has none yet. A file that got
     /// shorter was written anew and is read from its start.
-    pub fn next(&mut self) -> io::Result<Option<String>> {
+    pub fn line(&mut self) -> io::Result<Option<String>> {
         if self.lines.is_empty() {
             self.read()?;
         }
@@ -247,15 +247,15 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("commands");
         let mut tail = Tail::new(path.clone());
-        assert_eq!(tail.next()?, None);
+        assert_eq!(tail.line()?, None);
         let mut file = File::create(&path)?;
         file.write_all(b"one\ntw")?;
-        assert_eq!(tail.next()?.as_deref(), Some("one"));
-        assert_eq!(tail.next()?, None);
+        assert_eq!(tail.line()?.as_deref(), Some("one"));
+        assert_eq!(tail.line()?, None);
         file.write_all(b"o\n")?;
-        assert_eq!(tail.next()?.as_deref(), Some("two"));
+        assert_eq!(tail.line()?.as_deref(), Some("two"));
         std::fs::write(&path, "new\n")?;
-        assert_eq!(tail.next()?.as_deref(), Some("new"));
+        assert_eq!(tail.line()?.as_deref(), Some("new"));
         Ok(())
     }
 }
