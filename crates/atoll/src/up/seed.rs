@@ -511,7 +511,7 @@ async fn lobby(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_control::{Instance, Phase, ScaleGroup};
+    use atoll_control::{Instance, Phase, ScaleGroup, SetContentPolicy};
 
     #[test]
     fn an_added_port_range_keeps_the_reserved_ports() {
@@ -639,6 +639,26 @@ mod tests {
             read(&registry, &first.context, "instance.list", scope.clone()).await?;
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].phase, Phase::Assigned);
+        // The first lobby follows from the start. A restart must not turn
+        // this on again after an operator cleared it.
+        let group = json!({"network_id":first.network_id,"group_id":first.group_id});
+        let lobby: Group = read(&registry, &first.context, "group.get", group.clone()).await?;
+        assert_eq!(
+            lobby.content.map(|c| c.follow).as_deref(),
+            Some(ENVIRONMENT)
+        );
+        apply::<Group>(
+            &registry,
+            &first.context,
+            "group.content.set",
+            SetContentPolicy {
+                network_id: first.network_id,
+                group_id: first.group_id,
+                follow: None,
+                accept_replacement: false,
+            },
+        )
+        .await?;
         apply::<Group>(
             &registry,
             &first.context,
@@ -657,6 +677,8 @@ mod tests {
         assert_eq!(next.network_id, first.network_id);
         assert_eq!(next.node_id, first.node_id);
         assert_eq!(next.group_id, first.group_id);
+        let lobby: Group = read(&registry, &next.context, "group.get", group).await?;
+        assert!(lobby.content.is_none());
         assert!(next.forwarding == first.forwarding && next.node_token == first.node_token);
         let templates: Vec<Template> =
             read(&registry, &next.context, "template.list", scope).await?;
