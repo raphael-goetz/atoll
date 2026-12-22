@@ -3,7 +3,7 @@
 //! viewer's values in bound text, paging controls and the click actions.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -11,11 +11,11 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use atoll_content::{
     ContentId, HudRegistry, ItemRegistry, SPACE_FONT,
-    rich_text::{Value, Values, normalize_locale},
+    rich_text::{Template, Value, Values, normalize_locale},
     space_advances,
 };
 use atoll_kraken::{
-    builtin::{Action, Game, Menu, RenderedPage},
+    builtin::{Action, Game, Menu, MenuPage, RenderedPage},
     client::View,
 };
 use atoll_ops::{
@@ -120,8 +120,29 @@ struct PageView {
     view: MenuView,
 }
 
+/// The bindings a page shows in any locale. None if a text does not parse.
+fn used(page: &MenuPage) -> Option<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for text in std::iter::once(&page.title).chain(page.slots.iter().map(|slot| &slot.label)) {
+        for source in text.translations.values().chain([&text.packaged]) {
+            let template = Template::parse(source).ok()?;
+            names.extend(template.placeholders().map(|(name, _)| name.to_owned()));
+        }
+    }
+    Some(names)
+}
+
+/// Whether a page with these bindings can look different with the new values.
+fn affected(used: Option<&BTreeSet<String>>, old: &Values, new: &Values) -> bool {
+    used.map_or(old != new, |names| {
+        names.iter().any(|name| old.get(name) != new.get(name))
+    })
+}
+
 struct State {
     content: Content,
+    /// Bindings of each page, so a refresh renders only what can change.
+    used: BTreeMap<(ContentId, usize), BTreeSet<String>>,
     items: Option<ItemRegistry>,
     huds: Option<HudRegistry>,
     open: BTreeMap<PlayerId, Open>,
@@ -294,8 +315,17 @@ fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
 
 impl State {
     fn new(content: Content, items: Option<ItemRegistry>, huds: Option<HudRegistry>) -> Self {
+        let mut bindings = BTreeMap::new();
+        for (id, menu) in &content.menus {
+            for (index, page) in menu.pages.iter().enumerate() {
+                if let Some(names) = used(page) {
+                    bindings.insert((*id, index), names);
+                }
+            }
+        }
         Self {
             content,
+            used: bindings,
             items,
             huds,
             open: BTreeMap::new(),
@@ -366,7 +396,8 @@ impl State {
             return Ok(());
         };
         let values = bindings(viewer, Timestamp::now());
-        if values == open.page_view.values {
+        let used = self.used.get(&(open.menu, open.page));
+        if !affected(used, &open.page_view.values, &values) {
             return Ok(());
         }
         let next = self.render(menus, player, open.menu, open.page, &open.locale);
@@ -1167,6 +1198,43 @@ mod tests {
         assert_eq!(rejections.report(other, start), Some(0));
         assert_eq!(rejections.report(busy, start + REPORT), Some(500));
         assert_eq!(rejections.0.len(), 1);
+    }
+
+    #[test]
+    fn only_bindings_a_page_shows_can_change_it() -> Result<()> {
+        let item = ContentId::generate();
+        let page = |title: &str, label: &str| {
+            json!({"title": {"translations": {}, "packaged": title}, "rows": 1, "slots": [
+                {"index": 0, "item": item, "label":
+                    {"translations": {"de": label}, "packaged": "Info"}}]})
+        };
+        let menu = menu(json!([
+            page("Shop", "Info"),
+            page("Shop of <player>", "<gold><server_online:int> da</gold>"),
+            page("<", "Info"),
+        ]))?;
+        let used: Vec<_> = menu.pages.iter().map(used).collect();
+        let names = ["player".to_owned(), "server_online".to_owned()];
+        assert_eq!(used[0], Some(BTreeSet::new()));
+        assert_eq!(used[1], Some(BTreeSet::from(names)));
+        assert_eq!(used[2], None);
+
+        let values = |online: i64, time: &str| -> Values {
+            [
+                ("server_online".to_owned(), Value::Int(online)),
+                ("time".to_owned(), Value::Text(time.to_owned())),
+            ]
+            .into()
+        };
+        let old = values(1, "10:00");
+        let affects = |new: &Values| -> Vec<bool> {
+            let page = |used: &Option<_>| affected(used.as_ref(), &old, new);
+            used.iter().map(page).collect()
+        };
+        assert_eq!(affects(&values(1, "10:01")), [false, false, true]);
+        assert_eq!(affects(&values(2, "10:00")), [false, true, true]);
+        assert_eq!(affects(&old), [false, false, false]);
+        Ok(())
     }
 
     #[test]
