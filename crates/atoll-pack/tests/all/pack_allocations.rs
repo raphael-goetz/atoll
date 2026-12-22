@@ -232,8 +232,8 @@ fn compiled_patches_carriers_and_selectors_follow_ids_across_releases() {
             "minecraft:paper"
         );
         assert_eq!(
-            manifest.allocations.item_models[&entry.id],
-            entry.item_model
+            Some(&manifest.allocations.item_models[&entry.id]),
+            entry.item_model.as_ref()
         );
     }
     let mut zip = ZipArchive::new(Cursor::new(&first.zip)).unwrap();
@@ -717,4 +717,33 @@ fn overlays_and_plain_material_fallbacks_cannot_replace_block_mappings() {
         DiagnosticCode::InvalidLayer,
         "/fallbacks/0",
     );
+}
+
+#[test]
+fn an_item_without_a_model_takes_no_part_in_model_overrides() {
+    let mut set = item_and_font();
+    let plain = json!({"id":id(6),"key":"demo:plain","schema_version":1,
+    "definition":{"kind":"item","data":{
+        "display_name":[{"text":"Plain"}],"material":"minecraft:iron_sword"
+    }}});
+    set.entries.push(serde_json::from_value(plain).unwrap());
+    for target in [TARGET, Target::Java1_21_4] {
+        let output = compile(&set, &blobs(), CompileOptions::new(target)).unwrap();
+        let selectors = &output.manifest.allocations.item_models;
+        assert!(selectors.contains_key(&id(4)));
+        assert!(!selectors.contains_key(&id(6)), "{selectors:?}");
+        let files: Vec<_> = output.manifest.files.keys().collect();
+        assert!(
+            files
+                .iter()
+                .all(|path| !path.contains("plain") && !path.contains("iron_sword")),
+            "{files:?}"
+        );
+        let mut archive = ZipArchive::new(Cursor::new(&output.zip)).unwrap();
+        assert!(
+            archive
+                .by_name("assets/minecraft/items/iron_sword.json")
+                .is_err()
+        );
+    }
 }

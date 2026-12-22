@@ -65,7 +65,8 @@ Atoll keeps its data in `~/.atoll/control`. Pass the same `--data-dir DIR` to
 25565 is taken, add `--listen-api 127.0.0.1:PORT` or
 `--listen-public 127.0.0.1:PORT` to `atoll up`. For isolated tests on one
 machine, `atoll up --offline-dev` skips Mojang account verification and
-accepts only loopback players.
+accepts only loopback players. [Test bots](test-bots.md) can join such a
+network and be steered from a file.
 
 Next steps:
 

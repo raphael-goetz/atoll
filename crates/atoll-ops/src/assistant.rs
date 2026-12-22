@@ -13,6 +13,8 @@
 //! the database. No operation returns it.
 
 use std::{
+    collections::BTreeSet,
+    net::IpAddr,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -20,23 +22,29 @@ use std::{
 use atoll_ai::{
     ApiKey, DraftKind, DraftProposal, Estimate, Ledger, Limits, Message, Meter, MeterError,
     OpenAiCompatible, OperationProposal, Pricing, ProviderKind, ProviderSettings, Rejection,
-    Reservation, Role, Step, TurnError, Usage,
+    Reservation, Role, Step, StepResult, TurnError, Usage,
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, Impact};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use url::{Host, Url};
 
 use crate::{
-    Call, Context, Mode, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry,
-    Risk, WriteServices, kraken, sealing,
+    Call, Context, Mode, Mutation, Operation, Preview, PrincipalKind, ReadOperation,
+    RegistrationError, Registry, Risk, WriteServices, assist,
+    hooks::{self, Answer, Reach},
+    kraken, sealing,
 };
 
 /// Grant to use Tern in a network scope.
 pub const USE: &str = "assistant.use";
 /// Grant to configure the provider, key and limits of a network.
 pub const MANAGE: &str = "assistant.manage";
+/// Grant to point the provider at a loopback or private address. Only an
+/// installation-wide owner holds it.
+const PRIVATE: &str = "assistant.private";
 /// Agent surface recorded on every plan and dry-run Tern issues.
 pub const SURFACE: &str = "assistant";
 const KEY_FILE: &str = "assistant.key";
@@ -58,6 +66,68 @@ pub(crate) struct Settings {
     key: Option<sealing::Sealed>,
     pricing: Pricing,
     pub(crate) limits: Limits,
+    /// Saved by someone holding [PRIVATE] for a loopback or private address.
+    /// Without it such an address is never contacted.
+    #[serde(default)]
+    private_target: bool,
+    /// Someone allowed the library listing for a remote provider.
+    #[serde(default)]
+    share_library: bool,
+}
+
+impl Settings {
+    /// May a draft prompt list files of the asset library? A local provider
+    /// keeps them on the operator's machines.
+    fn lists_library(&self) -> bool {
+        self.provider.kind == ProviderKind::Local || self.share_library
+    }
+
+    /// A loopback or private endpoint saved before [PRIVATE] existed. Nothing
+    /// is sent there until an owner saves the provider again. This reads only
+    /// saved settings and says nothing about the target.
+    pub(crate) fn needs_owner(&self) -> bool {
+        !self.private_target
+            && self
+                .provider
+                .validate()
+                .is_ok_and(|url| private_target(&self.provider, &url).unwrap_or(false))
+    }
+
+    /// May a request go to this resolved address? A private target may also
+    /// resolve to link-local addresses, as `.local` names do; those are left
+    /// out. Any other address that is not allowed refuses the whole set.
+    fn judge(&self, ip: IpAddr) -> Answer {
+        match hooks::reach(ip) {
+            Reach::Public if !self.private_target && self.provider.kind == ProviderKind::Remote => {
+                Answer::Use
+            }
+            Reach::Private if self.private_target => Answer::Use,
+            Reach::LinkLocal if self.private_target => Answer::Skip,
+            _ => Answer::Refuse,
+        }
+    }
+}
+
+/// Does this endpoint name a loopback or private target? Refuses link-local
+/// and metadata addresses. The name of a remote provider is not a private
+/// target: it must resolve to a public address when it is contacted.
+fn private_target(provider: &ProviderSettings, url: &Url) -> Result<bool, ApiError> {
+    let ip = match url.host() {
+        Some(Host::Ipv4(ip)) => IpAddr::V4(ip),
+        Some(Host::Ipv6(ip)) => IpAddr::V6(ip),
+        Some(Host::Domain(name)) => {
+            return Ok(provider.kind == ProviderKind::Local || name == "localhost");
+        }
+        None => return Err(invalid("/provider", "The endpoint needs a host")),
+    };
+    match hooks::reach(ip) {
+        Reach::Public => Ok(false),
+        Reach::Private => Ok(true),
+        Reach::LinkLocal | Reach::Refused => Err(invalid(
+            "/provider",
+            "This address cannot be used for a provider",
+        )),
+    }
 }
 
 /// Trusted host service that lets Tern dispatch registry operations as the
@@ -121,6 +191,8 @@ pub struct Status {
     pub provider: Option<ProviderSettings>,
     /// Whether a key is stored.
     pub key_configured: bool,
+    /// Whether draft prompts may list library files for a remote provider.
+    pub share_library: bool,
     /// Prices used for reservations.
     pub pricing: Pricing,
     /// Budgets and bounds.
@@ -134,6 +206,7 @@ pub struct Status {
 }
 
 fn status(settings: Option<Settings>, usage: Ledger) -> Status {
+    let share_library = settings.as_ref().is_some_and(|s| s.share_library);
     let (provider, key_configured, pricing, limits) = match settings {
         Some(s) => (Some(s.provider), s.key.is_some(), s.pricing, s.limits),
         None => (None, false, Pricing::default(), Limits::default()),
@@ -143,6 +216,7 @@ fn status(settings: Option<Settings>, usage: Ledger) -> Status {
         remaining_cost_micros: usage.remaining_cost(&limits),
         provider,
         key_configured,
+        share_library,
         pricing,
         limits,
         usage,
@@ -158,6 +232,20 @@ pub(crate) fn load(store: &Store, network: &str) -> Result<(Option<Settings>, Le
                 .unwrap_or_default(),
         ))
     })?)
+}
+
+/// The provider other approvals refer to: its kind, its origin (scheme, host
+/// and port) and its host for a person to read.
+pub(crate) fn destination(
+    tx: &impl ReadTransaction,
+    network: &str,
+) -> Result<Option<(ProviderKind, String, String)>, ApiError> {
+    Ok(tx.get(SETTINGS, network)?.and_then(|row| {
+        let provider = row.value.provider;
+        let url = provider.validate().ok()?;
+        let host = url.host_str()?.to_owned();
+        Some((provider.kind, url.origin().ascii_serialization(), host))
+    }))
 }
 
 struct GetStatus;
@@ -191,9 +279,15 @@ pub struct ConfigureInput {
     /// New key for a remote provider. Never returned or logged.
     #[serde(default)]
     pub api_key: Option<String>,
-    /// Keep the stored key instead of supplying a new one.
+    /// Keep the stored key instead of supplying a new one. Only while the
+    /// scheme, host and port of the endpoint stay the same.
     #[serde(default)]
     pub keep_key: bool,
+    /// Allow draft prompts to list names, hashes and kinds of library files
+    /// for a remote provider. Off unless set. A local provider always gets
+    /// the listing.
+    #[serde(default)]
+    pub share_library: bool,
     /// Prices for reservations. Ignored for local providers.
     #[serde(default)]
     pub pricing: Pricing,
@@ -232,13 +326,34 @@ fn invalid(path: &str, message: &str) -> ApiError {
     error
 }
 
+/// The endpoint of a provider the caller may save, and whether it is private.
+fn endpoint(ctx: &Context, provider: &ProviderSettings) -> Result<(Url, bool), ApiError> {
+    let url = provider
+        .validate()
+        .map_err(|error| invalid("/provider", &error.to_string()))?;
+    let private = private_target(provider, &url)?;
+    if private && (ctx.principal.kind() != PrincipalKind::Staff || !ctx.principal.allows(PRIVATE)) {
+        let mut error = ApiError::new(
+            ErrorCode::Forbidden,
+            "Only an owner of the whole installation may use a loopback or private address",
+        );
+        error.details = json!({ "path": "/provider" });
+        return Err(error);
+    }
+    Ok((url, private))
+}
+
 enum KeyChange {
     None,
     Keep,
     Replace,
 }
 
-fn check(input: &ConfigureInput, current: Option<&Settings>) -> Result<KeyChange, ApiError> {
+fn check(
+    ctx: &Context,
+    input: &ConfigureInput,
+    current: Option<&Settings>,
+) -> Result<KeyChange, ApiError> {
     if input.limits.max_rounds == 0 || input.limits.max_completion_tokens == 0 {
         return Err(invalid("/limits", "Allow at least one round and one token"));
     }
@@ -248,10 +363,8 @@ fn check(input: &ConfigureInput, current: Option<&Settings>) -> Result<KeyChange
         }
         return Ok(KeyChange::None);
     };
-    provider
-        .validate()
-        .map_err(|error| invalid("/provider", &error.to_string()))?;
-    let stored = current.is_some_and(|s| s.key.is_some());
+    let (url, _) = endpoint(ctx, provider)?;
+    let stored = current.filter(|s| s.key.is_some());
     match (provider.kind, &input.api_key, input.keep_key) {
         (_, Some(_), true) => Err(invalid("/keep_key", "Supply a new key or keep the old one")),
         (ProviderKind::Local, Some(_), _) | (ProviderKind::Local, None, true) => {
@@ -262,11 +375,32 @@ fn check(input: &ConfigureInput, current: Option<&Settings>) -> Result<KeyChange
             ApiKey::new(key.as_str()).map_err(|error| invalid("/api_key", &error.to_string()))?;
             Ok(KeyChange::Replace)
         }
-        (ProviderKind::Remote, None, true) if stored => Ok(KeyChange::Keep),
+        // A key belongs to the scheme, host and port it was entered for. A
+        // new address must never receive it.
+        (ProviderKind::Remote, None, true) if stored.is_some() => {
+            let same = stored
+                .and_then(|s| s.provider.validate().ok())
+                .is_some_and(|saved| saved.origin() == url.origin());
+            if same {
+                Ok(KeyChange::Keep)
+            } else {
+                Err(invalid("/api_key", "Enter the key for the new address"))
+            }
+        }
         (ProviderKind::Remote, None, _) => {
             Err(invalid("/api_key", "A remote provider needs a key"))
         }
     }
+}
+
+/// Does this input change the provider's kind or move it to another scheme,
+/// host or port, or remove it? Approvals given for the old one end then.
+fn moves(input: &ConfigureInput, current: Option<&Settings>) -> bool {
+    let target = |provider: &ProviderSettings| {
+        let url = provider.validate().ok()?;
+        Some((provider.kind, url.origin()))
+    };
+    input.provider.as_ref().and_then(target) != current.and_then(|s| target(&s.provider))
 }
 
 impl Mutation for Configure {
@@ -284,9 +418,26 @@ impl Mutation for Configure {
             "provider": input.provider,
             "api_key": key,
             "keep_key": input.keep_key,
+            "share_library": input.share_library,
             "pricing": input.pricing,
             "limits": input.limits,
         }))
+    }
+
+    fn related_grants(
+        input: &ConfigureInput,
+        _: &impl ReadTransaction,
+    ) -> Result<Vec<String>, ApiError> {
+        let private = input
+            .provider
+            .as_ref()
+            .and_then(|provider| Some((provider, provider.validate().ok()?)))
+            .is_some_and(|(provider, url)| private_target(provider, &url).unwrap_or(true));
+        Ok(if private {
+            vec![PRIVATE.into()]
+        } else {
+            Vec::new()
+        })
     }
 
     fn preview(
@@ -295,9 +446,10 @@ impl Mutation for Configure {
         input: &ConfigureInput,
         state: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let network = kraken::network(ctx)?.to_string();
+        let id = kraken::network(ctx)?;
+        let network = id.to_string();
         let current = state.get(SETTINGS, network.as_str())?;
-        let change = check(input, current.as_ref().map(|row| &row.value))?;
+        let change = check(ctx, input, current.as_ref().map(|row| &row.value))?;
         let key = match change {
             KeyChange::None => "none",
             KeyChange::Keep => "kept",
@@ -308,27 +460,51 @@ impl Mutation for Configure {
             && provider.kind == ProviderKind::Remote
         {
             warnings.push(format!(
-                "Prompts and the selected content schema will be sent to {}",
+                "Prompts, Tern's instructions, the content schema of a draft and earlier answers of the same turn will be sent to {}",
                 provider
                     .validate()
                     .ok()
                     .and_then(|url| url.host_str().map(str::to_owned))
                     .unwrap_or_default()
             ));
+            warnings.push(if input.share_library {
+                format!("Item and mob drafts also send the names, hashes and kinds of up to {ASSET_ROWS} files of the asset library")
+            } else {
+                "File names of the asset library are not sent".into()
+            });
             if input.limits.cost_budget_micros == 0 {
                 warnings.push("The cost budget is zero, so no request will be sent".into());
             }
         }
+        warnings.push(if input.provider.is_some() {
+            "AI moderation assist uses the same provider, key and budgets".into()
+        } else {
+            "AI moderation assist uses the same provider, so it stops as well".into()
+        });
+        let withdrawn = moves(input, current.as_ref().map(|row| &row.value))
+            && assist::remote_approved(state, id)?;
+        let mut resources = vec![format!("assistant:{network}")];
+        if withdrawn {
+            warnings.push(
+                "The provider's address or kind changes, so the approval to send moderation evidence to a remote provider is withdrawn. Approve it again if the new provider may receive it"
+                    .into(),
+            );
+            resources.push(format!("moderation.assist:{network}"));
+        }
         Ok(Preview {
-            observed: json!({ "revision": current.map(|row| row.version) }),
+            observed: json!({
+                "revision": current.map(|row| row.version),
+                "withdraws_remote_evidence": withdrawn,
+            }),
             impact: Impact {
                 changes: json!({
                     "provider": input.provider,
                     "key": key,
+                    "share_library": input.share_library,
                     "pricing": input.pricing,
                     "limits": input.limits,
                 }),
-                resources: vec![format!("assistant:{network}")],
+                resources,
                 warnings,
                 ..Impact::default()
             },
@@ -341,9 +517,13 @@ impl Mutation for Configure {
         input: ConfigureInput,
         tx: &mut WriteTx,
     ) -> Result<Configured, ApiError> {
-        let network = kraken::network(ctx)?.to_string();
+        let id = kraken::network(ctx)?;
+        let network = id.to_string();
         let current = tx.get(SETTINGS, network.as_str())?;
-        let change = check(&input, current.as_ref().map(|row| &row.value))?;
+        let change = check(ctx, &input, current.as_ref().map(|row| &row.value))?;
+        if moves(&input, current.as_ref().map(|row| &row.value)) {
+            assist::withdraw_remote(tx, id)?;
+        }
         let Some(provider) = input.provider else {
             if let Some(row) = current {
                 tx.delete(SETTINGS, network.as_str(), Some(row.version))?;
@@ -354,6 +534,7 @@ impl Mutation for Configure {
                 limits: input.limits,
             });
         };
+        let (_, private_target) = endpoint(ctx, &provider)?;
         let key = match change {
             KeyChange::None => None,
             KeyChange::Keep => current.as_ref().and_then(|row| row.value.key.clone()),
@@ -373,6 +554,8 @@ impl Mutation for Configure {
             key,
             pricing: input.pricing,
             limits: input.limits,
+            private_target,
+            share_library: input.share_library,
         };
         let key_configured = settings.key.is_some();
         tx.put(
@@ -438,14 +621,29 @@ impl Meter for StoreMeter {
     }
 }
 
+/// Longest wait for the address of a provider.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Open the sealed key and build the client and meter of a network's
 /// provider. Tern and AI moderation assist both use this, never a copy.
-pub(crate) fn connect(
+///
+/// The provider's name is resolved once and the client is bound to the
+/// checked addresses. `None` means no permitted address was found; callers
+/// must not say more than that.
+pub(crate) async fn connect(
     store: &Store,
     network: &str,
     settings: &Settings,
     timeout: Duration,
-) -> Result<(OpenAiCompatible, StoreMeter), ApiError> {
+) -> Result<Option<(OpenAiCompatible, StoreMeter)>, ApiError> {
+    let url = settings
+        .provider
+        .validate()
+        .map_err(|_| unavailable("The assistant provider settings are invalid"))?;
+    let lookup = hooks::resolve(&url, |ip| settings.judge(ip));
+    let Ok(Ok(addresses)) = tokio::time::timeout(timeout.min(RESOLVE_TIMEOUT), lookup).await else {
+        return Ok(None);
+    };
     let key = match &settings.key {
         Some(sealed) => {
             let node = sealing::existing(store.data_dir(), KEY_FILE).map_err(|_| sealed_key())?;
@@ -455,7 +653,7 @@ pub(crate) fn connect(
         }
         None => None,
     };
-    let provider = OpenAiCompatible::new(settings.provider.clone(), key, timeout)
+    let provider = OpenAiCompatible::pinned(settings.provider.clone(), key, timeout, &addresses)
         .map_err(|_| unavailable("The assistant provider settings are invalid"))?;
     let meter = StoreMeter {
         store: store.clone(),
@@ -464,7 +662,7 @@ pub(crate) fn connect(
         limits: settings.limits,
         pricing: settings.pricing,
     };
-    Ok((provider, meter))
+    Ok(Some((provider, meter)))
 }
 
 /// Input of `assistant.turn`.
@@ -553,23 +751,72 @@ fn decode<T: serde::de::DeserializeOwned>(payload: &Value) -> Result<(), Rejecti
 }
 
 /// Parse a model answer and check its payload against the content type.
-pub fn validate_draft(kind: DraftKind, answer: &str) -> Result<DraftProposal, Rejection> {
+pub fn validate_draft(
+    kind: DraftKind,
+    answer: &str,
+    models: &LibraryModels,
+) -> Result<DraftProposal, Rejection> {
     let draft = DraftProposal::parse(kind, answer)?;
-    check_payload(&draft)?;
+    check_payload(&draft, models)?;
     Ok(draft)
 }
 
-fn check_payload(draft: &DraftProposal) -> Result<(), Rejection> {
+fn check_payload(draft: &DraftProposal, models: &LibraryModels) -> Result<(), Rejection> {
     match draft.kind {
+        // A model must be a file of the network's library, never an invented
+        // reference. Without one the item uses the look of its base material.
+        DraftKind::Item if !models.allow(&draft.payload["model"]) => Err(Rejection::new(
+            "/payload/model",
+            "Leave out model, or use the exact path and hash of a model in the network's asset library",
+        )),
         DraftKind::Item => decode::<atoll_content::Item>(&draft.payload),
         DraftKind::Mob => decode::<atoll_content::Mob>(&draft.payload),
         DraftKind::Menu => decode::<atoll_kraken::builtin::Menu>(&draft.payload),
     }
 }
 
+/// Path and digest of every model file an item draft may reference.
+#[derive(Debug, Default)]
+pub struct LibraryModels(BTreeSet<(String, String)>);
+
+impl LibraryModels {
+    fn load(store: &Store, scope: &str) -> Result<Self, ApiError> {
+        use atoll_pack::assets::AssetKind;
+        let kinds = [AssetKind::Blockbench, AssetKind::Model];
+        let rows = store.read(|tx| crate::assets::library(tx, scope, &kinds, usize::MAX))?;
+        Ok(Self(
+            rows.into_iter()
+                .map(|row| (row.path, row.hash.to_string()))
+                .collect(),
+        ))
+    }
+
+    /// No model at all, or exactly one of the library's files.
+    fn allow(&self, model: &Value) -> bool {
+        model.is_null()
+            || matches!((model["path"].as_str(), model["hash"].as_str()), (Some(path), Some(hash))
+                if self.0.contains(&(path.to_owned(), hash.to_owned())))
+    }
+}
+
 /// Most library rows and bytes listed in a draft prompt.
 const ASSET_ROWS: usize = 40;
 const ASSET_BYTES: usize = 4096;
+
+/// Replaces [asset_context] when the listing is not shared with a remote
+/// provider. Says nothing about what the library holds.
+fn unlisted_context(kind: DraftKind) -> String {
+    match kind {
+        DraftKind::Item => {
+            " The network's asset library is not listed here: leave out the model field."
+        }
+        DraftKind::Mob => {
+            " The network's asset library is not listed here; leave asset references out and add a question asking the author for the model."
+        }
+        DraftKind::Menu => "",
+    }
+    .into()
+}
 
 /// Library assets a draft of this kind can reference, bounded in rows and
 /// bytes so the prompt stays within its budget.
@@ -583,6 +830,9 @@ fn asset_context(store: &atoll_store::Store, scope: &str, kind: DraftKind) -> St
     let Ok(rows) = store.read(|tx| crate::assets::library(tx, scope, kinds, ASSET_ROWS)) else {
         return String::new();
     };
+    if rows.is_empty() && kind == DraftKind::Item {
+        return " The network's asset library has no models yet: leave out the model field.".into();
+    }
     if rows.is_empty() {
         return " The network's asset library has no files for this kind yet; leave asset references out and add a question asking the author to upload the model.".into();
     }
@@ -606,8 +856,13 @@ fn system_prompt(input: &TurnInput, assets: &str) -> String {
             "{base} Use the shape {{\"answer\": string}}. Explain how to do things in Atoll Studio; do not invent state."
         ),
         (AssistantMode::Draft, Some(kind)) => format!(
-            "{base} Draft one {label}. Use the shape {{\"key\": \"namespace:path\", \"name\": string, \"payload\": object, \"assumptions\": [string], \"questions\": [string]}}. Record every choice the brief left open under assumptions and every unresolved point under questions.{assets} The payload must match this JSON Schema exactly:\n{schema}",
+            "{base} Draft one {label}.{extra} Use the shape {{\"key\": \"namespace:path\", \"name\": string, \"payload\": object, \"assumptions\": [string], \"questions\": [string]}}. Record every choice the brief left open under assumptions and every unresolved point under questions.{assets} The payload must match this JSON Schema exactly:\n{schema}",
             label = kind.label(),
+            extra = match kind {
+                DraftKind::Item =>
+                    " The model field is optional: without it the item keeps the look of its base material. Set it only to a model listed for this network.",
+                _ => "",
+            },
             schema = payload_schema(kind),
         ),
         _ => format!(
@@ -616,9 +871,36 @@ fn system_prompt(input: &TurnInput, assets: &str) -> String {
     }
 }
 
-fn turn_error(error: TurnError) -> ApiError {
-    let steps = json!(error.steps());
+/// All a caller learns about a private address that did not answer as a
+/// provider, or about a name that leads to no permitted address.
+const NOT_USABLE: &str = "No usable provider answered at the saved address. Check the base address, the key, the model name and that the server is running.";
+
+/// For [Settings::needs_owner].
+const SAVE_AGAIN: &str = "This provider uses a loopback or private address and was saved before that needed an owner's permission. An owner of the whole installation must save it again in the Tern settings.";
+
+/// What to say when [connect] found no permitted address.
+fn unusable(settings: &Settings) -> &'static str {
+    if settings.needs_owner() {
+        SAVE_AGAIN
+    } else {
+        NOT_USABLE
+    }
+}
+
+/// `private` hides what answered at a loopback or private address, in the
+/// message and in the recorded rounds.
+fn turn_error(error: TurnError, private: bool) -> ApiError {
+    let mut steps = error.steps().to_vec();
+    if private {
+        for step in &mut steps {
+            if let StepResult::Failed { message } = &mut step.result {
+                *message = NOT_USABLE.to_owned();
+            }
+        }
+    }
+    let steps = json!(steps);
     let mut api = match &error {
+        TurnError::Provider(..) | TurnError::Deadline(_) if private => unavailable(NOT_USABLE),
         TurnError::Meter(MeterError::Limit(limit), _) => {
             ApiError::new(ErrorCode::RateLimited, limit.to_string())
         }
@@ -690,6 +972,54 @@ fn proposable(host: &AssistantHost, ctx: &Context, name: &str) -> Result<(), Api
     Ok(())
 }
 
+/// Check everything that would make a draft fail after the model answered:
+/// the caller's grants, the environment and the content schema stored for the
+/// network. A refused turn calls no model, charges nothing and leaves no draft.
+fn draftable(
+    host: &AssistantHost,
+    ctx: &Context,
+    kind: DraftKind,
+    environment: &str,
+) -> Result<(), ApiError> {
+    for operation in ["kraken.draft.create", "kraken.draft.add"] {
+        // Every Kraken change also reads content as the caller.
+        let readable = ctx.principal.allows(kraken::READ);
+        let allowed = proposable(host, ctx, operation).is_ok() && readable;
+        allowed.then_some(()).ok_or_else(|| {
+            let mut error = ApiError::new(
+                ErrorCode::Forbidden,
+                "Your role may not create content drafts. Ask an admin for a role that may, such as developer",
+            );
+            error.details = json!({ "operation": operation });
+            error
+        })?;
+    }
+    let cms = kraken::service(ctx)?;
+    if !cms.environments()?.iter().any(|e| e.name == environment) {
+        return Err(invalid(
+            "/environment",
+            "This Kraken environment does not exist. Choose an existing one, such as dev",
+        ));
+    }
+    let (schema, version) = draft_schema(kind);
+    let stored = cms.schema(schema, version)?;
+    let message = match (stored, kind) {
+        (None, DraftKind::Menu) => {
+            "The content schema for menus is not installed. A staff reviewer installs it with the operation kraken.schema.install_interactions"
+        }
+        (None, _) => {
+            "The content schema for this kind is not installed. Open Kraken CMS and choose Install pack schemas"
+        }
+        (Some(stored), _) if !atoll_kraken::builtin::is_current(&stored) => {
+            "This network has an older content schema for this kind, which cannot store what Tern drafts. Atoll cannot upgrade an installed schema yet, so drafts of this kind are not available here"
+        }
+        _ => return Ok(()),
+    };
+    let mut error = unavailable(message);
+    error.details = json!({ "schema": schema, "version": version });
+    Err(error)
+}
+
 struct TakeTurn;
 
 impl Operation for TakeTurn {
@@ -713,13 +1043,7 @@ impl ReadOperation for TakeTurn {
         }
         let kind = match (input.mode, input.kind, &input.environment) {
             (AssistantMode::Draft, Some(kind), Some(env)) if !env.is_empty() => {
-                let (schema, version) = draft_schema(kind);
-                let cms = kraken::service(ctx)?;
-                if cms.schema(schema, version)?.is_none() {
-                    let mut error = unavailable("Install the content schema for this kind first");
-                    error.details = json!({ "schema": schema, "version": version });
-                    return Err(error);
-                }
+                draftable(&host, ctx, kind, env)?;
                 Some(kind)
             }
             (AssistantMode::Draft, ..) => {
@@ -739,15 +1063,23 @@ impl ReadOperation for TakeTurn {
             .unwrap_or_default()
             .saturating_sub(Duration::from_secs(1));
         // A draft can only reference a model that exists in the library.
+        let models = LibraryModels::load(&store, &ctx.principal.scope)?;
         let assets = kind.map_or_else(String::new, |k| {
-            asset_context(&store, &ctx.principal.scope, k)
+            if settings.lists_library() {
+                asset_context(&store, &ctx.principal.scope, k)
+            } else {
+                unlisted_context(k)
+            }
         });
-        let (provider, meter) = connect(&store, &network, &settings, remaining.min(host.timeout))?;
+        let deadline = Instant::now() + remaining;
+        let private = settings.private_target;
+        let (provider, meter) = connect(&store, &network, &settings, remaining.min(host.timeout))
+            .await?
+            .ok_or_else(|| unavailable(unusable(&settings)))?;
         let messages = vec![
             Message::new(Role::System, system_prompt(&input, &assets)),
             Message::new(Role::User, input.prompt.clone()),
         ];
-        let deadline = Instant::now() + remaining;
         let mut turn = Turn {
             mode: input.mode,
             provider: settings.provider.clone(),
@@ -768,10 +1100,10 @@ impl ReadOperation for TakeTurn {
                     &settings.limits,
                     messages,
                     deadline,
-                    |answer| validate_draft(kind, answer),
+                    |answer| validate_draft(kind, answer, &models),
                 )
                 .await
-                .map_err(turn_error)?;
+                .map_err(|error| turn_error(error, private))?;
                 turn.steps = outcome.steps;
                 let draft = outcome.value;
                 let model = turn
@@ -811,7 +1143,7 @@ impl ReadOperation for TakeTurn {
                     },
                 )
                 .await
-                .map_err(turn_error)?;
+                .map_err(|error| turn_error(error, private))?;
                 turn.steps = outcome.steps;
                 let proposal = outcome.value;
                 // A denied authorization ends the turn; it is never repaired.
@@ -841,7 +1173,7 @@ impl ReadOperation for TakeTurn {
                     },
                 )
                 .await
-                .map_err(turn_error)?;
+                .map_err(|error| turn_error(error, private))?;
                 turn.steps = outcome.steps;
                 turn.answer = Some(outcome.value);
             }
@@ -850,6 +1182,149 @@ impl ReadOperation for TakeTurn {
         turn.remaining_tokens = turn.usage.remaining_tokens(&settings.limits);
         turn.remaining_cost_micros = turn.usage.remaining_cost(&settings.limits);
         Ok(turn)
+    }
+}
+
+/// Input of `assistant.test`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestInput {}
+
+/// What the provider answered to a connection test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TestOutcome {
+    /// The provider answered a chat completion.
+    Ok,
+    /// No usable provider at a loopback or private address, or a name that
+    /// leads to no permitted address. Deliberately says no more.
+    NotUsable,
+    /// Nothing answered at the base address.
+    Unreachable,
+    /// The provider refused the key.
+    WrongKey,
+    /// The provider does not know the model, or the address has the wrong path.
+    ModelUnknown,
+    /// The provider answered with another error status.
+    Rejected,
+    /// Something answered, but not as an OpenAI-compatible endpoint.
+    Unreadable,
+    /// No answer arrived in time.
+    Timeout,
+    /// A budget or limit of this network stopped the request.
+    Limit,
+}
+
+/// Result of `assistant.test`, in plain words. Never includes the key or
+/// the provider's response body.
+#[derive(Serialize, JsonSchema)]
+pub struct TestResult {
+    /// Machine-readable outcome.
+    pub outcome: TestOutcome,
+    /// What happened and what to check, for a person.
+    pub message: String,
+    /// Model the provider reported, after a successful answer.
+    pub model: Option<String>,
+}
+
+/// Fixed explanation of a failed connection test. `private` hides what
+/// answered at a loopback or private address.
+fn explain(error: &TurnError, private: bool) -> (TestOutcome, String) {
+    use atoll_ai::ProviderError;
+    match error {
+        TurnError::Meter(error, _) => (TestOutcome::Limit, error.to_string()),
+        _ if private => (TestOutcome::NotUsable, NOT_USABLE.into()),
+        TurnError::Provider(ProviderError::Unavailable, _) => (
+            TestOutcome::Unreachable,
+            "Nothing answered at this address. Check the base address and that the server is running.".into(),
+        ),
+        TurnError::Provider(ProviderError::Rejected(401 | 403), _) => (
+            TestOutcome::WrongKey,
+            "The provider refused the key. Check the API key or replace it.".into(),
+        ),
+        TurnError::Provider(ProviderError::Rejected(404), _) => (
+            TestOutcome::ModelUnknown,
+            "The provider does not know this model, or the base address has the wrong path. Check the model name and that the address ends before /chat/completions.".into(),
+        ),
+        TurnError::Provider(ProviderError::Rejected(status), _) => (
+            TestOutcome::Rejected,
+            format!("The provider rejected the request with status {status}."),
+        ),
+        TurnError::Provider(ProviderError::Protocol, _) => (
+            TestOutcome::Unreadable,
+            "Something answered, but not as an OpenAI-compatible endpoint. Check the base address.".into(),
+        ),
+        TurnError::Provider(ProviderError::Uncertain, _) | TurnError::Deadline(_) => (
+            TestOutcome::Timeout,
+            "The provider did not answer in time.".into(),
+        ),
+        // The test accepts any answer, so these cannot happen.
+        TurnError::Invalid(..) | TurnError::Repeated(..) => (
+            TestOutcome::Unreadable,
+            "The provider returned an unreadable answer.".into(),
+        ),
+    }
+}
+
+/// Longest wait for a connection test.
+const TEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+struct TestConnection;
+
+impl Operation for TestConnection {
+    type Input = TestInput;
+    type Output = TestResult;
+    const NAME: &'static str = "assistant.test";
+    const SUMMARY: &'static str = "Send one short request to the configured assistant provider";
+    const DESCRIPTION: &'static str = "Checks the saved provider settings and key with one small chat completion and explains the answer in plain words: working, wrong address, wrong key, unknown model or no answer in time. For a loopback or private address it only says whether a usable provider answered. Spends a few tokens of the network's budget. Never returns the key or the provider's response body.";
+    const CAPABILITY: &'static str = MANAGE;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = false;
+}
+
+impl ReadOperation for TestConnection {
+    async fn execute(&self, ctx: &Context, _: TestInput) -> Result<TestResult, ApiError> {
+        let (network, store) = scope(ctx)?;
+        let (settings, _) = load(&store, &network)?;
+        let settings =
+            settings.ok_or_else(|| unavailable("No assistant provider is configured"))?;
+        let deadline = Instant::now() + TEST_TIMEOUT;
+        let Some((provider, meter)) = connect(&store, &network, &settings, TEST_TIMEOUT).await?
+        else {
+            return Ok(TestResult {
+                outcome: TestOutcome::NotUsable,
+                message: unusable(&settings).into(),
+                model: None,
+            });
+        };
+        let limits = Limits {
+            max_completion_tokens: 16,
+            max_rounds: 1,
+            max_repairs: 0,
+            ..settings.limits
+        };
+        let messages = vec![
+            Message::new(
+                Role::System,
+                "Connection test. Answer with the JSON object {\"ok\": true}.",
+            ),
+            Message::new(Role::User, "ping"),
+        ];
+        match atoll_ai::run(&provider, &meter, &limits, messages, deadline, |_| Ok(())).await {
+            Ok(outcome) => Ok(TestResult {
+                outcome: TestOutcome::Ok,
+                message: "The provider answered. Tern is ready.".into(),
+                model: outcome.steps.last().map(|step| step.model.clone()),
+            }),
+            Err(error) => {
+                let (outcome, message) = explain(&error, settings.private_target);
+                Ok(TestResult {
+                    outcome,
+                    message,
+                    model: None,
+                })
+            }
+        }
     }
 }
 
@@ -885,7 +1360,11 @@ impl ReadOperation for Stage {
         if !atoll_ai::proposal::valid_key(&draft.key) {
             return Err(invalid("/draft/key", "Use a lowercase namespaced key"));
         }
-        check_payload(&draft).map_err(|rejection| {
+        // The library may have changed since the turn, and the user may have
+        // edited the proposal.
+        let (_, store) = scope(ctx)?;
+        let models = LibraryModels::load(&store, &ctx.principal.scope)?;
+        check_payload(&draft, &models).map_err(|rejection| {
             let mut error = invalid(&format!("/draft{}", rejection.path), &rejection.reason);
             error.details["rejection"] = json!(rejection);
             error
@@ -908,5 +1387,123 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read_hidden(GetStatus, None)?;
     registry.register_read_hidden(TakeTurn, Some(TURN_BUDGET))?;
     registry.register_read_hidden(Stage, None)?;
+    registry.register_read_hidden(TestConnection, Some(TEST_TIMEOUT + Duration::from_secs(5)))?;
     registry.register_mutation(Configure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_ai::ProviderError;
+
+    fn settings(kind: ProviderKind, private_target: bool) -> Settings {
+        Settings {
+            provider: ProviderSettings {
+                kind,
+                endpoint: "https://models.example.test/v1".into(),
+                model: "m".into(),
+            },
+            key: None,
+            pricing: Pricing::default(),
+            limits: Limits::default(),
+            private_target,
+            share_library: false,
+        }
+    }
+
+    #[test]
+    fn a_resolved_address_must_match_what_was_saved() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let remote = settings(ProviderKind::Remote, false);
+        let granted = settings(ProviderKind::Local, true);
+        // A remote name that starts to point inside is not contacted.
+        assert_eq!(remote.judge(ip("8.8.8.8")), Answer::Use);
+        for inside in ["10.0.0.5", "127.0.0.1", "169.254.169.254", "fe80::1"] {
+            assert_eq!(remote.judge(ip(inside)), Answer::Refuse, "{inside}");
+        }
+        // A local name must stay on the private network.
+        assert_eq!(granted.judge(ip("10.0.0.5")), Answer::Use);
+        assert_eq!(granted.judge(ip("8.8.8.8")), Answer::Refuse);
+        // Settings from before the grant existed fail closed.
+        let unmarked = settings(ProviderKind::Local, false);
+        assert_eq!(unmarked.judge(ip("127.0.0.1")), Answer::Refuse);
+        // Metadata addresses are never used. A link-local answer next to a
+        // private one is left out, as for a `.local` name.
+        assert_eq!(granted.judge(ip("fd00:ec2::254")), Answer::Refuse);
+        for skipped in ["169.254.169.254", "fe80::1"] {
+            assert_eq!(granted.judge(ip(skipped)), Answer::Skip, "{skipped}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_leads_inside_is_refused_before_any_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut remote = settings(ProviderKind::Remote, false);
+        remote.provider.endpoint = "https://localhost:9/v1".into();
+        let refused = connect(&store, "n", &remote, Duration::from_secs(5)).await;
+        assert!(matches!(refused, Ok(None)));
+    }
+
+    #[test]
+    fn only_a_public_provider_is_explained_in_detail() {
+        let failed = |error| TurnError::Provider(error, Vec::new());
+        for (error, public) in [
+            (ProviderError::Unavailable, TestOutcome::Unreachable),
+            (ProviderError::Rejected(401), TestOutcome::WrongKey),
+            (ProviderError::Rejected(404), TestOutcome::ModelUnknown),
+            (ProviderError::Rejected(500), TestOutcome::Rejected),
+            (ProviderError::Protocol, TestOutcome::Unreadable),
+            (ProviderError::Uncertain, TestOutcome::Timeout),
+        ] {
+            assert_eq!(explain(&failed(error), false).0, public);
+            // Every failure at a private address reads the same.
+            assert_eq!(
+                explain(&failed(error), true),
+                (TestOutcome::NotUsable, NOT_USABLE.to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_turn_says_the_same_for_every_private_failure() {
+        let steps = |error: ProviderError| {
+            vec![Step {
+                round: 1,
+                model: "m".into(),
+                usage: None,
+                result: StepResult::Failed {
+                    message: error.to_string(),
+                },
+            }]
+        };
+        let failures = [
+            ProviderError::Unavailable,
+            ProviderError::Rejected(401),
+            ProviderError::Rejected(503),
+            ProviderError::Protocol,
+            ProviderError::Uncertain,
+        ];
+        let mut seen = BTreeSet::new();
+        for error in failures {
+            // A public provider is explained, also in the recorded round.
+            let public = turn_error(TurnError::Provider(error, steps(error)), false);
+            assert!(public.details.to_string().contains(&error.to_string()));
+            for private in [
+                TurnError::Provider(error, steps(error)),
+                TurnError::Deadline(steps(error)),
+            ] {
+                let api = turn_error(private, true);
+                assert_eq!(api.code, ErrorCode::Unavailable);
+                seen.insert(serde_json::to_string(&api).unwrap());
+            }
+        }
+        // One text for all of them, so nothing can be told apart.
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        for text in seen {
+            for detail in ["401", "503", "unreachable", "unreadable", "in time"] {
+                assert!(!text.contains(detail), "{detail} in {text}");
+            }
+        }
+    }
 }

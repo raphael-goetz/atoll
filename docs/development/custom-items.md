@@ -17,6 +17,16 @@ get a fresh ID even when it uses a retired item's old key.
 A payload for `port:token` could look like this. Replace the illustrative digest
 with the BLAKE3 of the imported model.
 
+`model` is optional. Most custom items are a vanilla-looking item with their
+own name, lore and behavior: leave `model` out and the item renders as its
+base `material` on every client, with or without the resource pack. Such an
+item gets no item model selector, sends no `minecraft:item_model` component,
+adds no files to the pack and is shown even where the pack is not loaded. It
+keeps its permanent ID in `minecraft:custom_data`, its name, lore, components,
+permission and hooks. Its default use cooldown group is `atoll:item/<id>`, so
+it never shares a cooldown with the vanilla material. The Studio item editor
+says "uses the look of <material>" while no model is set.
+
 ```json
 {
   "material": "minecraft:paper",

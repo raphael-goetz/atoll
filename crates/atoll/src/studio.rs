@@ -165,6 +165,7 @@ pub(super) fn router(
                 "/players/live",
                 "/players",
                 "/support",
+                "/settings/tern",
                 "/groups",
                 "/groups/{group}",
                 "/groups/{group}/instances/{instance}",

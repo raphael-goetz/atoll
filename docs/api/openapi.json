@@ -4357,7 +4357,7 @@
           },
           "keep_key": {
             "default": false,
-            "description": "Keep the stored key instead of supplying a new one.",
+            "description": "Keep the stored key instead of supplying a new one. Only while the\nscheme, host and port of the endpoint stay the same.",
             "type": "boolean"
           },
           "limits": {
@@ -4390,6 +4390,11 @@
               }
             ],
             "description": "Provider to use, or none to disable the assistant."
+          },
+          "share_library": {
+            "default": false,
+            "description": "Allow draft prompts to list names, hashes and kinds of library files\nfor a remote provider. Off unless set. A local provider always gets\nthe listing.",
+            "type": "boolean"
           }
         },
         "title": "ConfigureInput",
@@ -4847,6 +4852,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "share_library": {
+            "description": "Whether draft prompts may list library files for a remote provider.",
+            "type": "boolean"
+          },
           "usage": {
             "$ref": "#/components/schemas/assistant.status.Output/$defs/Ledger",
             "description": "Cumulative usage."
@@ -4855,6 +4864,7 @@
         "required": [
           "provider",
           "key_configured",
+          "share_library",
           "pricing",
           "limits",
           "usage",
@@ -4862,6 +4872,91 @@
           "remaining_cost_micros"
         ],
         "title": "Status",
+        "type": "object"
+      },
+      "assistant.test.Input": {
+        "additionalProperties": false,
+        "description": "Input of `assistant.test`.",
+        "title": "TestInput",
+        "type": "object"
+      },
+      "assistant.test.Output": {
+        "$defs": {
+          "TestOutcome": {
+            "description": "What the provider answered to a connection test.",
+            "oneOf": [
+              {
+                "const": "ok",
+                "description": "The provider answered a chat completion.",
+                "type": "string"
+              },
+              {
+                "const": "not_usable",
+                "description": "No usable provider at a loopback or private address, or a name that\nleads to no permitted address. Deliberately says no more.",
+                "type": "string"
+              },
+              {
+                "const": "unreachable",
+                "description": "Nothing answered at the base address.",
+                "type": "string"
+              },
+              {
+                "const": "wrong_key",
+                "description": "The provider refused the key.",
+                "type": "string"
+              },
+              {
+                "const": "model_unknown",
+                "description": "The provider does not know the model, or the address has the wrong path.",
+                "type": "string"
+              },
+              {
+                "const": "rejected",
+                "description": "The provider answered with another error status.",
+                "type": "string"
+              },
+              {
+                "const": "unreadable",
+                "description": "Something answered, but not as an OpenAI-compatible endpoint.",
+                "type": "string"
+              },
+              {
+                "const": "timeout",
+                "description": "No answer arrived in time.",
+                "type": "string"
+              },
+              {
+                "const": "limit",
+                "description": "A budget or limit of this network stopped the request.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Result of `assistant.test`, in plain words. Never includes the key or\nthe provider's response body.",
+        "properties": {
+          "message": {
+            "description": "What happened and what to check, for a person.",
+            "type": "string"
+          },
+          "model": {
+            "description": "Model the provider reported, after a successful answer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/assistant.test.Output/$defs/TestOutcome",
+            "description": "Machine-readable outcome."
+          }
+        },
+        "required": [
+          "outcome",
+          "message",
+          "model"
+        ],
+        "title": "TestResult",
         "type": "object"
       },
       "assistant.turn.Input": {
@@ -28066,8 +28161,15 @@
                 "description": "Base item from the vanilla registry."
               },
               "model": {
-                "$ref": "#/components/schemas/item.engine.get.Output/$defs/AssetRef",
-                "description": "Static Java model or rigid Blockbench project for the pack compiler."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/AssetRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Static Java model or rigid Blockbench project for the pack compiler.\nWithout one the item looks like its base material on every client and\ntakes no part in the pack's model overrides; it keeps its identity,\nname, lore and behaviors."
               },
               "permission": {
                 "description": "Permission node, such as `port:item.token`, that a player needs to use,\nhit with, consume or wear this item. The server enforces it and never\nsends it to clients. Without a node every player may interact.",
@@ -28102,7 +28204,6 @@
               "lore",
               "translations",
               "material",
-              "model",
               "components",
               "tags",
               "fallback"
@@ -28558,8 +28659,15 @@
             "description": "Authored definition, including all translations and server-side tags."
           },
           "item_model": {
-            "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
-            "description": "Retained, target-specific item definition selector."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Retained, target-specific item definition selector. Absent for an\nitem without a model, which uses the look of its base material."
           },
           "key": {
             "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
@@ -28648,7 +28756,15 @@
                 "$ref": "#/components/schemas/item.engine.list.Output/$defs/ContentId"
               },
               "item_model": {
-                "$ref": "#/components/schemas/item.engine.list.Output/$defs/Key"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.list.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent for an item that uses the look of its base material."
               },
               "key": {
                 "$ref": "#/components/schemas/item.engine.list.Output/$defs/Key"
@@ -29044,8 +29160,15 @@
                 "description": "Base item from the vanilla registry."
               },
               "model": {
-                "$ref": "#/components/schemas/item.get.Output/$defs/AssetRef",
-                "description": "Static Java model or rigid Blockbench project for the pack compiler."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.get.Output/$defs/AssetRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Static Java model or rigid Blockbench project for the pack compiler.\nWithout one the item looks like its base material on every client and\ntakes no part in the pack's model overrides; it keeps its identity,\nname, lore and behaviors."
               },
               "permission": {
                 "description": "Permission node, such as `port:item.token`, that a player needs to use,\nhit with, consume or wear this item. The server enforces it and never\nsends it to clients. Without a node every player may interact.",
@@ -29080,7 +29203,6 @@
               "lore",
               "translations",
               "material",
-              "model",
               "components",
               "tags",
               "fallback"
@@ -29536,8 +29658,15 @@
             "description": "Authored definition, including all translations and server-side tags."
           },
           "item_model": {
-            "$ref": "#/components/schemas/item.get.Output/$defs/Key",
-            "description": "Retained, target-specific item definition selector."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/item.get.Output/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Retained, target-specific item definition selector. Absent for an\nitem without a model, which uses the look of its base material."
           },
           "key": {
             "$ref": "#/components/schemas/item.get.Output/$defs/Key",
@@ -30148,8 +30277,15 @@
                 "description": "Localized, styled `minecraft:custom_name`."
               },
               "item_model": {
-                "$ref": "#/components/schemas/item.give.Output/$defs/Key",
-                "description": "Value of `minecraft:item_model`."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.give.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Value of `minecraft:item_model`. Absent for an item without a\ncustom model, which then renders as its base material."
               },
               "lore": {
                 "description": "Localized `minecraft:lore`.",
@@ -30171,7 +30307,6 @@
               "custom_data",
               "material",
               "count",
-              "item_model",
               "patch",
               "display_name",
               "lore"
@@ -30381,7 +30516,15 @@
                 "$ref": "#/components/schemas/item.list.Output/$defs/ContentId"
               },
               "item_model": {
-                "$ref": "#/components/schemas/item.list.Output/$defs/Key"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.list.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent for an item that uses the look of its base material."
               },
               "key": {
                 "$ref": "#/components/schemas/item.list.Output/$defs/Key"
@@ -30921,8 +31064,15 @@
                 "description": "Localized, styled `minecraft:custom_name`."
               },
               "item_model": {
-                "$ref": "#/components/schemas/item.lookup.Input/$defs/Key",
-                "description": "Value of `minecraft:item_model`."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Input/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Value of `minecraft:item_model`. Absent for an item without a\ncustom model, which then renders as its base material."
               },
               "lore": {
                 "description": "Localized `minecraft:lore`.",
@@ -30944,7 +31094,6 @@
               "custom_data",
               "material",
               "count",
-              "item_model",
               "patch",
               "display_name",
               "lore"
@@ -31453,8 +31602,15 @@
                 "description": "Base item from the vanilla registry."
               },
               "model": {
-                "$ref": "#/components/schemas/item.lookup.Output/$defs/AssetRef",
-                "description": "Static Java model or rigid Blockbench project for the pack compiler."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.lookup.Output/$defs/AssetRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Static Java model or rigid Blockbench project for the pack compiler.\nWithout one the item looks like its base material on every client and\ntakes no part in the pack's model overrides; it keeps its identity,\nname, lore and behaviors."
               },
               "permission": {
                 "description": "Permission node, such as `port:item.token`, that a player needs to use,\nhit with, consume or wear this item. The server enforces it and never\nsends it to clients. Without a node every player may interact.",
@@ -31489,7 +31645,6 @@
               "lore",
               "translations",
               "material",
-              "model",
               "components",
               "tags",
               "fallback"
@@ -31945,8 +32100,15 @@
             "description": "Authored definition, including all translations and server-side tags."
           },
           "item_model": {
-            "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
-            "description": "Retained, target-specific item definition selector."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/item.lookup.Output/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Retained, target-specific item definition selector. Absent for an\nitem without a model, which uses the look of its base material."
           },
           "key": {
             "$ref": "#/components/schemas/item.lookup.Output/$defs/Key",
@@ -32118,8 +32280,15 @@
             "description": "Rendered name."
           },
           "item_model": {
-            "$ref": "#/components/schemas/item.preview.Output/$defs/Key",
-            "description": "Allocated item definition selector."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/item.preview.Output/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Allocated item definition selector, absent without a model."
           },
           "lore": {
             "description": "Rendered lore in display order.",
@@ -32129,8 +32298,15 @@
             "type": "array"
           },
           "model": {
-            "$ref": "#/components/schemas/item.preview.Output/$defs/AssetRef",
-            "description": "Frozen Java or Blockbench asset."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/item.preview.Output/$defs/AssetRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Frozen Java or Blockbench asset, absent for an item that uses the\nlook of its base material."
           }
         },
         "required": [
@@ -51204,6 +51380,11 @@
                 "type": "string"
               },
               {
+                "const": "provider_needs_owner",
+                "description": "The provider has a loopback or private address and was saved before\nthat needed permission. An owner of the installation must save it again;\ntriage then resumes by itself.",
+                "type": "string"
+              },
+              {
                 "const": "remote_not_approved",
                 "description": "The provider is remote and sending moderation material to it was not approved.",
                 "type": "string"
@@ -51588,6 +51769,11 @@
               {
                 "const": "no_provider",
                 "description": "The network has no model provider.",
+                "type": "string"
+              },
+              {
+                "const": "provider_needs_owner",
+                "description": "The provider has a loopback or private address and was saved before\nthat needed permission. An owner of the installation must save it again;\ntriage then resumes by itself.",
                 "type": "string"
               },
               {
@@ -75619,6 +75805,7 @@
             "type": "boolean"
           },
           "description": {
+            "description": "Shown to readers. Only the description tells two destinations on one\nhost apart, so name the receiver or channel. Never put a secret here.",
             "type": "string"
           },
           "development_http": {
@@ -75656,7 +75843,7 @@
             ]
           },
           "url": {
-            "description": "Public endpoint without embedded credentials or query parameters.",
+            "description": "Full address without user information or query parameters. It is stored\nsealed; reads and plans show only its scheme and host.",
             "type": "string"
           }
         },
@@ -75959,6 +76146,7 @@
             ]
           },
           "url": {
+            "description": "Scheme and host only. The full address is never returned.",
             "type": "string"
           }
         },
@@ -76532,6 +76720,7 @@
                 ]
               },
               "url": {
+                "description": "Scheme and host only. The full address is never returned.",
                 "type": "string"
               }
             },
@@ -76878,15 +77067,19 @@
         "additionalProperties": false,
         "properties": {
           "description": {
+            "description": "Shown to readers. Only the description tells two destinations on one\nhost apart, so name the receiver or channel. Never put a secret here.",
             "type": "string"
           },
           "environments": {
-            "default": [],
-            "description": "Empty selects all environments. Use \"network\" for maps and sanctions.",
+            "default": null,
+            "description": "Omit it to keep the stored set; an empty list selects all environments.\nUse \"network\" for maps and sanctions.",
             "items": {
               "type": "string"
             },
-            "type": "array",
+            "type": [
+              "array",
+              "null"
+            ],
             "uniqueItems": true
           },
           "events": {
@@ -76897,29 +77090,39 @@
             "uniqueItems": true
           },
           "format": {
-            "$ref": "#/components/schemas/webhook.update.Input/$defs/Format",
-            "default": "atoll",
-            "description": "Body format: the signed Atoll envelope or a Discord message."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/webhook.update.Input/$defs/Format"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Body format. Omit it to keep the stored one."
           },
           "id": {
             "$ref": "#/components/schemas/webhook.update.Input/$defs/OperationId"
           },
           "studio_url": {
             "default": null,
-            "description": "HTTPS address of Studio for links in moderation notifications.",
+            "description": "HTTPS address of Studio for links in moderation notifications. Omit it\nto keep the stored one; an empty text removes it.",
             "type": [
               "string",
               "null"
             ]
           },
           "url": {
-            "description": "Public endpoint without embedded credentials or query parameters.",
-            "type": "string"
+            "default": null,
+            "description": "Full new address. Omit it to keep the stored one: reads show only\nscheme and host, so an address copied from a read is refused.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "id",
-          "url",
           "description",
           "events"
         ],
@@ -79724,6 +79927,89 @@
         "x-version": 1
       }
     },
+    "/v1/operations/assistant.test": {
+      "post": {
+        "description": "Checks the saved provider settings and key with one small chat completion and explains the answer in plain words: working, wrong address, wrong key, unknown model or no answer in time. For a loopback or private address it only says whether a usable provider answered. Spends a few tokens of the network's budget. Never returns the key or the provider's response body.",
+        "operationId": "assistant.test",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/assistant.test.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/assistant.test.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Send one short request to the configured assistant provider",
+        "x-capability": "assistant.manage",
+        "x-idempotent": false,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/assistant.turn": {
       "post": {
         "description": "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.",
@@ -82212,7 +82498,7 @@
     },
     "/v1/operations/discord.link.confirm": {
       "post": {
-        "description": "For the network's Discord integration. Links the Discord account to the player only if the code was issued to that player, is unused and has not expired. Every refusal returns the same message.",
+        "description": "For the network's Discord integration, with its API token; signed-in sessions are refused. Links the Discord account to the player only if the code was issued to that player, is unused and has not expired. Every refused code returns the same message.",
         "operationId": "discord.link.confirm",
         "parameters": [
           {
@@ -96630,7 +96916,7 @@
     },
     "/v1/operations/moderation.assist.configure": {
       "post": {
-        "description": "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence. Turning it on clears an automatic pause after a spent budget or a provider failure.",
+        "description": "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence, which is withdrawn when the address of the provider changes. Turning it on clears an automatic pause after a spent budget or a provider failure.",
         "operationId": "moderation.assist.configure",
         "parameters": [
           {
@@ -109165,7 +109451,7 @@
     },
     "/v1/operations/webhook.update": {
       "post": {
-        "description": "Replace the endpoint and filters without changing the owner or network allowance",
+        "description": "Replace the description and filters, and the address or format if given, without changing the owner or network allowance",
         "operationId": "webhook.update",
         "parameters": [
           {
@@ -109288,7 +109574,7 @@
             "session": []
           }
         ],
-        "summary": "Replace the endpoint and filters without changing the owner or network allowance",
+        "summary": "Replace the description and filters, and the address or format if given, without changing the owner or network allowance",
         "x-capability": "webhooks.manage",
         "x-idempotent": false,
         "x-risk": "write",
