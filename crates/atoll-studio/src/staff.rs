@@ -481,7 +481,7 @@ fn finished_label(closed: &Value) -> &'static str {
         (Some("disconnected"), true) => "You disconnected. Your character was restored",
         (_, true) => "The transfer failed. Your character was restored",
         (_, false) => {
-            "Not started, or your previous place is not available. Your character stays where it is"
+            "Not started, or your previous place is not available. Your character stays on its server"
         }
     }
 }

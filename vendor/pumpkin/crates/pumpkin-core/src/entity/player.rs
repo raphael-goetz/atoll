@@ -7371,6 +7371,44 @@ impl Player {
             .and_then(|mode| GameMode::try_from(mode).ok())
     }
 
+    /// The recorded place as dimension, position, yaw and pitch, once it is known (P073).
+    pub fn kept_place(&self) -> Option<(String, Vector3<f64>, f32, f32)> {
+        let kept = self.kept();
+        let kept = kept.as_ref()?;
+        let position = kept.get_list("Pos")?;
+        let axis = |index: usize| position.get(index).and_then(NbtTag::extract_double);
+        let position = Vector3::new(axis(0)?, axis(1)?, axis(2)?);
+        let rotation = kept.get_list("Rotation").unwrap_or_default();
+        let angle = |index: usize| rotation.get(index).and_then(NbtTag::extract_float);
+        Some((
+            kept.get_string("Dimension")?.to_owned(),
+            position,
+            angle(0).unwrap_or(0.0),
+            angle(1).unwrap_or(0.0),
+        ))
+    }
+
+    /// Records a place and game mode instead of the ones the player had, for a player
+    /// without a usable record (P073).
+    pub fn keep_place(&self, world: &World, position: Vector3<f64>, yaw: f32, mode: GameMode) {
+        let mut abilities = Abilities::default();
+        abilities.set_for_gamemode(mode);
+        let mut kept = self.kept();
+        let kept = kept.get_or_insert_with(NbtCompound::new);
+        abilities.write_nbt(kept);
+        kept.put_int("playerGameType", mode as i32);
+        kept.put_string("Dimension", world.dimension.minecraft_name.to_string());
+        kept.put(
+            "Pos",
+            NbtTag::List(vec![
+                position.x.into(),
+                position.y.into(),
+                position.z.into(),
+            ]),
+        );
+        kept.put("Rotation", NbtTag::List(vec![yaw.into(), 0.0f32.into()]));
+    }
+
     /// A spectator that staff observation put into this mode. Others are not told
     /// that it joined or left (P075).
     pub fn is_observing(&self) -> bool {

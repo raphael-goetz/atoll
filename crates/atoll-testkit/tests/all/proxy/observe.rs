@@ -1037,3 +1037,102 @@ async fn giving_up_the_way_home_never_brings_the_home_servers_mode() -> Result {
     assert!(now.visible && now.own_camera);
     rig.shutdown().await
 }
+
+fn near(found: [f64; 3], wanted: [f64; 3]) -> bool {
+    (0..3).all(|axis| (found[axis] - wanted[axis]).abs() < 0.01)
+}
+
+// The staff member flies high above the target's server when the way home is
+// given up. The place comes first, then the mode, so nobody falls. After
+// that the character lives there normally and saves where it really is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn giving_up_the_way_home_goes_to_the_own_place_and_ends_the_record() -> Result {
+    let mut rig = Rig::new().await?;
+    let home = rig.settle().await?;
+    let staff = rig.uuid();
+    let console = async |rig: &Rig, command: &str| -> Result {
+        let engine = &rig.servers[GAME].engine;
+        Ok(engine.run_console_command(command).await.map(drop)?)
+    };
+    let fly = async |rig: &Rig| -> Result {
+        console(rig, "tp Warden 100 250 100").await?;
+        let now = rig.snapshot(GAME).await?.ok_or("staff missing")?;
+        assert!(near(now.position, [100.0, 250.0, 100.0]), "{now:?}");
+        assert_eq!(now.game_mode, GameMode::Spectator);
+        Ok(())
+    };
+    rig.move_staff(GAME).await?;
+    let spawn = rig.snapshot(GAME).await?.ok_or("staff missing")?;
+    let own = Snapshot {
+        server: rig.servers[GAME].id,
+        position: [40.5, 80.0, 30.5],
+        game_mode: GameMode::Survival,
+        ..home.clone()
+    };
+    let wanted = own.clone();
+    let placed = rig.servers[GAME]
+        .engine
+        .commands()
+        .try_enqueue(move |ctx| ctx.restore_observer(staff, &wanted))?
+        .wait()
+        .await?
+        .1;
+    assert!(placed);
+    sleep(Duration::from_millis(200)).await;
+    rig.move_staff(LOBBY).await?;
+
+    let effects = rig.start(false).await?;
+    rig.run(effects, |_| false).await?;
+    assert_eq!(rig.stage()?, Stage::Active);
+    fly(&rig).await?;
+    sleep(Duration::from_millis(200)).await;
+    rig.record();
+    rig.seen.clear();
+    rig.change(&rig.moderator, "observe.stop", json!({}))
+        .await?;
+    rig.give_up(GAME, &home).await?;
+    let now = rig.snapshot(GAME).await?.ok_or("staff missing")?;
+    assert!(near(now.position, own.position), "{now:?}");
+    assert_eq!(now.game_mode, GameMode::Survival);
+    assert!(now.visible && now.own_camera);
+    rig.staff_wait(|e| matches!(e, BotEvent::GameMode(0)))
+        .await?;
+    let placed = rig.seen.iter().position(|s| {
+        matches!(s, Seen::Event(BotEvent::PositionSync { position, .. })
+            if near(*position, own.position))
+    });
+    assert!(
+        placed.is_some(),
+        "survival before its own place: {:?}",
+        rig.seen
+    );
+    let effects = rig.report(Signal::HomeLost)?;
+    rig.run(effects, |_| false).await?;
+    assert_eq!(
+        rig.stage()?,
+        Stage::Closed {
+            outcome: Outcome::Ended,
+            restored: false
+        }
+    );
+    assert_eq!(rig.notices.last(), Some(&Notice::HomeLost));
+
+    // One save while it plays, one when it leaves.
+    console(&rig, "tp Warden 44 90 44").await?;
+    sleep(Duration::from_millis(200)).await;
+    console(&rig, "save-all").await?;
+    rig.reconnect().await?;
+    rig.move_staff(GAME).await?;
+    let now = rig.snapshot(GAME).await?.ok_or("staff missing")?;
+    assert!(near(now.position, [44.0, 90.0, 44.0]), "{now:?}");
+    assert_eq!(now.game_mode, GameMode::Survival);
+
+    // A spectator without a record goes to the spawn in the default mode.
+    console(&rig, "gamemode spectator Warden").await?;
+    fly(&rig).await?;
+    rig.give_up(GAME, &home).await?;
+    let now = rig.snapshot(GAME).await?.ok_or("staff missing")?;
+    assert!(near(now.position, spawn.position), "{now:?} {spawn:?}");
+    assert_eq!(now.game_mode, GameMode::Survival);
+    rig.shutdown().await
+}

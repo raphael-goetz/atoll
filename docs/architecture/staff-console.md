@@ -127,8 +127,13 @@ account loses `moderation.observe` or its link.
 A restore always ends. A character in another world of the same server is
 moved to the recorded world first. If the recorded server no longer exists,
 or does not take the character within 60 seconds for any reason, a full
-server included, the character stays where it is. Its game mode, camera and
-visibility are reset, and the observation closes as not restored.
+server included, the way home is given up. The character stays on its
+current server and the observation closes as not restored. It goes to its own
+place there, in its own game mode, or to the spawn in the server's default
+mode if it has no place there. It stays a hidden spectator until it has
+arrived, so it never falls from where the spectator flew. From then on the
+server saves its actual place again. A character that logged in again since
+the observation is a normal player already and is not moved.
 Visibility follows the potions active at that moment, not the snapshot.
 
 Limits: the staff character uses a normal seat on the target's server, and

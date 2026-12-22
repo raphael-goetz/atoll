@@ -220,7 +220,8 @@ pub enum Signal {
     /// The server restored the snapshot.
     Restored,
     /// The snapshot's server is gone or did not take the character in time.
-    /// Mode, camera and visibility were reset where the character is.
+    /// The character is a normal player on its current server, at its own
+    /// place there or at the spawn.
     HomeLost,
     /// Control clock tick.
     Tick,
@@ -318,8 +319,8 @@ pub enum HostCommand {
         staff: PlayerId,
         /// Recorded state.
         snapshot: Snapshot,
-        /// False when the recorded place is given up: reset mode, camera and
-        /// visibility, but keep the position.
+        /// False when the recorded place is given up: make the character a
+        /// normal player of this server, at its own place or at the spawn.
         place: bool,
     },
 }

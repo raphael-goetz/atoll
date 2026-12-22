@@ -102,7 +102,7 @@ fn text(notice: Notice) -> &'static str {
         Notice::Restored(_) => "The observation did not complete. You are back where you were.",
         Notice::Cancelled(_) => "The observation was not started. Nothing changed.",
         Notice::HomeLost => {
-            "Observation ended. Your previous place is not available, so you stay here."
+            "Observation ended. Your previous place is not available. You stay on this server, at your own place here or at the spawn."
         }
     }
 }
@@ -143,7 +143,8 @@ async fn put(way: &impl Way, work: &Work, snapshot: &Snapshot, place: bool) -> b
 }
 
 // Every path ends: at home, or after the time limit as a normal player on
-// the current server, whatever kept the character from going home.
+// the current server, at its own place there or at the spawn, whatever kept
+// the character from going home.
 async fn restore(way: &impl Way, work: &Work, snapshot: Snapshot) -> Result<Signal, Duration> {
     let home = snapshot.server;
     let away = work.server != home;
