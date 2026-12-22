@@ -91,11 +91,12 @@ fn registry() -> Result<Arc<ItemRegistry>> {
         // Vanilla turns one bone into bone meal, so the carrier alone would craft.
         (FANG, "fang", "minecraft:bone", json!({})),
         // A carrier that is thrown. Short, because a test waits it out in ticks.
+        // 20.6 ticks are 20, whether the engine or the host starts them.
         (
             PEARL,
             "pearl",
             "minecraft:ender_pearl",
-            json!({"max_stack_size": 16, "use_cooldown": {"seconds": 1.0}}),
+            json!({"max_stack_size": 16, "use_cooldown": {"seconds": 1.03}}),
         ),
         // Shorter than loading, so it never holds up the next use.
         (
@@ -792,7 +793,8 @@ async fn a_use_after_a_finished_click_is_a_new_use() -> Result<()> {
         }
 
         // A client that waits out a short cooldown between the two packets
-        // gets no use that nobody hears of.
+        // gets no use that nobody hears of. The host starts the first of the
+        // two cooldowns and the engine the second. They are equally long.
         stage.permit(PEARL, true);
         stage.actor.bot.select_hotbar(1).await?;
         stage.actor.use_on(block).await?;

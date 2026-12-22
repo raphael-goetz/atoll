@@ -780,10 +780,10 @@ impl ItemRuntime {
             .as_ref()
             .filter(|_| kind == ItemActionKind::Use)
             .map(|cooldown| {
-                (
-                    cooldown_group(&item.patch, &item.item_model),
-                    (cooldown.seconds * 20.0).ceil() as i32,
-                )
+                // Cut off a started tick, as the engine does when it starts the
+                // cooldown itself.
+                let ticks = (cooldown.seconds * 20.0) as i32;
+                (cooldown_group(&item.patch, &item.item_model), ticks)
             });
         if let Some((group, _)) = &cooldown
             && !again
