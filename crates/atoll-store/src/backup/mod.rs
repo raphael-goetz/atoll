@@ -93,6 +93,16 @@ pub enum BackupError {
     /// Objects or files failed verification. Each item names one problem.
     #[error("backup verification failed: {}", .0.join("; "))]
     Damaged(Vec<String>),
+    /// The manifest of the requested generation is damaged or cannot be read.
+    #[error(
+        "the manifest {manifest} cannot be read ({reason}). Choose another generation or repair the file"
+    )]
+    Unreadable {
+        /// File name in the `generations` directory of the repository.
+        manifest: String,
+        /// What reading it reported.
+        reason: String,
+    },
     /// Data in the source directory failed its own digest check.
     #[error("source data is damaged: {0}")]
     DamagedSource(String),

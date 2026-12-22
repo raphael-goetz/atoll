@@ -188,8 +188,8 @@ pub struct PruneSummary {
     pub bytes_held: u64,
     /// Whether retained generations alone exceed the storage limit.
     pub over_limit: bool,
-    /// Generations that cannot be read. Retention leaves them alone and
-    /// frees no space until they are repaired or removed by hand.
+    /// File names of the manifests that cannot be read. Retention leaves them
+    /// alone and frees no space until they are repaired or removed by hand.
     #[serde(default)]
     pub unreadable: Vec<String>,
 }
@@ -375,7 +375,7 @@ fn unrestorable(inventory: &Inventory, state: &BackupState, expiry: Option<Expir
     let unreadable = inventory.unreadable();
     if !unreadable.is_empty() {
         problems.push(format!(
-            "Backup generations cannot be read: {}. They are not deleted, not even after a privacy erasure, and no space is freed until they are repaired or removed by hand",
+            "Backup manifests cannot be read: {}. Their generations cannot be restored. They are not deleted, not even after a privacy erasure, and no space is freed until they are repaired or removed by hand",
             unreadable.join(", ")
         ));
     }
@@ -434,18 +434,72 @@ read_op!(
     List,
     "backup.list",
     "List backup generations, oldest first",
-    "Reads only the repository manifests' public parts; no key is needed.",
+    "Reads only the repository manifests' public parts; no key is needed. A generation whose manifest cannot be read is listed with that file name in `unreadable`; it cannot be restored.",
     Empty,
-    Vec<GenerationSummary>
+    Vec<ListedGeneration>
 );
 
+/// One generation of the repository.
+#[derive(Serialize, JsonSchema)]
+struct ListedGeneration {
+    /// Sortable generation identifier.
+    id: String,
+    /// Creation time in Unix seconds, from the identifier if the manifest
+    /// cannot be read.
+    created_at: u64,
+    /// Distinct objects the generation references; zero if unknown.
+    objects: usize,
+    /// Bytes of those objects, shared ones included; zero if unknown.
+    stored_bytes: u64,
+    /// File name of the manifest when it cannot be read. Such a generation
+    /// cannot be restored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unreadable: Option<String>,
+}
+
+impl From<GenerationSummary> for ListedGeneration {
+    fn from(generation: GenerationSummary) -> Self {
+        Self {
+            id: generation.id,
+            created_at: generation.created_at,
+            objects: generation.objects,
+            stored_bytes: generation.stored_bytes,
+            unreadable: None,
+        }
+    }
+}
+
+impl ListedGeneration {
+    fn unreadable(manifest: &str) -> Self {
+        let id = manifest.strip_suffix(".json").unwrap_or(manifest);
+        Self {
+            id: id.into(),
+            created_at: id
+                .split_once('-')
+                .and_then(|(created_at, _)| created_at.parse().ok())
+                .unwrap_or(0),
+            objects: 0,
+            stored_bytes: 0,
+            unreadable: Some(manifest.into()),
+        }
+    }
+}
+
 impl ReadOperation for List {
-    async fn execute(&self, ctx: &Context, _: Empty) -> Result<Vec<GenerationSummary>, ApiError> {
+    async fn execute(&self, ctx: &Context, _: Empty) -> Result<Vec<ListedGeneration>, ApiError> {
         let config = configured(&store(ctx)?)?;
         blocking(move || {
-            Repository::open(&config.repository)
-                .and_then(|repo| repo.generations())
-                .map_err(|e| backup_error(&e))
+            let inventory = Repository::open(&config.repository)
+                .and_then(|repo| repo.inventory())
+                .map_err(|e| backup_error(&e))?;
+            let mut listed: Vec<_> = inventory
+                .unreadable()
+                .iter()
+                .map(|manifest| ListedGeneration::unreadable(manifest))
+                .collect();
+            listed.extend(inventory.summaries().map(ListedGeneration::from));
+            listed.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+            Ok(listed)
         })
         .await
     }
@@ -463,7 +517,7 @@ read_op!(
     Verify,
     "backup.verify",
     "Check every object of a backup generation by digest without restoring it",
-    "Reports each missing, truncated or damaged object by name. Decrypting file contents needs the recovery key and runs offline with atoll restore --verify-only.",
+    "Reports each missing, truncated or damaged object by name, and every manifest in the repository that cannot be read. Decrypting file contents needs the recovery key and runs offline with atoll restore --verify-only.",
     VerifyInput,
     VerifyReport
 );
@@ -836,7 +890,7 @@ impl Mutation for Prune {
         }
         if !plan.unreadable.is_empty() {
             warnings.push(format!(
-                "Generations {} cannot be read. They stay, and no space is freed while they are there",
+                "The manifests {} cannot be read. They stay, and no space is freed while they are there",
                 plan.unreadable.join(", ")
             ));
         }
@@ -961,7 +1015,7 @@ fn record(
                 tracing::info!(removed = ?report.removed, kept = report.kept.len(), "backup generations deleted");
             }
             if !report.unreadable.is_empty() {
-                tracing::warn!(generations = ?report.unreadable, "backup generations cannot be read");
+                tracing::warn!(generations = ?report.unreadable, "backup manifests cannot be read");
             }
         }
         Err(error) => tracing::warn!(%error, "backup retention failed"),

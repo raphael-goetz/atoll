@@ -488,3 +488,55 @@ fn a_backup_holds_the_checkpoint_it_reads() -> TestResult {
     fs::File::open(&checkpoint)?.try_lock()?;
     Ok(())
 }
+
+/// One damaged manifest must not hide the intact generations from someone who
+/// has lost the host and has only the repository.
+#[test]
+fn a_damaged_manifest_is_named_and_the_others_stay_usable() -> TestResult {
+    let data = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = installation(data.path())?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(repo_dir.path(), &key.recipient())?;
+    let intact = store.backup(&repo, &options(1_000))?;
+    let damaged = store.backup(&repo, &options(2_000))?;
+    let name = format!("{}.json", damaged.id);
+    let manifest = repo_dir.path().join("generations").join(&name);
+    fs::write(&manifest, b"{ damaged")?;
+
+    assert_eq!(repo.generations()?, [intact.clone()]);
+    assert_eq!(repo.latest()?, intact);
+    assert_eq!(
+        repo.verify(&intact.id, Some(&key))?.unreadable,
+        [name.clone()]
+    );
+    let target = tempfile::tempdir()?;
+    let report = repo.restore(None, &key, &target.path().join("newest"))?;
+    assert_eq!(report.generation, intact.id);
+    assert_eq!(report.unreadable, [name.clone()]);
+    // Asking for the damaged one is refused before anything is written.
+    let refused = target.path().join("refused");
+    for error in [
+        repo.restore(Some(&damaged.id), &key, &refused).map(drop),
+        repo.verify(&damaged.id, None).map(drop),
+    ] {
+        assert!(
+            matches!(&error, Err(BackupError::Unreadable { manifest, .. }) if *manifest == name),
+            "{error:?}"
+        );
+    }
+    assert!(!refused.exists());
+    // Without any readable generation the error names the files.
+    fs::remove_file(
+        repo_dir
+            .path()
+            .join("generations")
+            .join(format!("{}.json", intact.id)),
+    )?;
+    let error = repo.restore(None, &key, &refused).map(drop);
+    assert!(
+        matches!(&error, Err(BackupError::Damaged(problems)) if problems[0].contains(&name)),
+        "{error:?}"
+    );
+    Ok(())
+}

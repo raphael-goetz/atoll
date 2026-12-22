@@ -680,6 +680,18 @@ async fn an_unreadable_generation_does_not_stop_an_erasure_deadline() {
         status["unsatisfied"].to_string().contains(&before[1].id),
         "{status}"
     );
+    // The list still works and marks the generation that cannot be restored.
+    let listed = host.read(&owner, "backup.list", json!({})).await.unwrap();
+    let marked: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g.get("unreadable").is_some())
+        .collect();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0]["id"], before[1].id);
+    assert_eq!(marked[0]["created_at"], before[1].created_at);
+    assert_eq!(marked[0]["unreadable"], format!("{}.json", before[1].id));
     // Nothing the damaged generation needs was collected.
     std::fs::write(&manifest, intact).unwrap();
     let report = repo.verify(&before[1].id, Some(&key)).unwrap();

@@ -149,6 +149,10 @@ pub struct VerifyReport {
     pub worlds: Option<usize>,
     /// Problems, each naming an object or a path. Empty when intact.
     pub problems: Vec<String>,
+    /// Manifests in the repository that cannot be read, by file name. Without
+    /// a requested generation, one of them may be newer than the verified one.
+    #[serde(default)]
+    pub unreadable: Vec<String>,
 }
 
 /// Generations to delete whatever the policy says, in Unix seconds.
@@ -207,7 +211,12 @@ impl Inventory {
         self.generations.len()
     }
 
-    /// The generations whose manifest cannot be read.
+    /// The generations that can be read, oldest first.
+    pub fn summaries(&self) -> impl Iterator<Item = GenerationSummary> + '_ {
+        self.generations.iter().map(|g| g.summary.clone())
+    }
+
+    /// The file names of the manifests that cannot be read.
     pub fn unreadable(&self) -> &[String] {
         &self.unreadable
     }
@@ -262,8 +271,8 @@ pub struct PrunePlan {
     pub removed: Vec<GenerationSummary>,
     /// Generations that would stay, oldest first.
     pub kept: Vec<GenerationSummary>,
-    /// Generations whose manifest cannot be read. They stay, and no object is
-    /// deleted while there are any.
+    /// File names of the manifests that cannot be read. They stay, and no
+    /// object is deleted while there are any.
     pub unreadable: Vec<String>,
     /// Bytes this would free: the deleted manifests and the objects only they
     /// use.
@@ -279,8 +288,8 @@ pub struct PruneReport {
     pub kept: Vec<String>,
     /// Removed generations.
     pub removed: Vec<String>,
-    /// Generations whose manifest cannot be read. They were left alone, and
-    /// no object was removed, because they may reference any of them.
+    /// File names of the manifests that cannot be read. They were left alone,
+    /// and no object was removed, because they may reference any of them.
     #[serde(default)]
     pub unreadable: Vec<String>,
     /// Objects no surviving generation referenced.
@@ -309,6 +318,10 @@ pub struct RestoreReport {
     pub store: DumpSummary,
     /// Persistent worlds rebuilt from their checkpoints.
     pub worlds: usize,
+    /// Manifests in the repository that cannot be read, by file name. Without
+    /// a requested generation, one of them may be newer than the restored one.
+    #[serde(default)]
+    pub unreadable: Vec<String>,
     /// Wall time of the restore in milliseconds.
     pub elapsed_ms: u64,
 }
@@ -537,30 +550,28 @@ impl Repository {
         Ok(manifest)
     }
 
-    /// Every manifest, oldest first. Fails on the first unreadable one.
-    fn manifests(&self) -> Result<Vec<Manifest>, BackupError> {
-        self.scan(|_, error| Err(error))
+    /// The manifest of a generation someone asked for by its ID.
+    fn requested(&self, id: &str) -> Result<Manifest, BackupError> {
+        self.read_manifest(id).map_err(|error| match error {
+            BackupError::UnknownGeneration(_) => error,
+            _ => BackupError::Unreadable {
+                manifest: format!("{id}.json"),
+                reason: error.to_string(),
+            },
+        })
     }
 
-    /// The readable manifests, oldest first, and the IDs of the others.
+    /// The readable manifests, oldest first, and the file names of the others.
     fn readable(&self) -> Result<(Vec<Manifest>, Vec<String>), BackupError> {
-        let mut unreadable = Vec::new();
-        let manifests = self.scan(|id, _| {
-            unreadable.push(id.to_owned());
-            Ok(())
-        })?;
-        unreadable.sort_unstable();
-        Ok((manifests, unreadable))
-    }
-
-    fn scan(
-        &self,
-        mut failed: impl FnMut(&str, BackupError) -> Result<(), BackupError>,
-    ) -> Result<Vec<Manifest>, BackupError> {
         let mut manifests = Vec::new();
+        let mut unreadable = Vec::new();
         for entry in fs::read_dir(self.root.join("generations"))? {
-            let name = entry?.file_name();
-            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some(id) = name.strip_suffix(".json") else {
                 continue;
             };
             if id.starts_with('.') {
@@ -568,16 +579,23 @@ impl Repository {
             }
             match self.read_manifest(id) {
                 Ok(manifest) => manifests.push(manifest),
-                Err(error) => failed(id, error)?,
+                // A retention run deleted it since the directory was listed.
+                Err(BackupError::UnknownGeneration(_))
+                    if fs::symlink_metadata(entry.path())
+                        .is_err_and(|error| error.kind() == ErrorKind::NotFound) => {}
+                Err(_) => unreadable.push(name.to_owned()),
             }
         }
         manifests.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
-        Ok(manifests)
+        unreadable.sort_unstable();
+        Ok((manifests, unreadable))
     }
 
-    /// All generations, oldest first.
+    /// Every generation that can be read, oldest first.
+    /// [`Inventory::unreadable`] names the others.
     pub fn generations(&self) -> Result<Vec<GenerationSummary>, BackupError> {
-        Ok(self.manifests()?.iter().map(Manifest::summary).collect())
+        let (manifests, _) = self.readable()?;
+        Ok(manifests.iter().map(Manifest::summary).collect())
     }
 
     /// Bytes held by objects and manifests.
@@ -676,7 +694,8 @@ impl Repository {
     /// also decrypt every file, compare its digest and check that the files of
     /// every world are the checkpoint its manifest names. Nothing is restored.
     pub fn verify(&self, id: &str, key: Option<&RecoveryKey>) -> Result<VerifyReport, BackupError> {
-        let manifest = self.read_manifest(id)?;
+        let manifest = self.requested(id)?;
+        let (_, unreadable) = self.readable()?;
         let mut problems: Vec<String> = manifest
             .objects
             .iter()
@@ -724,12 +743,23 @@ impl Repository {
             entries,
             worlds,
             problems,
+            unreadable,
         })
     }
 
-    /// The newest generation.
+    /// The newest generation that can be read.
     pub fn latest(&self) -> Result<GenerationSummary, BackupError> {
-        self.generations()?.pop().ok_or(BackupError::Empty)
+        let (manifests, unreadable) = self.readable()?;
+        match manifests.last() {
+            Some(manifest) => Ok(manifest.summary()),
+            None if unreadable.is_empty() => Err(BackupError::Empty),
+            None => Err(BackupError::Damaged(
+                unreadable
+                    .iter()
+                    .map(|name| format!("manifest {name} cannot be read"))
+                    .collect(),
+            )),
+        }
     }
 
     /// Apply a retention policy: remove generations it does not keep, then
@@ -892,7 +922,8 @@ impl Repository {
             Some(id) => id.to_owned(),
             None => self.latest()?.id,
         };
-        let manifest = self.read_manifest(&id)?;
+        let manifest = self.requested(&id)?;
+        let (_, unreadable) = self.readable()?;
         // A wrong or missing key fails before anything is written.
         let body = self.open_body(&manifest, key)?;
         if !exists {
@@ -901,6 +932,7 @@ impl Repository {
         let result = self.restore_into(&manifest, &body, target);
         match result {
             Ok(mut report) => {
+                report.unreadable = unreadable;
                 report.elapsed_ms = started.elapsed().as_millis() as u64;
                 Ok(report)
             }
@@ -943,6 +975,7 @@ impl Repository {
             bytes: 0,
             store: body.store,
             worlds: 0,
+            unreadable: Vec::new(),
             elapsed_ms: 0,
         };
         let mut directories = Vec::new();
