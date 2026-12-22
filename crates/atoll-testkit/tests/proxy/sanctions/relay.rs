@@ -342,3 +342,176 @@ async fn a_silent_proxy_never_delays_the_others_and_a_replacement_gets_no_duplic
     lobby.shutdown().await?;
     Ok(())
 }
+
+// Chat that backend commands would author goes through the proxy pipeline
+// once, or nowhere. `/me` is the proxy's own command and is relayed like
+// public chat. A forwarding backend refuses `/say` and `/teammsg` from players
+// and programmatic sends in a player's name, because its proxy owns player
+// chat. Each bot sends at most 8 chat messages (the default flood limit).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backend_chat_commands_pass_the_proxy_pipeline_once() -> Result {
+    use atoll_proxy::{DirectoryPublisher, Snapshot};
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let trusted = Ipv4Addr::LOCALHOST.into();
+    // Alpha is an operator on the backend, so the backend would run its
+    // `/say` and `/teammsg` if nothing stopped them.
+    let alpha_id = Profile::offline("Alpha").id;
+    let root = dir.path().join("lobby");
+    let config = crate::forwarded_config(&root, &key, trusted)?;
+    std::fs::create_dir_all(config.data_dir.join("data"))?;
+    std::fs::write(
+        config.data_dir.join("data/ops.json"),
+        format!(r#"[{{"uuid":"{alpha_id}","name":"Alpha","level":4}}]"#),
+    )?;
+    let lobby = atoll_pumpkin::Engine::start(config).await?;
+    let (_publisher, reader) =
+        DirectoryPublisher::new(Snapshot::new(1, vec![route("lobby", &lobby)])?);
+    let (control, [a, b]) = Control::open::<2>(dir.path(), Some(Arc::new(reader))).await?;
+    let network = a.network;
+    let a = shared_gateway(a, &key).await?;
+    let b = shared_gateway(b, &key).await?;
+    publish(&control, 0, "forbiddenword").await?;
+    relay_ready(&[&a, &b], 1, 1).await?;
+    let mut alpha = a.connect("Alpha").await?;
+    let mut member = b.connect("Member").await?;
+
+    // `/me` crosses proxies as an emote.
+    alpha.command("/me waves").await?;
+    heard(&mut member, "* Alpha waves")
+        .await
+        .map_err(|e| format!("* Alpha waves: {e}"))?;
+    // A filtered `/me` is refused at the origin, recorded and never relayed.
+    alpha.command("/me forbiddenword").await?;
+    notice(&mut alpha, "Message blocked by the network filter.")
+        .await
+        .map_err(|e| format!("Message blocked by the network filter.: {e}"))?;
+    let records = a.chat.as_ref().ok_or("missing chat")?.records();
+    let filtered = records.first().ok_or("missing record")?;
+    assert!(
+        filtered
+            .outcomes
+            .iter()
+            .any(|o| matches!(o, Outcome::Rejected(Rejection::Filtered(_))))
+    );
+    assert!(!filtered.outcomes.contains(&Outcome::Relayed));
+    // `/me` and ordinary chat share one quota: the repeat is refused.
+    alpha.command("/me same words").await?;
+    heard(&mut member, "* Alpha same words")
+        .await
+        .map_err(|e| format!("* Alpha same words: {e}"))?;
+    alpha.chat("same words").await?;
+    notice(&mut alpha, "You are sending messages too quickly.")
+        .await
+        .map_err(|e| format!("You are sending messages too quickly.: {e}"))?;
+    let records = a.chat.as_ref().ok_or("missing chat")?.records();
+    assert!(
+        records
+            .first()
+            .ok_or("missing record")?
+            .outcomes
+            .contains(&Outcome::Rejected(Rejection::Limited(
+                atoll_types::chat::limits::LimitReason::Duplicate
+            )))
+    );
+
+    // The backend refuses chat its commands would author for a player.
+    alpha.command("/say hi there").await?;
+    notice(&mut alpha, atoll_pumpkin::FORWARDED_REFUSAL)
+        .await
+        .map_err(|e| format!("/say refusal: {e}"))?;
+    alpha.command("/team add red").await?;
+    notice(&mut alpha, "Created team red")
+        .await
+        .map_err(|e| format!("Created team red: {e}"))?;
+    alpha.command("/team join red Alpha").await?;
+    notice(&mut alpha, "Added Alpha to team red")
+        .await
+        .map_err(|e| format!("Added Alpha to team red: {e}"))?;
+    alpha.command("/teammsg hey team").await?;
+    notice(&mut alpha, atoll_pumpkin::FORWARDED_REFUSAL)
+        .await
+        .map_err(|e| format!("/teammsg refusal: {e}"))?;
+    alpha.command("/me marker one").await?;
+    member
+        .wait_for(
+            |event| {
+                let text = match event {
+                    BotEvent::Chat { text, .. } | BotEvent::SystemMessage(text) => text,
+                    _ => return false,
+                };
+                assert!(
+                    !text.contains("hi there") && !text.contains("hey team"),
+                    "{text}"
+                );
+                text == "* Alpha marker one"
+            },
+            WAIT,
+        )
+        .await?;
+
+    // A report on proxy B preserves the relayed emotes as evidence.
+    member.command("/report Alpha abusive emotes").await?;
+    let event = member
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.starts_with("Report received.")),
+            WAIT,
+        )
+        .await?;
+    let BotEvent::SystemMessage(text) = event else {
+        return Err("no report receipt".into());
+    };
+    assert!(!text.contains("No recent messages"), "{text}");
+    let open = control
+        .store
+        .read(|tx| Ok(cases::list(tx, network, Some(Status::Open), 10)?))?;
+    assert_eq!(open.len(), 1);
+    assert!(!open[0].evidence.is_empty());
+    assert!(open[0].evidence.iter().all(cases::verify));
+    assert!(open[0].evidence.iter().all(|s| open[0].intact(s)));
+
+    // A muted player's `/me`, `/say` and `/teammsg` are all refused on the
+    // proxy, and a programmatic send in their name is refused by the backend.
+    let (subject, _) = a.switches.identity(alpha.uuid()).ok_or("missing player")?;
+    let muted = SanctionKind::Mute {
+        channels: ["public", "team"].map(String::from).into(),
+    };
+    control
+        .issue(decision(subject, 0, muted, "Chat muted"))
+        .await?;
+    a.synced(1).await?;
+    alpha.command("/me muted words").await?;
+    refused(&mut alpha, &a)
+        .await
+        .map_err(|e| format!("muted /me refusal: {e}"))?;
+    alpha.command("/say muted words").await?;
+    notice(&mut alpha, "Chat muted")
+        .await
+        .map_err(|e| format!("Chat muted: {e}"))?;
+    alpha.command("/teammsg muted words").await?;
+    notice(&mut alpha, "Chat muted")
+        .await
+        .map_err(|e| format!("Chat muted: {e}"))?;
+    assert!(lobby.chat_as(alpha_id, "muted words").is_err());
+    member.command("/me marker two").await?;
+    alpha
+        .wait_for(
+            |event| {
+                if let BotEvent::Chat { text, .. } = event {
+                    assert!(!text.contains("muted words"), "{text}");
+                    return text == "* Member marker two";
+                }
+                false
+            },
+            WAIT,
+        )
+        .await?;
+    silent(&mut member, "muted words", "marker two").await?;
+
+    drop((alpha, member));
+    a.stop().await;
+    b.stop().await;
+    control.stop().await?;
+    lobby.shutdown().await?;
+    Ok(())
+}

@@ -39,6 +39,9 @@ pub(crate) struct Envelope {
     pub allowed: BTreeSet<PlayerRef>,
     /// The sender's party for a party route.
     pub party: Option<PartyId>,
+    /// A `/me` emote, shown as `* name body`.
+    #[serde(default)]
+    pub emote: bool,
 }
 
 /// One message posted by the sender's proxy.
@@ -48,6 +51,9 @@ pub(crate) struct Outgoing {
     pub player: PlayerId,
     pub epoch: SessionEpoch,
     pub message: Relayed,
+    /// A `/me` emote, shown as `* name body`.
+    #[serde(default)]
+    pub emote: bool,
 }
 
 /// Per message: proxies that received an envelope and proxies whose
@@ -314,6 +320,7 @@ impl super::Host {
                 message: out.message.clone(),
                 allowed,
                 party: access.party,
+                emote: out.emote,
             };
             if self
                 .relay
@@ -350,6 +357,7 @@ mod tests {
             },
             allowed: BTreeSet::new(),
             party: None,
+            emote: false,
         }
     }
 

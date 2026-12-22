@@ -65,9 +65,10 @@ rules = [{ matcher = { pattern = "spoiler" }, action = "mask" }]
 The same table accepts `limits` and `public_window` using the
 [chat settings](../atoll-types/src/chat/mod.rs). The engine revision
 identifies the loaded rules. Player references, quotas and evidence last
-for the engine lifetime. Standalone dispatch covers public chat only.
-Commands remain with Pumpkin, and there is no network sanctions or social
-authority for direct logins. Forwarded servers reject a local chat table
+for the engine lifetime. Standalone dispatch covers public chat, `/me`,
+`/say` and `/teammsg` from players and sends in a player's name, which share
+one quota and one history. Other commands remain with Pumpkin, and there is
+no network sanctions or social authority for direct logins. Forwarded servers reject a local chat table
 and leave dispatch to the proxy.
 
 ## Managed launch

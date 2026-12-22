@@ -73,6 +73,7 @@ impl Play<'_> {
                     None => return Ok(false),
                     Some(Parsed::Usage(text)) => Some(text.into()),
                     Some(Parsed::Say(route, text)) => seat.say(gate, route, text).await,
+                    Some(Parsed::Emote(text)) => seat.emote(gate, text).await,
                     Some(Parsed::Direct(name, text)) => {
                         seat.say(gate, seat.direct(gate, name).await, text).await
                     }

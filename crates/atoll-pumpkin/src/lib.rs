@@ -51,7 +51,7 @@ pub use arrival::{ArrivalError, Redemption, ReservedSeat};
 pub use blocks::{BlockContent, BlockEditError, CarrierStates, PlacedBlock};
 pub use build::{BuildAccess, BuildChunk, BuildRole};
 pub use capabilities::SubsystemCapabilities;
-pub use chat::ChatConfig;
+pub use chat::{ChatConfig, FORWARDED_REFUSAL};
 pub use checkpoint::SaveOutcome;
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
@@ -219,6 +219,8 @@ impl Engine {
             .map_err(setup_error)?;
         if let Some(chat) = &chat {
             chat.install(&server);
+        } else if trusted_proxies.is_some() {
+            chat::refuse_command_chat(&server);
         }
         let managed = if let (Some(gate), Some(peers)) = (gate, trusted_proxies.as_ref()) {
             Some((listener, peers.clone(), gate, arena.clone()))
