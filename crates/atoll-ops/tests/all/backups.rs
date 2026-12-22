@@ -988,3 +988,67 @@ async fn a_backup_far_over_the_limit_costs_no_generation() {
     };
     assert!(needed > held + 20 * 200_000, "{needed}");
 }
+
+// Fails without the fix: every configuration of the missing repository was
+// refused, so failing backups could not even be switched off.
+#[tokio::test]
+async fn backups_can_be_switched_off_while_the_repository_is_missing() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let away = dir.path().join("unmounted");
+    let key = RecoveryKey::generate().unwrap();
+    let config = |key: &RecoveryKey, hourly: u32, enabled: bool| {
+        json!({
+            "repository": path,
+            "recipient": key.recipient().to_string(),
+            "retention": {"hourly": hourly, "daily": 0, "weekly": 0, "max_bytes": null},
+            "enabled": enabled,
+        })
+    };
+    host.change(&owner, "backup.configure", config(&key, 24, true))
+        .await
+        .unwrap();
+    let start = unix_now() / 3600 * 3600;
+    assert!(atoll_ops::backups::tick(&host.store, start).unwrap());
+    let before = Repository::open(&path).unwrap().generations().unwrap();
+    std::fs::rename(&path, &away).unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    // Another policy or another key still needs the repository.
+    let other = RecoveryKey::generate().unwrap();
+    for input in [config(&key, 1, false), config(&other, 24, false)] {
+        let call = Call {
+            mode: Mode::Plan,
+            input,
+            plan_id: None,
+        };
+        let error = host
+            .registry
+            .dispatch(&owner.fresh(), "backup.configure", call)
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("is mounted"), "{}", error.message);
+    }
+    let off = config(&key, 24, false);
+    let plan = planned(&host, &owner, "backup.configure", off.clone()).await;
+    let words = plan.impact.warnings.join("\n");
+    assert!(words.contains("is mounted"), "{words}");
+    assert_eq!(plan.impact.changes["removed"], json!([]));
+    assert!(plan.impact.approvals.is_empty());
+    host.change(&owner, "backup.configure", off).await.unwrap();
+    assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+    let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert_eq!(status["config"]["enabled"], false);
+    // The scheduler creates nothing there either.
+    atoll_ops::backups::tick(&host.store, start + 3600).unwrap();
+    assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+
+    // Once it is back, nothing is lost.
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&away, &path).unwrap();
+    assert!(atoll_ops::backups::tick(&host.store, start + 7200).unwrap());
+    let after = Repository::open(&path).unwrap().generations().unwrap();
+    assert_eq!(after, before);
+}

@@ -47,7 +47,10 @@ the backup is complete.
 
    A plan for the path that is already configured is refused while that
    directory holds no repository. Check that its disk or network share is
-   mounted. A new path gets a new repository. Atoll no longer looks after the
+   mounted. If its disk has died, you can still switch backups off: send the
+   same `retention` and `recipient` with `"enabled": false`. That plan shows
+   the advice as a warning and creates nothing. A new path gets a new
+   repository. Atoll no longer looks after the
    old one, and the plan names it: delete its generations by hand, before the
    deadline of any open privacy erasure.
 

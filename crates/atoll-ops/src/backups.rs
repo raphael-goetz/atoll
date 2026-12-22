@@ -557,20 +557,21 @@ struct Initialized(Result<(), ApiError>);
 /// the store's only write transaction.
 struct Staged {
     inventory: Result<Inventory, ApiError>,
+    /// Whether the configured directory holds no repository.
+    missing: bool,
     now: u64,
 }
 
 impl Staged {
     /// `current` is the configuration in force.
     fn read(repository: &str, current: Option<&BackupConfig>) -> Self {
-        let inventory = match Repository::open(repository) {
+        let opened = Repository::open(repository);
+        let missing = matches!(opened, Err(BackupError::NotARepository))
+            && current.is_some_and(|c| same_directory(&c.repository, repository));
+        let inventory = match opened {
             // The disk or share is probably not mounted. An empty plan would
             // be approved, and its policy would delete once it is back.
-            Err(BackupError::NotARepository)
-                if current.is_some_and(|c| same_directory(&c.repository, repository)) =>
-            {
-                Err(missing(repository))
-            }
+            Err(BackupError::NotARepository) if missing => Err(not_mounted(repository)),
             // Applying a first configuration of this path creates it.
             Err(BackupError::NotARepository) => Ok(Inventory::default()),
             repo => repo
@@ -579,6 +580,7 @@ impl Staged {
         };
         Self {
             inventory,
+            missing,
             now: now(),
         }
     }
@@ -606,26 +608,42 @@ fn same_directory(a: &str, b: &str) -> bool {
             .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
 }
 
-fn missing(repository: &str) -> ApiError {
+fn not_mounted(repository: &str) -> ApiError {
     unavailable(format!(
         "The configured directory {repository} holds no backup repository. Check that its disk or network share is mounted, then plan again. To start a new repository, configure another path"
     ))
 }
 
-/// The plan from what `prepare` staged, or from the repository when this is
-/// only a plan and no write transaction is open.
+/// Whether `input` deletes nothing that the configuration in force would not,
+/// and leaves the repository with its owner. Such a change needs no repository,
+/// so backups can be switched off after their disk has died.
+fn same_policy(current: Option<&BackupConfig>, input: &BackupConfig) -> bool {
+    current.is_some_and(|c| c.retention == input.retention && c.recipient == input.recipient)
+}
+
+/// Use what `prepare` staged, or read the repository when this is only a plan
+/// and no write transaction is open.
+fn with_staged<T>(
+    ctx: &Context,
+    state: &impl ReadTransaction,
+    config: &BackupConfig,
+    run: impl FnOnce(&Staged) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    match ctx.service::<Staged>() {
+        Ok(staged) => run(staged),
+        Err(_) => {
+            let current = state.get(CONFIG, &())?.map(|row| row.value);
+            run(&Staged::read(&config.repository, current.as_ref()))
+        }
+    }
+}
+
 fn retention_plan(
     ctx: &Context,
     state: &impl ReadTransaction,
     config: &BackupConfig,
 ) -> Result<PrunePlan, ApiError> {
-    match ctx.service::<Staged>() {
-        Ok(staged) => staged.plan(state, config),
-        Err(_) => {
-            let current = state.get(CONFIG, &())?.map(|row| row.value);
-            Staged::read(&config.repository, current.as_ref()).plan(state, config)
-        }
-    }
+    with_staged(ctx, state, config, |staged| staged.plan(state, config))
 }
 
 fn recovery(plan: &PrunePlan) -> String {
@@ -690,7 +708,20 @@ impl Mutation for Configure {
             warnings.push(note);
         }
         warnings.push(in_words(&input.retention));
-        let plan = retention_plan(ctx, state, input)?;
+        let unchanged = same_policy(current.as_ref().map(|row| &row.value), input);
+        let (plan, missing) = with_staged(ctx, state, input, |staged| {
+            if staged.missing && unchanged {
+                // Nothing is there to delete, and the policy stays as it is.
+                return Ok((Inventory::default().plan(&input.retention, None), true));
+            }
+            Ok((staged.plan(state, input)?, false))
+        })?;
+        if missing {
+            warnings.push(format!(
+                "The configured directory {} holds no backup repository. Check that its disk or network share is mounted. No repository is created, and once the old one is back, the unchanged retention applies to it",
+                input.repository
+            ));
+        }
         let mut approvals = Vec::new();
         if !plan.removed.is_empty() {
             warnings.push(format!(
@@ -725,6 +756,10 @@ impl Mutation for Configure {
         // Before anything creates a repository in an empty mount point. The
         // preview reports the refusal.
         let staged = Staged::read(&input.repository, current.as_ref());
+        if staged.missing && same_policy(current.as_ref(), input) {
+            let accepted = Initialized(validate(input, store.data_dir()).map(drop));
+            return Ok(ctx.clone().with_service(accepted).with_service(staged));
+        }
         if let Err(error) = &staged.inventory {
             let refused = Initialized(Err(error.clone()));
             return Ok(ctx.clone().with_service(refused).with_service(staged));
