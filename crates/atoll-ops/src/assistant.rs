@@ -393,11 +393,14 @@ fn check(
     }
 }
 
-/// Does this input move the provider to another scheme, host or port, or
-/// remove it? Approvals given for the old one end then.
+/// Does this input change the provider's kind or move it to another scheme,
+/// host or port, or remove it? Approvals given for the old one end then.
 fn moves(input: &ConfigureInput, current: Option<&Settings>) -> bool {
-    let origin = |provider: &ProviderSettings| provider.validate().ok().map(|url| url.origin());
-    input.provider.as_ref().and_then(origin) != current.and_then(|s| origin(&s.provider))
+    let target = |provider: &ProviderSettings| {
+        let url = provider.validate().ok()?;
+        Some((provider.kind, url.origin()))
+    };
+    input.provider.as_ref().and_then(target) != current.and_then(|s| target(&s.provider))
 }
 
 impl Mutation for Configure {
@@ -483,7 +486,7 @@ impl Mutation for Configure {
         let mut resources = vec![format!("assistant:{network}")];
         if withdrawn {
             warnings.push(
-                "The provider's address changes, so the approval to send moderation evidence to a remote provider is withdrawn. Approve it again if the new provider may receive it"
+                "The provider's address or kind changes, so the approval to send moderation evidence to a remote provider is withdrawn. Approve it again if the new provider may receive it"
                     .into(),
             );
             resources.push(format!("moderation.assist:{network}"));

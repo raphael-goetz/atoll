@@ -444,3 +444,25 @@ async fn a_private_provider_from_before_the_grant_waits_for_the_owner() {
     let test = f.read("assistant.test", json!({})).await;
     assert_eq!(test["outcome"], "ok");
 }
+
+#[tokio::test]
+async fn an_approval_given_for_a_local_provider_ends_when_it_becomes_remote() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([]).await.unwrap();
+    f.provider(&fake, 100_000).await;
+    f.change(
+        "moderation.assist.configure",
+        json!({"enabled": true, "allow_remote_evidence": true}),
+    )
+    .await;
+    // The same address, now as a remote provider.
+    let remote = json!({"provider":{"kind":"remote","endpoint":fake.endpoint(),"model":"m"},
+        "api_key":"sk-SYNTHETIC-not-a-key","limits":{"max_completion_tokens":256,
+        "max_prompt_bytes":32768,"token_budget":1000,"cost_budget_micros":1000,
+        "max_rounds":3,"max_repairs":1}});
+    let warnings = f.warnings("assistant.configure", remote.clone()).await;
+    assert!(warnings.contains("withdrawn"), "{warnings}");
+    f.change("assistant.configure", remote).await;
+    let status = f.read("moderation.assist.status", json!({})).await;
+    assert_eq!(status["off_reason"], "remote_not_approved");
+}

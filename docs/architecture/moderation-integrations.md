@@ -86,7 +86,7 @@ Limits and guarantees:
   appear as roles (`subject`, `reporter 1`, `other player`) and every text
   passes the same scrubber as notifications. A remote provider additionally needs
   `allow_remote_evidence` (AI-038). The provider is shared with Tern: when
-  `assistant.configure` changes its scheme, host or port, or removes it, that
+  `assistant.configure` changes its kind, scheme, host or port, or removes it, that
   approval is withdrawn and must be given again. The preview names the host,
   and a planned approval is refused if the provider changed since.
 - **Strict answers.** The model must answer with exactly `score`, `labels`

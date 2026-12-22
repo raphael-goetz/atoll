@@ -427,7 +427,7 @@ impl Mutation for Configure {
                 Some((ProviderKind::Remote, _, host)) => format!(
                     "Redacted report reasons and chat evidence will be sent to the remote provider at {host}"
                 ),
-                _ => "No remote provider is configured. This approval ends when the provider's address changes, so approve again after setting one".into(),
+                _ => "No remote provider is configured. This approval ends when the provider's address or kind changes, so approve again after setting one".into(),
             });
         }
         Ok(Preview {
