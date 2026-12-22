@@ -22,7 +22,7 @@ use std::{
 use atoll_ai::{
     ApiKey, DraftKind, DraftProposal, Estimate, Ledger, Limits, Message, Meter, MeterError,
     OpenAiCompatible, OperationProposal, Pricing, ProviderKind, ProviderSettings, Rejection,
-    Reservation, Role, Step, TurnError, Usage,
+    Reservation, Role, Step, StepResult, TurnError, Usage,
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, Impact};
@@ -847,11 +847,20 @@ fn system_prompt(input: &TurnInput, assets: &str) -> String {
 /// provider, or about a name that leads to no permitted address.
 const NOT_USABLE: &str = "No usable provider answered at the saved address. Check the base address, the key, the model name and that the server is running.";
 
-/// `private` hides what answered at a loopback or private address.
+/// `private` hides what answered at a loopback or private address, in the
+/// message and in the recorded rounds.
 fn turn_error(error: TurnError, private: bool) -> ApiError {
-    let steps = json!(error.steps());
+    let mut steps = error.steps().to_vec();
+    if private {
+        for step in &mut steps {
+            if let StepResult::Failed { message } = &mut step.result {
+                *message = NOT_USABLE.to_owned();
+            }
+        }
+    }
+    let steps = json!(steps);
     let mut api = match &error {
-        TurnError::Provider(..) if private => unavailable(NOT_USABLE),
+        TurnError::Provider(..) | TurnError::Deadline(_) if private => unavailable(NOT_USABLE),
         TurnError::Meter(MeterError::Limit(limit), _) => {
             ApiError::new(ErrorCode::RateLimited, limit.to_string())
         }
@@ -1395,9 +1404,48 @@ mod tests {
                 explain(&failed(error), true),
                 (TestOutcome::NotUsable, NOT_USABLE.to_owned())
             );
-            let turn = turn_error(failed(error), true);
-            assert_eq!(turn.message, NOT_USABLE);
-            assert_eq!(turn.code, ErrorCode::Unavailable);
+        }
+    }
+
+    #[test]
+    fn a_failed_turn_says_the_same_for_every_private_failure() {
+        let steps = |error: ProviderError| {
+            vec![Step {
+                round: 1,
+                model: "m".into(),
+                usage: None,
+                result: StepResult::Failed {
+                    message: error.to_string(),
+                },
+            }]
+        };
+        let failures = [
+            ProviderError::Unavailable,
+            ProviderError::Rejected(401),
+            ProviderError::Rejected(503),
+            ProviderError::Protocol,
+            ProviderError::Uncertain,
+        ];
+        let mut seen = BTreeSet::new();
+        for error in failures {
+            // A public provider is explained, also in the recorded round.
+            let public = turn_error(TurnError::Provider(error, steps(error)), false);
+            assert!(public.details.to_string().contains(&error.to_string()));
+            for private in [
+                TurnError::Provider(error, steps(error)),
+                TurnError::Deadline(steps(error)),
+            ] {
+                let api = turn_error(private, true);
+                assert_eq!(api.code, ErrorCode::Unavailable);
+                seen.insert(serde_json::to_string(&api).unwrap());
+            }
+        }
+        // One text for all of them, so nothing can be told apart.
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        for text in seen {
+            for detail in ["401", "503", "unreachable", "unreadable", "in time"] {
+                assert!(!text.contains(detail), "{detail} in {text}");
+            }
         }
     }
 }
