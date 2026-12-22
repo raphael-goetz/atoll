@@ -125,6 +125,28 @@ fn failure(error: &atoll_types::ApiError) -> AssistantReply {
     }
 }
 
+/// Link a staged item to its typed editor. Other kinds keep the generic editor.
+fn item_editor(
+    network: Option<atoll_types::NetworkId>,
+    environment: &str,
+    operation: &str,
+    input: &Value,
+    draft: Option<&Value>,
+    output: &Value,
+) -> Option<crate::Route> {
+    let entry = output["id"].as_str()?;
+    let draft_id = input["draft_id"].as_str()?;
+    (operation == "kraken.draft.add" && draft?["kind"] == "item").then(|| crate::Route::Kraken {
+        network: network.map(|id| id.to_string()),
+        environment: (environment != "dev").then(|| environment.to_owned()),
+        screen: Some("entry".into()),
+        schema: None,
+        version: None,
+        entry: Some(entry.to_owned()),
+        draft: Some(draft_id.to_owned()),
+    })
+}
+
 /// The Tern drawer opened from the header button.
 #[component]
 pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<()>) -> Element {
@@ -138,6 +160,8 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
     let mut pending = use_signal(|| false);
     let mut applying = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let mut editor = use_signal(|| None::<crate::Route>);
+    let network = try_consume_context::<crate::workspace::Session>().and_then(|s| s.network);
     let mut status = use_resource(move || async move {
         client()
             .read::<Value>("assistant.status", &json!({}))
@@ -228,7 +252,15 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                         }
                     }
                 }
-                Ok(_) => {
+                Ok(response) => {
+                    editor.set(item_editor(
+                        network,
+                        &environment(),
+                        &operation,
+                        &current["input"],
+                        draft().as_ref(),
+                        &response.output,
+                    ));
                     planned.set(None);
                     draft.set(None);
                     exchanges.write().push(AssistantExchange {
@@ -256,6 +288,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                 exchanges: exchanges(), plan, on_apply: apply,
                 on_discard: move |_| { planned.set(None); },
                 applying: applying(), pending: pending(), error: error() }
+            if let Some(to) = editor() { Link { class: "ui-nav-link", to, "Open the staged item in the item editor" } }
         }
     }
 }
@@ -263,6 +296,37 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_staged_item_links_to_the_item_editor() {
+        let draft = json!({"kind":"item","key":"demo:sword"});
+        let input = json!({"draft_id":"d1"});
+        let route = item_editor(
+            None,
+            "staging",
+            "kraken.draft.add",
+            &input,
+            Some(&draft),
+            &json!({"id":"e1"}),
+        )
+        .unwrap();
+        assert_eq!(
+            route.to_string(),
+            "/operations/kraken?environment=staging&screen=entry&entry=e1&draft=d1"
+        );
+        let mob = json!({"kind":"mob"});
+        assert!(
+            item_editor(
+                None,
+                "dev",
+                "kraken.draft.add",
+                &input,
+                Some(&mob),
+                &json!({"id":"e1"})
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn plans_and_turns_map_to_the_panel() {
