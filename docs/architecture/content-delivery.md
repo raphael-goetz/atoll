@@ -11,7 +11,10 @@ immutable set of inputs.
    builds and publishes the release's Java pack when it has fonts, HUDs,
    blocks or items, publishes a template revision with that pin through `template.publish`
    and starts a rolling deploy with `group.rollout.begin`, both with the
-   normal review and audit path. Publish, promote and rollback all move the
+   normal review and audit path. An automatic build writes a `pack.build`
+   and a `pack.publish` audit entry for the release. Both name the account
+   that published or rolled back, with principal kind `local` and request
+   surface `automatic`. Publish, promote and rollback all move the
    environment's head, so they all reach the group the same way. The
    bundled lobby of `atoll up` follows `dev` from its first start.
 2. **Provision.** Before an instance starts, its node asks control for the

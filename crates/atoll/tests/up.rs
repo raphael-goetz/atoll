@@ -1359,7 +1359,8 @@ async fn a_published_item_reaches_the_lobby_and_a_rollback_follows() -> Result<(
     let password = bootstrap(data, true).await?;
     let (network, ready) = Network::start(data, true).await?;
     let scope = Scope::Network(ready.network_id);
-    let staff = ready.studio(&password).await?.with_scope(scope.clone());
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(scope.clone());
     // The bundled lobby follows the default environment and starts vanilla.
     let state = staff
         .read::<Value>("group.get", &ready.group())
@@ -1380,6 +1381,22 @@ async fn a_published_item_reaches_the_lobby_and_a_rollback_follows() -> Result<(
     // and replaces the lobby.
     let first = publish_font(&staff).await?;
     ready.serving_release(&staff, &first).await?;
+    // The automatic build and publication name the account that published.
+    let audit = async |filter: Value| -> Result<Vec<Value>> {
+        let page = owner.read::<Value>("audit.query", &filter).await?.output;
+        Ok(page["items"].as_array().cloned().unwrap_or_default())
+    };
+    let own = audit(json!({"kind": "staff"})).await?;
+    let account = &own.first().context("staff audit entries")?["actor"];
+    for operation in ["pack.build", "pack.publish"] {
+        let rows = audit(json!({"operation": operation, "target": first})).await?;
+        ensure!(rows.len() == 1, "{rows:?}");
+        ensure!(&rows[0]["actor"] == account, "{rows:?}");
+        ensure!(rows[0]["kind"] == "local", "{rows:?}");
+        let request = &rows[0]["metadata"]["request"];
+        ensure!(request["surface"] == "automatic", "{rows:?}");
+        ensure!(request["params"]["release"] == first.as_str(), "{rows:?}");
+    }
     network.shutdown().await?;
 
     let (items, coin) = publish_item(data, ready.network_id, "coin")?;

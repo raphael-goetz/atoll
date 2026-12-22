@@ -12,10 +12,15 @@ use atoll_pack::{
     host::PreparedBuild,
 };
 use atoll_store::{BlobError, BlobId, BlobStore, Storage, Store};
+use atoll_types::{OperationId, Timestamp};
 use serde_json::json;
 
 use super::*;
-use crate::kraken;
+use crate::{
+    AuditSink, Mode, PrincipalKind,
+    audit::{AuditMetadata, AuditRequest, AuditRow, Outcome},
+    kraken,
+};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -237,9 +242,11 @@ impl Site {
 
 /// Build and publish the Java pack of a release that a server group follows.
 /// The release has passed Kraken's review, and players cannot join a server
-/// that runs it before its pack is public. An existing build is kept.
+/// that runs it before its pack is public. An existing build is kept. Each
+/// step commits together with its audit entry.
 pub(crate) fn publish_followed(
     store: &Store,
+    audit: &dyn AuditSink,
     network: atoll_types::NetworkId,
     release: ReleaseId,
 ) -> Result<(), ApiError> {
@@ -254,14 +261,55 @@ pub(crate) fn publish_followed(
         Ok((_, false)) => {}
         Err(HostError::NotFound) => {
             let build = site.stage(release, pinned())?;
-            store
-                .write(|tx| build.commit(tx))?
-                .ok_or(HostError::Conflict)?;
+            let row = automatic(&site, release, Stage::NAME)?;
+            store.write(|tx| {
+                build
+                    .commit(tx)?
+                    .ok_or(HostError::Conflict)
+                    .map_err(ApiError::from)?;
+                Ok(audit.access(tx, row)?)
+            })?;
         }
         Err(error) => return Err(error.into()),
     }
-    PackHost::new(store.clone()).publish(&site.scope, release, pinned())?;
+    let publication = PackHost::new(store.clone()).prepare(&site.scope, release, pinned())?;
+    let row = automatic(&site, release, Publish::NAME)?;
+    store.write(|tx| {
+        publication.commit(tx)?;
+        Ok(audit.access(tx, row)?)
+    })?;
     Ok(())
+}
+
+// The account that published or rolled back to the release caused the step.
+// The local controller ran it, which the principal kind and surface state.
+fn automatic(
+    site: &Site,
+    release: ReleaseId,
+    operation: &'static str,
+) -> Result<AuditRow, ApiError> {
+    let cause = site.cms.release_audit(release)?;
+    Ok(AuditRow {
+        actor: cause.publisher.to_string(),
+        kind: PrincipalKind::Local,
+        delegation: None,
+        operation: operation.into(),
+        scope: site.scope.clone(),
+        target: release.to_string(),
+        request_id: OperationId::generate(),
+        timestamp: Timestamp::now(),
+        outcome: Outcome::Success,
+        metadata: AuditMetadata {
+            risk: Some(Risk::Write),
+            request: Some(AuditRequest {
+                surface: "automatic".into(),
+                tool: operation.into(),
+                mode: Mode::Apply,
+                params: json!({"release": release, "target": pinned()}),
+            }),
+            ..Default::default()
+        },
+    })
 }
 
 fn read_inputs(

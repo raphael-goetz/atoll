@@ -26,8 +26,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Call, Context, Mode, Operation, Plan, PrincipalKind, ReadOperation, RegistrationError,
-    Registry, Risk, WriteServices,
+    AuditSink, Call, Context, Mode, Operation, Plan, PrincipalKind, ReadOperation,
+    RegistrationError, Registry, Risk, WriteServices,
     control::{NODE_ASSIGNMENTS, boundary},
 };
 
@@ -206,9 +206,13 @@ pub fn needs_pack(store: &Store, network: NetworkId, release: ReleaseId) -> Resu
 
 // The servers read the item registry from the Java build, and players need
 // the public pack to join, so both exist before the release is pinned.
-fn prepare(store: &Store, step: &domain::FollowStep) -> Result<(), ApiError> {
+fn prepare(
+    store: &Store,
+    audit: &dyn AuditSink,
+    step: &domain::FollowStep,
+) -> Result<(), ApiError> {
     if needs_pack(store, step.network_id, step.release)? {
-        crate::packs::publish_followed(store, step.network_id, step.release)?;
+        crate::packs::publish_followed(store, audit, step.network_id, step.release)?;
     }
     Ok(())
 }
@@ -294,7 +298,8 @@ pub async fn follow_content(
         ));
     }
     ctx.principal.authorize("network.write", None)?;
-    let store = ctx.service::<WriteServices>()?.store.clone();
+    let services = ctx.service::<WriteServices>()?;
+    let (store, audit) = (services.store.clone(), services.audit.clone());
     let worker = store.clone();
     let (pending, settled) = tokio::task::spawn_blocking(move || {
         let follows =
@@ -303,7 +308,7 @@ pub async fn follow_content(
             .steps
             .into_iter()
             .map(|step| {
-                let prepared = prepare(&worker, &step);
+                let prepared = prepare(&worker, audit.as_ref(), &step);
                 (step, prepared)
             })
             .collect();
