@@ -1061,9 +1061,9 @@ async fn giving_up_the_way_home_goes_to_the_own_place_and_ends_the_record() -> R
         Ok(engine.run_console_command(command).await.map(drop)?)
     };
     let fly = async |rig: &Rig| -> Result {
-        console(rig, "tp Warden 100 250 100").await?;
+        console(rig, "tp Warden 100.5 250 100.5").await?;
         let now = rig.snapshot(GAME).await?.ok_or("staff missing")?;
-        assert!(near(now.position, [100.0, 250.0, 100.0]), "{now:?}");
+        assert!(near(now.position, [100.5, 250.0, 100.5]), "{now:?}");
         assert_eq!(now.game_mode, GameMode::Spectator);
         Ok(())
     };
@@ -1124,13 +1124,13 @@ async fn giving_up_the_way_home_goes_to_the_own_place_and_ends_the_record() -> R
     assert_eq!(rig.notices.last(), Some(&Notice::HomeLost));
 
     // One save while it plays, one when it leaves.
-    console(&rig, "tp Warden 44 90 44").await?;
+    console(&rig, "tp Warden 44.5 90 44.5").await?;
     sleep(Duration::from_millis(200)).await;
     console(&rig, "save-all").await?;
     rig.reconnect().await?;
     rig.move_staff(GAME).await?;
     let now = rig.snapshot(GAME).await?.ok_or("staff missing")?;
-    assert!(near(now.position, [44.0, 90.0, 44.0]), "{now:?}");
+    assert!(near(now.position, [44.5, 90.0, 44.5]), "{now:?}");
     assert_eq!(now.game_mode, GameMode::Survival);
 
     // A spectator without a record goes to the spawn in the default mode.
