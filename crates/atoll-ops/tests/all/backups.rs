@@ -625,3 +625,61 @@ async fn a_prune_deletes_only_what_its_plan_listed_and_a_stale_plan_is_refused()
         .collect();
     assert_eq!(left, [second, fourth, fifth]);
 }
+
+// Fails without the fix: reading the first damaged manifest ended the whole
+// retention run, so the generation from before the erasure stayed.
+#[tokio::test]
+async fn an_unreadable_generation_does_not_stop_an_erasure_deadline() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    let config = json!({
+        "repository": path,
+        "recipient": key.recipient().to_string(),
+    });
+    host.change(&owner, "backup.configure", config)
+        .await
+        .unwrap();
+    let start = unix_now() / 3600 * 3600;
+    for (hour, letter) in ["a", "b", "c"].into_iter().enumerate() {
+        fill(&host.store, letter);
+        assert!(atoll_ops::backups::tick(&host.store, start + hour as u64 * 3600).unwrap());
+    }
+    let repo = Repository::open(&path).unwrap();
+    let before = repo.generations().unwrap();
+    let manifest = path
+        .join("generations")
+        .join(format!("{}.json", before[1].id));
+    let intact = std::fs::read(&manifest).unwrap();
+    std::fs::write(&manifest, b"{ damaged").unwrap();
+    let erased_at = start + 100;
+    erased(&host.store, erased_at, start + 5 * 3600);
+    let covered = |store: &Store| {
+        store
+            .read(|tx| Ok(atoll_ops::backups::erasure_expired(tx, instant(erased_at))?))
+            .unwrap()
+    };
+    assert!(atoll_ops::backups::tick(&host.store, start + 3 * 3600).unwrap());
+    let manifests = |id: &str| {
+        path.join("generations")
+            .join(format!("{id}.json"))
+            .is_file()
+    };
+    assert!(!manifests(&before[0].id));
+    assert!(manifests(&before[1].id) && manifests(&before[2].id));
+    // The deadline stays on the books and the operator is told.
+    assert!(!covered(&host.store));
+    let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert!(
+        status["unsatisfied"].to_string().contains(&before[1].id),
+        "{status}"
+    );
+    // Nothing the damaged generation needs was collected.
+    std::fs::write(&manifest, intact).unwrap();
+    let report = repo.verify(&before[1].id, Some(&key)).unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert!(atoll_ops::backups::tick(&host.store, start + 4 * 3600).unwrap());
+    assert!(covered(&host.store));
+}

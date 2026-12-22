@@ -159,6 +159,10 @@ pub struct PruneSummary {
     pub bytes_held: u64,
     /// Whether retained generations alone exceed the storage limit.
     pub over_limit: bool,
+    /// Generations that cannot be read. Retention leaves them alone and
+    /// frees no space until they are repaired or removed by hand.
+    #[serde(default)]
+    pub unreadable: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -331,6 +335,16 @@ fn unsatisfied(config: Option<&BackupConfig>, state: &BackupState, now: u64) -> 
     }
     if state.last_prune.as_ref().is_some_and(|p| p.over_limit) {
         problems.push("Retained generations exceed the storage limit".into());
+    }
+    let unreadable = state
+        .last_prune
+        .as_ref()
+        .map_or(&[][..], |p| p.unreadable.as_slice());
+    if !unreadable.is_empty() {
+        problems.push(format!(
+            "Backup generations cannot be read: {}. They are not deleted, not even after a privacy erasure, and no space is freed until they are repaired or removed by hand",
+            unreadable.join(", ")
+        ));
     }
     problems
 }
@@ -722,6 +736,12 @@ impl Mutation for Prune {
                 "No generation stays, because a privacy erasure covers all of them. Take a new backup right away".into(),
             );
         }
+        if !plan.unreadable.is_empty() {
+            warnings.push(format!(
+                "Generations {} cannot be read. They stay, and no space is freed while they are there",
+                plan.unreadable.join(", ")
+            ));
+        }
         if config
             .retention
             .max_bytes
@@ -798,7 +818,8 @@ fn clean(
                 CLEANUP_RETRY
             },
         );
-        if result.is_ok() {
+        // An unreadable generation may be older than the erasure.
+        if result.as_ref().is_ok_and(|r| r.unreadable.is_empty()) {
             s.expired_before = s.expired_before.max(cutoff);
         }
     })
@@ -833,8 +854,16 @@ fn record(
     result: &Result<PruneReport, String>,
     change: impl FnOnce(&mut BackupState),
 ) -> Result<(), ApiError> {
-    if let Err(error) = result {
-        tracing::warn!(%error, "backup retention failed");
+    match result {
+        Ok(report) => {
+            if !report.removed.is_empty() {
+                tracing::info!(removed = ?report.removed, kept = report.kept.len(), "backup generations deleted");
+            }
+            if !report.unreadable.is_empty() {
+                tracing::warn!(generations = ?report.unreadable, "backup generations cannot be read");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "backup retention failed"),
     }
     update(store, |s| {
         change(s);
@@ -846,6 +875,7 @@ fn record(
                     objects_removed: report.objects_removed,
                     bytes_held: report.bytes_held,
                     over_limit: report.over_limit,
+                    unreadable: report.unreadable.clone(),
                 });
             }
             Err(error) => {

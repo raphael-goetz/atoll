@@ -161,6 +161,7 @@ struct Listed {
 #[derive(Default)]
 pub struct Inventory {
     generations: Vec<Listed>,
+    unreadable: Vec<String>,
 }
 
 impl Inventory {
@@ -192,6 +193,7 @@ impl Inventory {
             bytes_kept: held.values().sum(),
             removed: summaries(removed),
             kept: summaries(kept),
+            unreadable: self.unreadable.clone(),
         }
     }
 }
@@ -203,6 +205,9 @@ pub struct PrunePlan {
     pub removed: Vec<GenerationSummary>,
     /// Generations that would stay, oldest first.
     pub kept: Vec<GenerationSummary>,
+    /// Generations whose manifest cannot be read. They stay, and no object is
+    /// deleted while there are any.
+    pub unreadable: Vec<String>,
     /// Bytes of objects only deleted generations use.
     pub bytes_freed: u64,
     /// Bytes of the objects the remaining generations use.
@@ -216,6 +221,10 @@ pub struct PruneReport {
     pub kept: Vec<String>,
     /// Removed generations.
     pub removed: Vec<String>,
+    /// Generations whose manifest cannot be read. They were left alone, and
+    /// no object was removed, because they may reference any of them.
+    #[serde(default)]
+    pub unreadable: Vec<String>,
     /// Objects no surviving generation referenced.
     pub objects_removed: usize,
     /// Bytes released.
@@ -470,7 +479,26 @@ impl Repository {
         Ok(manifest)
     }
 
+    /// Every manifest, oldest first. Fails on the first unreadable one.
     fn manifests(&self) -> Result<Vec<Manifest>, BackupError> {
+        self.scan(|_, error| Err(error))
+    }
+
+    /// The readable manifests, oldest first, and the IDs of the others.
+    fn readable(&self) -> Result<(Vec<Manifest>, Vec<String>), BackupError> {
+        let mut unreadable = Vec::new();
+        let manifests = self.scan(|id, _| {
+            unreadable.push(id.to_owned());
+            Ok(())
+        })?;
+        unreadable.sort_unstable();
+        Ok((manifests, unreadable))
+    }
+
+    fn scan(
+        &self,
+        mut failed: impl FnMut(&str, BackupError) -> Result<(), BackupError>,
+    ) -> Result<Vec<Manifest>, BackupError> {
         let mut manifests = Vec::new();
         for entry in fs::read_dir(self.root.join("generations"))? {
             let name = entry?.file_name();
@@ -480,7 +508,10 @@ impl Repository {
             if id.starts_with('.') {
                 continue;
             }
-            manifests.push(self.read_manifest(id)?);
+            match self.read_manifest(id) {
+                Ok(manifest) => manifests.push(manifest),
+                Err(error) => failed(id, error)?,
+            }
         }
         manifests.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
         Ok(manifests)
@@ -670,15 +701,18 @@ impl Repository {
 
     /// Read what is in the repository once, to plan retention from it.
     pub fn inventory(&self) -> Result<Inventory, BackupError> {
-        let generations = self
-            .manifests()?
+        let (manifests, unreadable) = self.readable()?;
+        let generations = manifests
             .into_iter()
             .map(|manifest| Listed {
                 summary: manifest.summary(),
                 objects: manifest.objects,
             })
             .collect();
-        Ok(Inventory { generations })
+        Ok(Inventory {
+            generations,
+            unreadable,
+        })
     }
 
     /// Delete exactly these generations, as far as they still exist, then the
@@ -716,9 +750,12 @@ impl Repository {
         select: impl for<'a> FnOnce(&'a [Manifest]) -> BTreeSet<&'a str>,
     ) -> Result<PruneReport, BackupError> {
         let _lock = self.lock()?;
-        let manifests = self.manifests()?;
+        let (manifests, unreadable) = self.readable()?;
         let keep = select(&manifests);
-        let mut report = PruneReport::default();
+        let mut report = PruneReport {
+            unreadable,
+            ..PruneReport::default()
+        };
         let mut referenced = BTreeSet::new();
         for manifest in &manifests {
             if keep.contains(manifest.id.as_str()) {
@@ -738,8 +775,13 @@ impl Repository {
             }
         }
         sync_dir(&generations)?;
-        let objects = self.root.join("objects");
-        for dir in fs::read_dir(&objects)? {
+        // An unreadable manifest may reference any object.
+        let objects = report
+            .unreadable
+            .is_empty()
+            .then(|| fs::read_dir(self.root.join("objects")))
+            .transpose()?;
+        for dir in objects.into_iter().flatten() {
             let dir = dir?;
             let prefix = dir.file_name().to_string_lossy().into_owned();
             if !dir.file_type()?.is_dir() {
