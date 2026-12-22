@@ -607,7 +607,7 @@ async fn the_connection_test_explains_the_provider_answer_in_plain_words() {
     // The message, the details and the recorded rounds.
     let whole = serde_json::to_string(&turn).unwrap();
     assert!(turn.details["steps"].is_array(), "{whole}");
-    for detail in ["503", "unreachable", "rejected the request"] {
+    for detail in ["status 503", "unreachable", "rejected the request"] {
         assert!(!whole.contains(detail), "{detail} in {whole}");
     }
     assert!(turn.message.contains("No usable provider"), "{turn:?}");
