@@ -96,11 +96,12 @@ pub fn rollback(view: &dyn View, edit: Changes) -> Result<Inverse, EditError> {
         }
         let custom =
             |cell: &super::Cell| cell.extra.as_ref().and_then(|extra| extra.custom.clone());
-        // The state is written before the block entity. A crash can leave
-        // either one's old or new value, never a third.
-        let ours = [&old, &new]
-            .iter()
-            .any(|cell| cell.state == now.state && custom(cell) == custom(&now));
+        // The state is written before the block entity, and the custom data of
+        // all chunks is saved later than the blocks. A crash can leave either
+        // value of each, or a custom block's carrier without its data.
+        let ours = [&old, &new].iter().any(|cell| {
+            cell.state == now.state && (custom(&now).is_none() || custom(cell) == custom(&now))
+        });
         if ours {
             inverse.changes.blocks.push(Change {
                 pos,

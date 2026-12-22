@@ -8,6 +8,7 @@
 
 mod appeals;
 mod cases;
+mod edits;
 mod files;
 mod handlers;
 mod integrations;
@@ -84,6 +85,7 @@ impl Default for Registry {
             atoll_ops::assist::TABLES,
             privacy::DERIVED_TABLES,
             files::TABLES,
+            atoll_store::edits::TABLES,
         ]
         .into_iter()
         .flatten()
