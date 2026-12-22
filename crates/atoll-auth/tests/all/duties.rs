@@ -534,3 +534,28 @@ async fn only_the_integration_credential_confirms_a_discord_link() {
     .await;
     assert!(!integration.principal.allows("discord.link"));
 }
+
+#[tokio::test]
+async fn assigning_the_integration_role_warns_that_it_is_not_for_staff() {
+    let f = Fixture::new().await;
+    let global = f.staff(&f.owner, None);
+    for (role, warned) in [("integration.discord", true), ("moderator", false)] {
+        let call = Call {
+            input: json!({"account_id":f.helper.account_id, "scope":null, "role":role}),
+            mode: Mode::Plan,
+            plan_id: None,
+        };
+        let raw = f
+            .registry
+            .dispatch(&global.fresh(), "role.assign", call)
+            .await
+            .unwrap();
+        let plan: Plan = serde_json::from_value(raw).unwrap();
+        let found = plan
+            .impact
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("not for staff"));
+        assert_eq!(found, warned, "{role}");
+    }
+}

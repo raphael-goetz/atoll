@@ -16,6 +16,9 @@ use atoll_types::{ApiError, ErrorCode};
 const CUSTOM: Table<str, Role> = Table::new("auth.roles", 1);
 const NAMES: Table<(), BTreeSet<String>> = Table::new("auth.role_names", 1);
 
+/// Built-in role of the account behind the Discord integration's API token.
+pub(crate) const DISCORD_INTEGRATION: &str = "integration.discord";
+
 static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     let mut roles = BTreeMap::new();
     let mut add = |name: &'static str, extra: &[&str]| {
@@ -74,7 +77,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     // Not a staff role: for the account that issues the API token of the
     // network's own Discord integration. Whoever may confirm a code can bind
     // any Discord account to its player, so no staff duty carries this grant.
-    add("integration.discord", &["discord.link"]);
+    add(DISCORD_INTEGRATION, &["discord.link"]);
     add(
         "builder",
         &[

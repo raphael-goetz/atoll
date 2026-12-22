@@ -135,6 +135,16 @@ recovery time.
 5. Start Atoll. `atoll --version` prints the version, source revision and
    build target.
 
+### Discord integrations need their own account
+
+The roles `supporter` and `moderator` no longer hold `discord.link`, and
+neither do tokens that such accounts issued. Signed-in sessions, the owner's
+included, can no longer confirm a link. If your Discord integration used one of
+these, every confirmation is refused after the upgrade. Create an account for
+the integration, assign it the role `integration.discord` without a scope and
+issue a new token from it, as described in
+[who may confirm a link](../architecture/moderation-integrations.md#who-may-confirm-a-link).
+
 ### Store versions and migrations
 
 | Check | What happens |

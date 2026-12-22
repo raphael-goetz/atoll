@@ -96,8 +96,8 @@ the account that issued it. To give the integration its token:
 4. Give the integration only the token. Removing the role or disabling the
    account ends the token's access at once.
 
-No role can be marked as "not for a person", so `role.assign` does **not**
-refuse `integration.discord` for a team member's account. Until the verified
+No role can be marked as "not for a person", so `role.assign` warns in its plan
+but does **not** refuse `integration.discord` for a team member's account. Until the verified
 path below exists, whoever can sign in as the owner or as an account that
 holds the role installation-wide can still issue a token and confirm with it.
 That takes a separate step, which the audit log records. The owner can also
