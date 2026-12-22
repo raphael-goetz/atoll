@@ -126,7 +126,8 @@ impl ReadOperation for List {
 struct SetInput {
     /// Staff account whose entry to create or replace.
     account_id: AccountId,
-    /// New limits. The rank must be below yours and nothing may exceed your own limits.
+    /// New limits. The rank must be below yours and nothing may exceed your own limits,
+    /// except address_ranges, which you may grant without holding it.
     limits: RoleLimits,
     /// Directory revision you last read. Omit to accept the current one.
     #[serde(default)]
@@ -156,7 +157,7 @@ impl Operation for Set {
     type Output = Changed;
     const NAME: &'static str = "moderation.staff.set";
     const SUMMARY: &'static str = "Create or replace a moderation staff directory entry";
-    const DESCRIPTION: &'static str = "Set the rank, maximum timed duration, scopes, kinds and address-range permission of one staff account in this network. Staff with moderation.sanction and no entry use the role default limits. Nobody changes their own entry or grants more than they hold.";
+    const DESCRIPTION: &'static str = "Set the rank, maximum timed duration, scopes, kinds and address-range permission of one staff account in this network. Staff with moderation.sanction and no entry use the role default limits. Nobody changes their own entry or grants more than they hold, with one exception: nobody has address ranges by default, managers included, and a manager can grant them to someone else without holding them.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = MANAGE;
     const IDEMPOTENT: bool = true;
