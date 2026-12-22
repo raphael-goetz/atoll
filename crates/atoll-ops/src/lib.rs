@@ -7,6 +7,7 @@
 
 pub mod actors;
 mod appeals;
+pub mod assistant;
 pub mod audit;
 pub mod auth;
 mod blocks;
@@ -28,6 +29,7 @@ pub(crate) mod plans;
 mod previews;
 pub mod privacy;
 mod sanctions;
+mod sealing;
 pub mod social;
 mod system;
 
@@ -158,6 +160,8 @@ struct Entry {
     descriptor: Descriptor,
     handler: Handler,
     mcp_allowed: bool,
+    /// Longer time budget than the caller's default deadline, if any.
+    budget: Option<std::time::Duration>,
 }
 
 /// A deterministic catalog with one async dispatcher per operation.
@@ -198,6 +202,7 @@ impl Registry {
         sanctions::register(&mut registry)?;
         chat::register(&mut registry)?;
         cases::register(&mut registry)?;
+        assistant::register(&mut registry)?;
         appeals::register(&mut registry)?;
         Ok(registry)
     }
@@ -210,6 +215,24 @@ impl Registry {
         self.insert(operation, false, true, |op, ctx, _, input| {
             Box::pin(async move { encode(op.execute(&ctx, input).await?) })
         })
+    }
+
+    /// Add a typed query that model-facing surfaces never list or call,
+    /// such as the assistant's own turns.
+    /// A `budget` extends the request deadline for slow work such as a
+    /// model request.
+    pub(crate) fn register_read_hidden<O: ReadOperation>(
+        &mut self,
+        operation: O,
+        budget: Option<std::time::Duration>,
+    ) -> Result<(), RegistrationError> {
+        self.insert(operation, false, false, |op, ctx, _, input| {
+            Box::pin(async move { encode(op.execute(&ctx, input).await?) })
+        })?;
+        if let Some(entry) = self.entries.get_mut(O::NAME) {
+            entry.budget = budget;
+        }
+        Ok(())
     }
 
     /// Add a typed mutation. The host supplies [WriteServices] through [Context].
@@ -263,6 +286,7 @@ impl Registry {
                 descriptor,
                 handler,
                 mcp_allowed,
+                budget: None,
             },
         );
         Ok(())
@@ -369,11 +393,15 @@ impl Registry {
             ctx.check_deadline()?;
             resolve(&entry.descriptor, &mut call.input)?;
             let mut request = ctx.clone();
+            if let Some(budget) = entry.budget {
+                request.deadline = request.deadline.max(Instant::now() + budget);
+            }
             if name == "system.info" {
                 request.operation_count = self.descriptors(&ctx.principal).count();
             }
+            let deadline = request.deadline;
             let handler = (entry.handler)(&entry.descriptor, request, call)?;
-            tokio::time::timeout_at(ctx.deadline.into(), handler)
+            tokio::time::timeout_at(deadline.into(), handler)
                 .await
                 .map_err(|_| context::timeout())?
         }
