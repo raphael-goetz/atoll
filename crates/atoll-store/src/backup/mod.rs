@@ -34,7 +34,7 @@ use std::io;
 
 pub use keys::{Recipient, RecoveryKey};
 pub use repo::{
-    BackupOptions, GenerationSummary, PrunePlan, PruneReport, Repository, RestoreReport,
+    BackupOptions, GenerationSummary, Inventory, PrunePlan, PruneReport, Repository, RestoreReport,
     VerifyReport,
 };
 pub use retention::Retention;

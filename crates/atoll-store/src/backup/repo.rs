@@ -151,7 +151,52 @@ pub struct VerifyReport {
     pub problems: Vec<String>,
 }
 
-/// What a retention run would do, by [`Repository::prune_plan`].
+struct Listed {
+    summary: GenerationSummary,
+    objects: Vec<ObjectRef>,
+}
+
+/// The generations of a repository at one moment, oldest first. Planning from
+/// it reads nothing, so it is safe inside a store transaction.
+#[derive(Default)]
+pub struct Inventory {
+    generations: Vec<Listed>,
+}
+
+impl Inventory {
+    /// What [`Repository::prune`] would remove and keep.
+    pub fn plan(&self, policy: &Retention, expire_before: Option<u64>) -> PrunePlan {
+        let pairs = self
+            .generations
+            .iter()
+            .map(|g| (g.summary.id.as_str(), g.summary.created_at));
+        let keep = kept(pairs, policy, expire_before, None);
+        let (kept, removed): (Vec<_>, Vec<_>) = self
+            .generations
+            .iter()
+            .partition(|g| keep.contains(g.summary.id.as_str()));
+        let objects = |list: &[&Listed]| -> BTreeMap<String, u64> {
+            list.iter()
+                .flat_map(|g| g.objects.iter().map(|o| (o.id.clone(), o.size)))
+                .collect()
+        };
+        let held = objects(&kept);
+        let bytes_freed = objects(&removed)
+            .iter()
+            .filter(|(id, _)| !held.contains_key(*id))
+            .map(|(_, size)| size)
+            .sum();
+        let summaries = |list: Vec<&Listed>| list.into_iter().map(|g| g.summary.clone()).collect();
+        PrunePlan {
+            bytes_freed,
+            bytes_kept: held.values().sum(),
+            removed: summaries(removed),
+            kept: summaries(kept),
+        }
+    }
+}
+
+/// What a retention run would do, by [`Inventory::plan`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PrunePlan {
     /// Generations that would be deleted, oldest first.
@@ -623,33 +668,17 @@ impl Repository {
         self.prune_for(policy, expire_before, Some(incoming))
     }
 
-    /// What [`Self::prune`] would remove and keep now. Changes nothing.
-    pub fn prune_plan(
-        &self,
-        policy: &Retention,
-        expire_before: Option<u64>,
-    ) -> Result<PrunePlan, BackupError> {
-        let manifests = self.manifests()?;
-        let keep = kept(&manifests, policy, expire_before, None);
-        let (kept, removed): (Vec<_>, Vec<_>) =
-            manifests.iter().partition(|m| keep.contains(m.id.as_str()));
-        let objects = |list: &[&Manifest]| -> BTreeMap<String, u64> {
-            list.iter()
-                .flat_map(|m| m.objects.iter().map(|o| (o.id.clone(), o.size)))
-                .collect()
-        };
-        let held = objects(&kept);
-        let bytes_freed = objects(&removed)
-            .iter()
-            .filter(|(id, _)| !held.contains_key(*id))
-            .map(|(_, size)| size)
-            .sum();
-        Ok(PrunePlan {
-            removed: removed.into_iter().map(Manifest::summary).collect(),
-            kept: kept.into_iter().map(Manifest::summary).collect(),
-            bytes_freed,
-            bytes_kept: held.values().sum(),
-        })
+    /// Read what is in the repository once, to plan retention from it.
+    pub fn inventory(&self) -> Result<Inventory, BackupError> {
+        let generations = self
+            .manifests()?
+            .into_iter()
+            .map(|manifest| Listed {
+                summary: manifest.summary(),
+                objects: manifest.objects,
+            })
+            .collect();
+        Ok(Inventory { generations })
     }
 
     fn prune_for(
@@ -660,7 +689,8 @@ impl Repository {
     ) -> Result<PruneReport, BackupError> {
         let _lock = self.lock()?;
         let manifests = self.manifests()?;
-        let keep = kept(&manifests, policy, expire_before, incoming);
+        let pairs = manifests.iter().map(|m| (m.id.as_str(), m.created_at));
+        let keep = kept(pairs, policy, expire_before, incoming);
         let mut report = PruneReport::default();
         let mut referenced = BTreeSet::new();
         for manifest in &manifests {
@@ -871,19 +901,16 @@ impl Repository {
 }
 
 /// The generations a policy keeps, given one more created at `incoming`.
-/// `manifests` are sorted, oldest first.
+/// `generations` are sorted, oldest first.
 fn kept<'a>(
-    manifests: &'a [Manifest],
+    generations: impl Iterator<Item = (&'a str, u64)>,
     policy: &Retention,
     expire_before: Option<u64>,
     incoming: Option<u64>,
 ) -> BTreeSet<&'a str> {
     // Generation IDs are never empty.
     const INCOMING: &str = "";
-    let mut pairs: Vec<(&str, u64)> = manifests
-        .iter()
-        .map(|m| (m.id.as_str(), m.created_at))
-        .collect();
+    let mut pairs: Vec<(&str, u64)> = generations.collect();
     let newest = pairs.last().map(|(id, _)| *id);
     pairs.extend(incoming.map(|at| (INCOMING, at)));
     let mut keep = policy.keep(&pairs);

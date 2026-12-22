@@ -21,8 +21,8 @@ use std::{
 use atoll_store::{
     ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
     backup::{
-        BackupError, BackupOptions, GenerationSummary, PruneReport, Recipient, Repository,
-        Retention, VerifyReport,
+        BackupError, BackupOptions, GenerationSummary, Inventory, PrunePlan, PruneReport,
+        Recipient, Repository, Retention, VerifyReport,
     },
 };
 use atoll_types::{ApiError, ErrorCode};
@@ -427,13 +427,86 @@ impl Operation for Configure {
     const NAME: &'static str = "backup.configure";
     const SUMMARY: &'static str =
         "Set the backup repository, recipient key, interval and retention";
-    const DESCRIPTION: &'static str = "Creates the repository directory on apply. A repository that already belongs to another recipient is refused. Retention keeps the newest generation of each of the latest hourly, daily and weekly periods and never deletes objects a kept generation references.";
+    const DESCRIPTION: &'static str = "Creates the repository directory on apply. A repository that already belongs to another recipient is refused. Retention keeps the newest generation of each of the latest hourly, daily and weekly periods and never deletes objects a kept generation references. It applies within seconds, also while backups are disabled. The plan names every generation it deletes, and such a plan needs production approval like backup.prune.";
     const CAPABILITY: &'static str = "backups.manage";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
 }
 
 struct Initialized(Result<(), ApiError>);
+
+/// The repository as `prepare` read it, so that nothing reads it again inside
+/// the store's only write transaction.
+struct Staged {
+    inventory: Result<Inventory, ApiError>,
+    now: u64,
+}
+
+impl Staged {
+    fn read(repository: &str) -> Self {
+        let inventory = match Repository::open(repository) {
+            // Applying a configuration creates it.
+            Err(BackupError::NotARepository) => Ok(Inventory::default()),
+            repo => repo
+                .and_then(|repo| repo.inventory())
+                .map_err(|e| backup_error(&e)),
+        };
+        Self {
+            inventory,
+            now: now(),
+        }
+    }
+
+    /// What retention deletes under this configuration.
+    fn plan(
+        &self,
+        state: &impl ReadTransaction,
+        config: &BackupConfig,
+    ) -> Result<PrunePlan, ApiError> {
+        let cutoff = expire_before(state, self.now)?;
+        let inventory = self.inventory.as_ref().map_err(Clone::clone)?;
+        Ok(inventory.plan(&config.retention, cutoff))
+    }
+}
+
+/// The plan from what `prepare` staged, or from the repository when this is
+/// only a plan and no write transaction is open.
+fn retention_plan(
+    ctx: &Context,
+    state: &impl ReadTransaction,
+    config: &BackupConfig,
+) -> Result<PrunePlan, ApiError> {
+    match ctx.service::<Staged>() {
+        Ok(staged) => staged.plan(state, config),
+        Err(_) => Staged::read(&config.repository).plan(state, config),
+    }
+}
+
+fn recovery(plan: &PrunePlan) -> String {
+    if plan.removed.is_empty() {
+        "Nothing is deleted".into()
+    } else {
+        "A deleted generation cannot be brought back. The scheduler applies the retention in force every hour without asking again, so to keep one of these, copy the repository elsewhere first".into()
+    }
+}
+
+/// The policy in words. A caller that leaves `retention` out gets the default
+/// without having seen it.
+fn in_words(retention: &Retention) -> String {
+    let limit = match retention.max_bytes {
+        Some(bytes) => format!("at most {bytes} bytes"),
+        None => "without a storage limit".into(),
+    };
+    let default = if *retention == Retention::default() {
+        ". This is the default, which applies whenever retention is left out"
+    } else {
+        ""
+    };
+    format!(
+        "Retention from now on: the newest generation of each of the latest {} hours, {} days and {} weeks, {limit}{default}",
+        retention.hourly, retention.daily, retention.weekly
+    )
+}
 
 impl Mutation for Configure {
     fn preview(
@@ -455,12 +528,31 @@ impl Mutation for Configure {
                 "A new recipient needs a new, empty repository; existing generations stay readable only with the old recovery key".into(),
             );
         }
+        warnings.push(in_words(&input.retention));
+        let plan = retention_plan(ctx, state, input)?;
+        let mut approvals = Vec::new();
+        if !plan.removed.is_empty() {
+            warnings.push(format!(
+                "Deletes {} generations within seconds and frees {} bytes",
+                plan.removed.len(),
+                plan.bytes_freed
+            ));
+            // The approval that backup.prune asks for.
+            approvals.push("ops.production".into());
+        }
         Ok(Preview {
             observed: json!({ "revision": current.as_ref().map(|row| row.version) }),
             impact: Impact {
-                changes: json!({ "before": current.map(|row| row.value), "after": input }),
+                changes: json!({
+                    "before": current.map(|row| row.value),
+                    "after": input,
+                    "removed": listed(&plan.removed)?,
+                    "bytes_freed": plan.bytes_freed,
+                }),
                 resources: vec!["backup:config".into()],
                 warnings,
+                approvals,
+                recovery: vec![recovery(&plan)],
                 ..Impact::default()
             },
         })
@@ -473,7 +565,10 @@ impl Mutation for Configure {
                 .map(drop)
                 .map_err(|e| backup_error(&e))
         });
-        Ok(ctx.clone().with_service(Initialized(result)))
+        Ok(ctx
+            .clone()
+            .with_service(Initialized(result))
+            .with_service(Staged::read(&input.repository)))
     }
 
     fn apply(
@@ -598,17 +693,19 @@ fn listed(generations: &[GenerationSummary]) -> Result<Vec<Value>, ApiError> {
 }
 
 impl Mutation for Prune {
+    fn prepare(&self, ctx: &Context, _: &Empty) -> Result<Context, ApiError> {
+        let config = configured(&store(ctx)?)?;
+        Ok(ctx.clone().with_service(Staged::read(&config.repository)))
+    }
+
     fn preview(
         &self,
-        _: &Context,
+        ctx: &Context,
         _: &Empty,
         state: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let config = state.get(CONFIG, &())?.ok_or_else(not_configured)?.value;
-        let cutoff = expire_before(state, now())?;
-        let plan = Repository::open(&config.repository)
-            .and_then(|repo| repo.prune_plan(&config.retention, cutoff))
-            .map_err(|e| backup_error(&e))?;
+        let plan = retention_plan(ctx, state, &config)?;
         let mut warnings = vec![format!(
             "Deletes {} of {} generations and frees {} bytes. {} generations stay",
             plan.removed.len(),
@@ -631,11 +728,6 @@ impl Mutation for Prune {
                     .into(),
             );
         }
-        let recovery = if plan.removed.is_empty() {
-            "Nothing is deleted".to_owned()
-        } else {
-            "A deleted generation cannot be brought back. To keep one, copy the repository elsewhere or change the retention with backup.configure before you apply this plan".to_owned()
-        };
         Ok(Preview {
             // A backup taken in between can change what is deleted. The plan
             // is then stale and has to be made again.
@@ -653,7 +745,7 @@ impl Mutation for Prune {
                 }),
                 resources: vec!["backup:repository".into()],
                 warnings,
-                recovery: vec![recovery],
+                recovery: vec![recovery(&plan)],
                 ..Impact::default()
             },
         })

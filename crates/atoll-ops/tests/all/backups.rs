@@ -5,7 +5,7 @@ use atoll_auth::Authenticator;
 use atoll_ops::{Authority, Call, Context, Mode, Plan, Principal, PrincipalKind, Registry};
 use atoll_store::{
     Storage, Store, Table, WriteTransaction, WriteTx,
-    backup::{RecoveryKey, Repository},
+    backup::{BackupOptions, RecoveryKey, Repository},
 };
 use atoll_types::{AccountId, ApiError, ErrorCode, Timestamp, TokenId};
 use serde_json::{Value, json};
@@ -403,6 +403,30 @@ async fn erasure_deadlines_hold_while_backups_fail_or_are_disabled() {
     }
 }
 
+async fn planned(host: &Host, ctx: &Context, op: &str, input: Value) -> Plan {
+    let call = Call {
+        mode: Mode::Plan,
+        input,
+        plan_id: None,
+    };
+    serde_json::from_value(
+        host.registry
+            .dispatch(&ctx.fresh(), op, call)
+            .await
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn ids(listed: &Value) -> Vec<String> {
+    listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["generation"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 // Fails on main: the plan held nothing but `prune_requested: true`.
 #[tokio::test]
 async fn the_prune_plan_names_what_it_deletes_and_what_stays() {
@@ -411,17 +435,15 @@ async fn the_prune_plan_names_what_it_deletes_and_what_stays() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("repo");
     let key = RecoveryKey::generate().unwrap();
-    let config = |hourly: u32| {
-        json!({
-            "repository": path,
-            "recipient": key.recipient().to_string(),
-            "retention": {"hourly": hourly, "daily": 0, "weekly": 0, "max_bytes": null},
-        })
-    };
-    host.change(&owner, "backup.configure", config(3))
+    let config = json!({
+        "repository": path,
+        "recipient": key.recipient().to_string(),
+        "retention": {"hourly": 3, "daily": 0, "weekly": 0, "max_bytes": null},
+    });
+    host.change(&owner, "backup.configure", config)
         .await
         .unwrap();
-    let start = unix_now() / 3600 * 3600;
+    let start = unix_now() / 3600 * 3600 - 3 * 3600;
     for (hour, letter) in ["a", "b", "c"].into_iter().enumerate() {
         fill(&host.store, letter);
         assert!(atoll_ops::backups::tick(&host.store, start + hour as u64 * 3600).unwrap());
@@ -429,21 +451,14 @@ async fn the_prune_plan_names_what_it_deletes_and_what_stays() {
     let repo = Repository::open(&path).unwrap();
     let before = repo.generations().unwrap();
     assert_eq!(before.len(), 3);
-    host.change(&owner, "backup.configure", config(1))
-        .await
-        .unwrap();
-    let plan = Call {
-        mode: Mode::Plan,
-        input: json!({}),
-        plan_id: None,
-    };
-    let plan: Plan = serde_json::from_value(
-        host.registry
-            .dispatch(&owner.fresh(), "backup.prune", plan)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
+    // The scheduler has applied the policy, so nothing is left to do.
+    assert!(!atoll_ops::backups::tick(&host.store, start + 2 * 3600 + 60).unwrap());
+    let plan = planned(&host, &owner, "backup.prune", json!({})).await;
+    assert_eq!(plan.impact.changes["removed"], json!([]));
+    assert_eq!(plan.impact.recovery, ["Nothing is deleted"]);
+    // An erasure whose deadline is near covers the first two.
+    erased(&host.store, start + 3600 + 10, unix_now() + 3600);
+    let plan = planned(&host, &owner, "backup.prune", json!({})).await;
     let changes = &plan.impact.changes;
     for (listed, generation) in [
         (&changes["removed"][0], &before[0]),
@@ -460,4 +475,79 @@ async fn the_prune_plan_names_what_it_deletes_and_what_stays() {
     assert!(plan.impact.recovery[0].contains("cannot be brought back"));
     // Planning deletes nothing.
     assert_eq!(repo.generations().unwrap(), before);
+}
+
+// Fails without the fix: the plan showed only the settings and asked for no
+// approval, and the next tick deleted most of the generations.
+#[tokio::test]
+async fn a_configuration_that_deletes_generations_says_so_and_needs_approval() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("repo");
+    let key = RecoveryKey::generate().unwrap();
+    let input = json!({
+        "repository": path,
+        "recipient": key.recipient().to_string(),
+        "retention": {"hourly": 300, "daily": 0, "weekly": 0, "max_bytes": null},
+    });
+    host.change(&owner, "backup.configure", input)
+        .await
+        .unwrap();
+    let repo = Repository::open(&path).unwrap();
+    let start = unix_now() / 3600 * 3600;
+    for hour in (1..=200).rev() {
+        let options = BackupOptions {
+            dedup_key: [7; 32].into(),
+            max_bytes: None,
+            created_at: Some(start - hour * 3600),
+        };
+        host.store.backup(&repo, &options).unwrap();
+    }
+    assert!(atoll_ops::backups::tick(&host.store, start).unwrap());
+    let before = repo.generations().unwrap();
+    assert_eq!(before.len(), 201);
+
+    // Retention is left out, so the default of 24, 7 and 4 applies.
+    let input = json!({
+        "repository": path,
+        "recipient": key.recipient().to_string(),
+        "enabled": false,
+    });
+    let unapproved = host.client(&["backups.read", "backups.manage"]);
+    let plan = planned(&host, &unapproved, "backup.configure", input.clone()).await;
+    assert_eq!(plan.impact.approvals, ["ops.production"]);
+    let words = plan.impact.warnings.join("\n");
+    assert!(
+        words.contains("latest 24 hours, 7 days and 4 weeks"),
+        "{words}"
+    );
+    assert!(words.contains("the default"), "{words}");
+    assert!(plan.impact.recovery[0].contains("cannot be brought back"));
+    let removed = ids(&plan.impact.changes["removed"]);
+    assert!(removed.len() > 160, "{}", removed.len());
+
+    let denied = host
+        .change(&unapproved, "backup.configure", input.clone())
+        .await;
+    assert_eq!(denied.err().map(|e| e.code), Some(ErrorCode::Forbidden));
+    atoll_ops::backups::tick(&host.store, start + 60).unwrap();
+    assert_eq!(repo.generations().unwrap(), before);
+
+    host.change(&owner, "backup.configure", input)
+        .await
+        .unwrap();
+    assert!(atoll_ops::backups::tick(&host.store, start + 120).unwrap());
+    let left: Vec<_> = repo
+        .generations()
+        .unwrap()
+        .into_iter()
+        .map(|g| g.id)
+        .collect();
+    let expected: Vec<_> = before
+        .into_iter()
+        .map(|g| g.id)
+        .filter(|id| !removed.contains(id))
+        .collect();
+    assert_eq!(left, expected);
 }
