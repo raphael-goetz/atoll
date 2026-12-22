@@ -893,9 +893,9 @@ fn load(args: &Args) -> Result<Vec<Value>> {
     Ok(records)
 }
 
-/// Run every scenario once per round, interleaved. Returns the records and
-/// how many sessions failed.
-async fn measure_all(args: &Args) -> Result<(Vec<Value>, usize)> {
+/// Run every scenario once per round, interleaved. A session that fails leaves
+/// a record that says so.
+async fn measure_all(args: &Args) -> Result<Vec<Value>> {
     std::fs::create_dir_all(&args.out)?;
     std::fs::create_dir_all(&args.work_dir)?;
     let floor = if args.scenarios.iter().any(|name| {
@@ -910,17 +910,21 @@ async fn measure_all(args: &Args) -> Result<(Vec<Value>, usize)> {
     };
     let results = args.out.join("results.jsonl");
     let mut records = Vec::new();
-    let mut failed = 0;
+    let mut save = |record: Value| -> Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&results)?;
+        writeln!(file, "{record}")?;
+        records.push(record);
+        Ok(())
+    };
     let (from, to) = args.rounds.unwrap_or((1, args.repeat));
     for round in from..=to {
         for scenario in &args.scenarios {
             for counts in args.sessions(scenario) {
-                let mut save = |record: Value| -> Result<()> {
-                    let mut file = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&results)?;
-                    writeln!(file, "{record}")?;
+                let mut measured = 0;
+                let mut keep = |record: Value| -> Result<()> {
                     eprintln!(
                         "[bench] {scenario} {} bots: {:.3} CPU ms per player-second in total",
                         record["bots"],
@@ -928,19 +932,37 @@ async fn measure_all(args: &Args) -> Result<(Vec<Value>, usize)> {
                             .as_f64()
                             .unwrap_or(f64::NAN)
                     );
-                    records.push(record);
-                    Ok(())
+                    if let Some(reason) = baseline::incomplete(&record) {
+                        eprintln!("[bench] REFUSED: {reason}");
+                    }
+                    measured += 1;
+                    save(record)
                 };
-                if let Err(error) =
-                    session(args, scenario, &counts, round, floor.as_deref(), &mut save).await
-                {
-                    eprintln!("[bench] {scenario} with {counts:?} bots failed: {error:#}");
-                    failed += 1;
+                let Err(error) =
+                    session(args, scenario, &counts, round, floor.as_deref(), &mut keep).await
+                else {
+                    continue;
+                };
+                eprintln!("[bench] {scenario} with {counts:?} bots failed: {error:#}");
+                for &bots in &counts[measured..] {
+                    let step = Step {
+                        scenario,
+                        bots,
+                        round,
+                        join_seconds: 0.0,
+                    };
+                    save(record::failure(
+                        args.run.as_deref().unwrap_or("1"),
+                        procs::machine(),
+                        args.settings(),
+                        &step,
+                        &format!("{error:#}"),
+                    ))?;
                 }
             }
         }
     }
-    Ok((records, failed))
+    Ok(records)
 }
 
 /// Threads that run the bots. A record holds how busy they were.
@@ -965,10 +987,10 @@ async fn run() -> Result<()> {
         )?),
         None => None,
     };
-    let (records, failed) = if args.results.is_empty() {
+    let records = if args.results.is_empty() {
         measure_all(&args).await?
     } else {
-        (load(&args)?, 0)
+        load(&args)?
     };
     let table = baseline::summary(&records)?;
     if args.results.is_empty() {
@@ -976,9 +998,6 @@ async fn run() -> Result<()> {
     }
     print!("{table}");
     if let Some(path) = &args.write_baseline {
-        if failed > 0 {
-            bail!("{failed} sessions failed, no baseline written");
-        }
         let text = serde_json::to_string_pretty(&Baseline::from_records(&records)?)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -1012,11 +1031,9 @@ async fn run() -> Result<()> {
             );
         }
     }
-    if failed > 0 {
-        bail!("{failed} sessions failed");
-    }
-    if let Some(reason) = records.iter().find_map(baseline::incomplete) {
-        bail!("the load was incomplete: {reason}");
+    let refused: Vec<String> = records.iter().filter_map(baseline::incomplete).collect();
+    if !refused.is_empty() {
+        bail!("{} records refused:\n{}", refused.len(), refused.join("\n"));
     }
     Ok(())
 }

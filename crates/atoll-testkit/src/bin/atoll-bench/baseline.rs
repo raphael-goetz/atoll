@@ -102,6 +102,9 @@ pub(crate) struct Baseline {
     pub(crate) metrics: Vec<Metric>,
 }
 
+/// Fewer rounds say too little about how far a metric spreads.
+const LEAST_ROUNDS: usize = 3;
+
 /// Room for metrics near zero, in the metric's own unit.
 fn slack(metric: &str) -> f64 {
     match metric {
@@ -235,6 +238,9 @@ const DRIVER_BUSY: f64 = 0.8;
 /// looks cheap, and times from a machine whose clock jumps mean nothing. A
 /// missing value is a reason too.
 pub(crate) fn faults(record: &Value) -> Vec<String> {
+    if let Some(reason) = record["failed"].as_str() {
+        return vec![format!("the session failed: {reason}")];
+    }
     let mut found = Vec::new();
     let high = |value: &Value| value.as_f64().unwrap_or(f64::INFINITY);
     let low = |value: &Value| value.as_f64().unwrap_or(f64::NEG_INFINITY);
@@ -396,6 +402,26 @@ fn samples(records: &[Value]) -> Result<Samples> {
     Ok(all)
 }
 
+/// Records whose numbers count.
+fn usable(records: &[Value]) -> Vec<Value> {
+    records
+        .iter()
+        .filter(|record| faults(record).is_empty())
+        .cloned()
+        .collect()
+}
+
+/// Rounds behind each scenario and bot count.
+fn rounds(records: &[Value]) -> BTreeMap<(String, u64), usize> {
+    let mut rounds = BTreeMap::new();
+    for record in records {
+        let scenario = record["scenario"].as_str().unwrap_or("?").to_owned();
+        let bots = record["bots"].as_u64().unwrap_or(0);
+        *rounds.entry((scenario, bots)).or_default() += 1;
+    }
+    rounds
+}
+
 /// The one value all records agree on.
 fn shared<'a>(records: &'a [Value], field: &str) -> Result<&'a Value> {
     let first = &records.first().context("no results")?[field];
@@ -411,11 +437,18 @@ impl Baseline {
         if let Some(reason) = records.iter().find_map(incomplete) {
             bail!("a baseline needs complete runs: {reason}");
         }
+        let counted = rounds(records);
+        let rounds = counted.values().copied().max().context("no results")?;
+        for ((scenario, bots), count) in counted {
+            ensure!(
+                count == rounds && count >= LEAST_ROUNDS,
+                "a baseline needs the same number of rounds everywhere, and at least {LEAST_ROUNDS}: \
+                 {scenario} with {bots} bots has {count}, others have {rounds}"
+            );
+        }
         let mut metrics = Vec::new();
-        let mut rounds = usize::MAX;
         for (key, (class, runs)) in samples(records)? {
             let all: Vec<f64> = runs.values().flatten().copied().collect();
-            rounds = rounds.min(all.len());
             let spread = spread(&all);
             metrics.push(Metric {
                 key,
@@ -502,7 +535,8 @@ pub(crate) fn check(
             ));
         }
     }
-    let samples = samples(records)?;
+    // Refused records are failures above. Their numbers prove nothing.
+    let samples = samples(&usable(records))?;
     for metric in &baseline.metrics {
         let key = &metric.key;
         let wanted = expected
@@ -604,7 +638,7 @@ fn load_table(records: &[Value]) -> String {
         rows.entry((scenario, bots)).or_default().push(record);
     }
     let mut text = String::from(
-        "What the bots did, summed over the rounds, and what the load should give:\n\n\
+        "What the bots did, summed over all rounds including refused ones, and what the load should give:\n\n\
          | Scenario | Bots | Moves | Attacks | Edits done (sent) | Switches (failed) | Corrections | Unconfirmed | Undecoded packets | Lowest ticks/s | Skipped bot ticks | Driver cores, most |\n\
          |---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
@@ -654,8 +688,10 @@ fn load_table(records: &[Value]) -> String {
 
 /// Markdown tables of a run: processes, then traffic, then how far each
 /// metric spread.
-pub(crate) fn summary(records: &[Value]) -> Result<String> {
+pub(crate) fn summary(all: &[Value]) -> Result<String> {
+    let records = &usable(all)[..];
     let samples = samples(records)?;
+    let rounds = rounds(records);
     let mut rows: Vec<(String, u64, String)> = Vec::new();
     for key in samples.keys() {
         let row = (key.scenario.clone(), key.bots, key.process.clone());
@@ -664,11 +700,11 @@ pub(crate) fn summary(records: &[Value]) -> Result<String> {
         }
     }
     let table = |text: &mut String, bots_row: bool, columns: &[(&str, &str, usize)]| {
-        let _ = write!(text, "| Scenario | Bots | Process |");
+        let _ = write!(text, "| Scenario | Bots | Process | Rounds |");
         for (title, _, _) in columns {
             let _ = write!(text, " {title} |");
         }
-        let _ = writeln!(text, "\n|---|---|---|{}", "---|".repeat(columns.len()));
+        let _ = writeln!(text, "\n|---|---|---|---|{}", "---|".repeat(columns.len()));
         for (scenario, bots, process) in &rows {
             let cells: Vec<Option<String>> = columns
                 .iter()
@@ -685,7 +721,8 @@ pub(crate) fn summary(records: &[Value]) -> Result<String> {
             if (process == "bots") != bots_row || cells.iter().all(Option::is_none) {
                 continue;
             }
-            let _ = write!(text, "| {scenario} | {bots} | {process} |");
+            let count = rounds.get(&(scenario.clone(), *bots)).unwrap_or(&0);
+            let _ = write!(text, "| {scenario} | {bots} | {process} | {count} |");
             for cell in cells {
                 let _ = write!(text, " {} |", cell.as_deref().unwrap_or("—"));
             }
@@ -693,7 +730,21 @@ pub(crate) fn summary(records: &[Value]) -> Result<String> {
         }
         let _ = writeln!(text);
     };
-    let mut text = String::from("Median (min–max) over all rounds.\n\n");
+    let mut text = String::new();
+    let refused: Vec<String> = all.iter().filter_map(incomplete).collect();
+    if !refused.is_empty() {
+        let _ = writeln!(
+            text,
+            "**{} of {} records are refused** and not in the medians below:\n",
+            refused.len(),
+            all.len()
+        );
+        for reason in refused {
+            let _ = writeln!(text, "- {reason}");
+        }
+        text.push('\n');
+    }
+    text.push_str("Median (min–max) over the rounds in the table.\n\n");
     table(
         &mut text,
         false,
@@ -732,7 +783,7 @@ pub(crate) fn summary(records: &[Value]) -> Result<String> {
             ("Backend bytes in", "backend_bytes_in_per_ps", 0),
         ],
     );
-    text.push_str(&load_table(records));
+    text.push_str(&load_table(all));
     let mut metrics: BTreeMap<(Class, &str), Spreads> = BTreeMap::new();
     for (key, (class, runs)) in &samples {
         let all: Vec<f64> = runs.values().flatten().copied().collect();
@@ -881,8 +932,10 @@ mod tests {
         let mut kicked = record("c", 1, 2.0, 30_000);
         kicked["connected_min"] = json!(19);
         let outcome = check(&baseline, &[kicked.clone()], &Class::ALL, &expected())?;
-        assert_eq!(outcome.failures.len(), 1);
-        assert!(Baseline::from_records(&[kicked]).is_err());
+        assert!(outcome.failures[0].contains("at least 19 online"));
+        let mut with_one_kicked = runs();
+        with_one_kicked[1] = kicked;
+        assert!(Baseline::from_records(&with_one_kicked).is_err());
         let mut jumped = record("c", 1, 2.0, 30_000);
         jumped["clock_step_ms"] = json!(2900.0);
         let outcome = check(&baseline, &[jumped], &Class::ALL, &expected())?;
@@ -946,8 +999,49 @@ mod tests {
             let faults = faults(&bad);
             assert_eq!(faults.len(), 1, "{field}: {faults:?}");
             assert!(faults[0].contains(reason), "{field}: {faults:?}");
-            assert!(Baseline::from_records(&[bad]).is_err());
         }
+    }
+
+    #[test]
+    fn refused_and_failed_rounds_are_listed_and_not_counted() -> Result<()> {
+        let mut records = runs();
+        let mut cheap = record("b", 2, 0.5, 30_000);
+        cheap["connected_min"] = json!(10);
+        records.push(cheap);
+        let step = crate::record::Step {
+            scenario: "lobby",
+            bots: 20,
+            round: 3,
+            join_seconds: 0.0,
+        };
+        let failed = |why: &str| {
+            let (machine, settings) = (records[0]["machine"].clone(), json!({"warmup_s": 10}));
+            crate::record::failure("b", machine, settings, &step, why)
+        };
+        let private = failed("starting /home/somebody/paper");
+        assert!(!private.to_string().contains("somebody"));
+        let lost = failed("nothing listens on port 21801 after 60s");
+        records.push(lost);
+        let text = summary(&records)?;
+        assert!(text.starts_with("**2 of 5 records are refused**"), "{text}");
+        assert!(text.contains("- lobby with 20 bots, round 2: at least 10 online"));
+        assert!(text.contains("round 3: the session failed: nothing listens on port 21801"));
+        assert!(text.contains("| 3 | 80 (80–80) | 100 (100–100) | 2.10 (2.00–2.20)"));
+        assert!(Baseline::from_records(&records).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_baseline_needs_enough_and_equal_rounds() -> Result<()> {
+        assert!(Baseline::from_records(&runs()[..2]).is_err());
+        let mut records = runs();
+        let mut other = record("a", 1, 2.0, 30_000);
+        other["scenario"] = json!("arena");
+        records.extend([other.clone(), other.clone()]);
+        assert!(Baseline::from_records(&records).is_err());
+        records.push(other);
+        assert_eq!(Baseline::from_records(&records)?.rounds, 3);
+        Ok(())
     }
 
     #[test]
@@ -999,9 +1093,11 @@ mod tests {
     fn a_summary_lists_processes_traffic_and_spread() -> Result<()> {
         let text = summary(&runs())?;
         assert!(
-            text.contains("| lobby | 20 | server | 80 (80–80) | 100 (100–100) | 2.10 (2.00–2.20)")
+            text.contains(
+                "| lobby | 20 | server | 3 | 80 (80–80) | 100 (100–100) | 2.10 (2.00–2.20)"
+            )
         );
-        assert!(text.contains("| lobby | 20 | bots | 100 (100–101) |"));
+        assert!(text.contains("| lobby | 20 | bots | 3 | 100 (100–101) |"));
         assert!(text.contains("| cpu_ms_per_player_second | timing |"));
         assert!(
             text.contains("| lobby | 20 | 9000 of 9000 | 1500 of 1500 | 900 of 900 (900) |"),

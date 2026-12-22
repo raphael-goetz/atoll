@@ -128,7 +128,10 @@ read-only, the way they serve a real map. The flight check is unchanged.
   - the driver was too late for more than 2 % of the bots' ticks, or used more
     than 80 % of its four threads.
 
-  The summary shows these values for every scenario and bot count.
+  The summary shows these values for every scenario and bot count. It lists
+  refused records with their reasons above the tables and leaves them out of the
+  medians, and every row names its number of rounds. A session that fails leaves
+  a record as well.
 
 `--profile` adds a sampling profile per process, with `sample` on macOS or `perf`
 on Linux. Without a usable profiler it says so and measures as usual. Do not
@@ -149,6 +152,9 @@ times that spread, at least 5 % for work counters and at least 10 % for memory
 and timing. The check compares the median of the new rounds and fails if one
 metric rises by more. A metric that spread by more than a third does not
 reproduce: it is listed with `"gated": false`, reported and never gated.
+
+No baseline is written from fewer than three rounds, or if one scenario and bot
+count has another number of rounds than the others.
 
 A decrease beyond the tolerance is printed for memory and timing, so that the
 baseline can be renewed. For work counters it fails the check: fewer packets

@@ -173,6 +173,27 @@ pub(crate) struct Observation<'a> {
     pub(crate) profiled: bool,
 }
 
+/// The record of a bot count that was never measured, so that the tables and
+/// later checks know about it. An error text with a path is left out, because
+/// records are published.
+pub(crate) fn failure(run: &str, machine: Value, settings: Value, step: &Step<'_>, why: &str) -> Value {
+    let reason = if why.contains(['/', '\\']) {
+        "see the output of the run"
+    } else {
+        why
+    };
+    json!({
+        "schema": baseline::SCHEMA,
+        "run": run,
+        "machine": machine,
+        "settings": settings,
+        "scenario": step.scenario,
+        "bots": step.bots,
+        "round": step.round,
+        "failed": reason,
+    })
+}
+
 /// The record of a window. [`baseline`] reads the same field names.
 pub(crate) fn build(seen: &Observation<'_>) -> Value {
     let Observation {
