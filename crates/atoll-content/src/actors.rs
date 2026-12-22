@@ -41,7 +41,11 @@ fn inspect_corners(cx: &mut Inspect<'_>, min: &Vec3, max: &Vec3) {
 /// in range tracks.
 pub const MAX_HITBOXES: usize = 64;
 
-/// One damage target of an actor.
+/// One damage target of an actor. Players aim at an upright box with a square
+/// base that encloses this one, but the server tests this exact box. Split a
+/// long, thin or slanted target into several short boxes. Otherwise a click on
+/// the empty part of the enclosing box is taken from whatever is behind it and
+/// has no effect.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Hitbox {

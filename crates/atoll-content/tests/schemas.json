@@ -1602,7 +1602,7 @@
         ]
       },
       "Hitbox": {
-        "description": "One damage target of an actor.",
+        "description": "One damage target of an actor. Players aim at an upright box with a square\nbase that encloses this one, but the server tests this exact box. Split a\nlong, thin or slanted target into several short boxes. Otherwise a click on\nthe empty part of the enclosing box is taken from whatever is behind it and\nhas no effect.",
         "type": "object",
         "properties": {
           "bone": {
