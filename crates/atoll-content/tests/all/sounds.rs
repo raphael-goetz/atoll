@@ -648,13 +648,16 @@ fn crossing_the_edge_of_an_emitter_does_not_stack_copies() {
     for tick in 3..=20 {
         assert!(director.advance(&[at(a, spot(tick))]).is_empty(), "{tick}");
     }
-    // Each recording ends after 20 ticks and starts once more.
-    for tick in 21..=22 {
-        assert_eq!(
-            names(&director.advance(&[at(a, spot(tick))])),
-            ["+harbor:track"]
-        );
-    }
+    // The first recording ends and starts once more. Until then nothing else
+    // needs the event, so the rest of the second one is cut first.
+    assert_eq!(
+        names(&director.advance(&[at(a, spot(21))])),
+        ["-harbor:track", "+harbor:track"]
+    );
+    assert_eq!(
+        names(&director.advance(&[at(a, spot(22))])),
+        ["+harbor:track"]
+    );
     // One stop silences both.
     assert_eq!(names(&director.advance(&[at(a, 500.0)])), ["-harbor:track"]);
 }
