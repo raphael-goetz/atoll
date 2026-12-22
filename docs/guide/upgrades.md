@@ -169,6 +169,13 @@ commands. Scripts on a machine or account where somebody signed in see this:
 | `atoll ops call plan.list` | Did not exist | Returns an object with `plans` and `more` |
 | A plan without `--json` | Printed the plan | Prints one more line on standard output with the next step. `--json` output is unchanged. |
 
+A second `atoll auth login` to the same host ends the session it replaces. Its
+confirmations no longer count, and commands that still run with it fail, for
+example a long `atoll ops upload`. Scripts that run in parallel each use their
+own `HOME` or `ATOLL_SESSION`. [Review from a
+script](../architecture/ai.md#review-from-a-script) says how long the session
+of a reviewer must last.
+
 A script that must not depend on a sign-in sets `HOME` to its own directory or
 names `--server` and its own `ATOLL_TOKEN`. `atoll auth logout` restores the
 local answers.
