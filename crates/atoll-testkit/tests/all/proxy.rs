@@ -4,6 +4,8 @@
 mod lobby_burst;
 #[path = "proxy/matchmaking.rs"]
 mod matchmaking;
+#[path = "proxy/observe.rs"]
+mod observe;
 #[path = "proxy/pack_benchmark.rs"]
 mod pack_benchmark;
 #[path = "proxy/packs.rs"]

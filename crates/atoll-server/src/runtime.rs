@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use anyhow::{Context, Result, bail, ensure};
 use atoll_control::{
     ARENA_CAPABILITY, ArenaAck, ArenaAction, ArenaCommand, ArenaReport, MatchReport,
-    RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements, handoff,
+    RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
 use atoll_game_host::{HostPolicy, RoundOutcome};
 use atoll_node::{ArenaMap, RuntimeLink};
@@ -229,14 +229,17 @@ async fn serve(
     } else {
         None
     };
+    let staff = crate::observe::Staff::default();
     let console = Console::new(server.data_dir.clone());
     let engine = if server.forwarding.is_some() {
         let assignment = link.assignment();
+        let staff = staff.clone();
         Engine::start_managed(
             server,
             Arc::new(move |socket, key| {
+                let staff = staff.clone();
                 Box::pin(async move {
-                    let pending = handoff::accept(socket, key, assignment).await?;
+                    let pending = staff.accept(socket, key, assignment).await?;
                     Ok(ManagedArrival {
                         slot: pending
                             .claim()
@@ -256,6 +259,7 @@ async fn serve(
     }
     .context("starting server")?;
     let mut engine = items::install(engine, prepared, Some(report)).await?;
+    staff.serve(&engine);
     crate::blocks::install(&engine, pinned.as_ref())?;
     actors.hud = crate::hud::install(&engine, pinned.as_ref())?;
     actors.menu = crate::menus::install(&engine, pinned.as_ref(), games.clone())?;

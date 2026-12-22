@@ -36,6 +36,7 @@
 //! its handlers with [privacy::PrivacyRegistry]. The host privacy job owns
 //! requester verification, retention cutoffs and the surrounding audited write.
 
+pub mod console;
 pub mod game;
 mod links;
 mod operations;
@@ -59,7 +60,12 @@ use crate::{Authenticator, audit, conflict, invalid};
 
 use links::Pending;
 pub use links::{ExternalVerifier, LinkDecision, LinkedSession, VerifiedExternal};
-pub(super) use operations::register;
+pub(super) fn register(
+    registry: &mut atoll_ops::Registry,
+) -> Result<(), atoll_ops::RegistrationError> {
+    operations::register(registry)?;
+    console::register(registry)
+}
 pub use sessions::{PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session};
 
 /// Storage identity. A native Minecraft UUID is unique within one network.
@@ -274,6 +280,12 @@ impl Authenticator {
 fn record(tx: &mut WriteTx, subject: Subject, operation: &'static str) -> Result<(), ApiError> {
     let request_id = audit_proxy(tx, subject, operation)?;
     tx.append("operation.applied", (operation, request_id))?;
+    if matches!(
+        operation,
+        "player.login" | "player.transfer" | "player.disconnect"
+    ) {
+        console::changed(tx, subject.network)?;
+    }
     Ok(())
 }
 

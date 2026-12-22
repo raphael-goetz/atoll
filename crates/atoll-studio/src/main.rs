@@ -18,6 +18,7 @@ mod players_board;
 mod queues;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod route_tests;
+mod staff;
 mod support;
 mod theme;
 mod workspace;
@@ -110,6 +111,10 @@ enum Route {
         path: Option<String>,
         file: Option<String>,
     },
+    #[route("/players/live?:network")]
+    Players { network: Option<String> },
+    #[route("/chat?:network")]
+    Chat { network: Option<String> },
     #[route("/operations?:network")]
     Operations { network: Option<String> },
     // The host serves named operation workspaces directly, including on reload.
@@ -139,6 +144,8 @@ impl Route {
             | Self::Operations { network }
             | Self::Groups { network }
             | Self::Queues { network }
+            | Self::Players { network }
+            | Self::Chat { network }
             | Self::Support { network, .. }
             | Self::PlayerStats { network }
             | Self::Group { network, .. }
@@ -154,6 +161,18 @@ impl Route {
         }
     }
 
+    fn players(id: Option<NetworkId>) -> Self {
+        Self::Players {
+            network: id.map(|id| id.to_string()),
+        }
+    }
+
+    fn chat(id: Option<NetworkId>) -> Self {
+        Self::Chat {
+            network: id.map(|id| id.to_string()),
+        }
+    }
+
     fn queues(id: Option<NetworkId>) -> Self {
         Self::Queues {
             network: id.map(|id| id.to_string()),
@@ -164,6 +183,8 @@ impl Route {
         match self {
             Self::Overview { .. } => Self::overview(id),
             Self::Queues { .. } => Self::queues(id),
+            Self::Players { .. } => Self::players(id),
+            Self::Chat { .. } => Self::chat(id),
             Self::Support { .. } => Self::Support {
                 network: id.map(|id| id.to_string()),
                 case: None,
@@ -263,6 +284,16 @@ fn Overview(network: Option<String>) -> Element {
 #[component]
 fn Queues(network: Option<String>) -> Element {
     rsx! { queues::QueuesScreen {} }
+}
+
+#[component]
+fn Players(network: Option<String>) -> Element {
+    rsx! { staff::PlayersScreen {} }
+}
+
+#[component]
+fn Chat(network: Option<String>) -> Element {
+    rsx! { staff::ChatScreen {} }
 }
 
 #[component]

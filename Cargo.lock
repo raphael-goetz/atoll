@@ -443,6 +443,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "tracing",
  "zip",
 ]
 
@@ -855,6 +856,7 @@ dependencies = [
  "atoll-chat",
  "atoll-content",
  "atoll-model",
+ "atoll-moderation",
  "atoll-observe",
  "atoll-types",
  "atoll-wire",
@@ -905,6 +907,7 @@ dependencies = [
  "atoll-game-host",
  "atoll-kraken",
  "atoll-model",
+ "atoll-moderation",
  "atoll-node",
  "atoll-ops",
  "atoll-pack",
@@ -970,6 +973,7 @@ version = "0.0.0"
 dependencies = [
  "atoll-api",
  "atoll-auth",
+ "atoll-chat",
  "atoll-client",
  "atoll-content",
  "atoll-kraken",
