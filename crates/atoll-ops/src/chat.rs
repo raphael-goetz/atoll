@@ -378,9 +378,11 @@ pub struct StreamMessage {
 pub struct StreamPage {
     /// Matching messages, oldest first.
     pub messages: Vec<StreamMessage>,
-    /// Cursor for the next request, also past skipped messages.
+    /// Cursor for the next request, also past skipped messages. Lower than
+    /// the requested one when the history started over.
     pub next: u64,
-    /// Messages after the requested cursor expired before this read.
+    /// Messages after the requested cursor are missing: they expired, or the
+    /// host restarted and this page starts at the oldest message it has.
     pub gap: bool,
 }
 

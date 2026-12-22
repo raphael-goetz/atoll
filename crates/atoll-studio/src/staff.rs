@@ -617,8 +617,17 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
-    fn take(&mut self, page: Page) {
-        self.cursor = self.cursor.max(page.next);
+    /// Add the page read after `after`. A paused view keeps its position.
+    fn take(&mut self, after: u64, page: Page) {
+        if self.paused {
+            return;
+        }
+        // Only a restarted host answers below the cursor it was asked for.
+        self.cursor = if page.next < after {
+            page.next
+        } else {
+            self.cursor.max(page.next)
+        };
         self.gap |= page.gap;
         for line in page.messages {
             self.lines.push_back(line);
@@ -670,13 +679,16 @@ async fn catch_up(
     mut reader: Signal<Reader>,
 ) -> Result<(), ApiError> {
     loop {
+        if reader.peek().paused {
+            return Ok(());
+        }
         let after = reader.peek().cursor;
         let page = client
             .read::<Page>(STREAM, &filter.input(after))
             .await?
             .output;
-        let more = page.messages.len() >= 100 && page.next > after;
-        reader.write().take(page);
+        let more = page.messages.len() >= 100 && page.next != after;
+        reader.write().take(after, page);
         if !more {
             return Ok(());
         }
@@ -855,7 +867,7 @@ fn Stream(filter: Filter) -> Element {
             Alert { title: "Chat stream", tone: AlertTone::Warning, body: message }
         }
         if state.gap {
-            p { class: "ui-caption", "Some older messages expired before they could be shown." }
+            p { class: "ui-caption", "Some messages are missing here: they expired, or the network restarted." }
         }
         if state.lines.is_empty() {
             EmptyState { kind: EmptyKind::FirstUse, compact: true, title: "No public messages yet",
@@ -864,7 +876,7 @@ fn Stream(filter: Filter) -> Element {
             ol { id: "chat-log", class: "studio-chat-log", role: "log", aria_live: "off", tabindex: "0",
                 aria_label: "Public chat",
                 for line in state.lines.iter() {
-                    li { key: "{line.cursor}", class: "studio-chat-line",
+                    li { key: "{line.at}-{line.cursor}", class: "studio-chat-line",
                         time { class: "ui-caption", "{clock(line.at)}" }
                         " "
                         span { class: "ui-tag", "{line.channel}" }

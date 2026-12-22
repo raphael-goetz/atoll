@@ -34,9 +34,17 @@ matches and the action is refused without changing anything.
 
 `chat.stream` (capability `moderation.chat`) pages through delivered
 public chat after a cursor. Only channels whose retention is public can
-be read; filtering by any other channel is refused. Cursors only grow.
-When history was evicted between the cursor and the oldest entry, the
-page says so (`gap`).
+be read; filtering by any other channel is refused. When history was
+evicted between the cursor and the oldest entry, the page says so (`gap`).
+
+The history is kept in memory, so cursors start over when the host
+restarts. A cursor above the newest entry is answered from the oldest entry
+with `gap` set, and the live channel ends with a conflict until the reader
+has read a page. A restart that already collected more messages than the
+saved cursor counts cannot be told apart from normal progress.
+
+A paused page reads nothing, also when its connection comes back. It counts
+updates and continues from the kept position on Resume.
 
 The Chat page catches up from its saved cursor over REST, then follows
 the live channel. The socket rechecks the grant every 250 ms. When access

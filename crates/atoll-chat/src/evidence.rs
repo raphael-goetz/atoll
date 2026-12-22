@@ -76,7 +76,9 @@ pub struct StreamPage {
     pub items: Vec<StreamItem>,
     /// Cursor to resume from. Covers scanned entries the filter skipped.
     pub next: u64,
-    /// Entries after the requested cursor have expired or been evicted.
+    /// Entries after the requested cursor have expired or been evicted, or the
+    /// history started over since. `next` is below the cursor only in the
+    /// second case; the page then starts at the oldest entry.
     pub gap: bool,
 }
 
@@ -107,7 +109,7 @@ impl Entry {
 struct Buffer {
     limit: Window,
     // Sequence order also breaks ties when messages share a timestamp.
-    // Sequences only grow, so a saved stream cursor never names a newer entry.
+    // Sequences only grow until the host restarts, which starts over at one.
     next: u64,
     entries: BTreeMap<u64, Entry>,
     authors: BTreeMap<PlayerRef, LinkedList<u64>>,
@@ -296,7 +298,9 @@ impl History {
     /// Approved public messages after `after` in capture order, at most
     /// `limit`. Rejected and held attempts are skipped; held text is never
     /// returned. `gap` reports that entries after the cursor have expired or
-    /// been evicted. The caller applies access checks and audit.
+    /// been evicted. A cursor above the newest sequence is from before a host
+    /// restart: it is a gap too, and the page starts at the oldest entry. The
+    /// caller applies access checks and audit.
     pub fn public_since(
         &self,
         network: NetworkId,
@@ -306,14 +310,17 @@ impl History {
         now: Timestamp,
     ) -> Result<StreamPage, ApiError> {
         // Copy the shared bytes under the lock, decode after releasing it.
-        let (entries, gap) = {
+        let (after, entries, gap) = {
             let mut buffers = self.lock(network)?;
             buffers.public.expire(now);
             let latest = buffers.public.next - 1;
-            let gap = match buffers.public.entries.keys().next() {
-                Some(first) => *first > after.saturating_add(1),
-                None => latest > after,
-            };
+            let restarted = after > latest;
+            let after = if restarted { 0 } else { after };
+            let gap = restarted
+                || match buffers.public.entries.keys().next() {
+                    Some(first) => *first > after.saturating_add(1),
+                    None => latest > after,
+                };
             let entries: Vec<(u64, Entry)> = buffers
                 .public
                 .entries
@@ -321,7 +328,7 @@ impl History {
                 .filter(|(_, entry)| entry.at <= now)
                 .map(|(seq, entry)| (*seq, entry.clone()))
                 .collect();
-            (entries, gap)
+            (after, entries, gap)
         };
         let mut page = StreamPage {
             items: Vec::new(),

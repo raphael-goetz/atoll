@@ -384,24 +384,62 @@ fn pause_keeps_the_reading_position_and_revocation_forgets_it() {
         server: None,
     };
     let mut reader = Reader::default();
-    reader.take(Page {
-        messages: vec![line(1), line(2)],
-        next: 4,
-        gap: false,
-    });
+    reader.take(
+        0,
+        Page {
+            messages: vec![line(1), line(2)],
+            next: 4,
+            gap: false,
+        },
+    );
     assert_eq!(reader.cursor, 4);
     reader.paused = true;
     reader.waiting += 3;
-    let frozen = reader.lines.clone();
-    assert_eq!(reader.lines, frozen);
+    // Paused: a reconnect that reads anyway changes nothing.
+    let frozen = reader.clone();
+    reader.take(
+        4,
+        Page {
+            messages: vec![line(5)],
+            next: 5,
+            gap: true,
+        },
+    );
+    assert_eq!(reader, frozen);
+    reader.paused = false;
     // An older page can never move the saved position backwards.
-    reader.take(Page {
-        messages: vec![],
-        next: 2,
-        gap: true,
-    });
+    reader.take(
+        1,
+        Page {
+            messages: vec![],
+            next: 2,
+            gap: true,
+        },
+    );
     assert_eq!(reader.cursor, 4);
     assert!(reader.gap);
+    // After a host restart the history counts from one again. The reader
+    // follows it, keeps what it showed and says that lines are missing.
+    reader.gap = false;
+    reader.take(
+        4,
+        Page {
+            messages: vec![line(1)],
+            next: 1,
+            gap: true,
+        },
+    );
+    assert_eq!((reader.cursor, reader.lines.len()), (1, 3));
+    assert!(reader.gap);
+    reader.take(
+        1,
+        Page {
+            messages: vec![line(2)],
+            next: 2,
+            gap: false,
+        },
+    );
+    assert_eq!((reader.cursor, reader.lines.len()), (2, 4));
     reader.revoke();
     assert!(reader.revoked && reader.lines.is_empty() && reader.cursor == 0);
     let filter = Filter {

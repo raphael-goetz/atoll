@@ -204,6 +204,16 @@ async fn revoked_chat_access_ends_the_live_stream_and_refuses_the_saved_cursor()
     assert_eq!(next["messages"][0]["texts"], json!(["second line"]));
     let resume = next["next"].as_u64().unwrap();
 
+    // A cursor from before a host restart. The page starts over and says so,
+    // and the live channel sends the reader back to it.
+    let restarted = page(&warden, resume + 100, json!({})).await.unwrap();
+    assert_eq!(restarted["gap"], true);
+    assert_eq!(restarted["next"], resume);
+    assert_eq!(restarted["messages"][0]["texts"], json!(["first line"]));
+    let mut old = warden.events("chat.stream", resume + 100).await.unwrap();
+    let error = timeout(WAIT, old.recv()).await.unwrap().unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+
     // Reading chat is audited without the bodies.
     let audit = host
         .owner

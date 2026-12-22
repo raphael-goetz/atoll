@@ -516,6 +516,13 @@ fn the_staff_stream_resumes_after_its_cursor_and_reports_evicted_history() {
         .public_since(network, all.next, 10, |_| true, at(10_000))
         .unwrap();
     assert!(empty.items.is_empty() && !empty.gap);
+    // A cursor from before a host restart: start over and say so.
+    let restarted = history
+        .public_since(network, all.next + 1, 10, |_| true, at(10_000))
+        .unwrap();
+    assert!(restarted.gap);
+    assert_eq!(restarted.items, all.items);
+    assert_eq!(restarted.next, all.next);
     // Fill the window: the oldest entries go and an old cursor learns of the gap.
     for i in 4..200u64 {
         peers.send(

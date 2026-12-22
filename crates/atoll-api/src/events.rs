@@ -293,6 +293,14 @@ async fn chat_stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Resu
             _ = recheck.tick() => {
                 ticket.check().await?;
                 let latest = history.latest(network)?;
+                if latest < announced {
+                    // The host restarted and its history starts over. A client
+                    // drops events below its cursor, so make it read a page.
+                    return Err(ApiError::new(
+                        atoll_types::ErrorCode::Conflict,
+                        "The chat history started over. Read chat.stream before you subscribe again",
+                    ));
+                }
                 if latest > announced && !full {
                     announced = latest;
                     send(socket, EventFrame::Event(EventEnvelope {
