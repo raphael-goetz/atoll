@@ -455,6 +455,7 @@ dependencies = [
  "atoll-store",
  "atoll-testkit",
  "atoll-world",
+ "flate2",
  "md5",
  "tempfile",
  "thiserror 2.0.21",

@@ -2,6 +2,7 @@
 //! Bind authenticated accounts to verified Java UUIDs before issuing visits.
 //! Call Project::evict_idle periodically, including after the last visit.
 
+pub mod edit;
 mod host;
 #[cfg(test)]
 mod tests;

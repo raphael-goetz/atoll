@@ -1,6 +1,7 @@
 //! Shared view of modern Java Anvil chunks. The original, bounded NBT document
 //! remains authoritative even when a consumer only needs a few modeled fields.
 
+pub mod contents;
 mod nbt;
 pub mod schematic;
 

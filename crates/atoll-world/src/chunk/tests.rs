@@ -302,3 +302,44 @@ fn sponge_rejects_bad_varints_unknown_states_and_unsupported_edits()
     assert!(Schematic::import(&schematic_fixture(0, &[], "test:entity")?, |_| true).is_err());
     Ok(())
 }
+
+#[test]
+fn sponge_contents_are_read_as_values() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use schematic::Schematic;
+    let gz = schematic_fixture(2, &[0, 128, 1], "minecraft:item_display")?;
+    let contents = Schematic::import(&gz, |_| true)?.contents()?;
+    // Palette entries in name order, renumbered without gaps.
+    assert_eq!(
+        contents.palette,
+        [
+            "minecraft:chest[facing=south,type=single]",
+            "minecraft:oak_stairs[facing=east,shape=inner_left]"
+        ]
+    );
+    assert_eq!(contents.blocks, [1, 0]);
+    let [chest] = &contents.block_entities[..] else {
+        panic!("expected one block entity");
+    };
+    assert_eq!(chest.position, [1, 0, 0]);
+    let nbt = b"\x0a\x08\0\x02id\0\x0fminecraft:chest\x03\0\x06opaque\0\0\0\x7b\0";
+    assert_eq!(chest.nbt, nbt);
+    let [display] = &contents.displays[..] else {
+        panic!("expected one display");
+    };
+    assert_eq!(display.position, [0.25, 0.5, 0.75]);
+    assert_eq!(display.rotation, [90.0, 12.0]);
+    assert!(!display.transformed);
+    assert!(contents.other_entities.is_empty());
+    // Position and rotation are values, the item stays in the data.
+    let data = nbt::document(&display.nbt, false)?;
+    assert!(data.get("Rotation").is_none());
+    assert_eq!(data.text("id")?, Some("minecraft:item_display"));
+    let item = data.child("item")?.ok_or(ChunkError::Absent)?;
+    assert_eq!(item.text("id")?, Some("minecraft:diamond"));
+
+    let gz = schematic_fixture(2, &[0, 128, 1], "minecraft:cow")?;
+    let contents = Schematic::import(&gz, |_| true)?.contents()?;
+    assert_eq!(contents.other_entities, ["minecraft:cow"]);
+    assert!(contents.displays.is_empty());
+    Ok(())
+}
