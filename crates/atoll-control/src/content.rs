@@ -7,7 +7,10 @@
 //! instance still runs an exact, immutable pin. Without a policy the
 //! template revision's own pin applies, which may be none.
 
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use atoll_kraken::Kraken;
 use atoll_store::{ReadTransaction, Store, Table, WriteTransaction, WriteTx};
@@ -357,6 +360,43 @@ pub fn record_follow(
     policy.blocked = blocked;
     s.dirty = true;
     s.prepare((), Impact::default()).commit(tx)
+}
+
+/// Every content release the groups of a network run, roll to or would roll
+/// back to, with the names of those groups. Kraken must not collect these.
+/// Empty for a network without deployments.
+pub fn used_releases(
+    tx: &impl ReadTransaction,
+    network_id: NetworkId,
+) -> Result<BTreeMap<ReleaseId, BTreeSet<String>>, ApiError> {
+    let mut used = BTreeMap::<_, BTreeSet<_>>::new();
+    let known = tx
+        .get(crate::repository::NETWORKS, &())?
+        .is_some_and(|row| row.value.contains_key(&network_id));
+    if !known {
+        return Ok(used);
+    }
+    let desired = Snapshot::load(tx, network_id)?.desired;
+    let mut revisions = Vec::new();
+    for group in desired.groups.values() {
+        let rollout = group.rollout.iter().flat_map(|r| [r.from, r.to]);
+        let canary = group.canary.iter().map(|c| c.revision);
+        for revision in [group.revision].into_iter().chain(rollout).chain(canary) {
+            revisions.push((group, group.template_id, revision));
+        }
+    }
+    // An instance can still finish on a revision its group has left.
+    for a in desired.assignments.values() {
+        if let Some(group) = desired.groups.get(&a.group_id) {
+            revisions.push((group, a.template_id, a.revision));
+        }
+    }
+    for (group, template, revision) in revisions {
+        if let Some(release) = desired.manifest(template, revision)?.content_release {
+            used.entry(release).or_default().insert(group.name.clone());
+        }
+    }
+    Ok(used)
 }
 
 /// The controller's work for one pass.

@@ -340,6 +340,78 @@ async fn a_guarded_rollout_holds_back_following_groups_until_it_is_widened() {
 }
 
 #[tokio::test]
+async fn retention_keeps_the_releases_that_server_groups_use() {
+    use atoll_pack::{
+        compiler::{CompileOptions, Target, compile},
+        host::PackHost,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    let scope = format!("network:{}", f.network);
+    let old = f.template["manifest"]["content_release"].clone();
+    let old: ReleaseId = serde_json::from_value(old).unwrap();
+    let packs = PackHost::new(host.store.clone());
+    let target = Target::Java26_4_1;
+    let pack = compile(
+        &atoll_content::ContentSet::default(),
+        host.store.blobs(),
+        CompileOptions::new(target),
+    )
+    .unwrap();
+    packs.stage(&scope, old, &pack).unwrap();
+    packs.publish(&scope, old, target).unwrap();
+    let unused = next_release(&host.store, f.network);
+    let (cms, author, next) = submit(&host.store, f.network, "menu");
+    cms.publish(next.draft, next.digest, author).unwrap();
+
+    let mut principal = Principal::new(
+        AccountId::generate().to_string(),
+        ["content.read", "content.publish", "ops.production"],
+    )
+    .authenticated(PrincipalKind::Staff, TokenId::generate(), TestAuthority);
+    principal.scope.clone_from(&scope);
+    let staff = host.client(principal);
+    let policy = json!({"keep_releases": 1, "keep_revisions": 1});
+    let plan = async || {
+        staff
+            .read("kraken.retention.plan", json!({"policy": policy}))
+            .await
+    };
+    let planned = plan().await;
+    assert_eq!(planned["releases"], json!([unused]));
+    let input = json!({"policy": policy, "digest": planned["digest"]});
+    staff.change("kraken.retention.apply", input).await;
+    assert!(cms.release(unused).is_err());
+
+    // The group starts a new instance on its old release, with its pack.
+    f.node.inventory(&host, json!({})).await;
+    op.change("group.scale", f.scale(1)).await;
+    let assignment = f.node.poll(&host).await["assignments"][0].clone();
+    let mut request = f.node.reference();
+    request["instance_id"] = assignment["id"].clone();
+    request["generation"] = assignment["generation"].clone();
+    let bundle = f
+        .node
+        .client(&host)
+        .read(atoll_ops::follow::NODE_CONTENT, request)
+        .await;
+    assert_eq!(bundle["release"], json!(old));
+    assert_eq!(packs.get(&scope, old, target).unwrap().release, old);
+
+    // During a rollout both sides stay, although a newer release is current.
+    f.ready_replica(&host).await;
+    op.change(FOLLOW, follow(&f, Some("dev"))).await;
+    pass(&host).await;
+    assert_eq!(group(&host, &f).await["rollout"]["status"], "running");
+    let (_, author, last) = submit(&host.store, f.network, "shop");
+    cms.publish(last.draft, last.digest, author).unwrap();
+    assert_eq!(plan().await["releases"], json!([]));
+}
+
+#[tokio::test]
 async fn a_group_that_stopped_following_is_not_rolled() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

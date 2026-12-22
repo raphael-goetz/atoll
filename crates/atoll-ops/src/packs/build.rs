@@ -83,10 +83,11 @@ struct CheckResult {
 
 type Parent = Option<(ReleaseId, BlobId)>;
 
-/// The parent of a release. The history can start after a collected release.
+/// The release before this one. Collected releases keep their place in the
+/// history, because their builds still hold the carriers of custom blocks.
 fn parent(cms: &Kraken, release: ReleaseId) -> Result<Option<ReleaseId>, ApiError> {
-    match cms.release(release) {
-        Ok(manifest) => Ok(manifest.parent),
+    match cms.previous_release(release) {
+        Ok(previous) => Ok(previous),
         Err(e) if e.code == ErrorCode::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -805,6 +806,12 @@ mod tests {
         assert_eq!(report.summary.unwrap().packs, a.packs);
         let again = f.follow(restored);
         assert_eq!(again.packs, a.packs);
+        // Retention keeps the release whose build this one took over.
+        let sources = f
+            .store
+            .read(|tx| Ok(PackHost::sources(tx, &f.scope(), &[restored].into())))
+            .unwrap();
+        assert_eq!(sources.unwrap(), [first].into());
         assert_eq!((again.manifest, again.registry), (a.manifest, a.registry));
         let host = PackHost::new(f.store.clone());
         assert!(host.open(a.packs[0].pack.blake3).unwrap().is_some());
@@ -826,6 +833,16 @@ mod tests {
         // Nobody follows these releases, so they have no build.
         f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
         f.release(&[DraftEdit::Pin(f.item("gem").reference())]);
+        // Collection removes them and the first one, but not its table.
+        let policy = atoll_kraken::retention::RetentionPolicy {
+            keep_releases: 1,
+            keep_revisions: 1,
+            pinned: Default::default(),
+        };
+        let plan = f.cms.plan_retention(&policy).unwrap();
+        assert_eq!(plan.releases.len(), 2);
+        f.cms.apply_retention(&policy, plan.digest).unwrap();
+        assert!(f.cms.release(first).is_err());
         let next = f.follow(f.release(&[DraftEdit::Pin(tile.reference())]));
         assert_eq!(f.carrier(&next, &lamp), before);
         assert_ne!(f.carrier(&next, &tile), before);

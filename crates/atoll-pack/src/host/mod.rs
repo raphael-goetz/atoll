@@ -91,9 +91,9 @@ pub struct HostedRelease {
 struct Build {
     info: HostedRelease,
     published: bool,
-    /// The files were built for an earlier release with the same content.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    reused: bool,
+    /// The files were built for this earlier release with the same content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<ReleaseId>,
 }
 
 // A reader needs only the public ZIP index, never a build or a user-supplied path.
@@ -115,7 +115,7 @@ pub struct PreparedBuild {
     scope: String,
     info: HostedRelease,
     archives: Vec<(BlobId, Archive)>,
-    reused: bool,
+    source: Option<ReleaseId>,
 }
 
 impl PreparedBuild {
@@ -139,7 +139,7 @@ impl PreparedBuild {
             &Build {
                 info: self.info.clone(),
                 published: false,
-                reused: self.reused,
+                source: self.source,
             },
             Some(0),
         )?;
@@ -229,7 +229,7 @@ impl PackHost {
             scope: scope.to_owned(),
             info,
             archives,
-            reused: false,
+            source: None,
         })
     }
 
@@ -251,7 +251,7 @@ impl PackHost {
             scope: scope.to_owned(),
             info,
             archives: Vec::new(),
-            reused: true,
+            source: Some(source),
         })
     }
 
@@ -267,7 +267,29 @@ impl PackHost {
             .get(BUILDS, &(scope.to_owned(), release, target))?
             .ok_or(HostError::NotFound)?
             .value;
-        Ok(build.reused)
+        Ok(build.source.is_some())
+    }
+
+    /// The releases whose builds these releases took over.
+    pub fn sources(
+        tx: &impl ReadTransaction,
+        scope: &str,
+        releases: &BTreeSet<ReleaseId>,
+    ) -> Result<BTreeSet<ReleaseId>, HostError> {
+        let index = tx.get(INDEX, scope)?.map(|row| row.value);
+        let mut sources = BTreeSet::new();
+        // Builds are listed after the one they took over, so a chain of them
+        // is complete in one pass from the end.
+        for (release, target) in index.unwrap_or_default().into_iter().rev() {
+            if releases.contains(&release) || sources.contains(&release) {
+                let build = tx
+                    .get(BUILDS, &(scope.to_owned(), release, target))?
+                    .ok_or(HostError::NotFound)?
+                    .value;
+                sources.extend(build.source);
+            }
+        }
+        Ok(sources)
     }
 
     /// Releases of a scope with a build for this target, oldest first.

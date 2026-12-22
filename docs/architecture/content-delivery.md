@@ -92,6 +92,11 @@ with writable worlds needs `accept_replacement`: each publication stops its
 servers and starts them again in place, and no checkpoint is restored on a
 rollback. `group.create` can set `follow` in the same change.
 
+Kraken retention never collects a release that a group is pinned to, rolls
+to or would roll back to, or that an instance still runs. The same holds for
+the release whose build such a release took over. `kraken.retention.plan`
+leaves them out of its removals whatever `keep_releases` says.
+
 ## Consumer identity
 
 Each instance is its own consumer, named by its instance ID. The grant

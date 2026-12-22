@@ -1,7 +1,7 @@
 //! Registry wiring for Kraken. Authority always comes from the authenticated
 //! context. The domain owns version checks, projection, review and publication.
 
-use std::{marker::PhantomData, sync::OnceLock};
+use std::{collections::BTreeSet, marker::PhantomData, sync::OnceLock};
 
 use atoll_kraken::{
     Kraken,
@@ -9,6 +9,7 @@ use atoll_kraken::{
     history::{Attribution, Reason},
     operations::{self as cms, Actor, Change, Prepared, Query},
 };
+use atoll_pack::host::PackHost;
 use atoll_store::{ReadTransaction, Storage, WriteTx};
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::Value;
@@ -73,6 +74,28 @@ pub(super) fn actor(ctx: &Context) -> Result<Actor, ApiError> {
     })
 }
 
+// A deployed server fetches its pinned release again at each start. A pack
+// that was reused also needs the release it was built for, or restoring that
+// content later would compile another one.
+fn in_use(
+    ctx: &Context,
+    cms: Kraken,
+    tx: &impl ReadTransaction,
+    operation: &str,
+) -> Result<Kraken, ApiError> {
+    if !matches!(
+        operation,
+        "kraken.retention.plan" | "kraken.retention.apply"
+    ) {
+        return Ok(cms);
+    }
+    let used = atoll_control::used_releases(tx, network(ctx)?)?;
+    let mut releases: BTreeSet<_> = used.into_keys().collect();
+    let sources = PackHost::sources(tx, &ctx.principal.scope, &releases)?;
+    releases.extend(sources);
+    Ok(cms.with_releases_in_use(releases))
+}
+
 struct Read<I>(PhantomData<fn() -> I>);
 struct Write<I>(PhantomData<fn() -> I>);
 
@@ -87,9 +110,13 @@ where
         let cms = service(ctx)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
         let projection = ctx.service::<Grant>().ok().cloned();
+        let ctx = ctx.clone();
         tokio::task::spawn_blocking(move || {
             store
-                .read(|tx| Ok(input.query(tx, &cms, projection.as_ref())?))
+                .read(|tx| {
+                    let cms = in_use(&ctx, cms.clone(), tx, Self::NAME)?;
+                    Ok(input.query(tx, &cms, projection.as_ref())?)
+                })
                 .map_err(Into::into)
         })
         .await
@@ -124,7 +151,8 @@ where
         input: &I,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let prepared = input.preview(tx, &service(ctx)?, actor(ctx)?)?;
+        let cms = in_use(ctx, service(ctx)?, tx, Self::NAME)?;
+        let prepared = input.preview(tx, &cms, actor(ctx)?)?;
         let preview = Preview {
             observed: prepared.observed.clone(),
             impact: prepared.impact.clone(),
