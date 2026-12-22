@@ -42,6 +42,7 @@ rustls = { workspace = true, features = ["std", "aws_lc_rs"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "signal", "time", "process", "io-util"] }
 url.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 atoll-testkit.workspace = true

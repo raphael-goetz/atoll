@@ -38,7 +38,10 @@ pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
             .create(&data)
             .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot create data directory"))?;
     }
-    Ok(Store::open(data)?)
+    let store = Store::open(data)?;
+    // Resume or run store migrations before anything reads the data.
+    store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;
+    Ok(store)
 }
 
 pub(super) fn command() -> Command {

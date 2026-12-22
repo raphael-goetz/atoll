@@ -224,6 +224,14 @@ impl BlobStore {
         self.verify_file(&self.open_file(id)?, id)
     }
 
+    /// Run `f` while collection is held off, so every object that exists when
+    /// `f` starts still exists when it ends. Publication and reads continue,
+    /// unless a collection is already waiting for the barrier.
+    pub fn pinned<T>(&self, f: impl FnOnce() -> T) -> Result<T, BlobError> {
+        let _guard = self.collection.read().map_err(lock_error)?;
+        Ok(f())
+    }
+
     /// Delete unreachable objects whose last publication is at least
     /// `grace_period` old. Return the number of published objects removed.
     /// Expired staging files are removed separately and do not count.

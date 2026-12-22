@@ -366,6 +366,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -945,12 +946,17 @@ version = "0.0.0"
 dependencies = [
  "atoll-types",
  "blake3",
+ "getrandom 0.4.4",
  "redb",
+ "ring",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
