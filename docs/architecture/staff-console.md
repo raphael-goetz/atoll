@@ -125,7 +125,7 @@ the staff character leaves the target's server on its own, or the staff
 account loses `moderation.observe` or its link.
 
 A restore always ends. A character in another world of the same server is
-moved to the recorded world first. If the recorded server no longer exists,
+moved to the recorded world first, still as a hidden spectator. If the recorded server no longer exists,
 or does not take the character within 60 seconds for any reason, a full
 server included, the way home is given up. The time counts from the end of
 the observation, or from a later reconnect. The character stays on its

@@ -644,12 +644,12 @@ impl Rig {
             .await?
             .1;
         assert!(done);
-        self.staff_wait(|e| matches!(e, BotEvent::GameMode(1)))
-            .await?;
         self.staff_wait(
             |e| matches!(e, BotEvent::PositionSync { position, .. } if position[0] > 12.0),
         )
         .await?;
+        self.staff_wait(|e| matches!(e, BotEvent::GameMode(1)))
+            .await?;
         sleep(Duration::from_millis(100)).await;
         let before = self.snapshot(LOBBY).await?.ok_or("staff missing")?;
         assert_eq!(before.game_mode, GameMode::Creative);
@@ -974,7 +974,7 @@ async fn the_target_never_sees_the_staff_character_arrive_or_leave() -> Result {
 }
 
 // The character can change worlds during an observation, for example through
-// a portal. It still comes back, and is a normal player on the way.
+// a portal. It still comes back, and nobody sees it before it has arrived.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_character_in_another_world_of_the_server_is_brought_back() -> Result {
     let mut rig = Rig::with_nether(true).await?;
@@ -1004,7 +1004,13 @@ async fn a_character_in_another_world_of_the_server_is_brought_back() -> Result 
         while !matches!(rig.stage()?, Stage::Closed { .. }) {
             let effects = rig.pending()?;
             rig.run(effects, |_| false).await?;
-            sleep(Duration::from_millis(50)).await;
+            if let Some(now) = rig.snapshot(LOBBY).await?
+                && now.world == "minecraft:the_nether"
+            {
+                assert_eq!(now.game_mode, GameMode::Spectator);
+                assert!(!now.visible);
+            }
+            sleep(Duration::from_millis(5)).await;
         }
         Ok::<_, Box<dyn std::error::Error>>(())
     })

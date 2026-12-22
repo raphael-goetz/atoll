@@ -198,28 +198,24 @@ impl TickContext<'_> {
     }
 
     /// Put the staff character back exactly as the snapshot says. In another
-    /// world of this server, mode, camera and visibility are reset at once
-    /// and the move to the recorded world starts. Returns false until the
-    /// character arrived there, so the host asks again.
+    /// world of this server the move to the recorded world starts first, and
+    /// the character stays the hidden spectator it is until it arrives there.
+    /// Returns false until then, so the host asks again.
     pub fn restore_observer(&self, staff: Uuid, snapshot: &Snapshot) -> bool {
         let Some(player) = self.present(staff) else {
             return false;
         };
-        if !self.reset_observer(staff, snapshot) {
-            return false;
+        if snapshot.own_camera {
+            player.reset_camera();
         }
         let [x, y, z] = snapshot.position;
         let position = Vector3::new(x, y, z);
         let [yaw, pitch] = snapshot.rotation;
-        if world_name(&player) != snapshot.world {
-            let worlds = self.server.worlds.load();
-            let Some(home) = worlds
-                .iter()
-                .find(|world| world.dimension.minecraft_name == snapshot.world)
-                .cloned()
-            else {
-                return false;
-            };
+        let here = player.world();
+        let Some(home) = self.world(&here, &snapshot.world) else {
+            return false;
+        };
+        if !Arc::ptr_eq(&here, &home) {
             // The engine ignores a second move while the first one runs.
             drop(self.server.spawn_task(async move {
                 player
@@ -229,6 +225,9 @@ impl TickContext<'_> {
             return false;
         }
         player.request_teleport(position, yaw, pitch);
+        if !normal(&player, engine(snapshot.game_mode)) {
+            return false;
+        }
         player.release_state();
         true
     }
@@ -316,15 +315,5 @@ impl TickContext<'_> {
             .iter()
             .find(|world| world.dimension.minecraft_name == dimension)
             .cloned()
-    }
-
-    /// Give back the recorded game mode, camera and visibility only.
-    fn reset_observer(&self, staff: Uuid, snapshot: &Snapshot) -> bool {
-        self.present(staff).is_some_and(|player| {
-            if snapshot.own_camera {
-                player.reset_camera();
-            }
-            normal(&player, engine(snapshot.game_mode))
-        })
     }
 }
