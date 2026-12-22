@@ -68,7 +68,7 @@ impl TickContext<'_> {
                 staff,
                 snapshot,
                 place: false,
-            } => HostReply::Done(self.reset_observer(staff.0, &snapshot)),
+            } => HostReply::Done(self.leave_observer(staff.0, &snapshot)),
         }
     }
 
@@ -102,9 +102,14 @@ impl TickContext<'_> {
     }
 
     /// Both the staff character and the target are loaded on this server.
-    /// Nothing changes; the camera moves only in [Self::apply_observation].
+    /// Records the staff character's own place and mode here, which every save
+    /// keeps from now on. The camera moves only in [Self::apply_observation].
     pub fn observation_ready(&self, staff: Uuid, target: Uuid) -> bool {
-        staff != target && self.present(staff).is_some() && self.present(target).is_some()
+        let Some(observer) = self.present(staff).filter(|_| staff != target) else {
+            return false;
+        };
+        observer.keep_state();
+        self.present(target).is_some()
     }
 
     /// Hide the staff character and move it to the target. Spectate also
@@ -117,6 +122,7 @@ impl TickContext<'_> {
         if !Arc::ptr_eq(&observer.world(), &observed.world()) {
             return false;
         }
+        observer.keep_state();
         let entity = &observed.living_entity.entity;
         let to = entity.pos.load();
         if spectate && !switch(&observer, Engine::Spectator) {
@@ -167,18 +173,36 @@ impl TickContext<'_> {
             return false;
         }
         player.request_teleport(position, yaw, pitch);
+        player.release_state();
         true
+    }
+
+    /// Make the staff character a normal player where it stands, in the mode
+    /// it has on this server. A save still stores its own place here, so the
+    /// observation is no way to travel.
+    fn leave_observer(&self, staff: Uuid, snapshot: &Snapshot) -> bool {
+        let Some(player) = self.present(staff) else {
+            return false;
+        };
+        let own = match player.kept_gamemode() {
+            Some(Engine::Spectator) => self.server.basic_config.default_gamemode,
+            Some(own) => own,
+            None => engine(snapshot.game_mode),
+        };
+        self.reset(&player, own, snapshot)
     }
 
     /// Give back the recorded game mode, camera and visibility only.
     fn reset_observer(&self, staff: Uuid, snapshot: &Snapshot) -> bool {
-        let Some(player) = self.present(staff) else {
-            return false;
-        };
+        self.present(staff)
+            .is_some_and(|player| self.reset(&player, engine(snapshot.game_mode), snapshot))
+    }
+
+    fn reset(&self, player: &Arc<Player>, wanted: Engine, snapshot: &Snapshot) -> bool {
         if snapshot.own_camera {
             player.reset_camera();
         }
-        if !switch(&player, engine(snapshot.game_mode)) {
+        if !switch(player, wanted) {
             return false;
         }
         // Not from the snapshot: a potion may have run out, or been drunk, since.

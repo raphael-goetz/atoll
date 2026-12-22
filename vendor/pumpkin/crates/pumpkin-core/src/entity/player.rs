@@ -440,6 +440,21 @@ fn read_root_vehicle(nbt: &NbtCompound) -> Option<Uuid> {
     ))
 }
 
+/// Place and game mode in the player data, see [`Player::keep_state`].
+const KEPT_TAGS: [&str; 11] = [
+    "Pos",
+    "Rotation",
+    "Motion",
+    "Dimension",
+    "fall_distance",
+    "OnGround",
+    "PortalCooldown",
+    "Invulnerable",
+    "playerGameType",
+    "previousPlayerGameType",
+    "abilities",
+];
+
 fn write_last_death_location(nbt: &mut NbtCompound, dimension: &ResourceLocation, pos: &BlockPos) {
     let mut death_compound = NbtCompound::new();
     death_compound.put_string("dimension", dimension.clone());
@@ -703,6 +718,8 @@ pub struct Player {
     pub previous_gamemode: AtomicCell<Option<GameMode>>,
     /// The entity ID of the entity that the player is currently spectating/camera targeting.
     pub camera_target_id: AtomicCell<Option<i32>>,
+    /// What a save writes for place and mode while staff observe on this server (P073).
+    kept_state: std::sync::Mutex<Option<NbtCompound>>,
     /// The player's spawnpoint
     pub respawn_point: std::sync::Mutex<Option<RespawnPoint>>,
     /// The player's last death location (vanilla `ServerPlayer.lastDeathLocation`).
@@ -1112,6 +1129,7 @@ impl Player {
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
             camera_target_id: AtomicCell::new(None),
+            kept_state: std::sync::Mutex::new(None),
             is_movement_locked: AtomicBool::new(false),
             // TODO: Send the CPlayerSpawnPosition packet when the client connects with proper values
             respawn_point: std::sync::Mutex::new(None),
@@ -7328,6 +7346,37 @@ impl Player {
         self.change_gamemode(gamemode)
     }
 
+    fn kept(&self) -> std::sync::MutexGuard<'_, Option<NbtCompound>> {
+        self.kept_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keeps the current place and game mode for every later save, whatever a staff
+    /// observation changes until [`Self::release_state`]. The first record stays (P073).
+    pub fn keep_state(&self) {
+        if self.kept().is_some() {
+            return;
+        }
+        let mut now = NbtCompound::new();
+        EntityBase::write_nbt(self, &mut now);
+        now.child_tags.retain(|key, _| KEPT_TAGS.contains(&&**key));
+        *self.kept() = Some(now);
+    }
+
+    /// The game mode [`Self::keep_state`] recorded, while it is kept (P073).
+    pub fn kept_gamemode(&self) -> Option<GameMode> {
+        self.kept()
+            .as_ref()
+            .and_then(|kept| kept.get_int("playerGameType"))
+            .and_then(|mode| GameMode::try_from(mode).ok())
+    }
+
+    /// Saves store the actual place and game mode again (P073).
+    pub fn release_state(&self) {
+        *self.kept() = None;
+    }
+
     /// Changes the game mode for a staff observation, also in a static world (P072).
     /// Only the embedding host's observation hook calls this. Commands, plugins and
     /// everything else keep [`Self::set_gamemode`], which a static world refuses.
@@ -9878,6 +9927,11 @@ impl EntityBase for Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .write_nbt(nbt);
+        if let Some(kept) = self.kept().as_ref() {
+            for (key, tag) in &kept.child_tags {
+                nbt.put(key, tag.clone());
+            }
+        }
     }
 
     #[expect(clippy::too_many_lines)]

@@ -637,6 +637,43 @@ impl Rig {
         Ok(before)
     }
 
+    /// The staff client disconnects from the network.
+    async fn leave(&mut self) -> Result {
+        let epoch = self.staff_session.session().epoch;
+        let subject = self.staff_session.subject();
+        self.staff
+            .take()
+            .ok_or("no staff client")?
+            .disconnect()
+            .await?;
+        self.auth.player_disconnect(subject, epoch)?;
+        Ok(())
+    }
+
+    /// The staff client comes back, after its old session ended, to the lobby.
+    async fn join(&mut self) -> Result {
+        timeout(WAIT, async {
+            while self
+                .servers
+                .iter()
+                .any(|s| s.engine.online_players().iter().any(|p| p.name == "Warden"))
+            {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        self.staff = Some(Bot::connect(self.edge.addr, BotOptions::named("Warden")).await?);
+        self.loaded(LOBBY, self.uuid()).await?;
+        self.staff_on = LOBBY;
+        self.staff_session = self.login(self.uuid(), "Warden", LOBBY)?;
+        Ok(())
+    }
+
+    async fn reconnect(&mut self) -> Result {
+        self.leave().await?;
+        self.join().await
+    }
+
     async fn audited(&self, operation: &str) -> Result<usize> {
         let rows = self
             .call(
@@ -746,34 +783,14 @@ async fn interrupting_each_handoff_stage_restores_the_saved_snapshot() -> Result
     let effects = rig.start(true).await?;
     rig.run(effects, is_prepare).await?.ok_or("no prepare")?;
     assert_eq!(rig.staff_on, GAME);
-    let epoch = rig.staff_session.session().epoch;
-    let subject = rig.staff_session.subject();
-    rig.staff
-        .take()
-        .ok_or("no staff client")?
-        .disconnect()
-        .await?;
-    rig.auth.player_disconnect(subject, epoch)?;
+    rig.leave().await?;
     assert_eq!(
         rig.stage()?,
         Stage::Restoring {
             outcome: Outcome::Disconnected
         }
     );
-    timeout(WAIT, async {
-        while rig
-            .servers
-            .iter()
-            .any(|s| s.engine.online_players().iter().any(|p| p.name == "Warden"))
-        {
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await?;
-    rig.staff = Some(Bot::connect(rig.edge.addr, BotOptions::named("Warden")).await?);
-    rig.loaded(LOBBY, rig.uuid()).await?;
-    rig.staff_on = LOBBY;
-    rig.staff_session = rig.login(rig.uuid(), "Warden", LOBBY)?;
+    rig.join().await?;
     rig.seen.clear();
     let effects = rig.pending()?;
     assert!(matches!(effects[..], [Effect::Restore(_)]));
@@ -807,5 +824,65 @@ async fn a_potion_that_ran_out_while_observing_does_not_hide_the_character_for_g
     rig.run(effects, |_| false).await?;
     let after = rig.snapshot(LOBBY).await?.ok_or("staff missing")?;
     assert!(after.visible);
+    rig.shutdown().await
+}
+
+// The engine saves a leaving player where it stands. That must be the staff
+// character's own place, not the one of the player it watched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn observing_leaves_the_own_place_on_the_targets_server_alone() -> Result {
+    let mut rig = Rig::new().await?;
+    let before = rig.settle().await?;
+    rig.move_staff(GAME).await?;
+    let own = Snapshot {
+        server: rig.servers[GAME].id,
+        position: [40.5, 180.0, 30.5],
+        ..before.clone()
+    };
+    let (staff, wanted) = (rig.uuid(), own.clone());
+    let placed = rig.servers[GAME]
+        .engine
+        .commands()
+        .try_enqueue(move |ctx| ctx.restore_observer(staff, &wanted))?
+        .wait()
+        .await?
+        .1;
+    assert!(placed);
+    rig.staff_wait(|e| matches!(e, BotEvent::PositionSync { position, .. } if position[0] > 40.0))
+        .await?;
+    sleep(Duration::from_millis(100)).await;
+    rig.move_staff(LOBBY).await?;
+
+    let stands_at_own_place = async |rig: &mut Rig| -> Result {
+        rig.move_staff(GAME).await?;
+        let now = rig.snapshot(GAME).await?.ok_or("staff missing")?;
+        assert_eq!(now.game_mode, own.game_mode);
+        assert!(now.visible && now.own_camera);
+        for axis in 0..3 {
+            assert!(
+                (now.position[axis] - own.position[axis]).abs() < 0.01,
+                "{now:?} {own:?}"
+            );
+        }
+        rig.move_staff(LOBBY).await
+    };
+
+    let effects = rig.start(true).await?;
+    rig.run(effects, |_| false).await?;
+    assert_eq!(rig.stage()?, Stage::Active);
+    rig.change(&rig.moderator, "observe.stop", json!({}))
+        .await?;
+    let effects = rig.pending()?;
+    rig.run(effects, |_| false).await?;
+    stands_at_own_place(&mut rig).await?;
+
+    // The same when the connection ends in the middle.
+    let effects = rig.start(false).await?;
+    rig.run(effects, |_| false).await?;
+    assert_eq!(rig.stage()?, Stage::Active);
+    rig.reconnect().await?;
+    let effects = rig.pending()?;
+    rig.run(effects, |_| false).await?;
+    stands_at_own_place(&mut rig).await?;
     rig.shutdown().await
 }
