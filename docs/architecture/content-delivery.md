@@ -113,7 +113,8 @@ server does not become ready.
   unreachable. Only when the record has no Java build does the node ask
   control once whether there is one now.
 - **Short control failure:** the instance stays in `preparing` and the node
-  repeats the transfer until `startup_ms` has passed. Transfers run beside
+  repeats the transfer until `startup_ms` has passed. Then the instance
+  fails and restarts within the restart limit. Transfers run beside
   the supervision loop, so a slow download delays neither heartbeats nor
   other servers.
 - **Release cannot be fetched or verified:** the node reports the instance

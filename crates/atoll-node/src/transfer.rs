@@ -34,7 +34,7 @@ pub(crate) struct Control {
 }
 
 // A refusal, a missing object or a changed assignment stays what it is.
-pub(crate) fn transient(error: &ApiError) -> bool {
+fn transient(error: &ApiError) -> bool {
     error.retryable
         || matches!(
             error.code,
@@ -82,9 +82,13 @@ impl Control {
 
 /// Why a lifetime cannot start.
 pub(crate) enum Failure {
-    /// Report the instance as failed. Every retry that could help has been
-    /// made here, so the lifetime is not restarted.
-    Report(&'static str),
+    /// Report the instance as failed.
+    Report {
+        reason: &'static str,
+        /// Control was away for the whole startup limit. A later lifetime can
+        /// succeed, so this one counts against the restart limit.
+        retry: bool,
+    },
     /// Control refused the request. The agent refreshes its assignments.
     Agent(Error),
 }
@@ -97,6 +101,16 @@ pub(crate) struct Transfer {
     pub(crate) directory: PathBuf,
     pub(crate) grace_ms: u64,
     pub(crate) forwarding: Option<PathBuf>,
+}
+
+impl Failure {
+    // No later attempt can change the outcome.
+    fn fixed(reason: &'static str) -> Self {
+        Self::Report {
+            reason,
+            retry: false,
+        }
+    }
 }
 
 /// A running transfer. Dropping it stops the task at its next await.
@@ -136,11 +150,14 @@ impl Transfer {
     async fn run(&self, work: &Work) -> Result<PathBuf, Failure> {
         if let Err(error) = self.fetch(work).await {
             return Err(match error {
-                Error::Control(e) if e.code == ErrorCode::NotFound => {
-                    Failure::Report("artifact_unavailable")
+                Error::Control(e) if e.code == ErrorCode::NotFound || transient(&e) => {
+                    Failure::Report {
+                        reason: "artifact_unavailable",
+                        retry: transient(&e),
+                    }
                 }
                 Error::Control(_) => Failure::Agent(error),
-                _ => Failure::Report("artifact_corrupt"),
+                _ => Failure::fixed("artifact_corrupt"),
             });
         }
         fs::create_dir_all(&self.directory).map_err(|e| Failure::Agent(e.into()))?;
@@ -151,7 +168,7 @@ impl Transfer {
             self.grace_ms,
             self.forwarding.as_deref(),
         )
-        .map_err(|error| Failure::Report(error.reason()))?;
+        .map_err(|error| Failure::fixed(error.reason()))?;
         // Provision the pinned content release before the server can start.
         let provisioned = content::provision(&self.control, self.network_id, work, &self.directory)
             .await
@@ -163,10 +180,13 @@ impl Transfer {
                     return Failure::Agent(Error::Control(e.clone()));
                 }
                 warn!(instance = %work.assignment.id, reason = error.reason(), code = ?error.code(), %error, "content release not provisioned");
-                Failure::Report(error.reason())
+                Failure::Report {
+                    reason: error.reason(),
+                    retry: matches!(&error, ContentError::Unavailable(e) if transient(e)),
+                }
             })?;
         content::configure(&self.directory, provisioned.as_ref())
-            .map_err(|_| Failure::Report("invalid_configuration"))?;
+            .map_err(|_| Failure::fixed("invalid_configuration"))?;
         Ok(executable)
     }
 

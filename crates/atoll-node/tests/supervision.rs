@@ -604,9 +604,6 @@ async fn lost_monitor(host: &Host, agent: &mut Agent, running: &Instance) -> Res
     Ok(())
 }
 
-// Simulate the parent pipe closing while the desired assignment is still Run.
-// The test executable doubles as the integrated runtime just as it does for
-// the standalone test above, this time without a cached executable.
 /// Keep artifact responses back while active.
 #[derive(Default)]
 struct Hold {
@@ -692,6 +689,9 @@ async fn slow_transfer(
     Ok(())
 }
 
+// Simulate the parent pipe closing while the desired assignment is still Run.
+// The test executable doubles as the integrated runtime just as it does for
+// the standalone test above, this time without a cached executable.
 async fn local_recovery(
     previous: &Host,
     store: &Store,

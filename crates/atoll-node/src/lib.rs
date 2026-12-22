@@ -754,8 +754,9 @@ impl Agent {
         let executable = match result {
             Ok(path) => path,
             Err(transfer::Failure::Agent(error)) => return Err(error),
-            Err(transfer::Failure::Report(reason)) => {
-                return self.report(work, Phase::Failed, reason, false, None).await;
+            Err(transfer::Failure::Report { reason, retry }) => {
+                let retry = retry && a.restarts < policy.restart_limit;
+                return self.report(work, Phase::Failed, reason, retry, None).await;
             }
         };
         // A transfer can outlast the original instruction. Recheck the
