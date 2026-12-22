@@ -3,6 +3,12 @@
 use super::*;
 use std::collections::BTreeMap;
 
+use atoll_kraken::{
+    Candidate,
+    distribution::{
+        Acknowledgement, ClientMessage, ConsumerKind, Grant, Hub, Phase, Rollout, ServerMessage,
+    },
+};
 use atoll_ops::follow::follow_content;
 use atoll_types::GroupId;
 
@@ -33,20 +39,24 @@ fn follow(f: &Fixture, environment: Option<&str>) -> Value {
 
 /// Publish another entry on top of the fixture's first release.
 fn next_release(store: &Store, network: NetworkId) -> ReleaseId {
+    let (cms, author, candidate) = submit(store, network, "rules");
+    cms.publish(candidate.draft, candidate.digest, author)
+        .unwrap()
+        .release
+}
+
+fn submit(store: &Store, network: NetworkId, name: &str) -> (Kraken, AccountId, Candidate) {
     let cms = Kraken::new(store.clone(), network);
     let author = AccountId::generate();
-    let row = cms
-        .create("hub:rules".parse().unwrap(), "message", 1, json!("Rules"))
-        .unwrap();
-    let draft = cms.create_draft("dev", "Rules", author).unwrap();
+    let key = format!("hub:{name}").parse().unwrap();
+    let row = cms.create(key, "message", 1, json!(name)).unwrap();
+    let draft = cms.create_draft("dev", name, author).unwrap();
     let edits = [DraftEdit::Pin(row.reference())];
     let draft = cms
         .save_draft(draft.id, draft.edit_version, &edits)
         .unwrap();
     let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
-    cms.publish(draft.id, candidate.digest, author)
-        .unwrap()
-        .release
+    (cms, author, candidate)
 }
 
 /// End the one replacement of the running rollout in this phase.
@@ -255,6 +265,78 @@ async fn a_manual_rollout_to_another_pin_stops_following() {
     let state = group(&host, &f).await;
     assert!(state["content"].is_null());
     assert_eq!(state["revision"], 1, "the controller undid the rollback");
+}
+
+#[tokio::test]
+async fn a_guarded_rollout_holds_back_following_groups_until_it_is_widened() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    op.change(FOLLOW, follow(&f, Some("dev"))).await;
+    pass(&host).await;
+    let serving = async || {
+        let group = group(&host, &f).await;
+        assert!(group["content"]["blocked"].is_null(), "{group}");
+        group["revision"].clone()
+    };
+    assert_eq!(serving().await, 1);
+
+    let hub = Hub::new(Kraken::new(host.store.clone(), f.network), "dev", 8).unwrap();
+    let publish = |generation, name| {
+        let (cms, author, candidate) = submit(&host.store, f.network, name);
+        let plan = Rollout {
+            generation,
+            groups: ["canary".to_owned()].into(),
+            start_at: None,
+            reject_at: std::num::NonZeroU32::MIN,
+        };
+        hub.schedule_guarded(plan, candidate.digest, author)
+            .unwrap();
+        cms.publish(candidate.draft, candidate.digest, author)
+            .unwrap()
+            .release
+    };
+    // Open: the servers are no canaries and stay on the baseline.
+    let widened = publish(2, "widened");
+    pass(&host).await;
+    assert_eq!(serving().await, 1);
+    // Widened: the group moves.
+    hub.finish_rollout(2).unwrap();
+    pass(&host).await;
+    assert_eq!(serving().await, 2);
+
+    // Restored: neither the recovery nor its end moves the group.
+    let refused = publish(3, "refused");
+    pass(&host).await;
+    assert_eq!(serving().await, 2);
+    let grant = Grant::new("probe", ConsumerKind::Server, "dev")
+        .allow_schema("message")
+        .group("canary");
+    let hello = grant.hello();
+    let mut probe = hub.subscribe(grant, hello).await.unwrap();
+    let ServerMessage::Snapshot(view) = probe.next().await.unwrap() else {
+        panic!("expected a snapshot")
+    };
+    assert_eq!(view.release, Some(refused));
+    let refusal = ApiError::new(ErrorCode::InvalidInput, "activation refused");
+    probe
+        .receive(ClientMessage::Ack(Acknowledgement::new(
+            "probe",
+            3,
+            Phase::Rejected(refusal),
+        )))
+        .await
+        .unwrap();
+    let cms = Kraken::new(host.store.clone(), f.network);
+    let active = cms.active_release("dev").unwrap().unwrap();
+    assert_eq!(active.generation, 4);
+    assert_eq!(active.digest, cms.release(widened).unwrap().digest);
+    pass(&host).await;
+    assert_eq!(serving().await, 2);
+    hub.finish_rollout(3).unwrap();
+    pass(&host).await;
+    assert_eq!(serving().await, 2);
 }
 
 #[tokio::test]

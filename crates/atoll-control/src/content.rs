@@ -380,7 +380,8 @@ enum Next {
 }
 
 /// Groups whose followed environment points to a release other than their
-/// serving pin. A group waits while a canary, a running or halted rollout or
+/// serving pin. An open gate in that environment keeps them on its baseline.
+/// A group waits while a canary, a running or halted rollout or
 /// a manual override is pending, so a failed rollout keeps the previous
 /// instances serving until an operator acts. A problem of one group or
 /// network never stops the pass for the others.
@@ -450,8 +451,8 @@ fn next(
             Next::Blocked(Blocked::new(release, error))
         }
     };
-    let release = match cms.environment(&policy.follow) {
-        Ok(environment) => environment.active,
+    let release = match cms.followed_release(&policy.follow) {
+        Ok(release) => release,
         Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::InvalidInput) => {
             return blocked(
                 None,
@@ -472,7 +473,10 @@ fn next(
         Ok(serving) => serving,
         Err(error) => return blocked(Some(release), error),
     };
-    if serving.content_release == Some(release) {
+    if serving
+        .content_release
+        .is_some_and(|serving| same_content(cms, serving, release))
+    {
         return if policy.blocked.is_some() {
             Next::Settled
         } else {
@@ -542,6 +546,14 @@ fn next(
         manifest,
         release,
     }))
+}
+
+// A guarded rollout that restores its baseline commits it as a new release of
+// the same environment. Servers on the baseline already run that content.
+fn same_content(cms: &Kraken, serving: ReleaseId, release: ReleaseId) -> bool {
+    serving == release
+        || matches!((cms.release(serving), cms.release(release)), (Ok(a), Ok(b))
+            if a.digest == b.digest && a.environment == b.environment)
 }
 
 // Pin the release and the pack it declares. A pack that only the previous

@@ -68,6 +68,17 @@ environment tries the same release once more. An environment that does not
 exist is recorded in the same place, without a release. A problem of one group
 or network never stops the others.
 
+A guarded Kraken rollout (`kraken.rollout.schedule`) holds back following
+groups. While the gate is open or halted they stay on its baseline. They move
+to the candidate when `kraken.rollout.finish` widens it. A gate that restored
+its baseline moves nobody, because the restored release has the content the
+servers already run.
+
+**Limit:** in this version a game server is never part of a canary, also when
+the gate lists consumer groups. Canary consumers are other subscribers of the
+environment. To try a release on servers first, pin it on one group with
+`group.rollout.begin`.
+
 A group stops following in two cases:
 
 - `group.content.set` without `follow`.
