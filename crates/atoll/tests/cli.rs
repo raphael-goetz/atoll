@@ -1006,3 +1006,46 @@ fn signed_in(home: &std::path::Path, base: &str, password: &str) -> String {
         .unwrap()
         .to_owned()
 }
+
+#[test]
+fn a_configured_proxy_never_sees_plain_http() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let proxy = Listener::start();
+    let run = |args: &[&str]| {
+        let mut command = command();
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            command.env(name, &proxy.base);
+            command.env(name.to_lowercase(), &proxy.base);
+        }
+        command.env_remove("NO_PROXY").env_remove("no_proxy");
+        let mut child = command
+            .env("HOME", home.path())
+            .arg("--json")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = writeln!(child.stdin.take().unwrap(), "{password}");
+        child.wait_with_output().unwrap()
+    };
+    let login = run(&["auth", "login", "--server", &base]);
+    assert!(proxy.seen().is_empty(), "the proxy received the sign-in");
+    printed(&login);
+    printed(&run(&["ops", "list"]));
+    assert!(proxy.seen().is_empty(), "the proxy received the session");
+
+    // The same proxy does serve HTTPS, so the variables above took effect.
+    let remote = run(&["ops", "list", "--server", "https://atoll.invalid"]);
+    assert!(!remote.status.success());
+    let seen = proxy.seen();
+    assert!(!seen.is_empty(), "HTTPS did not use the proxy");
+    assert!(
+        seen.iter()
+            .all(|r| r.starts_with("CONNECT atoll.invalid:443"))
+    );
+}
