@@ -3,9 +3,9 @@
 //! viewer's values in bound text, paging controls and the click actions.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -43,6 +43,31 @@ const NEXT: u32 = 101;
 /// between are shown by one update.
 const REFRESH: Duration = Duration::from_secs(1);
 
+/// Shortest time between two log lines about rejected requests of one player.
+const REPORT: Duration = Duration::from_secs(10);
+
+/// When a rejected request of each player was last logged, and how many were
+/// left out since.
+#[derive(Default)]
+struct Rejections(HashMap<PlayerId, (Instant, u32)>);
+
+impl Rejections {
+    /// The number of requests left out before this one if it is to be logged.
+    fn report(&mut self, player: PlayerId, now: Instant) -> Option<u32> {
+        let recent = |last: Instant| now.saturating_duration_since(last) < REPORT;
+        if let Some((last, skipped)) = self.0.get_mut(&player)
+            && recent(*last)
+        {
+            *skipped = skipped.saturating_add(1);
+            return None;
+        }
+        let skipped = self.0.remove(&player).map_or(0, |(_, skipped)| skipped);
+        self.0.retain(|_, (last, _)| recent(*last));
+        self.0.insert(player, (now, 0));
+        Some(skipped)
+    }
+}
+
 /// Menus of the pinned release.
 #[derive(Default)]
 struct Content {
@@ -61,7 +86,8 @@ struct Signal {
 /// Turns the allowed use of an item into a request to open its menu. The
 /// request leaves the engine's network task before anything is rendered.
 struct ItemUse {
-    menus: BTreeMap<ContentId, ContentId>,
+    menus: Menus,
+    by_item: BTreeMap<ContentId, ContentId>,
     requests: mpsc::UnboundedSender<(PlayerId, ContentId)>,
 }
 
@@ -69,7 +95,8 @@ impl ItemListener for ItemUse {
     fn on_item(&self, event: &ItemEvent) {
         if event.action == ItemActionKind::Use
             && event.refused.is_none()
-            && let Some(menu) = self.menus.get(&event.item)
+            && let Some(menu) = self.by_item.get(&event.item)
+            && self.menus.admit(PlayerId(event.player))
         {
             let _ = self.requests.send((PlayerId(event.player), *menu));
         }
@@ -541,7 +568,8 @@ fn start(
         }
     }
     engine.subscribe_items(Arc::new(ItemUse {
-        menus: by_item,
+        menus: menus.clone(),
+        by_item,
         requests,
     }));
     let state = Arc::new(Mutex::new(State::new(content, items, huds)));
@@ -549,29 +577,37 @@ fn start(
     tokio::spawn(async move {
         let mut refresh = tokio::time::interval(REFRESH);
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut rejections = Rejections::default();
         loop {
-            // Clicks go first, so they meet the view they were made against.
-            let result = tokio::select! {
-                biased;
+            // In no fixed order, so clicks cannot hold up item uses and
+            // refreshes. A refresh keeps the clicks made before it valid.
+            let (player, result) = tokio::select! {
                 event = events.recv() => {
                     let Some(event) = event else { return };
+                    let player = event.player;
                     let signal = lock(&shared).event(&pump, event);
-                    match signal {
+                    let result = match signal {
                         Ok(Some(signal)) => send(games.clone(), signal).await,
                         other => other.map(|_| ()),
-                    }
-                    .context("menu action")
+                    };
+                    (player, result.context("menu action"))
                 }
                 Some((player, menu)) = uses.recv() => {
-                    lock(&shared).open_with_item(&pump, player, menu).context("menu item")
+                    let result = lock(&shared).open_with_item(&pump, player, menu);
+                    (player, result.context("menu item"))
                 }
                 _ = refresh.tick() => {
                     lock(&shared).refresh(&pump);
-                    Ok(())
+                    continue;
                 }
             };
-            if let Err(error) = result {
-                warn!(error = format!("{error:#}"), "menu request rejected");
+            if let Err(error) = result
+                && let Some(skipped) = rejections.report(player, Instant::now())
+            {
+                warn!(
+                    error = format!("{error:#}"),
+                    skipped, "menu request rejected"
+                );
             }
         }
     });
@@ -959,6 +995,30 @@ mod tests {
         engine.set_player_permission(denied.uuid(), OPEN_PERMISSION, true);
         denied.use_item(0, 2).await?;
         assert_eq!(next_window(&mut denied).await?, 1);
+
+        // Fast uses of an item without a cooldown stay within the allowance.
+        let (requests, mut queued) = mpsc::unbounded_channel();
+        let uses = ItemUse {
+            menus: engine.install_menus().0,
+            by_item: BTreeMap::from([(compass, shop)]),
+            requests,
+        };
+        let started = Instant::now();
+        for _ in 0..500 {
+            uses.on_item(&ItemEvent {
+                player: bot.uuid(),
+                item: compass,
+                key: None,
+                action: ItemActionKind::Use,
+                refused: None,
+            });
+        }
+        let limit = 11 + started.elapsed().as_millis() / 100;
+        let mut count = 0;
+        while queued.try_recv().is_ok() {
+            count += 1;
+        }
+        assert!((10..=limit).contains(&count), "{count} of at most {limit}");
         denied.disconnect().await?;
         bot.disconnect().await?;
         engine.shutdown().await?;
@@ -1090,6 +1150,23 @@ mod tests {
         bot.disconnect().await?;
         engine.shutdown().await?;
         Ok(())
+    }
+
+    #[test]
+    fn rejected_requests_of_one_player_are_logged_once_per_interval() {
+        let mut rejections = Rejections::default();
+        let (busy, other) = (
+            PlayerId(uuid::Uuid::from_u128(1)),
+            PlayerId(uuid::Uuid::from_u128(2)),
+        );
+        let start = std::time::Instant::now();
+        assert_eq!(rejections.report(busy, start), Some(0));
+        for _ in 0..500 {
+            assert_eq!(rejections.report(busy, start), None);
+        }
+        assert_eq!(rejections.report(other, start), Some(0));
+        assert_eq!(rejections.report(busy, start + REPORT), Some(500));
+        assert_eq!(rejections.0.len(), 1);
     }
 
     #[test]

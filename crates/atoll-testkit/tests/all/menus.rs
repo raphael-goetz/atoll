@@ -273,3 +273,53 @@ async fn menu_clicks_run_only_current_actions_and_never_move_stacks() -> Result 
     engine.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_clicking_player_does_not_hold_up_another() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = engine(dir.path().to_owned(), 20).await?;
+    let (menus, mut events) = engine.install_menus();
+    let mut busy = Bot::connect(engine.local_addr(), BotOptions::named("Busy")).await?;
+    let mut calm = Bot::connect(engine.local_addr(), BotOptions::named("Calm")).await?;
+    let players = [PlayerId(busy.uuid()), PlayerId(calm.uuid())];
+    online(&engine, 2).await;
+    for player in players {
+        menus.open(player, &page("Shop", "Gold", 5))?;
+    }
+    let spam = opened(&mut busy, "Shop").await?;
+    let shop = opened(&mut calm, "Shop").await?;
+
+    // Each accepted click raises the state by one, so a client can send the
+    // next click without waiting for the answer.
+    let started = Instant::now();
+    for i in 0..500 {
+        busy.click_window(spam.id, spam.state + i, 0, 0, ClickMode::Pickup)
+            .await?;
+        if i == 250 {
+            calm.click_window(shop.id, shop.state, 8, 0, ClickMode::Pickup)
+                .await?;
+        }
+        sleep(Duration::from_millis(2)).await;
+    }
+    // The other player's click counts while the busy one is over the limit.
+    let mut seen = Vec::new();
+    while !seen.iter().any(|e: &MenuEvent| e.player == players[1]) {
+        seen.push(event(&mut events).await?);
+    }
+    // Let the server finish the last clicks.
+    sleep(Duration::from_millis(500)).await;
+    let limit = 11 + started.elapsed().as_millis() / 100;
+    while let Ok(event) = events.try_recv() {
+        seen.push(event);
+    }
+    let of = |player| seen.iter().filter(move |e| e.player == player);
+    let kinds: Vec<_> = of(players[1]).map(|e| e.kind).collect();
+    assert_eq!(kinds, [MenuEventKind::Action(NEXT)]);
+    let count = of(players[0]).count() as u128;
+    assert!((10..=limit).contains(&count), "{count} of at most {limit}");
+    assert!(of(players[0]).any(|e| e.kind == MenuEventKind::Action(BUY)));
+    busy.disconnect().await?;
+    calm.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}

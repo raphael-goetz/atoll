@@ -147,6 +147,10 @@ server logs a warning.
 ### Actions
 
 Each allowed click is handled once, in the order of the player's clicks.
+Clicks and item uses that open a menu share an allowance per player: ten at
+once, then ten a second. More are ignored before they reach the queue that all
+players share, with at most one log line per player in 30 seconds. Rejected
+actions log at most one line per player in 10 seconds, with the number left out.
 
 | Action | Result |
 | --- | --- |

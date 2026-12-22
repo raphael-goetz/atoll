@@ -14,6 +14,7 @@ use std::{
         Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use atoll_types::PlayerId;
@@ -39,6 +40,7 @@ use pumpkin_util::{
 };
 use serde_json::Value as Json;
 use tokio::sync::mpsc;
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::{EngineError, RunningEngine};
@@ -78,6 +80,7 @@ pub enum MenuEventKind {
     /// A valid click on a slot bound to this action.
     Action(u32),
     /// A click was refused: stale, not a plain click, or on an unbound slot.
+    /// Clicks above the player's allowance report nothing at all.
     Refused,
     /// The viewer closed the window or another window replaced it.
     Closed,
@@ -133,6 +136,63 @@ pub struct MenuViewer {
     pub locale: Option<String>,
 }
 
+/// Menu actions one player may cause per second.
+const RATE: f64 = 10.0;
+
+/// Actions a player who paused may cause at once.
+const BURST: f64 = 10.0;
+
+/// Shortest time between two log lines about one player over the limit.
+const REPORT: Duration = Duration::from_secs(30);
+
+struct Allowance {
+    left: f64,
+    at: Instant,
+    dropped: u32,
+    reported: Option<Instant>,
+}
+
+/// What each player may still cause. Checked before anything is queued, since
+/// all players of a server share the queues behind it.
+#[derive(Default)]
+struct Limits(Mutex<HashMap<Uuid, Allowance>>);
+
+impl Limits {
+    fn admit(&self, player: Uuid, now: Instant) -> bool {
+        let mut players = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !players.contains_key(&player) {
+            // Whoever was quiet this long has a full allowance again.
+            players.retain(|_, a| now.saturating_duration_since(a.at) < REPORT);
+        }
+        let allowance = players.entry(player).or_insert(Allowance {
+            left: BURST,
+            at: now,
+            dropped: 0,
+            reported: None,
+        });
+        let passed = now.saturating_duration_since(allowance.at).as_secs_f64();
+        allowance.left = (allowance.left + passed * RATE).min(BURST);
+        allowance.at = now;
+        if allowance.left >= 1.0 {
+            allowance.left -= 1.0;
+            return true;
+        }
+        allowance.dropped = allowance.dropped.saturating_add(1);
+        if allowance
+            .reported
+            .is_none_or(|last| now.saturating_duration_since(last) >= REPORT)
+        {
+            warn!(
+                dropped = allowance.dropped,
+                "a player causes too many menu actions, the excess is ignored"
+            );
+            allowance.dropped = 0;
+            allowance.reported = Some(now);
+        }
+        false
+    }
+}
+
 /// Cloneable handle to the menu runtime of one engine.
 #[derive(Clone)]
 pub struct Menus {
@@ -140,6 +200,7 @@ pub struct Menus {
     events: mpsc::UnboundedSender<MenuEvent>,
     open: Arc<Mutex<HashMap<Uuid, Arc<Mutex<MenuHandler>>>>>,
     revisions: Arc<AtomicU64>,
+    limits: Arc<Limits>,
 }
 
 impl std::fmt::Debug for Menus {
@@ -157,6 +218,7 @@ struct MenuHandler {
     title: Json,
     viewer: PlayerId,
     events: mpsc::UnboundedSender<MenuEvent>,
+    limits: Arc<Limits>,
     closed: bool,
 }
 
@@ -267,7 +329,9 @@ impl ScreenHandler for MenuHandler {
             (fresh && action_type == SlotActionType::Pickup && button == 0 && slot_index >= 0)
                 .then(|| self.actions.get(&(slot_index as usize)).copied())
                 .flatten();
-        self.emit(action.map_or(MenuEventKind::Refused, MenuEventKind::Action));
+        if self.limits.admit(self.viewer.0, Instant::now()) {
+            self.emit(action.map_or(MenuEventKind::Refused, MenuEventKind::Action));
+        }
         // Undo every client prediction: the cursor stays empty and no stack
         // leaves its slot, in the menu or in the player's inventory.
         *self
@@ -318,6 +382,13 @@ impl Menus {
         })
     }
 
+    /// Take one action from a player's allowance of ten a second, which
+    /// clicks use too. Ask before queueing work a player caused another way,
+    /// and drop it on `false`. Logs at most one line per player and 30 s.
+    pub fn admit(&self, player: PlayerId) -> bool {
+        self.limits.admit(player.0, Instant::now())
+    }
+
     /// Whether an online player holds a permission node now.
     pub fn allows(&self, viewer: PlayerId, node: &str) -> bool {
         let (Ok(server), Ok(player)) = (self.server(), self.player(viewer)) else {
@@ -357,6 +428,7 @@ impl Menus {
             title: view.title.clone(),
             viewer,
             events: self.events.clone(),
+            limits: Arc::clone(&self.limits),
             closed: false,
         };
         for i in 0..inventory.size() {
@@ -459,8 +531,33 @@ impl RunningEngine {
                 events,
                 open: Arc::default(),
                 revisions: Arc::default(),
+                limits: Arc::default(),
             },
             receiver,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_player_gets_a_burst_then_a_steady_rate_and_others_their_own() {
+        let limits = Limits::default();
+        let (busy, calm) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let start = Instant::now();
+        // 500 tries spread over one second.
+        let admitted = (0..500)
+            .filter(|i| limits.admit(busy, start + Duration::from_millis(i * 2)))
+            .count();
+        assert!((19..=20).contains(&admitted), "{admitted}");
+        assert!(limits.admit(calm, start + Duration::from_secs(1)));
+
+        // Quiet players are forgotten when a new one arrives.
+        let later = start + Duration::from_secs(60);
+        assert!(limits.admit(Uuid::from_u128(3), later));
+        let players = limits.0.lock().unwrap();
+        assert_eq!(players.len(), 1);
     }
 }
