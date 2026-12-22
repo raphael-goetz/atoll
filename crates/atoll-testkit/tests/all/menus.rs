@@ -495,3 +495,37 @@ async fn a_menu_never_takes_the_players_own_items() -> Result {
     engine.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_click_sent_during_a_refresh_counts_once() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = engine(dir.path().to_owned(), 20).await?;
+    let (menus, mut events) = engine.install_menus();
+    let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Shopper")).await?;
+    let viewer = PlayerId(bot.uuid());
+    online(&engine, 1).await;
+    menus.open(viewer, &page("Shop", "Gold", 5))?;
+    let seen = opened(&mut bot, "Shop").await?;
+
+    // Both clicks were made against the contents before the refreshes.
+    menus.refresh(viewer, &page("Shop", "Gold", 6))?;
+    menus.refresh(viewer, &page("Shop", "Gold", 7))?;
+    for expected in [MenuEventKind::Action(BUY), MenuEventKind::Refused] {
+        bot.click_window(seen.id, seen.state, 0, 0, ClickMode::Pickup)
+            .await?;
+        let clicked = event(&mut events).await?;
+        assert_eq!((clicked.revision, clicked.kind), (3, expected));
+    }
+
+    // Other actions on the slots make earlier clicks invalid.
+    let latest = contents(&mut bot, seen.id).await?;
+    let mut other = page("Shop", "Gold", 7);
+    other.slots[0].action = Some(NEXT);
+    menus.refresh(viewer, &other)?;
+    bot.click_window(latest.id, latest.state, 0, 0, ClickMode::Pickup)
+        .await?;
+    assert_eq!(event(&mut events).await?.kind, MenuEventKind::Refused);
+    bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}

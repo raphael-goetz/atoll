@@ -377,7 +377,7 @@ impl State {
         open.page_view.values = values;
         let next = next?;
         if next.view != open.page_view.view {
-            match menus.update(player, &next.view) {
+            match menus.refresh(player, &next.view) {
                 // The close event is on its way.
                 Err(MenuError::NotOpen) => return Ok(()),
                 result => open.revision = result?,

@@ -2,10 +2,10 @@
 //! rows, decorative stacks and the action ID of each clickable slot) and the
 //! engine shows it in a generic chest window. Stacks never move: every click,
 //! drag, shift-click, hotbar swap, throw and clone is answered with a full
-//! resync. Only a plain left click on a slot with an action, made against the
-//! window state the server sent last, reports that action, once, together
-//! with the server-owned view revision. Patch P064 exposes the state ID the
-//! client clicked against.
+//! resync. Only a plain left click on a slot with an action, made against
+//! contents that offered the current actions, reports that action, once,
+//! together with the server-owned view revision. Patch P064 exposes the state
+//! ID the client clicked against.
 
 use std::{
     any::Any,
@@ -250,6 +250,9 @@ struct MenuHandler {
     behaviour: ScreenHandlerBehaviour,
     inventory: Arc<SimpleInventory>,
     actions: BTreeMap<usize, u32>,
+    /// Oldest engine state ID a click may name. Raised when the actions
+    /// change and by every click that ran one, so none runs twice.
+    since: i32,
     revision: u64,
     rows: u8,
     title: Json,
@@ -279,6 +282,9 @@ fn locale(player: &Player) -> Option<String> {
 fn component(json: &Json) -> Result<TextComponent, MenuError> {
     serde_json::from_value(json.clone()).map_err(|_| MenuError::Invalid("text component"))
 }
+
+/// Engine state IDs count up to this value and start again at 0.
+const STATES: i32 = 0x7fff;
 
 type Rendered = (Vec<(usize, ItemStack)>, BTreeMap<usize, u32>);
 
@@ -323,6 +329,26 @@ impl MenuHandler {
         }
     }
 
+    fn state(&self) -> i32 {
+        self.behaviour.revision.load(Ordering::Relaxed) as i32 & STATES
+    }
+
+    /// Whether the actions are still those the client saw in this state.
+    fn is_fresh(&self, click: i32) -> bool {
+        let age = |state: i32| self.state().wrapping_sub(state) & STATES;
+        (0..=STATES).contains(&click) && age(click) <= age(self.since)
+    }
+
+    /// Send the contents. Clicks against earlier ones stay valid only if
+    /// asked for, and not long enough for the state counter to come round.
+    fn sync(&mut self, keep: bool) {
+        self.sync_state();
+        let state = self.state();
+        if !keep || state.wrapping_sub(self.since) & STATES > STATES / 2 {
+            self.since = state;
+        }
+    }
+
     fn emit(&self, kind: MenuEventKind) {
         let _ = self.events.send(MenuEvent {
             player: self.viewer,
@@ -360,13 +386,14 @@ impl ScreenHandler for MenuHandler {
         action_type: SlotActionType,
         _: &dyn InventoryPlayer,
     ) {
-        let current = self.behaviour.revision.load(Ordering::Relaxed) as i32;
-        let fresh = self.behaviour.click_revision.take() == Some(current);
+        let click = self.behaviour.click_revision.take();
+        let fresh = click.is_some_and(|click| self.is_fresh(click));
         let action =
             (fresh && action_type == SlotActionType::Pickup && button == 0 && slot_index >= 0)
                 .then(|| self.actions.get(&(slot_index as usize)).copied())
                 .flatten();
-        if self.limits.admit(self.viewer.0, Instant::now()) {
+        let admitted = self.limits.admit(self.viewer.0, Instant::now());
+        if admitted {
             self.emit(action.map_or(MenuEventKind::Refused, MenuEventKind::Action));
         }
         // Undo every client prediction: the cursor stays empty and no stack
@@ -376,7 +403,7 @@ impl ScreenHandler for MenuHandler {
             .cursor_stack
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = ItemStack::EMPTY.clone();
-        self.sync_state();
+        self.sync(!admitted || action.is_none());
     }
 
     fn on_closed(&mut self, _: &dyn InventoryPlayer) {
@@ -465,6 +492,7 @@ impl Menus {
             behaviour,
             inventory: Arc::clone(&inventory),
             actions,
+            since: 0,
             revision,
             rows: view.rows,
             title: view.title.clone(),
@@ -501,6 +529,17 @@ impl Menus {
     /// Returns the new view revision. Clicks made against the previous
     /// contents are refused.
     pub fn update(&self, viewer: PlayerId, view: &MenuView) -> Result<u64, MenuError> {
+        self.replace(viewer, view, false)
+    }
+
+    /// Like [`Menus::update`], for new values on the same page. A click the
+    /// client made before it saw them still counts, unless the actions of the
+    /// slots changed or the window had to be reopened.
+    pub fn refresh(&self, viewer: PlayerId, view: &MenuView) -> Result<u64, MenuError> {
+        self.replace(viewer, view, true)
+    }
+
+    fn replace(&self, viewer: PlayerId, view: &MenuView, keep: bool) -> Result<u64, MenuError> {
         let (stacks, actions) = render(view)?;
         let player = self.player(viewer)?;
         let handler = self.open.lock().get(&viewer.0).cloned();
@@ -518,9 +557,10 @@ impl Menus {
             return self.open(viewer, view);
         }
         menu.revision = self.next_revision();
+        let keep = keep && menu.actions == actions;
         menu.actions = actions;
         menu.fill(stacks);
-        menu.sync_state();
+        menu.sync(keep);
         Ok(menu.revision)
     }
 

@@ -190,7 +190,9 @@ Text can use the viewer bindings a server knows itself.
 The values are read when a page opens or is turned, and once a second while it
 stays open. The window is updated only when a shown text changed, so a viewer
 gets at most one such update a second. A click made just before an update still
-counts. A changed title reopens the window, because the client cannot retitle
+counts if the update left the actions of the page and its title unchanged. A
+click that ran an action makes every earlier state invalid, so repeating it
+does nothing. A changed title reopens the window, because the client cannot retitle
 one, and moves the mouse pointer to the middle. Prefer changing values in
 labels.
 
