@@ -10,7 +10,7 @@ mod resources;
 
 use std::sync::Arc;
 
-use atoll_ops::{Call, Context, Descriptor, Mode, PlanId, Registry, Risk};
+use atoll_ops::{Call, Context, Descriptor, Mode, PlanId, Principal, Registry, Risk};
 use atoll_types::{ApiError, ErrorCode, OperationId};
 use pages::Pager;
 use rmcp::{
@@ -99,7 +99,7 @@ impl OperationServer {
         &self,
         ctx: &mut Context,
         op: &Descriptor,
-        mut args: JsonObject,
+        args: JsonObject,
     ) -> Result<Value, ApiError> {
         if !self.allowed(op) {
             // Audit a denial before parsing any field of a hidden operation.
@@ -113,21 +113,19 @@ impl OperationServer {
                 })
                 .await;
         }
-        let cursor = args.remove("cursor");
-        let (call, token) = decode_call(&op.input_schema, args)?;
-        if token.is_some() && call.mode != Mode::Apply {
-            return Err(ApiError::new(
-                ErrorCode::InvalidInput,
-                "Pass approval_token only with mode=apply",
-            ));
-        }
-        if op.risk != Risk::Read && call.mode != Mode::DryRun {
-            if cursor.is_some() {
-                return Err(ApiError::new(
-                    ErrorCode::InvalidInput,
-                    "Only reads and dry-runs accept cursors",
-                ));
+        let sent = args.clone();
+        let Prepared { call, token, pager } = match prepare(&ctx.principal, op, args) {
+            Ok(prepared) => prepared,
+            // The registry audits this refusal like any other bad input.
+            Err(error) => {
+                let refused = |_: &Descriptor, _: &mut Value| Err(error);
+                return self
+                    .registry
+                    .dispatch_with_input(ctx, op.name, as_sent(&op.input_schema, sent), refused)
+                    .await;
             }
+        };
+        let Some(pager) = pager else {
             if call.mode == Mode::Apply
                 && let Some(id) = call.plan_id
             {
@@ -138,16 +136,7 @@ impl OperationServer {
                 None => ctx.clone(),
             };
             return pages::mutation(self.registry.dispatch(&ctx, op.name, call).await?);
-        }
-        let cursor = cursor
-            .as_ref()
-            .map(|value| {
-                value
-                    .as_str()
-                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidInput, "Invalid cursor"))
-            })
-            .transpose()?;
-        let pager = Pager::new(&ctx.principal, op.name, &call.input, cursor)?;
+        };
         let output = self
             .registry
             .dispatch_with_input(ctx, op.name, call, |op, input| pager.prepare(op, input))
@@ -437,6 +426,59 @@ fn input_schema(schema: &Value, supports_plan: bool) -> JsonObject {
     }));
     root.insert("properties".into(), Value::Object(fields));
     root
+}
+
+/// A tool call whose arguments have the advertised shape.
+struct Prepared {
+    call: Call,
+    token: Option<String>,
+    /// Continues a read or a dry-run. None for a plan or an apply.
+    pager: Option<Pager>,
+}
+
+fn prepare(
+    principal: &Principal,
+    op: &Descriptor,
+    mut args: JsonObject,
+) -> Result<Prepared, ApiError> {
+    let invalid = |message: &str| ApiError::new(ErrorCode::InvalidInput, message);
+    let cursor = args.remove("cursor");
+    let (call, token) = decode_call(&op.input_schema, args)?;
+    if token.is_some() && call.mode != Mode::Apply {
+        return Err(invalid("Pass approval_token only with mode=apply"));
+    }
+    let pager = if op.risk != Risk::Read && call.mode != Mode::DryRun {
+        if cursor.is_some() {
+            return Err(invalid("Only reads and dry-runs accept cursors"));
+        }
+        None
+    } else {
+        let cursor = cursor
+            .as_ref()
+            .map(|value| value.as_str().ok_or_else(|| invalid("Invalid cursor")))
+            .transpose()?;
+        Some(Pager::new(principal, op.name, &call.input, cursor)?)
+    };
+    Ok(Prepared { call, token, pager })
+}
+
+/// What a refused call asked for, for its redacted audit row. The controls
+/// are left out, because one of them may be a secret.
+fn as_sent(schema: &Value, mut args: JsonObject) -> Call {
+    for control in ["approval_token", "cursor", "plan_id"] {
+        args.remove(control);
+    }
+    let mode = args.remove("mode");
+    let wrapped = (!inline_input(schema))
+        .then(|| args.remove("input"))
+        .flatten();
+    Call {
+        mode: mode
+            .and_then(|mode| serde_json::from_value(mode).ok())
+            .unwrap_or_default(),
+        input: wrapped.unwrap_or(Value::Object(args)),
+        plan_id: None,
+    }
 }
 
 fn decode_call(schema: &Value, mut args: JsonObject) -> Result<(Call, Option<String>), ApiError> {

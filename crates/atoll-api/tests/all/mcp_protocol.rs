@@ -515,6 +515,12 @@ async fn suite(host: &Host, transport: &Transport) {
             .is_err()
     );
 
+    // A misplaced input is refused with the expected shape.
+    let misplaced = json!({"input":{"plan_id":"misplaced-marker"}});
+    let misplaced = call(&client, "plan_get", misplaced).await.unwrap_err();
+    assert_eq!(misplaced.code, ErrorCode::InvalidInput);
+    assert_eq!(misplaced.details["expected"]["plan_id"], "<string>");
+
     // Every call is audited with the tool, mode, outcome and redacted input.
     let rows = host.audit(&delegation).await;
     let creates: Vec<_> = rows
@@ -538,7 +544,16 @@ async fn suite(host: &Host, transport: &Transport) {
     }
     assert!(rows.iter().any(|row| row["operation"] == "environment.list"
         && row["metadata"]["request"]["tool"] == "environment_list"));
+    let refused = rows
+        .iter()
+        .find(|row| {
+            row["operation"] == "plan.get"
+                && row["metadata"]["request"]["params"] == json!({"redacted_keys":1})
+        })
+        .expect("the misplaced call has an audit row");
+    assert_ne!(refused["outcome"], "success");
     let trail = serde_json::to_string(&rows).unwrap();
+    assert!(!trail.contains("misplaced-marker"));
     assert!(!trail.contains(&first_token) && !trail.contains("staging"));
     let denials = host.audit(&reader_delegation).await;
     assert!(
