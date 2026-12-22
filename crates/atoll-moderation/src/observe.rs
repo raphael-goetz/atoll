@@ -174,7 +174,7 @@ pub enum Stage {
         /// Reason for ending.
         outcome: Outcome,
     },
-    /// Finished. Restored is false when nothing had changed yet, or when the
+    /// Finished. Restored is false when nothing had changed yet, or when
     /// the way home was given up.
     Closed {
         /// Reason for ending.

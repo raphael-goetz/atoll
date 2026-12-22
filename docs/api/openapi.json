@@ -60778,7 +60778,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Finished. Restored is false when nothing had changed yet, or when the\nthe way home was given up.",
+                "description": "Finished. Restored is false when nothing had changed yet, or when\nthe way home was given up.",
                 "properties": {
                   "closed": {
                     "properties": {
@@ -61086,7 +61086,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Finished. Restored is false when nothing had changed yet, or when the\nthe way home was given up.",
+                "description": "Finished. Restored is false when nothing had changed yet, or when\nthe way home was given up.",
                 "properties": {
                   "closed": {
                     "properties": {
@@ -61264,7 +61264,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Finished. Restored is false when nothing had changed yet, or when the\nthe way home was given up.",
+                "description": "Finished. Restored is false when nothing had changed yet, or when\nthe way home was given up.",
                 "properties": {
                   "closed": {
                     "properties": {
