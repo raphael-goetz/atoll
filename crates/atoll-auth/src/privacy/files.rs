@@ -472,6 +472,53 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_deadline_is_kept_until_the_older_generations_are_gone() {
+        // Owned by the backup scheduler.
+        const CONFIG: Table<(), Value> = Table::new("backup.config", 1);
+        const STATUS: Table<(), Value> = Table::new("backup.status", 1);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let now = Timestamp::now();
+        let ago = |days: u32| now.checked_sub(retention::days(days)).unwrap();
+        let job = JobId::generate();
+        let row = BackupExpiry {
+            subject: BlobId::digest(b"fixture"),
+            erased_at: ago(31),
+            expire_at: ago(1),
+        };
+        let config = json!({"repository": "/unreachable", "recipient": "fixture"});
+        store
+            .write(|tx| {
+                tx.put(BACKUPS, &job, &row, Some(0))?;
+                tx.put(CONFIG, &(), &config, Some(0))?;
+                Ok(())
+            })
+            .unwrap();
+        let sweep = || {
+            store
+                .write(|tx| {
+                    let limits = Retention::load(tx, now)?;
+                    let removed = (source().retain)(tx, &limits)?;
+                    Ok((removed, tx.get(BACKUPS, &job)?.is_some()))
+                })
+                .unwrap()
+        };
+        // The deadline has passed, but no retention run has reported success.
+        assert_eq!(sweep(), (0, true));
+        for (cutoff, expected) in [(ago(32), (0, true)), (ago(30), (1, false))] {
+            let status = json!({
+                "requested": false,
+                "prune_requested": false,
+                "expired_before": cutoff.into_jiff().as_second(),
+            });
+            store
+                .write(|tx| tx.put(STATUS, &(), &status, None).map(drop))
+                .unwrap();
+            assert_eq!(sweep(), expected);
+        }
+    }
+
+    #[test]
     fn shorter_download_deadline_is_enforced_before_collection_and_cannot_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();

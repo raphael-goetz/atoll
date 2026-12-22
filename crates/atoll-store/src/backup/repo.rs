@@ -1344,3 +1344,75 @@ impl Store {
         Ok(manifest.summary())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Rewrite a generation with one world file under another name, as an
+    /// older version could have mixed two checkpoints. Every object, every
+    /// digest and the seal stay valid.
+    fn mix(repo: &Repository, id: &str, key: &RecoveryKey) -> TestResult {
+        let mut manifest = repo.read_manifest(id)?;
+        let mut body = repo.open_body(&manifest, key)?;
+        let entry = body
+            .entries
+            .iter_mut()
+            .find(|entry| entry.path.ends_with("/level.dat"))
+            .ok_or("no world file")?;
+        entry.path = entry.path.replace("level.dat", "other.dat");
+        let data_key = keys::random_key()?;
+        manifest.key = repo.recipient()?.wrap(&data_key)?;
+        let plain = serde_json::to_vec(&body)?;
+        manifest.body = encode_hex(&keys::seal(&data_key, NONCE, &manifest.aad(), &plain)?);
+        write_atomic(
+            &repo.root.join("generations"),
+            &format!("{id}.json"),
+            &serde_json::to_vec(&manifest)?,
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_generation_with_files_of_another_checkpoint_is_refused() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path().join("control"))?;
+        let world = dir.path().join("control/node/survival/world");
+        let staging = dir.path().join("staging");
+        fs::create_dir_all(&staging)?;
+        fs::write(staging.join("level.dat"), b"level")?;
+        let digest = source::checkpoint_digest(&staging)?;
+        fs::create_dir_all(world.join(".atoll/checkpoints"))?;
+        fs::rename(&staging, world.join(".atoll/checkpoints").join(&digest))?;
+        fs::write(
+            world.join(".atoll/CURRENT"),
+            format!("generation = 1\ndigest = \"{digest}\"\n"),
+        )?;
+        let key = RecoveryKey::generate()?;
+        let repo = Repository::init(dir.path().join("repo"), &key.recipient())?;
+        let options = BackupOptions {
+            dedup_key: Zeroizing::new([7; KEY_LEN]),
+            max_bytes: None,
+            created_at: Some(1_000),
+        };
+        let id = store.backup(&repo, &options)?.id;
+        assert!(repo.verify(&id, Some(&key))?.problems.is_empty());
+
+        mix(&repo, &id, &key)?;
+        // Without the key only the objects can be checked, and those are fine.
+        assert!(repo.verify(&id, None)?.problems.is_empty());
+        let report = repo.verify(&id, Some(&key))?;
+        assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
+        assert!(report.problems[0].contains("do not match checkpoint"));
+        let target = dir.path().join("restored");
+        let refused = repo.restore(None, &key, &target);
+        assert!(
+            matches!(&refused, Err(BackupError::Damaged(problems)) if *problems == report.problems)
+        );
+        // Refused before anything was written.
+        assert_eq!(fs::read_dir(&target)?.count(), 0);
+        Ok(())
+    }
+}
