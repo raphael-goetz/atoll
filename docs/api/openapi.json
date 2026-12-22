@@ -7967,6 +7967,253 @@
         "title": "GlyphPreview",
         "type": "object"
       },
+      "game.results.list.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "List stored round results of a network, newest first (at most 256).",
+        "properties": {
+          "game": {
+            "default": null,
+            "description": "Only results of this game identifier.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.results.list.Input/$defs/GroupId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only results of this group."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/game.results.list.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id"
+        ],
+        "title": "ListGameResults",
+        "type": "object"
+      },
+      "game.results.list.Output": {
+        "$defs": {
+          "GamePlacement": {
+            "additionalProperties": false,
+            "description": "A player's final place.",
+            "properties": {
+              "player": {
+                "description": "Player UUID, hyphenated.",
+                "type": "string"
+              },
+              "rank": {
+                "description": "1 is first. Equal ranks are ties.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "score": {
+                "description": "Final score.",
+                "format": "int32",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "player",
+              "rank",
+              "score"
+            ],
+            "type": "object"
+          },
+          "GameRecord": {
+            "additionalProperties": false,
+            "description": "One sealed round as the game host wrote it.",
+            "properties": {
+              "digest": {
+                "description": "Component digest of the build.",
+                "type": "string"
+              },
+              "game": {
+                "description": "Game identifier.",
+                "type": "string"
+              },
+              "key": {
+                "description": "Idempotency key: game, build digest, match and round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena match number on the generation that played it.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/game.results.list.Output/$defs/RoundEnd",
+                "description": "How the round ended."
+              },
+              "placements": {
+                "description": "Places by player.",
+                "items": {
+                  "$ref": "#/components/schemas/game.results.list.Output/$defs/GamePlacement"
+                },
+                "type": "array"
+              },
+              "round": {
+                "description": "Round number within the match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stats": {
+                "description": "Statistic changes by player.",
+                "items": {
+                  "$ref": "#/components/schemas/game.results.list.Output/$defs/GameStat"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "description": "Short summary from the game.",
+                "type": "string"
+              },
+              "version": {
+                "description": "Build label.",
+                "type": "string"
+              },
+              "winner": {
+                "description": "Winning team or player label; none for a draw, no contest or abort.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "match_id",
+              "game",
+              "version",
+              "digest",
+              "round",
+              "outcome",
+              "winner",
+              "summary",
+              "placements",
+              "stats"
+            ],
+            "type": "object"
+          },
+          "GameStat": {
+            "additionalProperties": false,
+            "description": "A statistic change during the round.",
+            "properties": {
+              "delta": {
+                "description": "Change during the round.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "player": {
+                "description": "Player UUID, hyphenated.",
+                "type": "string"
+              },
+              "stat": {
+                "description": "Statistic name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "player",
+              "stat",
+              "delta"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "RoundEnd": {
+            "description": "How a round ended.",
+            "oneOf": [
+              {
+                "const": "finished",
+                "description": "The game decided the round.",
+                "type": "string"
+              },
+              {
+                "const": "aborted",
+                "description": "The host or an operator stopped the round.",
+                "type": "string"
+              }
+            ]
+          },
+          "StoredResult": {
+            "additionalProperties": false,
+            "description": "A stored round result.",
+            "properties": {
+              "generation": {
+                "description": "Process generation that played the round.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "group_id": {
+                "$ref": "#/components/schemas/game.results.list.Output/$defs/GroupId",
+                "description": "Group of the arena that played the round."
+              },
+              "instance_id": {
+                "$ref": "#/components/schemas/game.results.list.Output/$defs/InstanceId",
+                "description": "Arena replica."
+              },
+              "record": {
+                "$ref": "#/components/schemas/game.results.list.Output/$defs/GameRecord",
+                "description": "The sealed record."
+              },
+              "recorded_at": {
+                "$ref": "#/components/schemas/game.results.list.Output/$defs/Timestamp",
+                "description": "When control accepted the record."
+              }
+            },
+            "required": [
+              "group_id",
+              "instance_id",
+              "generation",
+              "recorded_at",
+              "record"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/game.results.list.Output/$defs/StoredResult"
+        },
+        "title": "Array_of_StoredResult",
+        "type": "array"
+      },
       "group.create.Input": {
         "$defs": {
           "Capacity": {
@@ -42668,6 +42915,14 @@
                   "null"
                 ]
               },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "map": {
                 "description": "Immutable base snapshot digest.",
                 "pattern": "^[0-9a-f]{64}$",
@@ -43017,6 +43272,14 @@
               },
               "game": {
                 "description": "Game component digest.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": [
                   "string",
@@ -43374,6 +43637,14 @@
               },
               "game": {
                 "description": "Game component digest.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": [
                   "string",
@@ -49290,6 +49561,14 @@
                   "null"
                 ]
               },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "map": {
                 "description": "Immutable base snapshot digest.",
                 "pattern": "^[0-9a-f]{64}$",
@@ -52361,6 +52640,226 @@
           "reason"
         ],
         "title": "Transition",
+        "type": "object"
+      },
+      "node.results.Input": {
+        "$defs": {
+          "GamePlacement": {
+            "additionalProperties": false,
+            "description": "A player's final place.",
+            "properties": {
+              "player": {
+                "description": "Player UUID, hyphenated.",
+                "type": "string"
+              },
+              "rank": {
+                "description": "1 is first. Equal ranks are ties.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "score": {
+                "description": "Final score.",
+                "format": "int32",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "player",
+              "rank",
+              "score"
+            ],
+            "type": "object"
+          },
+          "GameRecord": {
+            "additionalProperties": false,
+            "description": "One sealed round as the game host wrote it.",
+            "properties": {
+              "digest": {
+                "description": "Component digest of the build.",
+                "type": "string"
+              },
+              "game": {
+                "description": "Game identifier.",
+                "type": "string"
+              },
+              "key": {
+                "description": "Idempotency key: game, build digest, match and round.",
+                "type": "string"
+              },
+              "match_id": {
+                "description": "Arena match number on the generation that played it.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/node.results.Input/$defs/RoundEnd",
+                "description": "How the round ended."
+              },
+              "placements": {
+                "description": "Places by player.",
+                "items": {
+                  "$ref": "#/components/schemas/node.results.Input/$defs/GamePlacement"
+                },
+                "type": "array"
+              },
+              "round": {
+                "description": "Round number within the match.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stats": {
+                "description": "Statistic changes by player.",
+                "items": {
+                  "$ref": "#/components/schemas/node.results.Input/$defs/GameStat"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "description": "Short summary from the game.",
+                "type": "string"
+              },
+              "version": {
+                "description": "Build label.",
+                "type": "string"
+              },
+              "winner": {
+                "description": "Winning team or player label; none for a draw, no contest or abort.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "match_id",
+              "game",
+              "version",
+              "digest",
+              "round",
+              "outcome",
+              "summary",
+              "placements",
+              "stats"
+            ],
+            "type": "object"
+          },
+          "GameStat": {
+            "additionalProperties": false,
+            "description": "A statistic change during the round.",
+            "properties": {
+              "delta": {
+                "description": "Change during the round.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "player": {
+                "description": "Player UUID, hyphenated.",
+                "type": "string"
+              },
+              "stat": {
+                "description": "Statistic name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "player",
+              "stat",
+              "delta"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "RoundEnd": {
+            "description": "How a round ended.",
+            "oneOf": [
+              {
+                "const": "finished",
+                "description": "The game decided the round.",
+                "type": "string"
+              },
+              {
+                "const": "aborted",
+                "description": "The host or an operator stopped the round.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Submit sealed round records from an assignment of this node.",
+        "properties": {
+          "generation": {
+            "description": "Generation that played the rounds, at most the current one.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/node.results.Input/$defs/InstanceId",
+            "description": "Arena replica assigned to this node."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.results.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.results.Input/$defs/NodeId",
+            "description": "Must match the caller's registered identity."
+          },
+          "records": {
+            "description": "Up to 32 records.",
+            "items": {
+              "$ref": "#/components/schemas/node.results.Input/$defs/GameRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "instance_id",
+          "generation",
+          "records"
+        ],
+        "title": "ReportResults",
+        "type": "object"
+      },
+      "node.results.Output": {
+        "description": "Receipt of a submission.",
+        "properties": {
+          "duplicates": {
+            "description": "Records whose key was stored before and were left unchanged.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stored": {
+            "description": "Records stored by this submission.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stored",
+          "duplicates"
+        ],
+        "title": "ResultsReceipt",
         "type": "object"
       },
       "pack.build.Input": {
@@ -62648,6 +63147,14 @@
                   "null"
                 ]
               },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "map": {
                 "description": "Immutable base snapshot digest.",
                 "pattern": "^[0-9a-f]{64}$",
@@ -62913,6 +63420,14 @@
                   "null"
                 ]
               },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "map": {
                 "description": "Immutable base snapshot digest.",
                 "pattern": "^[0-9a-f]{64}$",
@@ -63157,6 +63672,14 @@
                   "null"
                 ]
               },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "map": {
                 "description": "Immutable base snapshot digest.",
                 "pattern": "^[0-9a-f]{64}$",
@@ -63388,6 +63911,14 @@
               },
               "game": {
                 "description": "Game component digest.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "game_manifest": {
+                "description": "JSON game manifest of the `game` component: identifier, version,\ncapabilities and settings. Requires `game`. A game without one is not\nstarted by the arena.",
                 "pattern": "^[0-9a-f]{64}$",
                 "type": [
                   "string",
@@ -69613,6 +70144,92 @@
         ],
         "summary": "Render a named glyph as a Java component with its drawing metrics",
         "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.results.list": {
+      "post": {
+        "description": "List durable game round results, winners, placements and statistic changes, newest first",
+        "operationId": "game.results.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/game.results.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/game.results.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List durable game round results, winners, placements and statistic changes, newest first",
+        "x-capability": "network.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
@@ -83356,6 +83973,139 @@
           }
         ],
         "summary": "Acknowledge one lifecycle transition for this node's assignment",
+        "x-capability": "node.report",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/node.results": {
+      "post": {
+        "description": "Store sealed game round records of this node's arena assignment once per key",
+        "operationId": "node.results",
+        "parameters": [
+          {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scope",
+                  "required": [
+                    "network"
+                  ]
+                }
+              }
+            },
+            "description": "The network scope of the registered node.",
+            "in": "header",
+            "name": "x-atoll-scope",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/node.results.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/node.results.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "node": []
+          }
+        ],
+        "summary": "Store sealed game round records of this node's arena assignment once per key",
         "x-capability": "node.report",
         "x-idempotent": false,
         "x-risk": "write",

@@ -105,6 +105,12 @@ pub struct Manifest {
     /// Game component digest.
     #[schemars(with = "Option<String>", regex(pattern = "^[0-9a-f]{64}$"))]
     pub game: Option<BlobId>,
+    /// JSON game manifest of the `game` component: identifier, version,
+    /// capabilities and settings. Requires `game`. A game without one is not
+    /// started by the arena.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>", regex(pattern = "^[0-9a-f]{64}$"))]
+    pub game_manifest: Option<BlobId>,
     /// Resource pack digest.
     #[schemars(with = "Option<String>", regex(pattern = "^[0-9a-f]{64}$"))]
     pub pack: Option<BlobId>,
@@ -218,6 +224,7 @@ impl Manifest {
             ("manifest.runtime_digest", Some(self.runtime_digest)),
             ("manifest.configuration", Some(self.configuration)),
             ("manifest.game", self.game),
+            ("manifest.game_manifest", self.game_manifest),
             ("manifest.pack", self.pack),
             ("manifest.map", self.map),
         ]
@@ -252,6 +259,12 @@ impl Manifest {
         }
         if self.game.is_some() && !distro.supports("games") {
             return Err(ManifestError::MissingCapability.at("manifest.game"));
+        }
+        if self.game_manifest.is_some() && self.game.is_none() {
+            return Err(invalid(
+                "manifest.game_manifest",
+                "A game manifest requires a game component",
+            ));
         }
         distro.check_capabilities(
             &self.required_capabilities,

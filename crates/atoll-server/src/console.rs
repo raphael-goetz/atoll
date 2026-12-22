@@ -19,6 +19,14 @@ pub(crate) fn announce(capabilities: &mut BTreeSet<String>) {
 pub(crate) async fn run(engine: &RunningEngine, lines: Vec<String>, actors: &mut Commands) {
     for line in lines {
         // The line itself stays out of the log; only its output is visible.
+        match crate::games::console(engine, &line).await {
+            Ok(true) => continue,
+            Err(error) => {
+                warn!(%error, "game command rejected");
+                continue;
+            }
+            Ok(false) => {}
+        }
         match actors.handle(&engine.actors(), &line).await {
             Ok(true) => continue,
             Err(error) => {

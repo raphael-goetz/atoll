@@ -32,6 +32,7 @@ pumpkin-config.workspace = true
 pumpkin-data = { path = "../../vendor/pumpkin/crates/pumpkin-data", default-features = false, features = ["block", "chunk", "data_component", "dimension", "entity", "entity_type", "item", "meta_data_type", "packet", "tracked_data"] }
 # The workspace paths enable upstream defaults, including native plugins.
 pumpkin-core = { path = "../../vendor/pumpkin/crates/pumpkin-core", default-features = false }
+pumpkin-inventory.workspace = true
 pumpkin-protocol.workspace = true
 pumpkin-util.workspace = true
 pumpkin-world = { path = "../../vendor/pumpkin/crates/pumpkin-world", default-features = false }

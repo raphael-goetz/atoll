@@ -20,6 +20,8 @@ pub struct Fixtures {
     pub next: PathBuf,
     /// The SDK's standard-library example game (`examples/skirmish.rs`).
     pub skirmish: PathBuf,
+    /// The capture reference minigame (`examples/capture.rs`).
+    pub capture: PathBuf,
 }
 
 static BUILT: Mutex<Option<Fixtures>> = Mutex::new(None);
@@ -56,6 +58,7 @@ pub fn fixtures(target_tmpdir: &Path) -> Result<Fixtures, String> {
         first: examples.join("test_game.wasm"),
         next: examples.join("test_game_next.wasm"),
         skirmish: examples.join("skirmish.wasm"),
+        capture: examples.join("capture.wasm"),
     };
     *built = Some(fixtures.clone());
     Ok(fixtures)

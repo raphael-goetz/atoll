@@ -1,0 +1,295 @@
+//! Durable round results of arena games.
+//!
+//! The game host seals one immutable record per round. The arena server writes
+//! it to its instance's `results` outbox, the owning node submits it with
+//! `node.results`, and control stores it once per key: a retry after a lost
+//! response or a crash never creates a second result. `game.results.list`
+//! reads them back.
+
+use std::collections::BTreeSet;
+
+use atoll_store::{ReadTransaction, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, GroupId, Impact, InstanceId, NetworkId, NodeId, Timestamp};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::{Boundary, Change, Prepared, Query, forbidden, invalid, repository::Snapshot};
+
+const RESULTS: Table<(NetworkId, String), StoredResult> = Table::new("control.game_results", 1);
+/// Records accepted in one submission.
+pub const RESULTS_PER_REPORT: usize = 32;
+/// Records returned by one listing, newest first.
+const LISTED: usize = 256;
+
+/// How a round ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundEnd {
+    /// The game decided the round.
+    Finished,
+    /// The host or an operator stopped the round.
+    Aborted,
+}
+
+/// A player's final place.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GamePlacement {
+    /// Player UUID, hyphenated.
+    pub player: String,
+    /// 1 is first. Equal ranks are ties.
+    pub rank: u32,
+    /// Final score.
+    pub score: i32,
+}
+
+/// A statistic change during the round.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GameStat {
+    /// Player UUID, hyphenated.
+    pub player: String,
+    /// Statistic name.
+    pub stat: String,
+    /// Change during the round.
+    pub delta: i64,
+}
+
+/// One sealed round as the game host wrote it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GameRecord {
+    /// Idempotency key: game, build digest, match and round.
+    pub key: String,
+    /// Arena match number on the generation that played it.
+    pub match_id: u32,
+    /// Game identifier.
+    pub game: String,
+    /// Build label.
+    pub version: String,
+    /// Component digest of the build.
+    pub digest: String,
+    /// Round number within the match.
+    pub round: u32,
+    /// How the round ended.
+    pub outcome: RoundEnd,
+    /// Winning team or player label; none for a draw, no contest or abort.
+    pub winner: Option<String>,
+    /// Short summary from the game.
+    pub summary: String,
+    /// Places by player.
+    pub placements: Vec<GamePlacement>,
+    /// Statistic changes by player.
+    pub stats: Vec<GameStat>,
+}
+
+impl GameRecord {
+    fn check(&self) -> Result<(), &'static str> {
+        let text = |value: &str, max: usize| {
+            !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+        };
+        let player = |value: &str| value.len() == 36 && value.parse::<uuid::Uuid>().is_ok();
+        if !text(&self.key, 256)
+            || !text(&self.game, 64)
+            || !text(&self.version, 64)
+            || self.digest.len() != 64
+            || !self.digest.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("Report the key, game, version and digest the host sealed");
+        }
+        if self.summary.len() > 256
+            || self.winner.as_deref().is_some_and(|w| !text(w, 32))
+            || self.placements.len() > 256
+            || self.stats.len() > 4096
+            || !self
+                .placements
+                .iter()
+                .all(|p| player(&p.player) && p.rank > 0)
+            || !self
+                .stats
+                .iter()
+                .all(|s| player(&s.player) && text(&s.stat, 32))
+        {
+            return Err("Report bounded placements and statistics of known players");
+        }
+        Ok(())
+    }
+}
+
+/// A stored round result.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoredResult {
+    /// Group of the arena that played the round.
+    pub group_id: GroupId,
+    /// Arena replica.
+    pub instance_id: InstanceId,
+    /// Process generation that played the round.
+    pub generation: u64,
+    /// When control accepted the record.
+    pub recorded_at: Timestamp,
+    /// The sealed record.
+    pub record: GameRecord,
+}
+
+/// Submit sealed round records from an assignment of this node.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReportResults {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Must match the caller's registered identity.
+    pub node_id: NodeId,
+    /// Arena replica assigned to this node.
+    pub instance_id: InstanceId,
+    /// Generation that played the rounds, at most the current one.
+    pub generation: u64,
+    /// Up to 32 records.
+    pub records: Vec<GameRecord>,
+}
+
+/// Receipt of a submission.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ResultsReceipt {
+    /// Records stored by this submission.
+    pub stored: u32,
+    /// Records whose key was stored before and were left unchanged.
+    pub duplicates: u32,
+}
+
+pub(crate) struct PendingResults {
+    network: NetworkId,
+    rows: Vec<StoredResult>,
+}
+
+impl PendingResults {
+    pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
+        for row in &self.rows {
+            // Some(0) requires absence: a concurrent duplicate cannot overwrite.
+            match tx.put(
+                RESULTS,
+                &(self.network, row.record.key.clone()),
+                row,
+                Some(0),
+            ) {
+                Ok(_) | Err(atoll_store::Error::Conflict { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Change for ReportResults {
+    type Output = ResultsReceipt;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        now: Timestamp,
+    ) -> Result<Prepared<ResultsReceipt>, ApiError> {
+        let state = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
+        let assignment = state
+            .desired
+            .assignments
+            .get(&self.instance_id)
+            .filter(|a| a.node_id == self.node_id)
+            .ok_or_else(forbidden)?;
+        if self.generation == 0 || self.generation > assignment.generation {
+            return Err(invalid(
+                "generation",
+                "Report results of a known generation",
+            ));
+        }
+        if self.records.is_empty() || self.records.len() > RESULTS_PER_REPORT {
+            return Err(invalid("records", "Report 1 to 32 records"));
+        }
+        let mut keys = BTreeSet::new();
+        let mut rows = Vec::new();
+        let mut duplicates = 0;
+        for record in &self.records {
+            record
+                .check()
+                .map_err(|message| invalid("records", message))?;
+            if !keys.insert(record.key.as_str()) {
+                return Err(invalid("records", "Report each key once"));
+            }
+            if tx
+                .get(RESULTS, &(self.network_id, record.key.clone()))?
+                .is_some()
+            {
+                duplicates += 1;
+                continue;
+            }
+            rows.push(StoredResult {
+                group_id: assignment.group_id,
+                instance_id: self.instance_id,
+                generation: self.generation,
+                recorded_at: now,
+                record: record.clone(),
+            });
+        }
+        let receipt = ResultsReceipt {
+            stored: u32::try_from(rows.len()).unwrap_or(u32::MAX),
+            duplicates,
+        };
+        let impact = Impact {
+            resources: vec![self.instance_id.to_string()],
+            changes: json!({"stored": receipt.stored, "duplicates": receipt.duplicates}),
+            ..Impact::default()
+        };
+        let mut prepared = state.prepare(receipt, impact);
+        prepared.observed = json!({"keys": keys});
+        prepared.results = Some(Box::new(PendingResults {
+            network: self.network_id,
+            rows,
+        }));
+        Ok(prepared)
+    }
+}
+
+/// List stored round results of a network, newest first (at most 256).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListGameResults {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Only results of this group.
+    #[serde(default)]
+    pub group_id: Option<GroupId>,
+    /// Only results of this game identifier.
+    #[serde(default)]
+    pub game: Option<String>,
+}
+
+impl Query for ListGameResults {
+    type Output = Vec<StoredResult>;
+
+    fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
+        scope.network(self.network_id)?;
+        let mut rows = Vec::new();
+        tx.visit(RESULTS, |(network, _), row| {
+            let row = row.value;
+            if network == self.network_id
+                && self.group_id.is_none_or(|group| group == row.group_id)
+                && self
+                    .game
+                    .as_ref()
+                    .is_none_or(|game| *game == row.record.game)
+            {
+                rows.push(row);
+            }
+            Ok(())
+        })?;
+        rows.sort_by(|a, b| {
+            b.recorded_at
+                .cmp(&a.recorded_at)
+                .then_with(|| a.record.key.cmp(&b.record.key))
+        });
+        rows.truncate(LISTED);
+        Ok(rows)
+    }
+}

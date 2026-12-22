@@ -51,10 +51,7 @@ fn capabilities(config: &EngineConfig, required: &RuntimeRequirements) -> Result
         required.connection_limit == 0 || config.max_players == required.connection_limit,
         "runtime connection limit differs from assignment"
     );
-    ensure!(
-        !required.game && !required.pack,
-        "game or pack activation is unavailable"
-    );
+    ensure!(!required.pack, "pack activation is unavailable");
     let names: BTreeSet<String> = config
         .enabled_capabilities()
         .into_iter()
@@ -621,8 +618,9 @@ mod tests {
         required.connection_limit += 1;
         assert!(capabilities(&config, &required).is_err());
         required.connection_limit = config.max_players;
+        // Staged game builds are validated when the arena loads them.
         required.game = true;
-        assert!(capabilities(&config, &required).is_err());
+        assert!(capabilities(&config, &required).is_ok());
         required.game = false;
         required.pack = true;
         assert!(capabilities(&config, &required).is_err());

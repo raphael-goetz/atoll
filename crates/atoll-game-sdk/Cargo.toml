@@ -29,5 +29,10 @@ crate-type = ["cdylib"]
 name = "skirmish"
 crate-type = ["cdylib"]
 
+# Reference minigames (step 93). They read maps, kits and texts from settings.
+[[example]]
+name = "capture"
+crate-type = ["cdylib"]
+
 [lints]
 workspace = true

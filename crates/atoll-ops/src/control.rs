@@ -26,6 +26,9 @@ pub const NODE_ENROLL: &str = "node.enroll";
 /// Fetch an assignment's verified direct artifact pin.
 pub const NODE_ARTIFACT: &str = "node.artifact";
 
+/// Submit sealed game round records of an assignment, protected by the reporting grant.
+pub const NODE_RESULTS: &str = "node.results";
+
 /// Only the native world graph assigned to the requesting arena generation.
 pub const NODE_MAP: &str = "node.map";
 
@@ -273,6 +276,7 @@ contracts! {
         domain::queues::GetQueueSettings => "queue.settings.get", "network.read", Read, "Read admission priority rules, grace periods and waiting room settings";
         domain::InspectReservations => "reservation.inspect", "network.read", Read, "Inspect network seat counts, reservation states and admission availability";
         domain::GetReservationLimits => "reservation.limits.get", "network.read", Read, "Read global seat limits, expiry windows and their revision";
+        domain::ListGameResults => "game.results.list", "network.read", Read, "List durable game round results, winners, placements and statistic changes, newest first";
         domain::Poll => NODE_ASSIGNMENTS, NODE_ASSIGNMENTS, Read, "Poll the enrolled node's current assignments";
     }
     Write, register_mutation, Change, idempotent = true {
@@ -311,5 +315,6 @@ contracts! {
         Actor<actors::Remove> => "actor.remove", crate::instances::CONSOLE_GRANT, Write, "Queue removal of the actor and all its displays on this generation";
         domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
         domain::Heartbeat => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
+        domain::ReportResults => NODE_RESULTS, NODE_REPORT, Write, "Store sealed game round records of this node's arena assignment once per key";
     }
 }

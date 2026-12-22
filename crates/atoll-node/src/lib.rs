@@ -25,11 +25,14 @@ use std::{
 
 use atoll_client::Client;
 use atoll_control::{
-    Assignments, Enroll, FetchArtifact, Intent, MAX_RESTARTS, Node, Phase, Poll, Report,
-    RuntimeOutcome, RuntimePhase, Transition, Work,
+    Assignments, Enroll, FetchArtifact, GameRecord, Intent, MAX_RESTARTS, Node, Phase, Poll,
+    RESULTS_PER_REPORT, Report, ReportResults, ResultsReceipt, RuntimeOutcome, RuntimePhase,
+    Transition, Work,
 };
 use atoll_ops::{
-    control::{NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT},
+    control::{
+        NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT, NODE_RESULTS,
+    },
     instances::{Exchange, NODE_ACCESS, Response, Work as Access},
 };
 use atoll_store::{BlobError, BlobId, BlobStore};
@@ -390,6 +393,78 @@ impl Agent {
         // relay, or a transient failure, only delays them to the next tick.
         if let Err(error) = self.access().await {
             warn!(code = %error.code, "instance access exchange failed");
+        }
+        if let Err(error) = self.results().await {
+            warn!(code = %error.code, "game result submission failed");
+        }
+        Ok(())
+    }
+
+    /// Submit sealed game rounds from each running arena's `data/results`
+    /// outbox, at most 32 per instance and tick, and delete each file once
+    /// control stored it. A failed submission keeps the files for the next tick.
+    pub async fn results(&mut self) -> Result<(), ApiError> {
+        let Some(snapshot) = &self.snapshot else {
+            return Ok(());
+        };
+        let running: Vec<_> = snapshot
+            .assignments
+            .iter()
+            .filter(|w| w.assignment.intent == Intent::Run && w.manifest.game.is_some())
+            .map(|w| {
+                (
+                    w.assignment.id,
+                    w.assignment.generation,
+                    artifacts::data_dir(&self.processes.directory(w)).join("results"),
+                )
+            })
+            .collect();
+        for (instance_id, generation, dir) in running {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut files: Vec<PathBuf> = entries
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+                .collect();
+            files.sort();
+            files.truncate(RESULTS_PER_REPORT);
+            let mut records = Vec::new();
+            let mut sent = Vec::new();
+            for path in files {
+                match fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<GameRecord>(&bytes).ok())
+                {
+                    Some(record) => {
+                        records.push(record);
+                        sent.push(path);
+                    }
+                    None => warn!(file = %path.display(), "unreadable game result kept"),
+                }
+            }
+            if records.is_empty() {
+                continue;
+            }
+            let request = ReportResults {
+                network_id: self.config.network_id,
+                node_id: self.config.node_id,
+                instance_id,
+                generation,
+                records,
+            };
+            let plan = self.client.plan(NODE_RESULTS, &request).await?;
+            let receipt = self
+                .client
+                .apply::<ResultsReceipt>(NODE_RESULTS, &request, plan.plan_id, None)
+                .await?;
+            info!(instance = %instance_id, stored = receipt.output.stored,
+                duplicates = receipt.output.duplicates, "game results submitted");
+            for path in sent {
+                if let Err(error) = fs::remove_file(&path) {
+                    warn!(file = %path.display(), %error, "submitted game result not removed");
+                }
+            }
         }
         Ok(())
     }

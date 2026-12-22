@@ -129,6 +129,15 @@ pub enum Effect {
         /// Vanilla block state ID.
         state: u16,
     },
+    /// Replace a player's inventory with a kit.
+    Equip {
+        /// Player.
+        player: Uuid,
+        /// Kit identifier.
+        kit: String,
+        /// Filled slots in slot order; every other slot is cleared.
+        slots: Vec<KitSlot>,
+    },
     /// A player's score for an objective changed.
     Score {
         /// Objective name.

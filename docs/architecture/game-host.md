@@ -19,8 +19,10 @@ Wasmtime store and one component instance. The design follows
 The world `game` exports `callbacks`: `match-created`, `round-started`,
 `player-joined`, `player-left`, `tick`, `on-event` (timer and signal events)
 and `round-ended`. It imports `host` (`finish-round`, `log`) and one interface
-per capability: `messages`, `teleport`, `blocks`, `timers`, `scores`, `kits`,
-`stats` and `results`.
+per capability: `messages`, `teleport`, `blocks`, `timers`, `scores`,
+`positions`, `kits`, `stats` and `results`. `positions` answers a player's
+position at the start of the current tick from the roster the arena driver
+reads at the tick boundary.
 Players are match-scoped `u32` handles issued on join and never reused within
 the match, so a guest cannot name a player of another match, and a handle of
 a player who left answers `invalid-handle`.
@@ -88,12 +90,16 @@ until scoreboards are rendered.
 
 ## Progress and results
 
-`kits`, `stats` and `results` record validated state in the match and queue
-no engine effect:
+`stats` and `results` record validated state in the match; `kits` also
+queues an engine effect:
 
-- `kits.equip` replaces a player's loadout (`GameMatch::loadout`). Slots are
-  0 to 40, distinct, with namespaced item IDs and stacks of 1 to 99. A
-  player's loadout is released when they leave or the match ends.
+- `kits.equip` replaces a player's loadout (`GameMatch::loadout`) and queues
+  `Effect::Equip`, which the arena driver applies with
+  `TickContext::equip_in_match`: the player's inventory is cleared, the kit
+  stacks are set (slots 0 to 35 main, 36 to 39 armor, 40 offhand) and the
+  inventory is sent to the client. Slots are distinct, with namespaced item
+  IDs and stacks of 1 to 99. A player's loadout is released when they leave
+  or the match ends.
 - `stats.add-stat` adds to a player's statistic and returns the match total.
 - `results.commit` accepts one result per round, only while the round runs,
   with placements of current players.
@@ -146,13 +152,37 @@ resolves the digest among loaded builds. A match without a game starts it at
 once; a running game switches at its next safe point (`GameMatch::assign`),
 whatever the build's reload policy.
 
-## Not yet covered
+## Delivery and durable results
 
-- Delivery of game components to a managed arena process: the node agent
-  does not stage `games/` yet, and the runtime still refuses templates that
-  pin `manifest.game`.
+A template pins a game with two content-addressed manifest fields:
+`manifest.game` (the component) and `manifest.game_manifest` (its JSON
+`GameManifest`). Both are direct pins, so control verifies them in the blob
+store when the revision is published and before each generation opens, and
+the node fetches and verifies them like every other pin. While preparing an
+attempt the node stages them as `<digest>.wasm` and `<digest>.json` in the
+instance's `data/games`, replacing what an earlier generation staged; a
+revision without a game removes the directory. The arena loads every staged
+build at startup and fails the start if one is rejected, so a generation
+never opens without the game it was assigned. `arena.match.game` runs the
+build in a match by its digest.
+
+The arena driver gives the game host a `ResultFiles` sink: each sealed
+`RoundRecord` becomes one JSON file in the instance's `data/results`, written
+to a temporary file, synced and renamed. The node agent submits up to 32 of
+them per instance and tick with `node.results` (reporting grant) and deletes
+each file once control answered. Control stores every record once under its
+key (`control.game_results`), so a resubmission after a lost response or a
+crash stores nothing new. `game.results.list` (`network.read`) returns them
+newest first with group, instance and generation, filtered by group or game.
+
+Operator console lines (`instance.console.send`) control matches of a
+managed arena that has no proxy in front: `game place <match> <uuid>...`
+places players into a match before they join, and `game start <match>`
+starts the match and the next round of its game.
+
+## Not yet covered
 - Synchronous decisions for cancellable actions (GM-005), engine events from
   items and rigs, and scoreboard rendering.
-- Applying loadouts to engine inventories, and a `ProgressSink` backed by the
-  server's store (the arena driver does not set one yet).
+- Placement into matches and round starts in a managed arena without the
+  proxy and queues use console lines (`game place`, `game start`).
 - Live state migration between builds (GM-009).

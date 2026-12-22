@@ -237,6 +237,14 @@ impl GameMatch {
         &self.data().scores
     }
 
+    /// Record where a player of the match is. Guests read it through the
+    /// `positions` capability. Unknown players are ignored.
+    pub fn set_position(&mut self, player: Uuid, position: [f64; 3]) {
+        if let Some(handle) = self.data().handle(player) {
+            self.data_mut().positions.insert(handle, position);
+        }
+    }
+
     /// The kit a player of the match has equipped.
     pub fn loadout(&self, player: Uuid) -> Option<&Loadout> {
         self.data().loadouts.get(&player)
@@ -350,6 +358,7 @@ impl GameMatch {
         data.roster.clear();
         data.timers.clear();
         data.loadouts.clear();
+        data.positions.clear();
         data.round_active = false;
         data.finish = None;
         self.status = MatchStatus::Ended(reason);
@@ -399,6 +408,7 @@ impl GameMatch {
         let data = self.data_mut();
         data.roster.remove(&handle);
         data.loadouts.remove(&uuid);
+        data.positions.remove(&handle);
         self.deliver("player-left", |game, store| {
             game.atoll_game_callbacks().call_player_left(store, handle)
         });

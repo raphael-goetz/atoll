@@ -88,3 +88,144 @@ async fn a_bot_in_an_arena_match_sees_its_guest_and_survives_a_spinning_sibling(
     server.shutdown().await?;
     Ok(())
 }
+
+fn capture_manifest() -> GameManifest {
+    [
+        Capability::Messages,
+        Capability::Teleport,
+        Capability::Scores,
+        Capability::Kits,
+        Capability::Stats,
+        Capability::Results,
+        Capability::Positions,
+    ]
+    .into_iter()
+    .fold(
+        GameManifest::new("capture", "1"),
+        GameManifest::with_capability,
+    )
+    .with_setting("zone", "5 140 -3 8 160 4")
+    .with_setting("base.red", "0.5 150 0.5")
+    .with_setting("base.blue", "12.5 150 8.5")
+    .with_setting("target", "3")
+    .with_setting("interval", "10")
+    .with_setting(
+        "kit.red",
+        "sword=minecraft:iron_sword@0, food=minecraft:bread*4@8",
+    )
+    .with_setting("kit.blue", "bow=minecraft:bow@0, arrows=minecraft:arrow*16")
+    .with_setting("text.team", "You are on team {team}")
+    .with_setting("text.point", "{team} holds the hill: {points}")
+    .with_setting("text.win", "{team} captured the hill")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn capture_equips_real_inventories_and_enforces_the_capture_cooldown() -> Result {
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    let bytes = fs::read(&guests.capture)?;
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(arena(&root.path().join("arena"))).await?;
+    let games = MatchGames::new(HostPolicy::default())?;
+    let results = root.path().join("results");
+    games.results().set_dir(results.clone());
+    games.host().activate(capture_manifest(), &bytes)?;
+    let id = server
+        .create_match(MatchTemplate {
+            map: "hill".into(),
+            revision: 1,
+            snapshot: None,
+        })
+        .await?
+        .id;
+    games.attach(id, 5, "capture")?;
+    let driver = games.spawn(server.commands());
+    let mut bots = Vec::new();
+    for name in ["Alpha", "Beta"] {
+        server.place_player(offline_uuid(name), id)?;
+        bots.push(Bot::connect(server.local_addr(), BotOptions::named(name)).await?);
+    }
+    // Both players are in the game's roster before the round starts.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    games.start_round(id);
+    let mut red = None;
+    for (index, bot) in bots.iter_mut().enumerate() {
+        if let BotEvent::SystemMessage(text) = bot.wait_for(system("You are on team"), WAIT).await?
+            && text.ends_with("red")
+        {
+            red = Some(index);
+        }
+    }
+    let red = red.ok_or("nobody on red")?;
+    let blue = 1 - red;
+
+    // The kits reached the players' real inventories.
+    let (red_uuid, blue_uuid) = (bots[red].uuid(), bots[blue].uuid());
+    let (_, inventories) = server
+        .commands()
+        .try_enqueue(move |ctx| {
+            (
+                ctx.match_inventory(id, red_uuid),
+                ctx.match_inventory(id, blue_uuid),
+            )
+        })?
+        .wait()
+        .await?;
+    assert_eq!(
+        inventories.0,
+        Some(vec![
+            (0, "minecraft:iron_sword".to_owned(), 1),
+            (8, "minecraft:bread".to_owned(), 4)
+        ])
+    );
+    assert_eq!(
+        inventories.1,
+        Some(vec![
+            (0, "minecraft:bow".to_owned(), 1),
+            (1, "minecraft:arrow".to_owned(), 16)
+        ])
+    );
+
+    // Red walks onto the hill. Points come at most once per ten ticks.
+    let walker = &mut bots[red];
+    let deadline = std::time::Instant::now() + WAIT;
+    while (walker.position()[1] - 150.0).abs() > 0.1 {
+        let _ = tokio::time::timeout(Duration::from_millis(100), walker.events().recv()).await;
+        assert!(
+            std::time::Instant::now() < deadline,
+            "base teleport not seen"
+        );
+    }
+    walker.move_to(6.5, 150.0, 0.5).await?;
+    let watcher = &mut bots[blue];
+    watcher
+        .wait_for(system("red holds the hill: 1"), WAIT)
+        .await?;
+    let first = std::time::Instant::now();
+    watcher
+        .wait_for(system("red holds the hill: 2"), WAIT)
+        .await?;
+    assert!(
+        first.elapsed() >= Duration::from_millis(400),
+        "the cooldown spaces captures: {:?}",
+        first.elapsed()
+    );
+    watcher
+        .wait_for(system("red captured the hill"), WAIT)
+        .await?;
+    let captures = games.with(id, |game| {
+        game.stats().get(&(red_uuid, "captures".into())).copied()
+    });
+    assert_eq!(captures, Some(Some(3)));
+
+    // The sealed round is in the durable outbox, with winner and statistics.
+    let files: Vec<_> = fs::read_dir(&results)?.collect::<std::result::Result<_, _>>()?;
+    assert_eq!(files.len(), 1);
+    let record: atoll_control::GameRecord = serde_json::from_slice(&fs::read(files[0].path())?)?;
+    assert_eq!(record.winner.as_deref(), Some("red"));
+    assert_eq!(record.round, 1);
+
+    driver.abort();
+    games.detach(id);
+    server.shutdown().await?;
+    Ok(())
+}

@@ -18,7 +18,7 @@ use wasmtime_wasi::{
 use crate::{
     Budget, Capability, Effect, KitSlot, Loadout, Placement, Refusal, RoundOutcome, RoundResult,
     bindings::atoll::game::{
-        blocks, host, kits, messages, results, scores, stats, teleport, timers,
+        blocks, host, kits, messages, positions, results, scores, stats, teleport, timers,
         types::{self, BlockPos, HostError, Vec3},
     },
 };
@@ -86,6 +86,8 @@ pub(crate) struct MatchData {
     pub(crate) round_stats: BTreeMap<Uuid, BTreeMap<String, i64>>,
     /// Result committed for the current round.
     pub(crate) result: Option<RoundResult>,
+    /// Last known positions by handle, set by the engine adapter each tick.
+    pub(crate) positions: BTreeMap<u32, [f64; 3]>,
 }
 
 impl MatchData {
@@ -416,6 +418,11 @@ impl kits::Host for MatchState {
         if checked.windows(2).any(|pair| pair[0].slot == pair[1].slot) {
             return Err(HostError::InvalidArgument);
         }
+        self.effect(Effect::Equip {
+            player,
+            kit: kit.clone(),
+            slots: checked.clone(),
+        })?;
         self.data.loadouts.insert(
             player,
             Loadout {
@@ -484,5 +491,19 @@ impl results::Host for MatchState {
             summary,
         });
         Ok(())
+    }
+}
+
+impl positions::Host for MatchState {
+    fn position(&mut self, player: u32) -> Result<Vec3, HostError> {
+        self.call(Some(Capability::Positions))?;
+        self.member(player)?;
+        let [x, y, z] = self
+            .data
+            .positions
+            .get(&player)
+            .copied()
+            .ok_or(HostError::InvalidHandle)?;
+        Ok(Vec3 { x, y, z })
     }
 }

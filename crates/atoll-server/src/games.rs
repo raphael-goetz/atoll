@@ -6,21 +6,117 @@
 //! worker, then applies the validated effects at the next tick boundary.
 //! Guest code never runs on the engine's tick thread, and a match whose guest
 //! ended keeps its world until the arena resets or closes it.
+//!
+//! Sealed round records go to [`ResultFiles`]: one JSON file per record in
+//! `results/` next to the staged builds, written atomically before the host
+//! drops it from the match outbox. The node agent submits them to control
+//! (`node.results`) and deletes each file once stored.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
-    path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 
-use anyhow::Context;
+use anyhow::{Context, bail};
+use atoll_control::{GamePlacement, GameRecord, GameStat, RoundEnd};
 use atoll_game_host::{
-    Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchError, MatchStatus, RoundOutcome,
+    Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchError, MatchStatus, ProgressSink,
+    RoundOutcome, RoundRecord,
 };
-use atoll_pumpkin::{CommandError, CommandQueue, MatchId, MatchPlayer};
+use atoll_pumpkin::{CommandError, CommandQueue, MatchId, MatchPlayer, RunningEngine};
 use tracing::warn;
+use uuid::Uuid;
+
+/// Directory of sealed round records below the instance data directory.
+pub const RESULTS_DIR: &str = "results";
+
+/// The game host of this process, for console lines (`game ...`).
+static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
+
+/// Durable outbox of sealed rounds: one file per record key.
+#[derive(Default)]
+pub struct ResultFiles {
+    dir: Mutex<Option<PathBuf>>,
+}
+
+impl ResultFiles {
+    /// Write records into `dir` from now on.
+    pub fn set_dir(&self, dir: PathBuf) {
+        *self.dir.lock().unwrap_or_else(PoisonError::into_inner) = Some(dir);
+    }
+
+    /// Convert a sealed round to the control plane's record.
+    pub fn record(round: &RoundRecord) -> GameRecord {
+        let result = round.result.as_ref();
+        GameRecord {
+            key: round.key(),
+            match_id: round.match_id,
+            game: round.game.clone(),
+            version: round.version.clone(),
+            digest: round.digest.clone(),
+            round: round.round,
+            outcome: match round.outcome {
+                RoundOutcome::Finished => RoundEnd::Finished,
+                RoundOutcome::Aborted => RoundEnd::Aborted,
+            },
+            winner: result.and_then(|r| r.winner.clone()),
+            summary: result.map(|r| r.summary.clone()).unwrap_or_default(),
+            placements: result
+                .map(|r| {
+                    r.placements
+                        .iter()
+                        .map(|p| GamePlacement {
+                            player: p.player.to_string(),
+                            rank: p.rank,
+                            score: p.score,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            stats: round
+                .stats
+                .iter()
+                .flat_map(|(player, stats)| {
+                    stats.iter().map(|(stat, delta)| GameStat {
+                        player: player.to_string(),
+                        stat: stat.clone(),
+                        delta: *delta,
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+impl ProgressSink for ResultFiles {
+    fn commit(&self, round: &RoundRecord) -> Result<(), String> {
+        let dir = self
+            .dir
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or("no results directory")?;
+        let write = || -> std::io::Result<()> {
+            fs::create_dir_all(&dir)?;
+            let name = blake3::hash(round.key().as_bytes()).to_hex();
+            let target = dir.join(format!("{name}.json"));
+            if target.is_file() {
+                return Ok(());
+            }
+            let partial = dir.join(format!("{name}.partial"));
+            let mut file = fs::File::create(&partial)?;
+            file.write_all(&serde_json::to_vec(&Self::record(round))?)?;
+            file.sync_all()?;
+            fs::rename(&partial, &target)?;
+            fs::File::open(&dir)?.sync_all()
+        };
+        write().map_err(|error| error.to_string())
+    }
+}
 
 /// Engine tick length. One game tick is delivered per step.
 pub const STEP: Duration = Duration::from_millis(50);
@@ -28,6 +124,7 @@ pub const STEP: Duration = Duration::from_millis(50);
 /// Game instances of the arena matches on this server.
 pub struct MatchGames {
     host: GameHost,
+    results: Arc<ResultFiles>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
 }
 
@@ -45,10 +142,19 @@ pub struct StepReport {
 impl MatchGames {
     /// Create the game host for this server.
     pub fn new(policy: HostPolicy) -> Result<Arc<Self>, atoll_game_host::BuildError> {
-        Ok(Arc::new(Self {
-            host: GameHost::new(policy)?,
+        let results = Arc::new(ResultFiles::default());
+        let games = Arc::new(Self {
+            host: GameHost::new(policy)?.with_progress(results.clone()),
+            results,
             matches: Mutex::default(),
-        }))
+        });
+        *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&games);
+        Ok(games)
+    }
+
+    /// The durable outbox of sealed rounds.
+    pub fn results(&self) -> &ResultFiles {
+        &self.results
     }
 
     /// The host that validates and activates builds.
@@ -91,10 +197,14 @@ impl MatchGames {
         Ok(())
     }
 
-    /// Activate every `<name>.wasm` in `dir` with its `<name>.json` manifest.
-    /// Returns the number of activated builds. Invalid builds are skipped
-    /// with a warning and leave the previous build of their game active.
+    /// Activate every `<name>.wasm` in `dir` with its `<name>.json` manifest
+    /// and write sealed rounds to `results/` beside `dir`. Returns the number
+    /// of activated builds. A staged build that fails validation fails the
+    /// load, so a generation never opens without the game it was assigned.
     pub fn load_dir(&self, dir: &Path) -> anyhow::Result<usize> {
+        if let Some(parent) = dir.parent() {
+            self.results.set_dir(parent.join(RESULTS_DIR));
+        }
         let mut activated = 0;
         let mut entries: Vec<_> = fs::read_dir(dir)
             .context("reading the game build directory")?
@@ -111,10 +221,10 @@ impl MatchGames {
             )
             .context("parsing a game manifest")?;
             let bytes = fs::read(&path).context("reading a game component")?;
-            match self.host.activate(manifest, &bytes) {
-                Ok(_) => activated += 1,
-                Err(error) => warn!(%error, "game build rejected"),
-            }
+            self.host
+                .activate(manifest, &bytes)
+                .with_context(|| format!("activating staged game build {}", path.display()))?;
+            activated += 1;
         }
         Ok(activated)
     }
@@ -199,6 +309,13 @@ impl MatchGames {
                             Effect::SetBlock { pos, state } => {
                                 ctx.set_block_in_match(id, pos, state).is_some()
                             }
+                            Effect::Equip { player, slots, .. } => {
+                                let stacks: Vec<_> = slots
+                                    .iter()
+                                    .map(|slot| (slot.slot, slot.item.as_str(), slot.count))
+                                    .collect();
+                                ctx.equip_in_match(id, player, &stacks)
+                            }
                             // Scores stay in the game host until scoreboards are rendered.
                             Effect::Score { .. } => true,
                         };
@@ -243,6 +360,9 @@ impl MatchGames {
             {
                 game.player_joined(player.uuid, &player.name);
             }
+            for player in present {
+                game.set_position(player.uuid, player.position);
+            }
             game.tick();
             ticked += 1;
             if let MatchStatus::Ended(reason) = game.status() {
@@ -268,4 +388,43 @@ impl MatchGames {
             }
         })
     }
+}
+
+/// Run an operator console line of the form `game ...` (relayed with
+/// `instance.console.send`). Returns false for other lines.
+///
+/// - `game place <match> <uuid>...`: the players enter the match on join.
+/// - `game start <match>`: start the match and the next round of its game.
+pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Result<bool> {
+    let mut words = line.split_whitespace();
+    if words.next() != Some("game") {
+        return Ok(false);
+    }
+    let verb = words.next().unwrap_or_default();
+    let id = MatchId(
+        words
+            .next()
+            .and_then(|id| id.parse().ok())
+            .context("name a match number")?,
+    );
+    match verb {
+        "place" => {
+            for player in words {
+                let player: Uuid = player.parse().context("name players by UUID")?;
+                engine.place_player(player, id)?;
+            }
+        }
+        "start" => {
+            engine.start_match(id)?;
+            let games = CURRENT
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .upgrade();
+            if let Some(games) = games {
+                games.start_round(id);
+            }
+        }
+        other => bail!("unknown game command {other}"),
+    }
+    Ok(true)
 }
