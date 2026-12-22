@@ -21,8 +21,6 @@ pub(crate) struct Commands {
     pub(crate) hud: crate::hud::Commands,
     /// Menus of the same generation, driven by `menu.open` and `menu.close`.
     pub(crate) menu: crate::menus::Commands,
-    /// Emitters of the same generation. They play while this handle lives.
-    pub(crate) sounds: Option<atoll_pumpkin::Sounds>,
 }
 
 impl Commands {
@@ -32,7 +30,6 @@ impl Commands {
             aliases: BTreeMap::new(),
             hud: crate::hud::Commands::default(),
             menu: crate::menus::Commands::default(),
-            sounds: None,
         }
     }
 
