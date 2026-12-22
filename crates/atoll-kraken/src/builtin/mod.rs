@@ -24,6 +24,8 @@ mod item;
 mod locale;
 mod network;
 mod player;
+#[cfg(not(target_arch = "wasm32"))]
+mod sound;
 mod status;
 pub mod validation;
 
@@ -63,6 +65,10 @@ pub const BLOCK: &str = "atoll.block";
 pub const FONT: &str = "atoll.font";
 /// HUD referencing fonts by permanent ID and glyphs by name.
 pub const HUD: &str = "atoll.hud";
+/// Sound event with weighted recordings.
+pub const SOUND: &str = "atoll.sound";
+/// Placed sound with an area and a schedule.
+pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
 /// Custom mob with stats, hitboxes, goals, drops and spawn rules.
 pub const MOB: &str = "atoll.mob";
 /// Localized rich text with an entry-specific signature.
@@ -216,6 +222,8 @@ impl BindingCatalog {
             font_schema(),
             hud_schema(),
             mob_schema(),
+            sound_schema(),
+            sound_emitter_schema(),
             definition::<Game>(GAME, "Game"),
             definition::<Map>(MAP, "Released map"),
             definition::<Kit>(KIT, "Kit"),
@@ -265,14 +273,24 @@ fn definition<T: schemars::JsonSchema>(id: &str, label: &str) -> Schema {
     schema
 }
 
-pub(crate) fn pack_schemas() -> [Schema; 5] {
+pub(crate) fn pack_schemas() -> [Schema; 7] {
     [
         item_schema(),
         block_schema(),
         font_schema(),
         hud_schema(),
         mob_schema(),
+        sound_schema(),
+        sound_emitter_schema(),
     ]
+}
+
+fn sound_schema() -> Schema {
+    definition::<atoll_content::Sound>(SOUND, "Sound")
+}
+
+fn sound_emitter_schema() -> Schema {
+    definition::<atoll_content::SoundEmitter>(SOUND_EMITTER, "Placed sound")
 }
 
 fn mob_schema() -> Schema {
@@ -422,6 +440,8 @@ pub(crate) fn validate(
             BLOCK => return block::dependencies(id, payload),
             FONT => return hud::font_dependencies(id, payload),
             HUD => return hud::hud_dependencies(id, payload),
+            SOUND => return sound::dependencies(id, payload),
+            SOUND_EMITTER => return sound::emitter_dependencies(id, payload),
             _ => {}
         }
     }

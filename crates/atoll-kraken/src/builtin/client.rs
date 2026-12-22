@@ -3,8 +3,8 @@ use atoll_types::{ApiError, ContentId, ErrorCode};
 use super::{
     BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, GAME, Game, HUD, ITEM, KIT, Kit,
     MAP, MENU, MESSAGE, MOTD, Map, Menu, Message, Motd, NETWORK_SETTINGS, NPC, NetworkSettings,
-    Npc, Problem, REWARD, Rendered, Reward, SERVER_LIST, SIDEBAR, ServerList, Sidebar,
-    SidebarPreview, TAB_LIST, TabList, VERSION, Values,
+    Npc, Problem, REWARD, Rendered, Reward, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, ServerList,
+    Sidebar, SidebarPreview, TAB_LIST, TabList, VERSION, Values,
 };
 use crate::{
     Result,
@@ -58,6 +58,8 @@ impl Compiler {
         self.register::<atoll_content::Block>(BLOCK, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Font>(FONT, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Hud>(HUD, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Sound>(SOUND, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::SoundEmitter>(SOUND_EMITTER, VERSION, Boundary::PackReady)?;
         self.gameplay_schemas = schemas
             .into_iter()
             .filter(|schema| super::validation::supported(&schema.id))
