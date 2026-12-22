@@ -30,10 +30,13 @@ use atoll_content::{
 };
 use atoll_types::ReleaseId;
 use pumpkin_core::world::{BlockFlags, BlockWriteGuard, World};
-use pumpkin_data::{Block, BlockStateId};
+use pumpkin_data::{Block, BlockStateId, item_stack::ItemStack};
 use pumpkin_util::math::position::BlockPos;
 
-use crate::{EngineError, RunningEngine};
+use crate::{
+    EngineError, RunningEngine,
+    items::{Installed, ItemRuntime},
+};
 
 /// Java resource location and complete state selector of a family-local slot,
 /// as produced by the pack compiler's carrier catalog.
@@ -96,6 +99,10 @@ struct Planned {
 
 pub(crate) struct BlockRuntime {
     content: BlockContent,
+    /// Use policy and events of the items that place blocks.
+    items: Arc<ItemRuntime>,
+    /// The release's own items, while the engine has no item registry.
+    fallback: Arc<Installed>,
     world: Weak<World>,
     min_y: i32,
     to_engine: BTreeMap<CarrierState, BlockStateId>,
@@ -127,7 +134,15 @@ fn split(position: &BlockPos) -> Option<((i32, i32), LocalBlockPos)> {
 }
 
 impl BlockRuntime {
-    fn new(content: BlockContent, world: &Arc<World>, path: PathBuf) -> Result<Self, EngineError> {
+    fn new(
+        content: BlockContent,
+        items: Arc<ItemRuntime>,
+        world: &Arc<World>,
+        path: PathBuf,
+    ) -> Result<Self, EngineError> {
+        let fallback =
+            Installed::prepare(content.release, Arc::clone(&content.items), &content.locale)
+                .map_err(|error| EngineError::Setup(Box::new(error)))?;
         let mut to_engine = BTreeMap::new();
         let mut from_engine = HashMap::new();
         let mut map = |state: CarrierState| -> Result<BlockStateId, EngineError> {
@@ -165,12 +180,22 @@ impl BlockRuntime {
             from_engine,
             chunks: Mutex::new(store::load(&path)?),
             content,
+            items,
+            fallback: Arc::new(fallback),
             path,
         })
     }
 
     fn registry(&self) -> &BlockRegistry {
         &self.content.registry
+    }
+
+    /// The complete stack of a release item, as the item policy expects it.
+    fn stack(&self, item: ContentId, count: u8) -> Option<ItemStack> {
+        self.items
+            .current()
+            .and_then(|active| active.stack(item, count).ok())
+            .or_else(|| self.fallback.stack(item, count).ok())
     }
 
     fn chunks(&self) -> std::sync::MutexGuard<'_, HashMap<(i32, i32), BlockChunk>> {
@@ -335,7 +360,12 @@ impl RunningEngine {
             .ok_or(EngineError::InvalidConfig("engine stopped"))?
             .root
             .clone();
-        let runtime = Arc::new(BlockRuntime::new(content, world, root.join(SIDECAR))?);
+        let runtime = Arc::new(BlockRuntime::new(
+            content,
+            Arc::clone(&self.items),
+            world,
+            root.join(SIDECAR),
+        )?);
         if self.blocks.0.set(Arc::clone(&runtime)).is_err() {
             return Err(EngineError::InvalidConfig(
                 "custom blocks already installed",
@@ -409,7 +439,8 @@ impl RunningEngine {
             .get(block)
             .and_then(|b| b.block.item)
             .ok_or(EngineError::InvalidConfig("block has no item"))?;
-        let stack = events::stack(&runtime.content, item, count)
+        let stack = runtime
+            .stack(item, count)
             .ok_or(EngineError::InvalidConfig("item cannot be stacked"))?;
         let player = self
             .server

@@ -9,6 +9,7 @@ use atoll_content::{
 };
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
+    net::ClientPlatform,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         block::{
@@ -24,16 +25,19 @@ use pumpkin_core::{
 use pumpkin_data::{
     BlockDirection,
     data_component_impl::CustomDataImpl,
-    item::Item,
     item_stack::ItemStack,
     sound::SoundCategory,
     tag::{RegistryKey, get_tag_ids},
 };
-use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::{GameMode, math::position::BlockPos};
+use pumpkin_inventory::player::player_inventory::PlayerInventory;
+use pumpkin_protocol::{
+    codec::item_stack_seralizer::ItemStackSerializer,
+    java::client::play::{CBlockUpdate, CSetPlayerInventory},
+};
+use pumpkin_util::{GameMode, Hand, math::position::BlockPos};
 use rand::RngExt;
 
-use super::{BlockContent, BlockRuntime};
+use super::BlockRuntime;
 
 const ID: &str = "atoll:id";
 const SCHEMA: &str = "atoll:schema_version";
@@ -45,22 +49,6 @@ pub(super) fn identity(stack: &ItemStack) -> Option<ItemIdentity> {
         id: data.get_string(ID)?.parse().ok()?,
         schema_version: u32::try_from(data.get_int(SCHEMA)?).ok()?,
     })
-}
-
-/// Build the engine stack for a release item. The identity component is
-/// complete. The remaining component patch belongs to the item runtime.
-pub(super) fn stack(content: &BlockContent, item: ContentId, count: u8) -> Option<ItemStack> {
-    let built = content.items.stack(item, count, &content.locale).ok()?;
-    let base = Item::from_registry_key(built.material.as_str())?;
-    let mut stack = ItemStack::new(count, base);
-    let mut data = NbtCompound::new();
-    data.put_string(ID, built.custom_data.id.to_string());
-    data.put_int(
-        SCHEMA,
-        i32::try_from(built.custom_data.schema_version).ok()?,
-    );
-    stack.set_data_component(CustomDataImpl::new(data));
-    Some(stack)
 }
 
 pub(super) fn register(server: &Server, runtime: &Arc<BlockRuntime>) {
@@ -120,22 +108,33 @@ impl Hooks {
         }
     }
 
-    fn resync(world: &Arc<World>, positions: &[BlockPos]) {
-        let changes: Vec<_> = positions
-            .iter()
-            .map(|p| (*p, world.get_block_state_id(p)))
-            .collect();
-        world.queue_block_updates(&changes);
-        world.flush_block_updates();
+    /// Take back what the acting client predicted. Nobody else saw it.
+    fn resync(player: &Player, world: &Arc<World>, positions: [BlockPos; 2], hand: Hand) {
+        let ClientPlatform::Java(client) = player.client.as_ref() else {
+            return;
+        };
+        for position in positions {
+            let state = world.get_block_state_id(&position).as_u16();
+            client.try_send_packet(&CBlockUpdate::new(position, i32::from(state).into()));
+        }
+        let inventory = player.inventory();
+        let slot = match hand {
+            Hand::Right => i32::from(inventory.get_selected_slot()),
+            Hand::Left => PlayerInventory::OFF_HAND_SLOT as i32,
+        };
+        let held = ItemStackSerializer::from(inventory.get_stack_in_hand(hand));
+        client.try_send_packet(&CSetPlayerInventory::new(slot.into(), &held));
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn place(
         &self,
         player: &Arc<Player>,
         world: &Arc<World>,
         clicked: BlockPos,
         face: BlockDirection,
-        hand: pumpkin_util::Hand,
+        hand: Hand,
+        held: &ItemStack,
         block: &RegisteredBlock,
     ) {
         let replaceable = |pos: &BlockPos| world.get_block_state(pos).replaceable();
@@ -144,10 +143,16 @@ impl Hooks {
         } else {
             clicked.offset(face.to_offset())
         };
+        // A placement is a use of the item and obeys the same policy.
+        let items = &self.0.items;
+        let Some(accepted) = items.placing(&self.0.fallback, player, hand, held) else {
+            Self::resync(player, world, [clicked, target], hand);
+            return;
+        };
         let expected = world.get_block_state_id(&target);
         // Like vanilla placement, non-operators cannot build near spawn.
         if world.is_in_spawn_protection(player, &target) {
-            Self::resync(world, &[clicked, target]);
+            Self::resync(player, world, [clicked, target], hand);
             return;
         }
         let blocked = !replaceable(&target)
@@ -168,7 +173,7 @@ impl Hooks {
                 .write(world, target, Some(logical), expected)
                 .is_err()
         {
-            Self::resync(world, &[clicked, target]);
+            Self::resync(player, world, [clicked, target], hand);
             return;
         }
         let inventory = player.inventory();
@@ -176,6 +181,7 @@ impl Hooks {
         held.decrement_unless_creative(player.gamemode.load(), 1);
         inventory.set_stack_in_hand(hand, held);
         self.play(world, &target, block.block.sounds.place);
+        items.placed(player, accepted);
     }
 
     fn drops(
@@ -211,7 +217,7 @@ impl Hooks {
                 let Ok(count) = u8::try_from(count) else {
                     break;
                 };
-                if let Some(stack) = stack(&self.0.content, drop.item, count) {
+                if let Some(stack) = self.0.stack(drop.item, count) {
                     world.drop_stack(position, stack);
                 }
             }
@@ -255,18 +261,18 @@ impl Hooks {
             return;
         }
         let held = player.inventory().get_stack_in_hand(event.hand);
-        if let Some(identity) = identity(&held)
+        let identity = identity(&held);
+        // The engine also names the block in view for a use without a target.
+        // The item policy has already accepted that use as a whole.
+        if identity.is_some() && self.0.items.is_untargeted_use(&player) {
+            return;
+        }
+        if let Some(identity) = identity
             && let Some(block) = self.0.registry().placed_by(identity.id)
-            && self
-                .0
-                .content
-                .items
-                .get(identity.id)
-                .is_some_and(|item| item.schema_version == identity.schema_version)
         {
             event.cancelled = true;
             let block = block.clone();
-            self.place(&player, &world, clicked, face, event.hand, &block);
+            self.place(&player, &world, clicked, face, event.hand, &held, &block);
             return;
         }
         if self.0.stored(&clicked).is_none()

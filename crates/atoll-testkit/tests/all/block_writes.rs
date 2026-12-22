@@ -14,14 +14,20 @@ use atoll_content::{
     AllocationManifest, BlockRegistry, ContentId, ContentSet, ItemRegistry, Key, LogicalBlockState,
 };
 use atoll_pack::compiler::{Target, carrier_state};
-use atoll_pumpkin::{BlockContent, BlockEditError, Engine, EngineConfig, RunningEngine, WorldKind};
+use atoll_pumpkin::{
+    BlockContent, BlockEditError, Engine, EngineConfig, RunningEngine, WorldKind,
+    items::{ItemActionKind, ItemEvent, ItemListener, Refusal},
+};
 use atoll_testkit::{Bot, BotEvent, BotOptions};
+use atoll_wire::items::ItemPacket;
 use serde_json::json;
+use tokio::sync::mpsc;
 
 const LIMIT: Duration = Duration::from_secs(20);
 const ITEM: usize = 1;
 const LAMP: usize = 2;
 const CLICK: usize = 3;
+const NODE: &str = "port:item.lamp";
 /// Protocol state of `minecraft:stone`.
 const STONE: u16 = 1;
 /// Highest Y of the overworld's build height.
@@ -32,15 +38,17 @@ fn id(n: usize) -> Result<ContentId> {
 }
 
 /// A lamp on a note block carrier, the item that places it and its sound.
-fn content(permission: Option<&str>) -> Result<BlockContent> {
+/// With `policy` the item has a permission and a long cooldown.
+fn content(policy: bool) -> Result<BlockContent> {
     let hash = "a".repeat(64);
     let model = json!({"path": "port:models/lamp.json", "hash": hash});
     let mut item = json!({
         "display_name": [{"text": "Lamp"}], "model": model, "material": "minecraft:paper",
         "components": {"max_stack_size": 64}
     });
-    if let Some(node) = permission {
-        item["permission"] = json!(node);
+    if policy {
+        item["permission"] = json!(NODE);
+        item["components"]["use_cooldown"] = json!({"seconds": 60.0});
     }
     let set: ContentSet = serde_json::from_value(json!({
         "assets": {"port:models/lamp.json": hash, "port:sounds/click.ogg": hash},
@@ -166,7 +174,7 @@ async fn set_block(engine: &RunningEngine, [x, y, z]: [i32; 3], block: &str) -> 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_placement_the_engine_fails_spends_and_shows_nothing() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let engine = start(dir.path(), content(None)?).await?;
+    let engine = start(dir.path(), content(false)?).await?;
     let mut builder = join(&engine, "Builder").await?;
     let mut viewer = join(&engine, "Viewer").await?;
 
@@ -247,7 +255,7 @@ async fn a_placement_the_engine_fails_spends_and_shows_nothing() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_host_edit_the_engine_fails_keeps_the_carrier_and_the_block_data() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let engine = start(dir.path(), content(None)?).await?;
+    let engine = start(dir.path(), content(false)?).await?;
     let bot = join(&engine, "Viewer").await?;
     let [x, _, z] = bot.position().map(|v| v.floor() as i32);
     let first = [x + 3, 10, z];
@@ -300,28 +308,183 @@ async fn a_host_edit_the_engine_fails_keeps_the_carrier_and_the_block_data() -> 
     Ok(())
 }
 
-/// Known gap: the placement hook answers a click before the item hook sees
-/// it. It checks the identity of the stack, not its components, permission or
-/// cooldown, and sends no item event.
+struct Recorder(mpsc::UnboundedSender<ItemEvent>);
+
+impl ItemListener for Recorder {
+    fn on_item(&self, event: &ItemEvent) {
+        let _ = self.0.send(event.clone());
+    }
+}
+
+/// A builder away from the protected spawn and a viewer of the same ground.
+struct Site<'a> {
+    engine: &'a RunningEngine,
+    builder: Bot,
+    viewer: Bot,
+    events: mpsc::UnboundedReceiver<ItemEvent>,
+    sequence: i32,
+    ground: [i32; 3],
+}
+
+/// What one right click on a block caused.
+struct Clicked {
+    uses: Vec<(ItemActionKind, Option<Refusal>)>,
+    cooldowns: Vec<(String, i32)>,
+    /// States of the target cell sent to the viewer, and whether it heard it.
+    shown: (Vec<u16>, bool),
+}
+
+impl<'a> Site<'a> {
+    async fn new(engine: &'a RunningEngine) -> Result<Self> {
+        let (sender, events) = mpsc::unbounded_channel();
+        engine.subscribe_items(Arc::new(Recorder(sender)));
+        let mut builder = join(engine, "Builder").await?;
+        let viewer = join(engine, "Viewer").await?;
+        let [x, y, z] = builder.position();
+        builder.move_to(x + 24.0, y, z).await?;
+        let [x, y, z] = builder.position().map(|v| v.floor() as i32);
+        Ok(Self {
+            engine,
+            builder,
+            viewer,
+            events,
+            sequence: 0,
+            ground: [x, y - 1, z],
+        })
+    }
+
+    /// Click the ground `dx` blocks away with both packets of a stock client.
+    async fn click(&mut self, dx: i32) -> Result<Clicked> {
+        let [x, y, z] = self.ground;
+        let block = [x + dx, y, z];
+        self.builder.use_item_on(block, self.sequence + 1).await?;
+        self.sequence += 2;
+        self.builder.use_item(0, self.sequence).await?;
+        let mine = answered(&mut self.builder, self.sequence).await?;
+        // Far out of reach: only marks the end of what the click caused.
+        self.viewer.use_item_on([x, 300, z], self.sequence).await?;
+        let theirs = answered(&mut self.viewer, self.sequence).await?;
+        let mut uses = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            assert_eq!((event.player, event.item), (self.builder.uuid(), id(ITEM)?));
+            uses.push((event.action, event.refused));
+        }
+        Ok(Clicked {
+            uses,
+            cooldowns: mine
+                .into_iter()
+                .filter_map(|event| match event {
+                    BotEvent::Item(ItemPacket::Cooldown { group, ticks }) => Some((group, ticks)),
+                    _ => None,
+                })
+                .collect(),
+            shown: shown(&theirs, [x + dx, y + 1, z]),
+        })
+    }
+
+    /// The click was refused once and changed nothing for anybody.
+    async fn refused(&mut self, dx: i32, why: Refusal) -> Result<()> {
+        let blocks = self.engine.placed_blocks();
+        let slots = self.engine.inventory(self.builder.uuid())?;
+        let clicked = self.click(dx).await?;
+        assert_eq!(clicked.uses, [(ItemActionKind::Use, Some(why))]);
+        assert!(clicked.cooldowns.is_empty(), "{:?}", clicked.cooldowns);
+        assert_eq!(clicked.shown, (vec![], false));
+        assert_eq!(self.engine.placed_blocks(), blocks);
+        assert_eq!(self.engine.inventory(self.builder.uuid())?, slots);
+        let [x, y, z] = self.ground;
+        assert_eq!(self.engine.loaded_block_state([x + dx, y + 1, z]), Some(0));
+        Ok(())
+    }
+
+    /// Hold a paper with the real identity but none of the other components.
+    async fn hold_forgery(&self, slot: i16) -> Result<()> {
+        let real = id(ITEM)?;
+        self.engine
+            .run_console_command(&format!(
+                "give Builder minecraft:paper[minecraft:custom_data={{\"atoll:id\":\"{real}\",\"atoll:schema_version\":1}}] 1"
+            ))
+            .await?;
+        let slots = self.engine.inventory(self.builder.uuid())?;
+        ensure!(
+            slots.contains_key(&usize::try_from(slot)?),
+            "no forgery in slot {slot}: {slots:?}"
+        );
+        self.builder.select_hotbar(slot).await?;
+        Ok(())
+    }
+
+    async fn finish(self) -> Result<()> {
+        self.builder.disconnect().await?;
+        self.viewer.disconnect().await?;
+        Ok(())
+    }
+}
+
+/// A placement is a use of the item: one event, the same checks, the same
+/// cooldown. Nothing changes when it is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-#[ignore = "placing a custom block skips the item permission (atoll-pumpkin/src/blocks/events.rs)"]
 async fn placing_a_block_obeys_the_permission_of_its_item() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let content = content(Some("port:item.lamp"))?;
+    let content = content(true)?;
     let items = Arc::clone(&content.items);
     let engine = start(dir.path(), content).await?;
     engine.install_items(items, "en").await?;
-    let mut builder = join(&engine, "Builder").await?;
-    let [x, y, z] = builder.position();
-    builder.move_to(x + 24.0, y, z).await?;
-    let [x, y, z] = builder.position().map(|v| v.floor() as i32);
-    engine.give_item(builder.uuid(), id(ITEM)?, 1).await?;
-    let slots = engine.inventory(builder.uuid())?;
-    builder.use_item_on([x + 2, y - 1, z], 1).await?;
-    answered(&mut builder, 1).await?;
-    assert!(engine.placed_blocks().is_empty());
-    assert_eq!(engine.inventory(builder.uuid())?, slots);
-    builder.disconnect().await?;
+    let mut site = Site::new(&engine).await?;
+    let builder = site.builder.uuid();
+    engine.give_item(builder, id(ITEM)?, 3).await?;
+
+    site.refused(2, Refusal::Permission).await?;
+
+    engine.set_player_permission(builder, NODE, true);
+    let clicked = site.click(2).await?;
+    assert_eq!(clicked.uses, [(ItemActionKind::Use, None)]);
+    assert_eq!(clicked.cooldowns, [("port:lamp_item".to_owned(), 1200)]);
+    let placed = engine.placed_blocks();
+    assert_eq!(placed.len(), 1);
+    let carrier = engine
+        .loaded_block_state(placed[0].position)
+        .context("unloaded")?;
+    assert_eq!(clicked.shown.0.last(), Some(&carrier));
+    assert!(clicked.shown.1);
+    let count = |slot: usize| -> Result<Option<u8>> {
+        Ok(engine
+            .inventory(builder)?
+            .get(&slot)
+            .map(|stack| stack.count))
+    };
+    assert_eq!(count(0)?, Some(2));
+
+    site.refused(-2, Refusal::Cooldown).await?;
+
+    // The stack is checked before the cooldown that it would share.
+    site.hold_forgery(1).await?;
+    site.refused(-2, Refusal::Inert).await?;
+
+    site.finish().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+/// Without an item registry the block release itself defines the item.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_forged_stack_places_no_block() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), content(false)?).await?;
+    let mut site = Site::new(&engine).await?;
+    site.hold_forgery(0).await?;
+    site.refused(2, Refusal::Inert).await?;
+
+    // The real item in the same place works, also twice in a row.
+    engine.give_block_item(site.builder.uuid(), id(LAMP)?, 2)?;
+    for (dx, blocks) in [(2, 1), (-2, 2)] {
+        let clicked = site.click(dx).await?;
+        assert_eq!(clicked.uses, [(ItemActionKind::Use, None)]);
+        assert!(clicked.cooldowns.is_empty());
+        assert_eq!(engine.placed_blocks().len(), blocks);
+    }
+    assert!(engine.inventory(site.builder.uuid())?.is_empty());
+    site.finish().await?;
     engine.shutdown().await?;
     Ok(())
 }

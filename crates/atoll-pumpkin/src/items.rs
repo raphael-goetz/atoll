@@ -743,6 +743,44 @@ impl ItemRuntime {
         })
     }
 
+    /// Check the use that places a block with the stack in `hand`. A refusal
+    /// is reported here. Call [`Self::placed`] once the block is committed; a
+    /// placement that fails is no use, so it reports and starts nothing.
+    /// `fallback` defines the items of an engine without an item registry.
+    pub(crate) fn placing(
+        &self,
+        fallback: &Arc<Installed>,
+        player: &Player,
+        hand: pumpkin_util::Hand,
+        stack: &ItemStack,
+    ) -> Option<Accepted> {
+        let Classified::Custom { identity, inert } = classify(stack) else {
+            return None;
+        };
+        // Whatever happens to the block, the click ends here.
+        self.clicks
+            .on_block(player, hand, identity.id, Outcome::Done);
+        let active = self.current().unwrap_or_else(|| Arc::clone(fallback));
+        let kind = ItemActionKind::Use;
+        self.check(Some(active), player, kind, identity, inert, stack, false)
+            .inspect_err(|event| self.emit(event))
+            .ok()
+    }
+
+    /// Start the cooldown of a committed placement and report the use.
+    pub(crate) fn placed(&self, player: &Player, accepted: Accepted) {
+        if let Some((group, ticks)) = accepted.cooldown {
+            player.start_cooldown(group, ticks);
+        }
+        self.emit(&accepted.event);
+    }
+
+    /// Whether the engine is handling a use without a block target. Its
+    /// interact event may still name a block that the player looks at.
+    pub(crate) fn is_untargeted_use(&self, player: &Player) -> bool {
+        self.clicks.is_use(player)
+    }
+
     fn reserved_model(&self, stack: &ItemStack) -> bool {
         stack
             .get_data_component::<ItemModelImpl>()
