@@ -119,8 +119,23 @@ impl ReadOperation for Artifact {
     async fn execute(&self, ctx: &Context, input: Self::Input) -> Result<String, ApiError> {
         let scope = boundary(ctx)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
-        tokio::task::spawn_blocking(move || Ok(STANDARD.encode(input.fetch(&store, scope)?)))
-            .await
+        tokio::task::spawn_blocking(move || {
+            // A direct pin, or an output of the pinned content release.
+            let manifest = store.read(|tx| Ok(input.assigned(tx, scope)?))?;
+            if !manifest.retained_blobs().any(|pin| pin == input.digest)
+                && !manifest.content_release.is_some_and(|release| {
+                    crate::follow::content_pin(&store, input.network_id, release, input.digest)
+                        .unwrap_or(false)
+                })
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Forbidden,
+                    "Resource outside the authorized boundary",
+                ));
+            }
+            Ok(STANDARD.encode(input.read_blob(&store)?))
+        })
+        .await
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Artifact worker stopped"))?
     }
 }
@@ -261,6 +276,7 @@ macro_rules! contracts {
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
             registry.register_read(Artifact)?;
             registry.register_read(ArenaMap)?;
+            crate::follow::register(registry)?;
             $($(registry.$register($handler::<$input>(PhantomData))?;)*)*
             crate::instances::register(registry)?;
             Ok(())
@@ -292,6 +308,7 @@ contracts! {
     Write, register_mutation, Change, idempotent = true {
         domain::PublishRoutingPolicy => "routing.policy.publish", "network.write", Write, "Publish validated routing rules if the active revision still matches";
         domain::queues::SetQueueSettings => "queue.settings.set", "network.write", Write, "Publish admission priority rules and waiting rooms at the reviewed revision";
+        domain::SetContentPolicy => "group.content.set", "network.write", Write, "Follow the current release of a Kraken environment, or clear the policy to keep each revision's own pin";
         domain::SetReservationLimits => "reservation.limits.set", "network.write", Write, "Set network participant, spectator and connection limits and expiry windows at the reviewed revision";
     }
     Write, register_mutation, Change, idempotent = false {

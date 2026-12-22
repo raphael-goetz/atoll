@@ -15,6 +15,7 @@ mod cases;
 mod chat;
 mod context;
 pub mod control;
+pub mod follow;
 mod hooks;
 mod hud;
 pub mod instances;

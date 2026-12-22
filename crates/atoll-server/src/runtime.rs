@@ -163,6 +163,11 @@ async fn serve(
     report.participant_limit = required.participant_limit;
     report.capabilities = capabilities(&server, required, items.is_some())?;
     crate::console::announce(&mut report.capabilities);
+    if let Some(distro) = server.distro {
+        // The applied runtime profile, visible in the instance status.
+        let name = format!("{distro:?}").to_ascii_lowercase();
+        report.capabilities.insert(format!("distro.{name}"));
+    }
     if server.arena.is_some() {
         report.capabilities.insert(ARENA_CAPABILITY.into());
     }

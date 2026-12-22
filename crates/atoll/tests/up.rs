@@ -173,9 +173,15 @@ impl Network {
         assert!(ready.api.ip().is_loopback() && ready.public.ip().is_loopback());
         assert_ne!(ready.api.port(), 0);
         assert_ne!(ready.public.port(), 0);
-        assert_eq!(ready.lobby.len(), 1);
-        assert_eq!(ready.lobby[0]["phase"], "ready");
-        assert_eq!(ready.lobby[0]["players"], 0);
+        // A completed rollout leaves its retired lifetime listed as stopped.
+        let live: Vec<_> = ready
+            .lobby
+            .iter()
+            .filter(|row| row["phase"] != "stopped")
+            .collect();
+        assert_eq!(live.len(), 1, "{:?}", ready.lobby);
+        assert_eq!(live[0]["phase"], "ready");
+        assert_eq!(live[0]["players"], 0);
         Ok((network, ready))
     }
 
@@ -1181,5 +1187,238 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
     ensure!(rows.len() == 2 && rows[0]["session"] != rows[1]["session"]);
     ensure!(rows[0]["outcome"] == "Declined" && rows[1]["outcome"] == "Loaded");
     ensure!(rows[1]["push"] == pack.uuid.to_string());
+    network.shutdown().await
+}
+
+// Content releases reach deployed servers: publish, follow, deliver, roll back.
+
+/// Approve and publish a submitted draft, then stage and publish its Java
+/// build, exactly as a person does in Studio. Returns the release ID.
+async fn release_submission(staff: &Client, submitted: &Value) -> Result<String> {
+    let candidate = json!({"draft_id": submitted["draft_id"], "candidate": submitted["candidate"]});
+    change(staff, "kraken.review.approve", candidate.clone()).await?;
+    let published = change(staff, "kraken.release.publish", candidate).await?;
+    let selection = json!({"release": published["release_id"]});
+    if let Err(error) = change(staff, "pack.build", selection.clone()).await {
+        let check = json!({"source": {"release": published["release_id"]}});
+        let report = staff.read::<Value>("pack.check", &check).await;
+        anyhow::bail!("{error}: {:?}", report.map(|r| r.output));
+    }
+    change(staff, "pack.publish", selection).await?;
+    Ok(published["release_id"]
+        .as_str()
+        .context("missing Kraken release")?
+        .to_owned())
+}
+
+/// Author one custom paper item in `dev` and publish it. No public
+/// operation binds an asset to a release on this base (uploads are separate
+/// work), so this step uses the Kraken API on the stopped installation,
+/// like the item fixture in `crates/atoll-ops/tests/all/items.rs`.
+fn publish_item(data: &Path, network: NetworkId) -> Result<(String, String)> {
+    use atoll_kraken::{BuildOutput, DraftEdit, Kraken, builtin::ITEM};
+    use atoll_store::Storage;
+    let store = atoll_store::Store::open(data)?;
+    let hash = store.blobs().put(br#"{"parent":"minecraft:item/paper"}"#)?;
+    let cms = Kraken::new(store, network);
+    let row = cms.create(
+        "demo:coin".parse()?,
+        ITEM,
+        1,
+        json!({
+            "material": "minecraft:paper",
+            "model": {"path": "demo:coin.json", "hash": hash},
+            "display_name": [{"text": "Coin"}],
+        }),
+    )?;
+    let author = atoll_types::AccountId::generate();
+    let draft = cms.create_draft("dev", "Coin", author)?;
+    let draft = cms.save_draft(draft.id, draft.edit_version, &[DraftEdit::Pin(row.reference())])?;
+    let candidate = cms.submit_with(draft.id, draft.edit_version, |_| {
+        Ok(BuildOutput {
+            artifacts: [("demo:coin.json".to_owned(), hash)].into(),
+            ..Default::default()
+        })
+    })?;
+    let release = cms.publish(draft.id, candidate.digest, author)?.release;
+    Ok((release.to_string(), row.id.to_string()))
+}
+
+impl Ready {
+    /// Wait until the group's single serving instance reports this content
+    /// release in its status, the event that proves the rollout finished.
+    async fn serving_release(&self, staff: &Client, release: &str) -> Result<Value> {
+        let input = json!({"network_id": self.network_id});
+        let group = json!({"network_id": self.network_id, "group_id": self.group_id});
+        timeout(Duration::from_secs(240), async {
+            loop {
+                let rows = staff
+                    .read::<Vec<Value>>("instance.list", &input)
+                    .await?
+                    .output;
+                let live: Vec<_> = rows
+                    .iter()
+                    .filter(|row| !matches!(row["phase"].as_str(), Some("stopped" | "failed")))
+                    .collect();
+                // Stay well below the API request limit while waiting.
+                sleep(Duration::from_millis(1500)).await;
+                let state = staff.read::<Value>("group.get", &group).await?.output;
+                if let [row] = live.as_slice()
+                    && matches!(row["phase"].as_str(), Some("ready" | "allocated"))
+                    && row["runtime"]["release"] == release
+                    && state["rollout"]["status"] == "completed"
+                {
+                    return Ok((*row).clone());
+                }
+                ensure!(
+                    state["rollout"]["status"] != "rolled_back",
+                    "content rollout rolled back: {}",
+                    state["rollout"]
+                );
+                sleep(Duration::from_millis(500)).await;
+            }
+        })
+        .await
+        .with_context(|| format!("waiting for the lobby to serve release {release}"))?
+    }
+}
+
+fn engine(ready: &Ready, row: &Value, release: &str) -> Value {
+    json!({
+        "network_id": ready.network_id, "group_id": ready.group_id,
+        "instance_id": row["id"], "generation": row["generation"], "release": release,
+    })
+}
+
+#[tokio::test]
+async fn a_published_item_reaches_the_lobby_and_a_rollback_follows() -> Result<()> {
+    use atoll_wire::items::ItemPacket;
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let scope = Scope::Network(ready.network_id);
+    let staff = ready.studio(&password).await?.with_scope(scope.clone());
+    // The bundled lobby follows the default environment and starts vanilla.
+    let group = json!({"network_id": ready.network_id, "group_id": ready.group_id});
+    let state = staff.read::<Value>("group.get", &group).await?.output;
+    ensure!(state["content"]["follow"] == "dev", "{state}");
+    let vanilla = ready.instance(&staff, "ready").await?;
+    ensure!(vanilla["runtime"]["release"].is_null(), "{vanilla}");
+    // The node applies the manifest's distro, and the status names it.
+    ensure!(
+        vanilla["runtime"]["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|c| c == "distro.lobby")),
+        "{vanilla}"
+    );
+
+    // A release published through public operations only reaches the lobby.
+    let selection = publish_lobby_pack(&staff).await?;
+    let first = selection["release"]
+        .as_str()
+        .context("missing Kraken release")?
+        .to_owned();
+    ready.serving_release(&staff, &first).await?;
+    network.shutdown().await?;
+
+    let (items, coin) = publish_item(data.path(), ready.network_id)?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let staff = ready.studio(&password).await?.with_scope(scope);
+    let selection = json!({"release": items});
+    change(&staff, "pack.build", selection.clone()).await?;
+    change(&staff, "pack.publish", selection).await?;
+    let row = ready.serving_release(&staff, &items).await?;
+    let installed = staff
+        .read::<Vec<Value>>("item.engine.list", &engine(&ready, &row, &items))
+        .await?
+        .output;
+    ensure!(installed.len() == 1, "{installed:?}");
+
+    // The lobby may offer the release's pack. Load it like a player would.
+    let mut collector = BotOptions::named("Collector");
+    let load = vec![
+        atoll_wire::packs::Status::Accepted,
+        atoll_wire::packs::Status::Downloaded,
+        atoll_wire::packs::Status::Loaded,
+    ];
+    collector.pack_responses = vec![load.clone(), load.clone(), load];
+    let mut bot = Bot::connect(ready.public, collector)
+        .await
+        .context("joining the lobby")?;
+    // Connecting ends in the proxy's waiting room. The new play login is the
+    // arrival in the lobby, which must happen before the delivery.
+    bot.wait_for(|event| matches!(event, BotEvent::Reconfigured { .. }), WAIT)
+        .await
+        .context("waiting for arrival in the lobby")?;
+    let mut give = engine(&ready, &row, &items);
+    give["player"] = json!(bot.uuid());
+    give["id"] = json!(coin);
+    give["count"] = json!(3);
+    let queued = change(&staff, "item.deliver", give).await?;
+    let custom = |stack: &atoll_wire::items::SlotStack| {
+        stack.material == "minecraft:paper"
+            && stack.count == 3
+            && stack
+                .component("minecraft:custom_data")
+                .is_some_and(|data| data.contains(coin.as_str()))
+    };
+    let mut seen = Vec::new();
+    let delivered = bot
+        .wait_for(
+            |event| match event {
+                BotEvent::Item(ItemPacket::Slot {
+                    window: 0,
+                    stack: Some(stack),
+                    ..
+                }) => {
+                    seen.push(format!("{stack:?}"));
+                    custom(stack)
+                }
+                BotEvent::PackPush { in_play, pack } => {
+                    seen.push(format!("pack push in_play={in_play} {}", pack.url));
+                    false
+                }
+                BotEvent::Reconfigured { entity_id } => {
+                    seen.push(format!("reconfigured {entity_id}"));
+                    false
+                }
+                BotEvent::Item(ItemPacket::Content { window: 0, slots }) => {
+                    seen.extend(slots.iter().flatten().map(|s| format!("{s:?}")));
+                    slots.iter().flatten().any(custom)
+                }
+                _ => false,
+            },
+            WAIT,
+        )
+        .await;
+    if delivered.is_err() {
+        let mut lookup = engine(&ready, &row, &items);
+        lookup.as_object_mut().context("lookup")?.remove("release");
+        lookup["request"] = queued["request"].clone();
+        let status = staff.read::<Value>("item.delivery.get", &lookup).await;
+        anyhow::bail!(
+            "no custom stack: {:?}, seen {seen:?}, bot {}",
+            status.map(|s| s.output),
+            bot.uuid()
+        );
+    }
+    bot.disconnect().await?;
+
+    // Rolling back in Kraken restores the first release's content as a new
+    // release of `dev`. The lobby follows it and no longer has the item.
+    let restore = change(
+        &staff,
+        "kraken.release.restore",
+        json!({"release_id": first}),
+    )
+    .await?;
+    let restored = release_submission(&staff, &restore).await?;
+    let row = ready.serving_release(&staff, &restored).await?;
+    ensure!(
+        !row["runtime"]["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|c| c == "items")),
+        "{row}"
+    );
     network.shutdown().await
 }

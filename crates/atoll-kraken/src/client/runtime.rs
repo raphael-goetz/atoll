@@ -620,6 +620,12 @@ impl View {
         self.assets.as_ref()?.artifact(name)
     }
 
+    /// Release of the effective artifact bundle. After an offline restore
+    /// this is the release of every definition in the view.
+    pub fn release(&self) -> Option<ReleaseId> {
+        self.assets.as_ref()?.release
+    }
+
     /// Exact release of this dependent set, even during partial activation.
     pub fn release_for(&self, id: ContentId) -> Option<ReleaseId> {
         self.source(id)?.release

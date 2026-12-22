@@ -1,0 +1,85 @@
+# Content on deployed servers
+
+A Kraken release reaches the servers of a network in three steps. Each
+step keeps the existing guarantee that a process runs exactly one
+immutable set of inputs.
+
+1. **Follow.** A group can follow a Kraken environment
+   (`group.content.set`). The installation's controller checks every five
+   seconds whether the environment's current release differs from the
+   serving revision's `content_release`. If it does, the controller
+   publishes a template revision with that pin through `template.publish`
+   and starts a rolling deploy with `group.rollout.begin`, both with the
+   normal review and audit path. Publish, promote and rollback all move the
+   environment's head, so they all reach the group the same way. The
+   bundled lobby of `atoll up` follows `dev` from its first start.
+2. **Provision.** Before an instance starts, its node asks control for the
+   assignment's release (`node.content`). Control projects the release for
+   one server consumer and hands back a sealed Kraken snapshot. The node
+   feeds it to the Kraken SDK, which requests every missing artifact. The
+   node fetches each one with `node.artifact`, its existing bounded fetch,
+   and the SDK verifies and stages the release in the instance's data
+   directory. When `pack.build` staged a Java item build for the release,
+   the node also stores its manifest and registry under `items/`.
+3. **Load.** The node writes a `[content]` section (consumer, environment,
+   projection) and, with items, an `[items]` section (release, manifest
+   pin) into the instance's `atoll.toml`. The server restores the view
+   from local files and checks that it is exactly the release its runtime
+   link assigns. It never talks to control.
+
+## Where the policy lives
+
+The follow policy is a field of the group, `content.follow`, and shows up
+in `group.get` and `group.list`. The template revision still holds the
+exact pin. Without a policy, a template revision's own `content_release`
+applies, so a fixed pin, or none, stays possible.
+
+A followed release that contains items or blocks is pinned only after its
+Java build is staged, so a server never starts a release without its
+registries. A release that targets another distro or requires a capability
+the distro lacks fails `template.publish` with the usual manifest error,
+and the controller logs it for the group.
+
+## Consumer identity
+
+Each instance is its own consumer, named by its instance ID. The grant
+allows every built-in definition a server compiles, every release output
+and the item allocation. Its capabilities are the release's
+`required_capabilities`, which control already checked against the distro.
+The server presents its own capabilities when it opens the cache. If it
+lacks one the release needs, the Kraken compiler rejects the view and the
+server does not become ready.
+
+## Failure and recovery
+
+- **No pin:** nothing is fetched and no section is written, so the server
+  runs vanilla.
+- **Same pin after a restart:** the node reopens the verified cache with
+  the recorded settings and reuses it without asking control, so a restart
+  works while control is unreachable.
+- **Release cannot be fetched or verified:** the node reports the instance
+  `failed` with a reason in its status: `content_unavailable` (retried
+  within the restart limit), `content_forbidden`, `content_rejected` or
+  `content_staging_failed`. During a rollout the replacement never becomes
+  ready, the health gate rolls the group back and the previous instances
+  keep serving. The controller does not retry a pin whose rollout rolled
+  back until the environment moves again.
+- **Another release in the data directory:** the node discards the cache
+  first, so the server cannot restore a different slot.
+
+The instance status (`instance.list`, and so the CLI, MCP and Studio)
+reports the release a running server verified as `runtime.release`.
+
+## Code
+
+- `crates/atoll-control/src/content.rs`: the policy, `group.content.set`,
+  the follow planner and the assignment check for `node.content`.
+- `crates/atoll-ops/src/follow.rs`: `node.content`, the content pins that
+  `node.artifact` accepts and the controller pass.
+- `crates/atoll-node/src/content.rs`: provisioning and the rendered
+  sections.
+- `crates/atoll-server/src/content.rs`: the release-level `[content]`
+  section. A standalone host can still name one required entry and its
+  schema instead.
+- `crates/atoll-kraken`: `Grant::pinned` projects one exact release, and
+  `View::release` names the restored release.

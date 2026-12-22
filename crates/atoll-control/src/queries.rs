@@ -432,23 +432,22 @@ impl FetchArtifact {
             .map_err(|_| crate::missing("Assigned arena must be a verified small native snapshot"))
     }
 
+    /// The running lifetime's manifest, for callers that authorize further
+    /// pins of the same assignment, such as its content release.
+    pub fn assigned(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Manifest, ApiError> {
+        crate::content::assigned(
+            tx,
+            scope,
+            (self.network_id, self.node_id),
+            (self.instance_id, self.generation),
+        )
+    }
+
     /// Authorize before opening the blob. The store verifies its digest on read.
     pub fn fetch(&self, store: &Store, scope: Boundary) -> Result<Vec<u8>, ApiError> {
         store.read(|tx| {
-            let s = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
-            let a = s
-                .desired
-                .assignments
-                .get(&self.instance_id)
-                .filter(|a| a.node_id == self.node_id)
-                .ok_or_else(forbidden)?;
-            if a.generation != self.generation
-                || a.intent != crate::Intent::Run
-                || a.phase(&s.observed).terminal()
-            {
-                return Err(crate::conflict("Assignment changed during artifact transfer").into());
-            }
-            if !crate::maps::assigned_manifest(tx, &s.desired, a)?
+            if !self
+                .assigned(tx, scope)?
                 .retained_blobs()
                 .any(|pin| pin == self.digest)
             {
@@ -456,6 +455,11 @@ impl FetchArtifact {
             }
             Ok(())
         })?;
+        self.read_blob(store)
+    }
+
+    /// Read an already authorized pin. The store verifies its digest on read.
+    pub fn read_blob(&self, store: &Store) -> Result<Vec<u8>, ApiError> {
         store.blobs().get(self.digest).map_err(|error| match error {
             BlobError::Corrupt => crate::missing("Assigned artifact failed verification"),
             BlobError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {

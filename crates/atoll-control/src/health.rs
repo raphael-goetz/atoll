@@ -721,6 +721,7 @@ mod tests {
                 counter: None,
                 placement: None,
                 canary: None,
+                content: None,
                 rollout: None,
                 manual: None,
             },

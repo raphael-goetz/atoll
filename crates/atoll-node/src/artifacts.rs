@@ -26,6 +26,8 @@ pub(crate) enum PrepareError {
     Config,
     #[error("this node cannot materialize the requested map snapshot")]
     Map,
+    #[error("pinned configuration names another distro than the manifest")]
+    Distro,
 }
 
 impl PrepareError {
@@ -38,6 +40,7 @@ impl PrepareError {
             Self::Io(_) => "staging_failed",
             Self::Config => "invalid_configuration",
             Self::Map => "unsupported_map_snapshot",
+            Self::Distro => "distro_mismatch",
         }
     }
 }
@@ -122,6 +125,20 @@ fn render(
         Ipv4Addr::LOCALHOST.to_string().into(),
     );
     server.insert("port".into(), i64::from(work.assignment.port).into());
+    // The manifest is the authority on the runtime profile. Server distros
+    // are written as-is; roles without a server profile keep none.
+    if matches!(
+        work.manifest.distro.as_str(),
+        "lobby" | "arena" | "build" | "survival" | "dev"
+    ) {
+        let distro = Value::String(work.manifest.distro.clone());
+        match server.get("distro") {
+            Some(configured) if *configured != distro => return Err(PrepareError::Distro),
+            _ => {
+                server.insert("distro".into(), distro);
+            }
+        }
+    }
     server.insert("data_dir".into(), "../data".into());
     // Omitted player capacity means no advertised seats. The engine interprets
     // a literal zero as unlimited, so retain its configured limit in that case.
@@ -220,6 +237,24 @@ mod tests {
             run(&job),
             Err(PrepareError::Blob(BlobError::Corrupt))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn the_manifest_distro_reaches_the_server_configuration() -> TestResult {
+        let cache = tempfile::tempdir()?;
+        let stage = BlobStore::open(cache.path())?;
+        let mut job = work(stage.put(b"runtime")?, stage.put(b"[server]")?)?;
+        let attempt = tempfile::tempdir()?;
+        let run = |job: &Work| prepare(cache.path(), attempt.path(), job, 5000, None);
+        run(&job)?;
+        let rendered: Table =
+            toml::from_str(&fs::read_to_string(attempt.path().join("atoll.toml"))?)?;
+        assert_eq!(rendered["server"]["distro"].as_str(), Some("lobby"));
+        job.manifest.configuration = stage.put(b"[server]\ndistro = 'lobby'")?;
+        run(&job)?;
+        job.manifest.configuration = stage.put(b"[server]\ndistro = 'survival'")?;
+        assert!(matches!(run(&job), Err(PrepareError::Distro)));
         Ok(())
     }
 

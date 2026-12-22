@@ -85,7 +85,7 @@ pub(super) async fn load(
     let path = data.join("items");
     let registry = tokio::task::spawn_blocking(move || {
         if let Some(active) = active {
-            let artifact = |name| active.view.artifact_for(active.entry, name);
+            let artifact = |name| active.artifact(name);
             match (artifact("manifest"), artifact("registry")) {
                 (Some(manifest), Some(registry)) => return verify(pin, manifest, registry),
                 (None, None) => {}

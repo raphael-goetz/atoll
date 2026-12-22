@@ -487,6 +487,7 @@ impl Change for CreateGroup {
             counter: None,
             placement: self.placement.clone(),
             canary: None,
+            content: None,
             rollout: None,
             manual: None,
         };

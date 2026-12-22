@@ -12,7 +12,7 @@ use atoll_auth::Authenticator;
 use atoll_control::{
     Capacity, CreateEnvironment, CreateGroup, CreateNetwork, CreateTemplate, Environment, Group,
     GroupKind, JAVA_PROTOCOL, Manifest, Network, Node, Policy, PortRange, PublishTemplate,
-    RegisterNode, ResourceProfile, Resources, Revision, Template, WorldPolicy,
+    RegisterNode, ResourceProfile, Resources, Revision, SetContentPolicy, Template, WorldPolicy,
 };
 use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configuration, configure};
 use atoll_ops::{Call, Context, Mode, Plan, Principal, Registry};
@@ -430,7 +430,7 @@ async fn lobby(
         }
         Some(_) => Err(conflicting_installation()),
         None => {
-            apply(
+            let group: Group = apply(
                 registry,
                 setup,
                 "group.create",
@@ -444,6 +444,19 @@ async fn lobby(
                     policy: Some(Policy::Fixed { replicas: 1 }),
                     placement: None,
                     capacity: None,
+                },
+            )
+            .await?;
+            // The bundled lobby follows the default Kraken environment, so a
+            // published release reaches it without any further step.
+            apply(
+                registry,
+                setup,
+                "group.content.set",
+                SetContentPolicy {
+                    network_id,
+                    group_id: group.id,
+                    follow: Some(ENVIRONMENT.into()),
                 },
             )
             .await

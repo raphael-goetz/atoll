@@ -68,6 +68,7 @@ fn scenario(policy: Policy) -> (Desired, GroupId, NodeId) {
             counter: None,
             placement: None,
             canary: None,
+            content: None,
             rollout: None,
             manual: None,
         },
