@@ -843,3 +843,69 @@ async fn scope_lists_are_bounded_unique_and_well_formed() {
     assert_eq!(listed.unwrap()["entries"], json!([]));
     set(channels(64)).await.unwrap();
 }
+
+#[tokio::test]
+async fn delegated_credentials_never_change_the_staff_directory() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let scope = Scope::Network(network);
+    let owner = team.session(&token, network);
+    let first = team.moderator(network, "first").await;
+    let account = first.principal.id.clone();
+    let set = json!({"account_id":account, "limits":{"rank":5, "max_duration_secs":600,
+        "scopes":["network"], "address_ranges":false}});
+    confirmed(&team.registry, &owner, "moderation.staff.set", set.clone())
+        .await
+        .unwrap();
+    for (name, kind) in [("api", PrincipalKind::Api), ("agent", PrincipalKind::Agent)] {
+        let issued = confirmed(
+            &team.registry,
+            &team.admin,
+            "token.create",
+            json!({"kind":name, "label":name, "scope":scope,
+                "capabilities":["moderation.staff"],
+                "expires_at":Timestamp::now().checked_add(Duration::from_secs(3600)).unwrap()}),
+        )
+        .await
+        .unwrap();
+        let secret = issued["token"].as_str().unwrap();
+        let principal = team.auth.authenticate(secret, kind, Some(scope.clone()));
+        let delegate = team.auth.context(principal.unwrap());
+        // It holds the grant, so only its kind stands in the way.
+        assert!(delegate.principal.allows("moderation.staff"), "{name}");
+        for (operation, input) in [
+            ("moderation.staff.set", set.clone()),
+            ("moderation.staff.remove", json!({"account_id":account})),
+        ] {
+            let error = confirmed(&team.registry, &delegate, operation, input)
+                .await
+                .unwrap_err();
+            refused(&error, ErrorCode::Forbidden, "staff session");
+        }
+    }
+    let listed = read(&team.registry, &owner, "moderation.staff.list", json!({})).await;
+    assert_eq!(listed.unwrap()["revision"], 1);
+}
+
+#[tokio::test]
+async fn a_stale_directory_revision_is_a_conflict() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let first = team.moderator(network, "first").await;
+    let set = async |revision: u64, rank: u16| {
+        let input = json!({"account_id":first.principal.id, "expected_revision":revision,
+            "limits":{"rank":rank, "max_duration_secs":600, "scopes":["network"],
+                "address_ranges":false}});
+        confirmed(&team.registry, &owner, "moderation.staff.set", input).await
+    };
+    assert_eq!(set(0, 5).await.unwrap()["revision"], 1);
+    refused(
+        &set(0, 6).await.unwrap_err(),
+        ErrorCode::Conflict,
+        "moderation.staff.list",
+    );
+    let listed = read(&team.registry, &owner, "moderation.staff.list", json!({})).await;
+    assert_eq!(listed.unwrap()["entries"][0]["limits"]["rank"], 5);
+    assert_eq!(set(1, 6).await.unwrap()["revision"], 2);
+}

@@ -578,6 +578,61 @@ mod retention {
     }
 
     #[test]
+    fn an_erasure_request_clears_evidence_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let staff = AccountId::generate();
+        let base = Timestamp::now();
+        let id = store
+            .write(|tx| {
+                let id = cases::open(
+                    tx,
+                    network,
+                    staff,
+                    PlayerRef::generate(),
+                    "Griefing".into(),
+                    &["chat log 12:04".to_owned(), "screenshot 7".to_owned()],
+                    base,
+                )?
+                .case_id;
+                for change in [
+                    Edit::Claim,
+                    Edit::Resolve(Resolution::NoAction, "ok".into()),
+                ] {
+                    let revision = cases::get(tx, network, id)?.revision;
+                    cases::edit(tx, network, id, revision, staff, change, base)?;
+                }
+                Ok(id)
+            })
+            .unwrap();
+        let get = || store.read(|tx| Ok(cases::get(tx, network, id)?)).unwrap();
+        assert!(get().has_evidence());
+        let who = Subject {
+            network,
+            player: "00000000-0000-4000-8000-000000000003"
+                .parse::<PlayerId>()
+                .unwrap(),
+            reference: PlayerRef::generate(),
+            account: Some(staff),
+        };
+        let outcome = store
+            .write(|tx| Ok(privacy::erase(tx, who, base, |_| Ok(Protection::Ordinary))?))
+            .unwrap();
+        assert_eq!(outcome.removed, [(network, id)]);
+        let erased = get();
+        assert!(!erased.has_evidence());
+        assert!(erased.timeline.iter().all(|event| match &event.kind {
+            EventKind::EvidenceReferenced { reference } => reference.is_empty(),
+            _ => true,
+        }));
+        assert_eq!(
+            erased.timeline.last().unwrap().kind,
+            EventKind::EvidenceErased { count: 2 }
+        );
+    }
+
+    #[test]
     fn erasing_a_moderator_unlinks_the_cases_moved_from_and_to_them() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
