@@ -87,7 +87,7 @@ viewers do not count towards the starts per tick.
 
 A recording may last ten minutes and take 32 MiB. The build measures each
 recording once and refuses files with damaged pages or a length that is too short
-for their audio packets.
+for the audio they contain.
 
 ## Playback
 
