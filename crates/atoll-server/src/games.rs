@@ -20,6 +20,7 @@ use atoll_game_host::{
     Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchError, MatchStatus, RoundOutcome,
 };
 use atoll_pumpkin::{CommandError, CommandQueue, MatchId, MatchPlayer};
+use atoll_types::PlayerId;
 use tracing::warn;
 
 /// Engine tick length. One game tick is delivered per step.
@@ -29,6 +30,8 @@ pub const STEP: Duration = Duration::from_millis(50);
 pub struct MatchGames {
     host: GameHost,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
+    // Guest handles of the players in `matches`. Lock `matches` first.
+    handles: Mutex<HashMap<(MatchId, PlayerId), u32>>,
 }
 
 /// What one step did.
@@ -48,12 +51,17 @@ impl MatchGames {
         Ok(Arc::new(Self {
             host: GameHost::new(policy)?,
             matches: Mutex::default(),
+            handles: Mutex::default(),
         }))
     }
 
     /// The host that validates and activates builds.
     pub fn host(&self) -> &GameHost {
         &self.host
+    }
+
+    fn handles(&self) -> std::sync::MutexGuard<'_, HashMap<(MatchId, PlayerId), u32>> {
+        self.handles.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<MatchId, GameMatch>> {
@@ -121,9 +129,11 @@ impl MatchGames {
 
     /// Close the game of a match, for example when the arena closes it.
     pub fn detach(&self, id: MatchId) {
-        if let Some(mut game) = self.lock().remove(&id) {
+        let mut matches = self.lock();
+        if let Some(mut game) = matches.remove(&id) {
             game.close();
         }
+        self.handles().retain(|(of, _), _| *of != id);
     }
 
     /// Start the next round of a match's game.
@@ -146,6 +156,27 @@ impl MatchGames {
         if let Some(game) = self.lock().get_mut(&id) {
             game.signal(name, payload);
         }
+    }
+
+    /// Deliver a signal from a player to the running match they are in. The
+    /// match must run the build with this component digest. The payload is the
+    /// player's handle in that match, in decimal.
+    pub fn signal_from(&self, player: PlayerId, component: &str, name: &str) -> anyhow::Result<()> {
+        let mut matches = self.lock();
+        let (id, game) = matches
+            .iter_mut()
+            .find(|(_, game)| {
+                game.status() == &MatchStatus::Running && game.players().contains(&player.0)
+            })
+            .context("the player is in no match with a running game")?;
+        anyhow::ensure!(
+            game.build().digest() == component,
+            "the player's match runs another game or build"
+        );
+        let handle = self.handles().get(&(*id, player)).copied();
+        let handle = handle.context("the player has no handle in this match")?;
+        game.signal(name, &handle.to_string());
+        Ok(())
     }
 
     /// Run `inspect` on a match's game.
@@ -235,13 +266,16 @@ impl MatchGames {
                 .filter(|uuid| !uuids.contains(uuid))
             {
                 game.player_left(gone);
+                self.handles().remove(&(*id, PlayerId(gone)));
             }
             let known: BTreeSet<_> = game.players().into_iter().collect();
             for player in present
                 .iter()
                 .filter(|player| !known.contains(&player.uuid))
             {
-                game.player_joined(player.uuid, &player.name);
+                if let Some(handle) = game.player_joined(player.uuid, &player.name) {
+                    self.handles().insert((*id, PlayerId(player.uuid)), handle);
+                }
             }
             game.tick();
             ticked += 1;

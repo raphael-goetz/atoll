@@ -48,8 +48,7 @@ fn documented_pages_and_conversation_check_every_binding_and_reference() {
     let npc = schema(&catalog, NPC);
     let pages = example(GUIDE, 1);
     let guide = example(GUIDE, 2);
-    let check =
-        |permission: &str| matches!(permission, "routes.transfer" | "games.emit" | "menus.open");
+    let check = |permission: &str| matches!(permission, "routes.transfer" | "cms.write");
     let edges = local(&menu, &pages, &check).unwrap();
     assert_eq!(
         edges
@@ -135,7 +134,7 @@ fn rejects_invalid_skins_broken_dialogue_and_unauthorized_direct_actions() {
     let mut guide = example(GUIDE, 2);
     guide["on_click"] = json!({"kind":"give_reward","reward":"cnt_01J00000000000000000000004"});
     assert_eq!(
-        local(&schema, &guide, &|p| p == "menus.open").unwrap_err(),
+        local(&schema, &guide, &|p| p == "cms.write").unwrap_err(),
         "/on_click/reward"
     );
     guide["dialogue"][0]["choices"]

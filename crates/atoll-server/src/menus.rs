@@ -7,14 +7,14 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use atoll_content::{
     ContentId, HudRegistry, ItemRegistry, SPACE_FONT,
     rich_text::{Value, Values, normalize_locale},
     space_advances,
 };
 use atoll_kraken::{
-    builtin::{Action, Menu, RenderedPage},
+    builtin::{Action, Game, Menu, RenderedPage},
     client::View,
 };
 use atoll_ops::{
@@ -23,14 +23,16 @@ use atoll_ops::{
 };
 use atoll_pack::compiler::{release_hud_registry, release_registries};
 use atoll_pumpkin::{
-    MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus, OPEN_PERMISSION,
-    RunningEngine,
+    EMIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus,
+    OPEN_PERMISSION, RunningEngine,
     items::{ItemActionKind, ItemEvent, ItemListener},
 };
 use atoll_types::{PlayerId, ReleaseId, Timestamp};
 use serde_json::{Value as Json, json};
 use tokio::sync::mpsc;
-use tracing::{info, warn};
+use tracing::warn;
+
+use crate::games::MatchGames;
 
 /// Paging action IDs, above every slot index.
 const PREVIOUS: u32 = 100;
@@ -40,6 +42,15 @@ const NEXT: u32 = 101;
 #[derive(Default)]
 struct Content {
     menus: BTreeMap<ContentId, Menu>,
+    games: BTreeMap<ContentId, Game>,
+}
+
+/// A game event of an allowed click, sent after the menu state is unlocked.
+#[derive(Debug, PartialEq)]
+struct Signal {
+    player: PlayerId,
+    component: String,
+    event: String,
 }
 
 /// Turns the allowed use of an item into a request to open its menu. The
@@ -315,12 +326,12 @@ impl State {
 
     // Each event refers to the revision it was made against. Anything for
     // an older view is ignored; the engine already refused stale clicks.
-    fn event(&mut self, menus: &Menus, event: MenuEvent) -> Result<()> {
+    fn event(&mut self, menus: &Menus, event: MenuEvent) -> Result<Option<Signal>> {
         let Some(open) = self.open.get(&event.player) else {
-            return Ok(());
+            return Ok(None);
         };
         if open.revision != event.revision {
-            return Ok(());
+            return Ok(None);
         }
         match event.kind {
             MenuEventKind::Closed => {
@@ -352,15 +363,37 @@ impl State {
                         );
                         self.turn(menus, event.player, menu, 0)?;
                     }
-                    other => {
-                        // Operation, game event, kit and reward dispatch are
-                        // not wired to the menu runtime yet.
-                        info!(action = ?std::mem::discriminant(&other), "menu action not dispatched");
+                    Action::EmitEvent { game, event: name } => {
+                        ensure!(
+                            menus.allows(event.player, EMIT_PERMISSION),
+                            "player may not send game events"
+                        );
+                        let game = self
+                            .content
+                            .games
+                            .get(&game)
+                            .context("game not in the active release")?;
+                        ensure!(game.has_event(&name), "game does not declare the event");
+                        return Ok(Some(Signal {
+                            player: event.player,
+                            component: game.component.to_string(),
+                            event: name,
+                        }));
+                    }
+                    Action::RunOperation { .. } => {
+                        bail!("run_operation refused: servers cannot request operations")
+                    }
+                    Action::Transfer { .. } => {
+                        bail!("transfer refused: servers cannot ask the proxy for a transfer")
+                    }
+                    Action::GiveKit { .. } => bail!("give_kit refused: kits are not available"),
+                    Action::GiveReward { .. } => {
+                        bail!("give_reward refused: rewards are not available")
                     }
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -369,6 +402,7 @@ impl State {
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
+    games: Option<Arc<MatchGames>>,
 ) -> Result<Commands> {
     let Some((view, _)) = active else {
         return Ok(Commands::default());
@@ -388,8 +422,12 @@ pub(crate) fn install(
             .iter::<Menu>()
             .map(|(id, menu)| (id, menu.clone()))
             .collect(),
+        games: view
+            .iter::<Game>()
+            .map(|(id, game)| (id, game.clone()))
+            .collect(),
     };
-    Ok(start(engine, content, items, huds))
+    Ok(start(engine, content, items, huds, games))
 }
 
 fn start(
@@ -397,6 +435,7 @@ fn start(
     content: Content,
     items: Option<ItemRegistry>,
     huds: Option<HudRegistry>,
+    games: Option<Arc<MatchGames>>,
 ) -> Commands {
     let (menus, mut events) = engine.install_menus();
     let (requests, mut uses) = mpsc::unbounded_channel();
@@ -423,7 +462,12 @@ fn start(
                 biased;
                 event = events.recv() => {
                     let Some(event) = event else { return };
-                    lock(&shared).event(&pump, event).context("menu action")
+                    let signal = lock(&shared).event(&pump, event);
+                    match signal {
+                        Ok(Some(signal)) => send(games.clone(), signal).await,
+                        other => other.map(|_| ()),
+                    }
+                    .context("menu action")
                 }
                 Some((player, menu)) = uses.recv() => {
                     lock(&shared).open_with_item(&pump, player, menu).context("menu item")
@@ -437,6 +481,16 @@ fn start(
     Commands {
         runtime: Some((menus, state)),
     }
+}
+
+// Guests run under the lock the signal needs, so wait on a blocking worker.
+// Waiting for the result keeps the order of a player's clicks.
+async fn send(games: Option<Arc<MatchGames>>, signal: Signal) -> Result<()> {
+    let games = games.context("no game runs on this server")?;
+    tokio::task::spawn_blocking(move || {
+        games.signal_from(signal.player, &signal.component, &signal.event)
+    })
+    .await?
 }
 
 impl Commands {
@@ -480,7 +534,8 @@ impl Commands {
 mod tests {
     use std::time::Duration;
 
-    use atoll_pumpkin::{Engine, EngineConfig, WorldKind};
+    use atoll_game_host::{Capability, GameManifest, HostPolicy, testing};
+    use atoll_pumpkin::{Distro, Engine, EngineConfig, MatchTemplate, WorldKind};
     use atoll_testkit::{Bot, BotEvent, BotOptions};
     use atoll_wire::menus::{ClickMode, WindowPacket, WindowStack};
     use tokio::time::{Instant, sleep, timeout};
@@ -534,6 +589,23 @@ mod tests {
                 return Ok(window);
             }
         }
+    }
+
+    /// Click once and wait for the contents that answer the click. They carry
+    /// the state the next click needs.
+    async fn press(bot: &mut Bot, window: Window, slot: i16) -> Result<Window> {
+        bot.click_window(window.id, window.state, slot, 0, ClickMode::Pickup)
+            .await?;
+        contents(bot).await
+    }
+
+    /// Click a paging arrow once and wait for the other page.
+    async fn turn(bot: &mut Bot, window: Window, slot: i16, text: &str) -> Result<Window> {
+        let mut window = press(bot, window, slot).await?;
+        while window.name(0) != Some(text) {
+            window = contents(bot).await?;
+        }
+        Ok(window)
     }
 
     /// The first contents after a menu window opened.
@@ -627,7 +699,7 @@ mod tests {
                     {"index": 0, "item": item, "label": text("Info")}]}]))?,
             ),
         ]);
-        let mut commands = start(&engine, Content { menus }, None, None);
+        let mut commands = start(&engine, only(menus), None, None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         let other = Bot::connect(engine.local_addr(), BotOptions::named("Other")).await?;
         online(&engine, 2).await;
@@ -686,10 +758,7 @@ mod tests {
                 {"index": 0, "item": item, "label": {"translations": {}, "packaged": name}}]})
         };
         let menu = menu(json!([page("One"), page("Two")]))?;
-        let content = Content {
-            menus: BTreeMap::from([(shop, menu)]),
-        };
-        let mut state = State::new(content, None, None);
+        let mut state = State::new(only(BTreeMap::from([(shop, menu)])), None, None);
         let (menus, mut events) = engine.install_menus();
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
@@ -754,7 +823,7 @@ mod tests {
         ]))?;
         menu.opened_by = vec![compass, pass];
         let menus = BTreeMap::from([(shop, menu)]);
-        let _commands = start(&engine, Content { menus }, None, None);
+        let _commands = start(&engine, only(menus), None, None, None);
         let (sender, mut used) = mpsc::unbounded_channel();
         engine.subscribe_items(Arc::new(Uses(sender)));
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
@@ -794,6 +863,133 @@ mod tests {
         denied.use_item(0, 2).await?;
         assert_eq!(next_window(&mut denied).await?, 1);
         denied.disconnect().await?;
+        bot.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    fn only(menus: BTreeMap<ContentId, Menu>) -> Content {
+        Content {
+            menus,
+            ..Content::default()
+        }
+    }
+
+    fn offline_uuid(name: &str) -> uuid::Uuid {
+        let digest = md5::compute(format!("OfflinePlayer:{name}")).0;
+        uuid::Builder::from_md5_bytes(digest).into_uuid()
+    }
+
+    /// The next text a game sent.
+    async fn game_text(bot: &mut Bot) -> Result<String> {
+        let event = bot
+            .wait_for(
+                |e| matches!(e, BotEvent::SystemMessage(text) if text.contains(" ok")),
+                WAIT,
+            )
+            .await?;
+        let BotEvent::SystemMessage(text) = event else {
+            unreachable!()
+        };
+        Ok(text)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_click_sends_one_event_to_the_game_of_the_viewers_match() -> Result<()> {
+        // Share the built guests with the integration tests of this package.
+        let binary = std::env::current_exe()?;
+        let target = binary
+            .ancestors()
+            .find(|dir| dir.join(".rustc_info.json").exists())
+            .context("target directory")?
+            .join("tmp");
+        let guests = tokio::task::spawn_blocking(move || testing::fixtures(&target))
+            .await?
+            .map_err(anyhow::Error::msg)?;
+        let bytes = std::fs::read(&guests.first)?;
+        let dir = tempfile::tempdir()?;
+        let mut config = Distro::Arena.settings();
+        config.data_dir = dir.path().join("arena");
+        config.port = 0;
+        config.online_mode = false;
+        config.view_distance = 2;
+        config.simulation_distance = 2;
+        let engine = Engine::start(config).await?;
+        let games = MatchGames::new(HostPolicy::default())?;
+        let manifest = GameManifest::new("fixture", "1").with_capability(Capability::Messages);
+        let component = games.host().activate(manifest, &bytes)?.0.digest();
+        let template = MatchTemplate {
+            map: "duel".into(),
+            revision: 1,
+            snapshot: None,
+        };
+        let played = engine.create_match(template).await?.id;
+        games.attach(played, 1, "fixture")?;
+        let driver = games.spawn(engine.commands());
+
+        let (shop, game, kit) = (
+            ContentId::generate(),
+            ContentId::generate(),
+            ContentId::generate(),
+        );
+        let slot = |index: u8, name: &str, action: Json| {
+            json!({"index": index, "item": kit, "action": action,
+                "label": {"translations": {}, "packaged": name}})
+        };
+        let emit = |event: &str| json!({"kind": "emit_event", "game": game, "event": event});
+        let page = |slots: Json| json!({"title": {"translations": {}, "packaged": "Shop"}, "rows": 1, "slots": slots});
+        let menu = menu(json!([
+            page(json!([
+                slot(0, "Greet", emit("greet")),
+                slot(1, "Kit", json!({"kind": "give_kit", "kit": kit})),
+            ])),
+            page(json!([slot(0, "Again", emit("again"))])),
+        ]))?;
+        let definition: Game = serde_json::from_value(json!({
+            "component": component,
+            "map": {"id": ContentId::generate(), "revision": 1,
+                "spawns": {"start": {"purpose": "start", "team": null}}, "regions": []},
+            "players": {"min": 1, "max": 2},
+            "initial_phase": "run", "phases": {"run": []},
+            "events": ["greet", "again"], "settings_schema": {}, "settings": {}
+        }))?;
+        let content = Content {
+            menus: BTreeMap::from([(shop, menu)]),
+            games: BTreeMap::from([(game, definition)]),
+        };
+        let mut commands = start(&engine, content, None, None, Some(Arc::clone(&games)));
+        engine.place_player(offline_uuid("Alpha"), played)?;
+        let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Alpha")).await?;
+        let deadline = Instant::now() + WAIT;
+        while games.with(played, |game| game.players().len()) != Some(1) {
+            assert!(Instant::now() < deadline, "game never saw the player");
+            sleep(Duration::from_millis(20)).await;
+        }
+        let open = format!(
+            "atoll:menu {}",
+            json!({"open": {"player": bot.uuid(), "menu": shop, "page": 0}})
+        );
+
+        // One click, one event. The kit click after it does nothing, and the
+        // event of the second page is the next thing the game says.
+        assert!(commands.handle(&open, |_| None)?);
+        let window = menu_contents(&mut bot).await?;
+        let window = press(&mut bot, window, 0).await?;
+        assert!(game_text(&mut bot).await?.contains("greet ok"));
+        let window = press(&mut bot, window, 1).await?;
+        let window = turn(&mut bot, window, 8, "Again").await?;
+        let window = press(&mut bot, window, 0).await?;
+        assert!(game_text(&mut bot).await?.contains("again ok"));
+
+        // Denied: the page turn back shows that the click before it was
+        // handled. After the grant the next text is the new event.
+        engine.set_player_permission(bot.uuid(), EMIT_PERMISSION, false);
+        let window = press(&mut bot, window, 0).await?;
+        let window = turn(&mut bot, window, 1, "Greet").await?;
+        engine.set_player_permission(bot.uuid(), EMIT_PERMISSION, true);
+        press(&mut bot, window, 0).await?;
+        assert!(game_text(&mut bot).await?.contains("greet ok"));
+        driver.abort();
         bot.disconnect().await?;
         engine.shutdown().await?;
         Ok(())

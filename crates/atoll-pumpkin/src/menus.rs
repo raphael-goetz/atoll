@@ -116,6 +116,10 @@ pub enum MenuError {
 /// by default. Deny it per player with [`RunningEngine::set_player_permission`].
 pub const OPEN_PERMISSION: &str = "atoll:menu.open";
 
+/// Permission node to send a game event with a menu click. Granted by default,
+/// deniable per player like [`OPEN_PERMISSION`].
+pub const EMIT_PERMISSION: &str = "atoll:menu.emit";
+
 /// What this server knows about a viewer, for text bound in a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuViewer {
@@ -435,15 +439,19 @@ impl RunningEngine {
 
     /// Start the menu runtime. Events of every menu arrive on the receiver.
     pub fn install_menus(&self) -> (Menus, mpsc::UnboundedReceiver<MenuEvent>) {
-        // A second installation finds the node registered already.
-        let _ = self
-            .server
-            .permission_manager
-            .register_permission(Permission::new(
+        for (node, description) in [
+            (
                 OPEN_PERMISSION,
                 "Open a menu with an item or from another menu",
-                PermissionDefault::Allow,
-            ));
+            ),
+            (EMIT_PERMISSION, "Send a game event with a menu click"),
+        ] {
+            // A second installation finds the node registered already.
+            let _ = self
+                .server
+                .permission_manager
+                .register_permission(Permission::new(node, description, PermissionDefault::Allow));
+        }
         let (events, receiver) = mpsc::unbounded_channel();
         (
             Menus {
