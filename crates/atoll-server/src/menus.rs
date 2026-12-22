@@ -1210,7 +1210,7 @@ mod tests {
         };
         let menu = menu(json!([
             page("Shop", "Info"),
-            page("Shop of <player>", "<gold><server_online:int> da</gold>"),
+            page("Shop of <player>", "<color:gold><server_online:int> da</color>"),
             page("<", "Info"),
         ]))?;
         let used: Vec<_> = menu.pages.iter().map(used).collect();
