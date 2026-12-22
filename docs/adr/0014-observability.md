@@ -18,6 +18,16 @@ Build structured Rust `tracing` and metrics into `atoll` and `atoll-server` thro
 
 Correlate traces by operation, deployment and instance generation. Keep unique request IDs in traces, use bounded metric labels and omit personal data and secrets. Collect engine signals through `atoll-pumpkin` ([ADR-0002](0002-pumpkin-integration.md)). Keep profiling hooks available for controlled diagnostics and use `atoll-testkit` for repeatable distro benchmarks.
 
+## Status note, 22 December 2026
+
+The decision stands. This part of it is built:
+
+- `atoll-observe` provides tracing and a metric registry that renders [Prometheus text](../../crates/atoll-observe/src/metrics.rs).
+- Node heartbeats carry the tick metrics of each game server and the memory and CPU use of its process. Studio shows memory and tick rate on the instance page, and `node.health` returns the recent samples.
+- `atoll-server` and `atoll-proxy` write the text to a file when `ATOLL_STATS_FILE` is set. This is a benchmark hook. Servers that a node starts do not receive the variable.
+
+The Prometheus text endpoint is not built. The [API routes](../../crates/atoll-api/src/lib.rs) contain none and the proxy opens no metrics port, so the scrape checks under [Verification](#verification) cannot run yet. [CL-046](../requirements/cloud.md#recovery-secrets-and-operator-visibility) tracks the export as optional.
+
 ## Consequences
 
 Local retention consumes a bounded share of memory and disk. Under pressure, account for dropped telemetry and show stale samples as missing. Keep slow exporters off the tick thread. The durable audit in [ADR-0013](0013-security-and-privacy.md) must survive telemetry loss.
