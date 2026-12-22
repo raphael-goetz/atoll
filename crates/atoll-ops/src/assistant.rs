@@ -947,11 +947,19 @@ fn proposable(host: &AssistantHost, ctx: &Context, name: &str) -> Result<(), Api
 }
 
 /// Check everything that would make a draft fail after the model answered:
-/// the caller's grants and the content schema stored for the network. A
-/// refused turn calls no model, charges nothing and leaves no draft.
-fn draftable(host: &AssistantHost, ctx: &Context, kind: DraftKind) -> Result<(), ApiError> {
+/// the caller's grants, the environment and the content schema stored for the
+/// network. A refused turn calls no model, charges nothing and leaves no draft.
+fn draftable(
+    host: &AssistantHost,
+    ctx: &Context,
+    kind: DraftKind,
+    environment: &str,
+) -> Result<(), ApiError> {
     for operation in ["kraken.draft.create", "kraken.draft.add"] {
-        proposable(host, ctx, operation).map_err(|_| {
+        // Every Kraken change also reads content as the caller.
+        let readable = ctx.principal.allows(kraken::READ);
+        let allowed = proposable(host, ctx, operation).is_ok() && readable;
+        allowed.then_some(()).ok_or_else(|| {
             let mut error = ApiError::new(
                 ErrorCode::Forbidden,
                 "Your role may not create content drafts. Ask an admin for a role that may, such as developer",
@@ -960,8 +968,15 @@ fn draftable(host: &AssistantHost, ctx: &Context, kind: DraftKind) -> Result<(),
             error
         })?;
     }
+    let cms = kraken::service(ctx)?;
+    if !cms.environments()?.iter().any(|e| e.name == environment) {
+        return Err(invalid(
+            "/environment",
+            "This Kraken environment does not exist. Choose an existing one, such as dev",
+        ));
+    }
     let (schema, version) = draft_schema(kind);
-    let stored = kraken::service(ctx)?.schema(schema, version)?;
+    let stored = cms.schema(schema, version)?;
     let message = match (stored, atoll_kraken::builtin::pack_schema(schema)) {
         (None, _) => {
             "The content schema for this kind is not installed. Open Kraken CMS and choose Install pack schemas"
@@ -999,7 +1014,7 @@ impl ReadOperation for TakeTurn {
         }
         let kind = match (input.mode, input.kind, &input.environment) {
             (AssistantMode::Draft, Some(kind), Some(env)) if !env.is_empty() => {
-                draftable(&host, ctx, kind)?;
+                draftable(&host, ctx, kind, env)?;
                 Some(kind)
             }
             (AssistantMode::Draft, ..) => {

@@ -909,3 +909,30 @@ async fn a_provider_named_localhost_answers_on_ipv4_only() {
         .unwrap();
     assert_eq!(turn["answer"], "Hello.");
 }
+
+#[tokio::test]
+async fn a_draft_that_cannot_be_planned_never_reaches_the_model() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([answer("demo:ember_blade", f.item())])
+        .await
+        .unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    // A custom role may hold cms.write without content.read.
+    let writer = f.user(&["assistant.use", "cms.write"]);
+    let mut draft = json!({"mode":"draft","kind":"item","environment":"dev","prompt":"A blade"});
+    let refused = writer.turn(draft.clone()).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden, "{refused:?}");
+    assert!(refused.message.contains("may not create content drafts"));
+    draft["environment"] = json!("nowhere");
+    let unknown = user.turn(draft).await.unwrap_err();
+    assert_eq!(unknown.code, ErrorCode::InvalidInput, "{unknown:?}");
+    assert_eq!(unknown.details["path"], "/environment");
+    assert!(fake.requests().is_empty());
+    let status = user
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["usage"]["requests"], 0);
+    assert_eq!(status["usage"]["tokens_used"], 0);
+}

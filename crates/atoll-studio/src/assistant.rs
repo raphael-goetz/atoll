@@ -329,10 +329,13 @@ fn applied_note(staged: bool) -> &'static str {
     }
 }
 
-/// Drafting ends in `kraken.draft.create`; the catalog lists it for exactly
-/// the sessions that may run it.
+/// Drafting ends in `kraken.draft.create`, which also reads content. The
+/// catalog lists an operation for exactly the sessions that hold its grant,
+/// and `kraken.draft.list` needs the grant to read.
 fn can_draft(catalog: &[atoll_types::OperationDescriptor]) -> bool {
-    catalog.iter().any(|op| op.name == "kraken.draft.create")
+    ["kraken.draft.create", "kraken.draft.list"]
+        .iter()
+        .all(|name| catalog.iter().any(|op| op.name == *name))
 }
 
 /// The Tern drawer opened from the header button.
@@ -514,6 +517,21 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drafting_needs_the_grants_to_write_and_to_read_content() {
+        let op = |name: &str| -> atoll_types::OperationDescriptor {
+            serde_json::from_value(
+                json!({"name":name,"version":1,"summary":"","description":"",
+                "capability":"content.read","risk":"read","idempotent":true,"supports_plan":false,
+                "input_schema":{},"output_schema":{}}),
+            )
+            .unwrap()
+        };
+        let (create, list) = (op("kraken.draft.create"), op("kraken.draft.list"));
+        assert!(can_draft(&[create.clone(), list.clone()]));
+        assert!(!can_draft(&[create]) && !can_draft(&[list]));
+    }
 
     #[test]
     fn a_staged_item_links_to_the_item_editor() {
