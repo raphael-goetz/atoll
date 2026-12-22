@@ -57,7 +57,13 @@ carry them out at the tick boundary.
 command such as `/link K7…`. The staff member types it in the game with the
 character to use. The proxy consumes the command, so no server and no other
 player sees it. A code works once, for five minutes, and only while the
-staff session that created it is valid. Remove a link with `player.unlink`.
+staff session that created it is valid.
+
+The code alone links nothing. The game names the staff account and asks for
+`/link confirm`, within the same five minutes. So nobody is linked without
+reading whose account it is. The player can end the link at any time with
+`/link remove`, which also ends a running observation. Staff with
+`players.links` can use `player.unlink`.
 
 ### Who carries out the steps
 

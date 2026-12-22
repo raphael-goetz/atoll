@@ -536,19 +536,34 @@ async fn a_code_from_studio_links_the_character_that_types_it_once() {
         let command = answer["command"].as_str().unwrap();
         command.strip_prefix("/link ").unwrap().to_owned()
     };
-    let redeem = |code: String| {
-        f.host
-            .auth
-            .game_command(&game, Command::Link(code))
-            .unwrap()
-    };
+    let run = |command| f.host.auth.game_command(&game, command).unwrap();
+    let redeem = |code: String| run(Command::Link(code));
     // A newer code replaces the first, and an unknown one links nothing.
     assert!(redeem(code(&first)).starts_with("Unknown or expired"));
     assert!(redeem("AAAAAAAAAAAA".into()).starts_with("Unknown or expired"));
     assert!(f.host.plan(&staff, "observe.start", &start).await.is_err());
-    assert!(redeem(code(&second)).contains("now linked"));
+    assert!(run(Command::ConfirmLink).starts_with("Nothing to confirm"));
+
+    // The code alone links nothing. The player sees whose account it is, and
+    // another player cannot answer for them.
+    let question = redeem(code(&second));
+    assert!(question.contains("scout") && question.contains("/link confirm"));
+    assert!(f.host.plan(&staff, "observe.start", &start).await.is_err());
+    let confirm = f.host.auth.game_command(&f.target, Command::ConfirmLink);
+    assert!(confirm.unwrap().starts_with("Nothing to confirm"));
     assert!(redeem(code(&second)).starts_with("Unknown or expired"));
+    assert!(run(Command::ConfirmLink).contains("now linked"));
+    assert!(run(Command::ConfirmLink).starts_with("Nothing to confirm"));
     f.host.plan(&staff, "observe.start", &start).await.unwrap();
+
+    // The player takes it back without any staff permission.
+    assert!(run(Command::RemoveLink).contains("no longer linked"));
+    assert!(run(Command::RemoveLink).contains("not linked"));
+    assert!(f.host.plan(&staff, "observe.start", &start).await.is_err());
+    f.host
+        .plan(&staff, "observe.link", &json!({}))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

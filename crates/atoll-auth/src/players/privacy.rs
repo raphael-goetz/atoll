@@ -13,6 +13,7 @@ use atoll_types::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::console::{STAFF_CODES, withdraw_offer};
 pub(crate) use super::links::verify_request;
 use super::{
     EXTERNAL, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES, PROFILES, REFERENCES,
@@ -112,7 +113,7 @@ impl PrivacyRegistry {
         }
         if PLAYER_TABLES
             .iter()
-            .chain(std::iter::once(&observe::TABLE))
+            .chain(&[observe::TABLE, STAFF_CODES.name])
             .chain(additional)
             .any(|table| !covered.contains(table))
         {
@@ -458,7 +459,12 @@ fn sessions() -> PrivacySource {
 fn links() -> PrivacySource {
     PrivacySource {
         table: LINKS.name,
-        related: &[EXTERNAL.name, STAFF_LINKS.name, LINKED_SESSIONS.name],
+        related: &[
+            EXTERNAL.name,
+            STAFF_LINKS.name,
+            LINKED_SESSIONS.name,
+            STAFF_CODES.name,
+        ],
         discover: |tx, subject| {
             Ok(tx.get(LINKS, &subject)?.is_some() || tx.get(LINKED_SESSIONS, &subject)?.is_some())
         },
@@ -495,6 +501,8 @@ fn links() -> PrivacySource {
             ))
         },
         erase: |tx, subject| {
+            // An offer lives for five minutes at most and holds only the ID.
+            withdraw_offer(tx, subject)?;
             tx.delete(LINKED_SESSIONS, &subject, None)?;
             if let Some(row) = tx.get(LINKS, &subject)? {
                 for link in row.value {

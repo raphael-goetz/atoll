@@ -548,7 +548,7 @@ fn LinkCharacter() -> Element {
     let mut pending = use_signal(|| false);
     rsx! {
         Card { title: "Your staff character",
-            p { "Spectate and Teleport use the Minecraft character linked to your account. Create a code, then type the command in the game with that character." }
+            p { "Spectate and Teleport use the Minecraft character linked to your account. Create a code, type the command in the game with that character, then confirm with /link confirm." }
             Button { id: "staff-link", label: "Create link code", variant: ButtonVariant::Secondary,
                 pending: pending().then(|| "Creating".to_string()),
                 on_press: move |_| {

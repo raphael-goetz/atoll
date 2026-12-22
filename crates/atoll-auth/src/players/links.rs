@@ -562,7 +562,7 @@ pub(super) fn staff_allows(
 }
 
 /// Bind a staff account to the character whose live session presented that
-/// account's code. The interactive staff session that created the code must
+/// account's code and confirmed it. The interactive staff session that created the code must
 /// still be valid.
 pub(super) fn link_staff(
     tx: &mut WriteTx,
@@ -578,6 +578,32 @@ pub(super) fn link_staff(
     staff.check(tx, id)?;
     available(tx, subject, &account)?;
     bind(tx, subject, account, now)
+}
+
+fn unbind(tx: &mut WriteTx, subject: Subject, link: AccountLink) -> Result<(), ApiError> {
+    remove_staff_link(tx, subject, &link)?;
+    tx.delete(LINKED_SESSIONS, &subject, None)?;
+    let mut links = accounts(tx, subject)?;
+    links.retain(|l| l.generation != link.generation);
+    if links.is_empty() {
+        tx.delete(LINKS, &subject, None)?;
+    } else {
+        tx.put(LINKS, &subject, &links, None)?;
+    }
+    tx.delete(EXTERNAL, &(subject.network, link.account), None)?;
+    Ok(())
+}
+
+/// Remove the staff link at the player's own request. False if there is none.
+pub(super) fn unlink_staff(tx: &mut WriteTx, subject: Subject) -> Result<bool, ApiError> {
+    let link = accounts(tx, subject)?
+        .into_iter()
+        .find(|link| link.account.provider == LOCAL_PROVIDER);
+    let Some(link) = link else {
+        return Ok(false);
+    };
+    unbind(tx, subject, link)?;
+    Ok(true)
 }
 
 impl Mutation for Confirm {
@@ -653,16 +679,7 @@ impl Mutation for Unlink {
         tx: &mut WriteTx,
     ) -> Result<Outcome, ApiError> {
         let (subject, link) = binding(tx, ctx, &input)?;
-        remove_staff_link(tx, subject, &link)?;
-        tx.delete(LINKED_SESSIONS, &subject, None)?;
-        let mut links = accounts(tx, subject)?;
-        links.retain(|l| l.generation != link.generation);
-        if links.is_empty() {
-            tx.delete(LINKS, &subject, None)?;
-        } else {
-            tx.put(LINKS, &subject, &links, None)?;
-        }
-        tx.delete(EXTERNAL, &(subject.network, link.account), None)?;
+        unbind(tx, subject, link)?;
         Ok(Outcome::Unlinked)
     }
 }

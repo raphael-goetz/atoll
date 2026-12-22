@@ -45,8 +45,9 @@ pub const DIRECTORY: &str = "player.directory";
 const SESSIONS_GRANT: &str = "players.sessions";
 const OBSERVE_GRANT: &str = "moderation.observe";
 
-/// One unused link code per staff account. Holds no player data.
-const STAFF_CODES: Table<AccountId, StaffCode> = Table::new("players.staff_codes", 1);
+/// One link code per staff account: unused, or offered to the character that
+/// typed it and waiting for that player's confirmation.
+pub(super) const STAFF_CODES: Table<AccountId, StaffCode> = Table::new("players.staff_codes", 1);
 const CODE_LIFETIME: Duration = Duration::from_secs(300);
 const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 12;
@@ -372,11 +373,14 @@ impl Mutation for StartObservation {
 struct Empty {}
 
 #[derive(Serialize, Deserialize)]
-struct StaffCode {
+pub(super) struct StaffCode {
     network: NetworkId,
     verifier: [u8; 32],
     staff: StaffSession,
     expires_at: Timestamp,
+    /// The character that typed the code. The code is used up from then on.
+    #[serde(default)]
+    offer: Option<Subject>,
 }
 
 fn verifier(code: &str) -> [u8; 32] {
@@ -398,7 +402,7 @@ impl Operation for LinkCharacter {
     type Output = LinkCode;
     const NAME: &'static str = "observe.link";
     const SUMMARY: &'static str = "Create a code that links your staff character";
-    const DESCRIPTION: &'static str = "Returns a command to type in the game with the character you want to use for spectate and teleport. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.";
+    const DESCRIPTION: &'static str = "Returns a command to type in the game with the character you want to use for spectate and teleport. The game then names your account and asks that player to confirm. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.";
     const CAPABILITY: &'static str = OBSERVE_GRANT;
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -451,6 +455,7 @@ impl Mutation for LinkCharacter {
             verifier: verifier(&code),
             staff,
             expires_at,
+            offer: None,
         };
         tx.put(STAFF_CODES, &account, &row, None)?;
         Ok(LinkCode {
@@ -460,28 +465,93 @@ impl Mutation for LinkCharacter {
     }
 }
 
-/// Redeem a code typed by the character on `subject`'s live session.
-pub(super) fn link(tx: &mut WriteTx, subject: Subject, code: &str) -> Result<String, ApiError> {
-    let now = Timestamp::now();
-    let presented = verifier(&code.to_ascii_uppercase());
-    let mut found = None;
+const UNKNOWN: &str = "Unknown or expired code. Create a new one in Studio.";
+
+// The staff account whose code or offer matches. Drops what has expired.
+fn pending_code(
+    tx: &mut WriteTx,
+    now: Timestamp,
+    wanted: impl Fn(&StaffCode) -> bool,
+) -> Result<Option<(AccountId, StaffCode)>, ApiError> {
+    let (mut found, mut expired) = (None, Vec::new());
     tx.visit(STAFF_CODES, |account: AccountId, row| {
-        if row.value.network == subject.network && row.value.verifier == presented {
+        if row.value.expires_at <= now {
+            expired.push(account);
+        } else if wanted(&row.value) {
             found = Some((account, row.value));
         }
         Ok(())
     })?;
-    let Some((account, row)) = found else {
-        return Ok("Unknown or expired code. Create a new one in Studio.".into());
+    for account in expired {
+        tx.delete(STAFF_CODES, &account, None)?;
+    }
+    Ok(found)
+}
+
+/// Forget what `subject` was offered and has not confirmed.
+pub(super) fn withdraw_offer(tx: &mut WriteTx, subject: Subject) -> Result<(), ApiError> {
+    let mut offers = Vec::new();
+    tx.visit(STAFF_CODES, |account: AccountId, row| {
+        if row.value.offer == Some(subject) {
+            offers.push(account);
+        }
+        Ok(())
+    })?;
+    for account in offers {
+        tx.delete(STAFF_CODES, &account, None)?;
+    }
+    Ok(())
+}
+
+/// Redeem a code typed by the character on `subject`'s live session. Links
+/// nothing yet: the player reads whose account it is and confirms.
+pub(super) fn link(
+    tx: &mut WriteTx,
+    subject: Subject,
+    code: &str,
+    now: Timestamp,
+) -> Result<String, ApiError> {
+    let presented = verifier(&code.to_ascii_uppercase());
+    let found = pending_code(tx, now, |row| {
+        row.offer.is_none() && row.network == subject.network && row.verifier == presented
+    })?;
+    let Some((account, mut row)) = found else {
+        return Ok(UNKNOWN.into());
+    };
+    let staff = match crate::accounts::account(tx, account) {
+        Ok(row) => row.value,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(UNKNOWN.into()),
+        Err(error) => return Err(error),
+    };
+    // One offer at a time, so the confirmation names exactly one account.
+    withdraw_offer(tx, subject)?;
+    row.offer = Some(subject);
+    tx.put(STAFF_CODES, &account, &row, None)?;
+    Ok(format!(
+        "Link this character to the staff account {} ({})? That account can then move \
+         this character between servers and change its game mode. Type /link confirm \
+         only if the account is yours. Otherwise do nothing.",
+        staff.display_name, staff.handle
+    ))
+}
+
+/// The player agreed to the offer [link] showed to this character.
+pub(super) fn confirm_link(
+    tx: &mut WriteTx,
+    subject: Subject,
+    now: Timestamp,
+) -> Result<String, ApiError> {
+    let Some((account, row)) = pending_code(tx, now, |row| row.offer == Some(subject))? else {
+        return Ok("Nothing to confirm. Type /link <code> with a code from Studio first.".into());
     };
     tx.delete(STAFF_CODES, &account, None)?;
-    if row.expires_at <= now {
-        return Ok("Unknown or expired code. Create a new one in Studio.".into());
-    }
     match links::link_staff(tx, subject, account, &row.staff, now) {
         Ok(()) => {
             super::record(tx, subject, "player.link.staff")?;
-            Ok("This character is now linked to your staff account.".into())
+            Ok(
+                "This character is now linked to your staff account. Type /link remove to undo it."
+                    .into(),
+            )
         }
         // The code stays consumed. Nothing was linked.
         Err(error) if error.code == ErrorCode::Conflict => {
@@ -492,6 +562,17 @@ pub(super) fn link(tx: &mut WriteTx, subject: Subject, code: &str) -> Result<Str
         }
         Err(error) => Err(error),
     }
+}
+
+/// The player removes the link of this character. Ends a running observation
+/// at its next step, because the account no longer controls the character.
+pub(super) fn remove_link(tx: &mut WriteTx, subject: Subject) -> Result<String, ApiError> {
+    withdraw_offer(tx, subject)?;
+    if !links::unlink_staff(tx, subject)? {
+        return Ok("This character is not linked to a staff account.".into());
+    }
+    super::record(tx, subject, "player.unlink.staff")?;
+    Ok("This character is no longer linked to a staff account.".into())
 }
 
 struct StopObservation;
@@ -905,4 +986,58 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(StartObservation)?;
     registry.register_mutation(StopObservation)?;
     atoll_ops::chat::register_stream::<Service>(registry)
+}
+
+#[cfg(test)]
+mod tests {
+    use atoll_ops::PrincipalKind;
+    use atoll_store::{Storage, Store};
+
+    use super::*;
+    use crate::Scope;
+
+    #[test]
+    fn codes_and_offers_expire() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let auth = Authenticator::new(store.clone());
+        let password = OperationId::generate().to_string();
+        auth.bootstrap("owner", "Owner", &password).unwrap();
+        let token = auth.login("owner", &password, "fixture").unwrap().token;
+        let network = NetworkId::generate();
+        let principal = auth
+            .authenticate(&token, PrincipalKind::Staff, Some(Scope::Network(network)))
+            .unwrap();
+        let account: AccountId = principal.id.parse().unwrap();
+        let subject = Subject {
+            network,
+            player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        let start = Timestamp::now();
+        let after = |seconds| start.checked_add(Duration::from_secs(seconds)).unwrap();
+        let issue = |tx: &mut WriteTx| {
+            let code = StaffCode {
+                network,
+                verifier: verifier("ABCDEFGHJKLM"),
+                staff: StaffSession::new(&principal)?,
+                expires_at: after(300),
+                offer: None,
+            };
+            tx.put(STAFF_CODES, &account, &code, None)?;
+            Ok::<_, ApiError>(())
+        };
+        store
+            .write(|tx| {
+                issue(tx)?;
+                assert_eq!(link(tx, subject, "ABCDEFGHJKLM", after(300))?, UNKNOWN);
+                assert!(tx.get(STAFF_CODES, &account)?.is_none());
+                // The confirmation does not get more time than the code.
+                issue(tx)?;
+                assert!(link(tx, subject, "abcdefghjklm", after(299))?.contains("Owner"));
+                assert!(confirm_link(tx, subject, after(300))?.starts_with("Nothing"));
+                assert!(tx.get(STAFF_LINKS, &account)?.is_none());
+                Ok(())
+            })
+            .unwrap();
+    }
 }

@@ -1158,6 +1158,8 @@ async fn a_staff_member_links_a_character_and_spectates_across_deployed_servers(
     let code = change(&staff, "observe.link", json!({})).await?;
     let command = code["command"].as_str().context("no link command")?;
     warden.command(command).await?;
+    until(&mut warden, |seen| told(seen, "/link confirm only if")).await?;
+    warden.command("link confirm").await?;
     until(&mut warden, |seen| told(seen, "now linked")).await?;
     let before = warden.position();
 

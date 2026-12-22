@@ -53,8 +53,12 @@ pub enum Command {
     Mute(String, bool),
     /// Change one of the actor's contact settings.
     Privacy(Setting, Visibility),
-    /// Link this character to the staff account that created the code.
+    /// Present a staff account's code. Shows the account, links nothing yet.
     Link(String),
+    /// Agree to the link that was shown last.
+    ConfirmLink,
+    /// Remove this character's staff link.
+    RemoveLink,
 }
 
 /// Player-controlled preferences. This deliberately excludes staff concealment.
@@ -244,7 +248,12 @@ fn change(
             }
             return Ok(Change::Preferences(preferences));
         }
-        Command::Friends | Command::Party | Command::Lookup(_) | Command::Link(_) => {
+        Command::Friends
+        | Command::Party
+        | Command::Lookup(_)
+        | Command::Link(_)
+        | Command::ConfirmLink
+        | Command::RemoveLink => {
             return Err(unavailable());
         }
     }))
@@ -286,7 +295,15 @@ impl Authenticator {
             }),
             Command::Link(code) => self.store.write(|tx| {
                 actor(tx, session)?;
-                Ok(super::console::link(tx, subject, &code)?)
+                Ok(super::console::link(tx, subject, &code, Timestamp::now())?)
+            }),
+            Command::ConfirmLink => self.store.write(|tx| {
+                actor(tx, session)?;
+                Ok(super::console::confirm_link(tx, subject, Timestamp::now())?)
+            }),
+            Command::RemoveLink => self.store.write(|tx| {
+                actor(tx, session)?;
+                Ok(super::console::remove_link(tx, subject)?)
             }),
             _ => self.store.write(|tx| {
                 let player = actor(tx, session)?;
