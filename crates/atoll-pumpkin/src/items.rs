@@ -24,15 +24,18 @@ use atoll_content::{
 use atoll_types::{PlayerId, ReleaseId};
 use pumpkin_core::{
     entity::player::Player,
-    item::hooks::{ItemAction, ItemHook},
+    item::{
+        hooks::{ItemAction, ItemHook},
+        items::projectile_weapon::ProjectileWeaponItem,
+    },
     plugin::{BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent},
     server::Server,
 };
 use pumpkin_data::{
     data_component::DataComponent,
     data_component_impl::{
-        CustomDataImpl, CustomNameImpl, DamageImpl, DataComponentImpl, ItemModelImpl, LoreImpl,
-        read_data,
+        ChargedProjectilesImpl, CustomDataImpl, CustomNameImpl, DamageImpl, DataComponentImpl,
+        ItemModelImpl, LoreImpl, read_data,
     },
     item::Item,
     item_stack::ItemStack,
@@ -355,8 +358,9 @@ fn cooldown_group(patch: &ItemComponents, model: &Key) -> String {
         .to_string()
 }
 
-/// A canonical stack with the server-recorded wear of `damage`. Wear is the
-/// only mutable state a custom stack carries. It is valid only below the
+/// A canonical stack with the server-recorded wear of `damage`. Wear and the
+/// load of a crossbow are the only mutable state a custom stack carries. Wear
+/// is valid only below the
 /// definition's durability, so neither a refresh nor a release switch can
 /// repair, break or invent it. Clients cannot write it: creative input of
 /// custom stacks is refused, and every other path copies server stacks.
@@ -371,6 +375,36 @@ fn worn(canonical: ItemStack, damage: i32) -> Option<ItemStack> {
     let mut stack = canonical;
     stack.set_data_component(DamageImpl { damage });
     Some(stack)
+}
+
+/// `canonical` with the projectile that the engine loaded into the crossbow
+/// `stack`: one arrow or firework rocket. Anything else is no valid load and is
+/// left out, so the stack does not match and a refresh unloads it. Clients
+/// cannot write a load, for the same reason as wear.
+fn loaded(mut canonical: ItemStack, stack: &ItemStack) -> ItemStack {
+    let load = stack
+        .patch
+        .iter()
+        .find(|(id, _)| *id == DataComponent::ChargedProjectiles)
+        .and_then(|(_, data)| data.as_ref());
+    let one_projectile = stack
+        .get_data_component::<ChargedProjectilesImpl>()
+        .is_some_and(|charged| match charged.projectiles.as_slice() {
+            [projectile] => ItemStack::read_item_stack(projectile).is_some_and(|projectile| {
+                projectile.item_count == 1
+                    && ProjectileWeaponItem::is_arrow_or_firework(projectile.item)
+            }),
+            _ => false,
+        });
+    if let Some(load) = load
+        && canonical.item.id == Item::CROSSBOW.id
+        && one_projectile
+    {
+        canonical
+            .patch
+            .push((DataComponent::ChargedProjectiles, Some(load.clone())));
+    }
+    canonical
 }
 
 /// The defined fallback for a retired or unknown definition. Material, count,
@@ -531,7 +565,7 @@ impl Installed {
     }
 
     /// The stack this release defines for a saved or held stack: the same ID
-    /// and count, the template's components and the stack's valid wear.
+    /// and count, the template's components and the stack's valid wear and load.
     /// `None` when the definition is absent, incompatible or cannot hold
     /// the count or wear.
     fn canonical(&self, identity: ItemIdentity, stack: &ItemStack) -> Option<ItemStack> {
@@ -539,7 +573,7 @@ impl Installed {
             .get(identity.id)
             .filter(|item| item.schema_version == identity.schema_version)?;
         let canonical = self.stack(identity.id, stack.item_count).ok()?;
-        worn(canonical, stack.get_damage())
+        worn(loaded(canonical, stack), stack.get_damage())
     }
 }
 

@@ -36,6 +36,7 @@ const CROWN: usize = 4;
 const RATION: usize = 5;
 const FANG: usize = 6;
 const PEARL: usize = 7;
+const CROSSBOW: usize = 8;
 
 /// Long enough that no test outlives it, so "still cooling down" never
 /// depends on how fast the machine is.
@@ -56,7 +57,7 @@ fn registry() -> Result<Arc<ItemRegistry>> {
     let cooldown = json!({"seconds": 60.0});
     let snack = |seconds: f32| json!({"consume_seconds": seconds, "animation": "eat", "consume_particles": false});
     let food = json!({"nutrition": 1, "saturation": 0.5, "can_always_eat": true});
-    let items: [(usize, &str, &str, Value); 7] = [
+    let items: [(usize, &str, &str, Value); 8] = [
         (
             WAND,
             "wand",
@@ -95,6 +96,13 @@ fn registry() -> Result<Arc<ItemRegistry>> {
             "pearl",
             "minecraft:ender_pearl",
             json!({"max_stack_size": 16, "use_cooldown": {"seconds": 1.0}}),
+        ),
+        // Shorter than loading, so it never holds up the next use.
+        (
+            CROSSBOW,
+            "crossbow",
+            "minecraft:crossbow",
+            json!({"use_cooldown": {"seconds": 0.5}}),
         ),
     ];
     let mut entries = Vec::new();
@@ -840,6 +848,70 @@ async fn a_use_with_a_cooldown_performs_the_use_of_its_carrier() -> Result<()> {
         assert_eq!(seen.events, [(Use, id(PEARL)?, None)]);
         assert_eq!(seen.cooldowns, [("port:pearl".to_owned(), 20)]);
         assert_eq!(left(&seen), Some(1));
+        stage.finish().await
+    })
+    .await
+}
+
+/// Hold the use key until the crossbow in the first slot is loaded.
+async fn load(stage: &mut Stage<'_>) -> Result<Seen> {
+    let uuid = stage.actor.bot.uuid();
+    stage.actor.use_item().await?;
+    tokio::time::timeout(LIMIT, async {
+        while !is_loaded(&stage.engine.inventory(uuid)?) {
+            stage.ticks(1).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("the crossbow was never loaded")??;
+    stage.actor.bot.release_item().await?;
+    stage.step().await
+}
+
+fn is_loaded(slots: &BTreeMap<usize, SlotStack>) -> bool {
+    slots
+        .get(&0)
+        .is_some_and(|stack| stack.component("minecraft:charged_projectiles").is_some())
+}
+
+/// The engine writes the arrow into the stack. That is a state of the same
+/// item, like wear, so the crossbow keeps working and can be moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crossbow_loads_shoots_and_loads_again() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let empty = stage.give(CROSSBOW, 1).await?;
+        stage.give_vanilla("minecraft:arrow", 2).await?;
+        stage.permit(CROSSBOW, true);
+        stage.step().await?;
+        let accepted = [(Use, id(CROSSBOW)?, None)];
+        let arrows = |seen: &Seen| seen.slots.get(&1).map(|stack| stack.count);
+
+        let seen = load(&mut stage).await?;
+        assert_eq!(seen.events, accepted);
+        assert_eq!(arrows(&seen), Some(1));
+
+        // A release switch keeps the arrow, and the stack can be moved.
+        let loaded = seen.slots[&0].clone();
+        engine.install_items(registry()?, "en").await?;
+        stage.actor.bot.quick_move(36).await?;
+        assert_eq!(stage.step().await?.slots.get(&9), Some(&loaded));
+        stage.actor.bot.click(9, 0, Click::Swap).await?;
+        assert_eq!(stage.step().await?.slots.get(&0), Some(&loaded));
+
+        stage.actor.use_item().await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, accepted);
+        ensure!(!is_loaded(&seen.slots), "still loaded");
+        same_but_wear(&seen.slots[&0], &empty);
+        assert_eq!(arrows(&seen), Some(1));
+
+        stage.ticks(15).await?;
+        let seen = load(&mut stage).await?;
+        assert_eq!(seen.events, accepted);
+        ensure!(is_loaded(&seen.slots), "not loaded again");
+        assert_eq!(arrows(&seen), None);
         stage.finish().await
     })
     .await

@@ -86,8 +86,8 @@ fn target([x, y, z]: [i32; 3]) -> Result<[u8; 8], WireError> {
 
 impl Bot {
     /// Start and finish mining the top face using two consecutive action sequences.
-    /// Protocol 779 numbers the statuses start 0, change direction 1, cancel 2
-    /// and finish 3. The server completes a slow block once its own tick count
+    /// Protocol 779 numbers the statuses start 0, change direction 1, cancel 2,
+    /// finish 3 and release a used item 6. The server completes a slow block once its own tick count
     /// reaches the mining time.
     pub async fn dig(&self, position: [i32; 3], sequence: i32) -> Result<(), BotError> {
         let finish = sequence
@@ -101,6 +101,15 @@ impl Bot {
             self.send(packet, Change::None).await?;
         }
         Ok(())
+    }
+
+    /// Stop using the held item, as a client does when the player lets go of
+    /// the use key: a bow shoots, a crossbow stays loaded.
+    pub async fn release_item(&self) -> Result<(), BotError> {
+        let mut packet = vec![PLAYER_ACTION, 6];
+        packet.extend(target([0; 3])?);
+        packet.extend([0, 0]);
+        self.send(packet, Change::None).await
     }
 
     /// Use the selected main-hand item against the center of the top face.
