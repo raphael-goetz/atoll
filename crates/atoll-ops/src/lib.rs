@@ -7,6 +7,7 @@
 
 pub mod actors;
 mod appeals;
+pub mod assets;
 pub mod assistant;
 pub mod audit;
 pub mod auth;
@@ -32,6 +33,7 @@ mod sanctions;
 mod sealing;
 pub mod social;
 mod system;
+pub mod uploads;
 
 use std::{collections::BTreeMap, pin::Pin, sync::Arc, time::Instant};
 
@@ -204,6 +206,8 @@ impl Registry {
         cases::register(&mut registry)?;
         assistant::register(&mut registry)?;
         appeals::register(&mut registry)?;
+        uploads::register(&mut registry)?;
+        assets::register(&mut registry)?;
         Ok(registry)
     }
 

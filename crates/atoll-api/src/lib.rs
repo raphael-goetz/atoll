@@ -8,6 +8,7 @@ mod openapi;
 pub mod packs;
 mod pages;
 mod tiles;
+mod uploads;
 
 pub use atoll_pack::host::{PackObservations, PublicBaseUrl};
 pub use openapi::document;
@@ -91,6 +92,7 @@ pub struct Api {
     limits: Limits,
     quotas: access::Quotas,
     tickets: events::Tickets,
+    uploads: atoll_ops::uploads::Uploads,
 }
 
 impl Api {
@@ -109,6 +111,7 @@ impl Api {
             limits: Limits::default(),
             quotas: access::Quotas::default(),
             tickets: events::Tickets::default(),
+            uploads: atoll_ops::uploads::Uploads::default(),
         }
     }
 
@@ -144,7 +147,14 @@ impl Api {
         self
     }
 
+    /// Override upload size limits, quotas and expiry for this host.
+    pub fn with_upload_limits(mut self, limits: atoll_ops::uploads::UploadLimits) -> Self {
+        self.uploads = atoll_ops::uploads::Uploads::new(limits);
+        self
+    }
+
     fn operation_context(&self, mut ctx: Context) -> Context {
+        ctx = ctx.with_service(self.uploads.clone());
         // Tern dispatches its plans through this registry as the caller.
         ctx = ctx.with_service(atoll_ops::assistant::AssistantHost::new(
             self.registry.clone(),
@@ -181,6 +191,9 @@ impl Api {
             .route("/v1/operations/{name}", post(call))
             .route(tiles::TILE, get(tiles::get))
             .route(tiles::THUMBNAIL, get(tiles::thumbnail))
+            .route(uploads::UPLOADS, post(uploads::upload))
+            .route(uploads::PARTS, post(uploads::part))
+            .route(uploads::ASSET, get(uploads::asset))
             .route("/v1/session/csrf", get(csrf_token))
             .route("/v1/events/ticket", post(events::ticket))
             .route("/v1/events", get(events::upgrade))

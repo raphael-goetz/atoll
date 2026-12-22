@@ -48,6 +48,7 @@ atoll-testkit.workspace = true
 rcgen = { workspace = true, features = ["pem", "ring"] }
 reqwest.workspace = true
 sysinfo.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

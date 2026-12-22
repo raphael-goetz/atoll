@@ -106,6 +106,84 @@ impl Remote {
         self.send(name, &request).await
     }
 
+    /// Plan and apply one change. The command itself is the operator's
+    /// consent; a staff session also confirms the exact plan digest.
+    async fn change(&self, name: &str, input: &Value) -> Result<Value, ApiError> {
+        let plan = self.client.plan(name, input).await?;
+        if !plan.impact.approvals.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "This change needs a reviewer. Use ops call with --plan and ask staff to confirm it.",
+            ));
+        }
+        let client = if self.staff_session {
+            self.client.clone().confirm(&plan.digest)
+        } else {
+            self.client.clone()
+        };
+        Ok(client
+            .apply::<Value>(name, input, plan.plan_id, None)
+            .await?
+            .output)
+    }
+
+    /// Upload one file and register it in the asset library in one step.
+    pub(super) async fn upload_asset(
+        self,
+        file: &std::path::Path,
+        path: &str,
+        used_as: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| invalid("Name a file to upload"))?;
+        let used_as = match used_as {
+            Some(kind) => kind.to_owned(),
+            None => serde_json::to_value(
+                atoll_ops::assets::AssetUse::from_name(name)
+                    .ok_or_else(|| invalid("Add --as: texture, item_texture, block_texture, font, sound, model or blockbench"))?,
+            )
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or_else(|| invalid("Unknown asset use"))?,
+        };
+        let bytes = std::fs::read(file).map_err(|_| invalid("Cannot read the file"))?;
+        let receipt: Value = self.client.upload("asset", Some(name), bytes).await?;
+        self.change(
+            "asset.register",
+            &serde_json::json!({"upload":receipt["upload"],"path":path,"used_as":used_as}),
+        )
+        .await
+    }
+
+    /// Upload a world ZIP, stage it and import it as a new map.
+    pub(super) async fn import_world(
+        self,
+        file: &std::path::Path,
+        name: &str,
+        category: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let bytes = std::fs::read(file).map_err(|_| invalid("Cannot read the ZIP file"))?;
+        let file_name = file.file_name().and_then(|n| n.to_str());
+        let receipt: Value = self.client.upload("world", file_name, bytes).await?;
+        let job = self
+            .change(
+                "map.import",
+                &serde_json::json!({"name":name,"category":category,"upload":receipt["map_upload"]}),
+            )
+            .await?;
+        // The host's job worker verifies and publishes the world.
+        for _ in 0..1200 {
+            let state = self.client.read::<Value>("job.get", &job).await?.output;
+            if !matches!(state["state"].as_str(), Some("queued" | "running")) {
+                return Ok(state);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        Ok(job)
+    }
+
     async fn send(&self, name: &str, request: &CallRequest) -> Result<Value, ApiError> {
         serde_json::to_value(self.client.invoke::<Value>(name, request).await?)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot serialize operation result"))
