@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated 22 December 2026, evening. It describes `main`; work on open branches is not included._
+_Last updated 22 December 2026, late evening. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
@@ -53,8 +53,7 @@ an unmodified Java client, and several do not reach a network started with `atol
   is not usable yet, and live support conversations do not exist.
 - **Game SDK (92)**. A game is one Rust type with lifecycle methods, built on the
   [SDK](../crates/atoll-game-sdk/README.md) with teams, kits, objectives, cooldowns, statistics and
-  results. A two-team example plays a full round in the tests. Kits do not reach the player's inventory
-  yet, and an arena does not store [results](architecture/game-host.md#progress-and-results).
+  results. A two-team example plays a full round in the tests.
 - **Backups and service secrets (97, part)**. [Encrypted backups](guide/upgrades.md) run on a schedule
   into a local repository, with retention and a separate recovery key. `atoll restore` rebuilds an
   installation in an empty folder. An automated drill destroys and restores one. The step is not
@@ -62,9 +61,22 @@ an unmodified Java client, and several do not reach a network started with `atol
 - **Release checks and large servers (15, 98)**. The release workflow no longer fails because of the
   informational systemd security score. A server lock is no longer inherited by unrelated processes.
   Server executables may have up to [2 GiB](architecture/operations.md#runtime-artifact-limit).
-- **Engine patches without a user yet (86, 45)**. The engine can let staff observe unseen and can
-  report attacks on hitboxes. Nothing calls these [patches](../vendor/PATCHES.md) yet. A saved item
-  display now keeps its item.
+- **Live staff console (86)**. Studio lists who is online on a network and follows public chat, and
+  both pages update by themselves. Staff link their own Minecraft character with a code and
+  `/link confirm`, then spectate a player or teleport next to them as a hidden spectator. The
+  character returns to where it stood when they stop or when the player leaves. The
+  [document](architecture/staff-console.md) has the steps and the limits. All of this was seen on a
+  network started with `atoll up`, with protocol bots as players. An observation can still start on a
+  player who is on the death screen. A fix is written and not merged yet.
+- **Example games (93)**. Capture with two teams, an elimination ring and a lobby parkour with best
+  times are built only on the [SDK](../crates/atoll-game-sdk/README.md). The control plane
+  [keeps finished rounds](architecture/game-host.md#delivery-and-durable-results), so a best time
+  survives a restart of the arena, and `game.results.list` and `game.results.best` read them. Bots play
+  all three in the tests, one of them through a queue and the proxy. No operation brings a game build
+  to a real installation yet; see [below](#not-usable-yet-on-a-real-installation).
+- **Engine patches without a user yet (45, 76)**. The engine can report attacks on hitboxes and can
+  load the entities of a chunk that a host holds. Nothing calls these [patches](../vendor/PATCHES.md)
+  yet. A saved item display now keeps its item.
 
 ## Landed on 21 December
 
@@ -204,8 +216,8 @@ as not started there, but a large part of their code is on main (see
 | Content creation | 35 custom items (plain replacement for players without the pack), 39 fonts and HUD, 40 menus (actions outside the game, network values) | 36 item behaviors (code on main), 38 furniture, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
 | Maps and building | | 76 build tooling |
-| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 86 live staff console, 87 live support, 88 Discord and webhooks (code on main), 89 AI moderation assist (code on main) |
-| Games | | 93 example games, 94 scaffolder |
+| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main), 89 AI moderation assist (code on main) |
+| Games | | 94 scaffolder |
 | AI workflow | | 96 Tern (first part on main) |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
@@ -278,7 +290,8 @@ built. A point leaves this list once it has been seen working on a running netwo
   is refused by a managed server even then. A fix is written and not merged yet.
 - **Distro profiles are not applied (23 to 27, 54).** The node ignores the distro named in a template
   unless its configuration names it too. The bundled lobby runs without the lobby profile, and an arena
-  group cannot run matches. A fix is written and not merged yet.
+  group cannot run matches. Without the profile, mobs spawn in the lobby: on 22 December slimes killed
+  two players who stood still there within two minutes. A fix is written and not merged yet.
 - **A second host runs nothing (15, 59).** A node on another machine enrolls, but every instance placed
   on it fails, because no operation publishes a server executable or its configuration.
 - **At most two local servers.** `atoll up` reserves two ports for game servers, and nothing can widen
