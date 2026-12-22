@@ -183,7 +183,21 @@ where
     Self: Operation<Input = I, Output = I::Output>,
 {
     fn normalized_input(input: &I, _: &Value) -> Result<Value, ApiError> {
-        crate::encode(input)
+        let value = crate::encode(input)?;
+        // The runtime shares this queue with typed grants. Reserve their
+        // prefix after the same slash and whitespace normalization as the
+        // queue, so only item.deliver can submit an item instruction.
+        if Self::NAME == crate::instances::CONSOLE
+            && let Some(line) = value["command"].as_str()
+            && let Ok(command) = atoll_types::instances::console_command(line)
+            && command.split_whitespace().next() == Some(crate::item_delivery::PREFIX)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "Use item.deliver to queue a custom item grant",
+            ));
+        }
+        Ok(value)
     }
 
     fn prepare(&self, ctx: &Context, _: &I) -> Result<Context, ApiError> {

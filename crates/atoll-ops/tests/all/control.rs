@@ -5,6 +5,8 @@
 mod actors;
 #[path = "control/deploy.rs"]
 mod deploy;
+#[path = "control/items.rs"]
+mod items;
 #[path = "control/matchmaking.rs"]
 mod matchmaking;
 #[path = "control/placement.rs"]

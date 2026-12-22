@@ -9067,6 +9067,115 @@
         "title": "StreamPage",
         "type": "object"
       },
+      "discord.link.confirm.Input": {
+        "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Input of `discord.link.confirm`.",
+        "properties": {
+          "code": {
+            "description": "The code the player typed.",
+            "type": "string"
+          },
+          "discord_user": {
+            "description": "Discord account that typed the code.",
+            "type": "string"
+          },
+          "player": {
+            "$ref": "#/components/schemas/discord.link.confirm.Input/$defs/PlayerRef",
+            "description": "The player the code was issued to."
+          }
+        },
+        "required": [
+          "code",
+          "player",
+          "discord_user"
+        ],
+        "title": "ConfirmInput",
+        "type": "object"
+      },
+      "discord.link.confirm.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A confirmed link.",
+        "properties": {
+          "discord_user": {
+            "description": "Discord account ID (a numeric snowflake).",
+            "type": "string"
+          },
+          "linked_at": {
+            "$ref": "#/components/schemas/discord.link.confirm.Output/$defs/Timestamp",
+            "description": "Confirmation time."
+          }
+        },
+        "required": [
+          "discord_user",
+          "linked_at"
+        ],
+        "title": "Link",
+        "type": "object"
+      },
+      "discord.link.remove.Input": {
+        "additionalProperties": false,
+        "description": "Input of `discord.link.remove`.",
+        "title": "RemoveInput",
+        "type": "object"
+      },
+      "discord.link.remove.Output": {
+        "description": "Whether a link existed.",
+        "properties": {
+          "removed": {
+            "description": "False when there was nothing to remove.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "Removed",
+        "type": "object"
+      },
+      "discord.link.request.Input": {
+        "additionalProperties": false,
+        "description": "Input of `discord.link.request`.",
+        "title": "RequestInput",
+        "type": "object"
+      },
+      "discord.link.request.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A fresh code. Shown once.",
+        "properties": {
+          "code": {
+            "description": "Eight characters to type in Discord. Single-use.",
+            "type": "string"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/discord.link.request.Output/$defs/Timestamp",
+            "description": "The code is refused from this instant."
+          }
+        },
+        "required": [
+          "code",
+          "expires_at"
+        ],
+        "title": "Issued",
+        "type": "object"
+      },
       "environment.create.Input": {
         "$defs": {
           "NetworkId": {
@@ -24807,6 +24916,1236 @@
         "title": "Assignment",
         "type": "object"
       },
+      "item.deliver.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "uint8",
+            "maximum": 99,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/item.deliver.Input/$defs/GroupId"
+          },
+          "id": {
+            "$ref": "#/components/schemas/item.deliver.Input/$defs/ContentId"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/item.deliver.Input/$defs/InstanceId"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/item.deliver.Input/$defs/NetworkId"
+          },
+          "player": {
+            "$ref": "#/components/schemas/item.deliver.Input/$defs/PlayerId"
+          },
+          "release": {
+            "$ref": "#/components/schemas/item.deliver.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "release",
+          "player",
+          "id",
+          "count"
+        ],
+        "title": "DeliverInput",
+        "type": "object"
+      },
+      "item.deliver.Output": {
+        "$defs": {
+          "ConsoleReceipt": {
+            "description": "Acceptance of a console command for delivery by the owning node.",
+            "properties": {
+              "accepted_at": {
+                "$ref": "#/components/schemas/item.deliver.Output/$defs/Timestamp",
+                "description": "Time the control host queued the command."
+              },
+              "generation": {
+                "description": "Target process lifetime.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instance_id": {
+                "$ref": "#/components/schemas/item.deliver.Output/$defs/InstanceId",
+                "description": "Target instance."
+              },
+              "sequence": {
+                "description": "Per-instance delivery order.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "instance_id",
+              "generation",
+              "sequence",
+              "accepted_at"
+            ],
+            "type": "object"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "queued": {
+            "$ref": "#/components/schemas/item.deliver.Output/$defs/ConsoleReceipt",
+            "description": "Queue acceptance only. The runtime checks the recipient and available space."
+          },
+          "request": {
+            "$ref": "#/components/schemas/item.deliver.Output/$defs/OperationId"
+          }
+        },
+        "required": [
+          "queued",
+          "request"
+        ],
+        "title": "QueueReceipt",
+        "type": "object"
+      },
+      "item.delivery.get.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/item.delivery.get.Input/$defs/GroupId"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/item.delivery.get.Input/$defs/InstanceId"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/item.delivery.get.Input/$defs/NetworkId"
+          },
+          "request": {
+            "$ref": "#/components/schemas/item.delivery.get.Input/$defs/OperationId"
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "request"
+        ],
+        "title": "Lookup",
+        "type": "object"
+      },
+      "item.delivery.get.Output": {
+        "description": "A missing result is inconclusive. Never repeat a grant on that basis.",
+        "oneOf": [
+          {
+            "const": "unknown",
+            "description": "The request is pending or the generation no longer retains the result.",
+            "type": "string"
+          },
+          {
+            "const": "delivered",
+            "description": "The engine inserted the complete stack.",
+            "type": "string"
+          },
+          {
+            "const": "offline",
+            "description": "No connected player with this ID.",
+            "type": "string"
+          },
+          {
+            "const": "inventory_full",
+            "description": "No empty main inventory slot.",
+            "type": "string"
+          },
+          {
+            "const": "rejected",
+            "description": "The release, carrier, count or definition could not be used.",
+            "type": "string"
+          },
+          {
+            "const": "unavailable",
+            "description": "The engine stopped accepting work.",
+            "type": "string"
+          }
+        ],
+        "title": "DeliveryStatus"
+      },
+      "item.engine.get.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/item.engine.get.Input/$defs/GroupId"
+          },
+          "id": {
+            "$ref": "#/components/schemas/item.engine.get.Input/$defs/ContentId"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/item.engine.get.Input/$defs/InstanceId"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/item.engine.get.Input/$defs/NetworkId"
+          },
+          "release": {
+            "$ref": "#/components/schemas/item.engine.get.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "release",
+          "id"
+        ],
+        "title": "InspectInput",
+        "type": "object"
+      },
+      "item.engine.get.Output": {
+        "$defs": {
+          "AssetHash": {
+            "description": "A BLAKE3 address in the blob store's canonical lowercase hexadecimal format.\nAsset import verifies the bytes. This crate only checks the wire address.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "AssetRef": {
+            "additionalProperties": false,
+            "description": "Frozen asset binding. Identical bytes can legitimately have multiple paths.",
+            "properties": {
+              "hash": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/AssetHash",
+                "description": "Expected digest at this path."
+              },
+              "path": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
+                "description": "Fully qualified logical name, including any file extension."
+              }
+            },
+            "required": [
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "AttributeModifier": {
+            "additionalProperties": false,
+            "description": "One named modifier on a vanilla attribute.",
+            "properties": {
+              "amount": {
+                "description": "Signed amount added or used as a multiplier.",
+                "format": "double",
+                "type": "number"
+              },
+              "attribute": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
+                "description": "Attribute registry key."
+              },
+              "id": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
+                "description": "Modifier key, unique within this attribute."
+              },
+              "operation": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/AttributeOperation",
+                "description": "How to combine the amount with the base value."
+              },
+              "slot": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/EquipmentSlot"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Restrict the modifier to one slot, or apply in any slot if absent."
+              }
+            },
+            "required": [
+              "id",
+              "attribute",
+              "amount",
+              "operation",
+              "slot"
+            ],
+            "type": "object"
+          },
+          "AttributeOperation": {
+            "description": "Arithmetic used for an attribute modifier.",
+            "oneOf": [
+              {
+                "const": "add_value",
+                "description": "Add a flat amount.",
+                "type": "string"
+              },
+              {
+                "const": "add_multiplied_base",
+                "description": "Add a fraction of the base value.",
+                "type": "string"
+              },
+              {
+                "const": "add_multiplied_total",
+                "description": "Add a fraction of the accumulated total.",
+                "type": "string"
+              }
+            ]
+          },
+          "Consumable": {
+            "additionalProperties": false,
+            "description": "Simple consumption without potion effects or arbitrary payloads.",
+            "properties": {
+              "animation": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/ConsumeAnimation",
+                "description": "Client use animation and matching generic sound."
+              },
+              "consume_particles": {
+                "description": "Show particles during use.",
+                "type": "boolean"
+              },
+              "consume_seconds": {
+                "description": "Time until the action completes.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "consume_seconds",
+              "animation",
+              "consume_particles"
+            ],
+            "type": "object"
+          },
+          "ConsumeAnimation": {
+            "description": "Supported consumption actions.",
+            "oneOf": [
+              {
+                "const": "eat",
+                "description": "Ordinary food.",
+                "type": "string"
+              },
+              {
+                "const": "drink",
+                "description": "Drinking from a container.",
+                "type": "string"
+              }
+            ]
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CustomModelData": {
+            "additionalProperties": false,
+            "description": "Independent channels of the modern custom model data component.\nThese may parameterize a model but never identify an item.",
+            "properties": {
+              "colors": {
+                "default": [],
+                "description": "Packed color values.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "flags": {
+                "default": [],
+                "description": "Boolean conditions.",
+                "items": {
+                  "type": "boolean"
+                },
+                "type": "array"
+              },
+              "floats": {
+                "default": [],
+                "description": "Numeric values, in selector index order.",
+                "items": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "strings": {
+                "default": [],
+                "description": "String selectors.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "floats",
+              "flags",
+              "strings",
+              "colors"
+            ],
+            "type": "object"
+          },
+          "EquipmentSlot": {
+            "description": "A single equipment slot.",
+            "oneOf": [
+              {
+                "const": "main_hand",
+                "description": "Primary hand.",
+                "type": "string"
+              },
+              {
+                "const": "off_hand",
+                "description": "Secondary hand.",
+                "type": "string"
+              },
+              {
+                "const": "feet",
+                "description": "Boots.",
+                "type": "string"
+              },
+              {
+                "const": "legs",
+                "description": "Leggings.",
+                "type": "string"
+              },
+              {
+                "const": "chest",
+                "description": "Chestplate or wings.",
+                "type": "string"
+              },
+              {
+                "const": "head",
+                "description": "Helmet.",
+                "type": "string"
+              },
+              {
+                "const": "body",
+                "description": "Body armor on an animal.",
+                "type": "string"
+              },
+              {
+                "const": "saddle",
+                "description": "Saddle on a mount.",
+                "type": "string"
+              }
+            ]
+          },
+          "Equippable": {
+            "additionalProperties": false,
+            "description": "Equipment settings for a wearable item.",
+            "properties": {
+              "slot": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/EquipmentSlot",
+                "description": "Where the item is worn or held."
+              },
+              "sound": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Custom sound event on equip."
+              }
+            },
+            "required": [
+              "slot",
+              "sound"
+            ],
+            "type": "object"
+          },
+          "Food": {
+            "additionalProperties": false,
+            "description": "Nutritional properties of an item.",
+            "properties": {
+              "can_always_eat": {
+                "default": false,
+                "description": "Allow consumption at full hunger.",
+                "type": "boolean"
+              },
+              "nutrition": {
+                "description": "Hunger points restored.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "saturation": {
+                "description": "Saturation points restored.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "nutrition",
+              "saturation",
+              "can_always_eat"
+            ],
+            "type": "object"
+          },
+          "Item": {
+            "additionalProperties": false,
+            "description": "A custom stack's appearance and behavior, separate from its permanent ID.",
+            "properties": {
+              "components": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/ItemComponents",
+                "default": {
+                  "attribute_modifiers": [],
+                  "consumable": null,
+                  "custom_model_data": null,
+                  "durability": null,
+                  "enchantable": null,
+                  "enchantment_glint_override": null,
+                  "equippable": null,
+                  "food": null,
+                  "max_stack_size": null,
+                  "rarity": null,
+                  "tool": null,
+                  "unbreakable": false,
+                  "use_cooldown": null,
+                  "use_remainder": null
+                },
+                "description": "Overrides applied to the base material."
+              },
+              "display_name": {
+                "description": "Localizable name shown on the stack.",
+                "items": {
+                  "$ref": "#/components/schemas/item.engine.get.Output/$defs/TextSpan"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "fallback": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/ItemFallback"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Readable presentation when the optional base pack is unavailable."
+              },
+              "lore": {
+                "default": [],
+                "description": "Tooltip lines in display order.",
+                "items": {
+                  "items": {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/TextSpan"
+                  },
+                  "type": "array"
+                },
+                "maxItems": 256,
+                "type": "array"
+              },
+              "material": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
+                "description": "Base item from the vanilla registry."
+              },
+              "model": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/AssetRef",
+                "description": "Static Java model or rigid Blockbench project for the pack compiler."
+              },
+              "permission": {
+                "description": "Permission node, such as `port:item.token`, that a player needs to use,\nhit with, consume or wear this item. The server enforces it and never\nsends it to clients. Without a node every player may interact.",
+                "maxLength": 128,
+                "minLength": 3,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "default": [],
+                "description": "Distinct server-side classification keys.",
+                "items": {
+                  "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "translations": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/item.engine.get.Output/$defs/ItemTooltip"
+                },
+                "default": {},
+                "description": "Complete tooltip overrides by canonical locale, such as de or de-AT.",
+                "maxProperties": 64,
+                "type": "object"
+              }
+            },
+            "required": [
+              "display_name",
+              "lore",
+              "translations",
+              "material",
+              "model",
+              "components",
+              "tags",
+              "fallback"
+            ],
+            "type": "object"
+          },
+          "ItemComponents": {
+            "additionalProperties": false,
+            "description": "Item component overrides. Durability implies a stack size of one.",
+            "if": {
+              "properties": {
+                "durability": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "durability"
+              ]
+            },
+            "properties": {
+              "attribute_modifiers": {
+                "default": [],
+                "description": "Attribute changes while equipped.",
+                "items": {
+                  "$ref": "#/components/schemas/item.engine.get.Output/$defs/AttributeModifier"
+                },
+                "type": "array"
+              },
+              "consumable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/Consumable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Eating or drinking action. Food defaults to ordinary eating."
+              },
+              "custom_model_data": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/CustomModelData"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional tint, condition or dispatch inputs for the selected model."
+              },
+              "durability": {
+                "default": null,
+                "description": "Maximum damage the item can sustain.",
+                "format": "int32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "enchantable": {
+                "default": null,
+                "description": "Enchantability value at the enchanting table.",
+                "format": "int32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "enchantment_glint_override": {
+                "default": null,
+                "description": "Force the enchanted shimmer on or off.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "equippable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/Equippable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Equipment slot and sound."
+              },
+              "food": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/Food"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Hunger and saturation restored when consumed."
+              },
+              "max_stack_size": {
+                "default": null,
+                "description": "Maximum items in a stack.",
+                "format": "uint8",
+                "maximum": 99,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rarity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/Rarity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Tooltip rarity override."
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/Tool"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Mining behavior."
+              },
+              "unbreakable": {
+                "default": false,
+                "description": "Prevent loss of durability.",
+                "type": "boolean"
+              },
+              "use_cooldown": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/UseCooldown"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Delay before reuse."
+              },
+              "use_remainder": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Custom item returned to the user on consumption, such as a bottle."
+              }
+            },
+            "required": [
+              "max_stack_size",
+              "enchantment_glint_override",
+              "rarity",
+              "unbreakable",
+              "custom_model_data",
+              "food",
+              "consumable",
+              "equippable",
+              "tool",
+              "durability",
+              "enchantable",
+              "attribute_modifiers",
+              "use_cooldown",
+              "use_remainder"
+            ],
+            "then": {
+              "properties": {
+                "max_stack_size": {
+                  "maximum": 1
+                }
+              }
+            },
+            "type": "object"
+          },
+          "ItemFallback": {
+            "additionalProperties": false,
+            "description": "Client-only presentation requiring no downloaded resources.",
+            "properties": {
+              "label": {
+                "description": "Readable plain-text label of at most 256 UTF-8 bytes.",
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "material": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
+                "description": "Vanilla item to show."
+              }
+            },
+            "required": [
+              "material",
+              "label"
+            ],
+            "type": "object"
+          },
+          "ItemTooltip": {
+            "additionalProperties": false,
+            "description": "One localized name and ordered lore, selected together.",
+            "properties": {
+              "display_name": {
+                "description": "Localized, styled name.",
+                "items": {
+                  "$ref": "#/components/schemas/item.engine.get.Output/$defs/TextSpan"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "lore": {
+                "default": [],
+                "description": "Localized tooltip lines.",
+                "items": {
+                  "items": {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/TextSpan"
+                  },
+                  "type": "array"
+                },
+                "maxItems": 256,
+                "type": "array"
+              }
+            },
+            "required": [
+              "display_name",
+              "lore"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "Rarity": {
+            "description": "Vanilla tooltip rarity.",
+            "oneOf": [
+              {
+                "const": "common",
+                "description": "Ordinary item.",
+                "type": "string"
+              },
+              {
+                "const": "uncommon",
+                "description": "Uncommon item.",
+                "type": "string"
+              },
+              {
+                "const": "rare",
+                "description": "Rare item.",
+                "type": "string"
+              },
+              {
+                "const": "epic",
+                "description": "Epic item.",
+                "type": "string"
+              }
+            ]
+          },
+          "TextSpan": {
+            "additionalProperties": false,
+            "description": "A styled run of text. Colors use six hexadecimal RGB digits after `#`.",
+            "oneOf": [
+              {
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              },
+              {
+                "properties": {
+                  "translate": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "translate"
+                ]
+              }
+            ],
+            "properties": {
+              "bold": {
+                "default": false,
+                "description": "Use a bold face.",
+                "type": "boolean"
+              },
+              "color": {
+                "description": "Optional RGB foreground.",
+                "pattern": "^#[0-9A-Fa-f]{6}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "font": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Custom font, or the default client font when absent."
+              },
+              "italic": {
+                "default": false,
+                "description": "Use an italic face.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "Literal text.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "translate": {
+                "description": "Localization key, mutually exclusive with `text`.",
+                "pattern": "\\S",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "text",
+              "translate",
+              "color",
+              "bold",
+              "italic",
+              "font"
+            ],
+            "type": "object"
+          },
+          "Tool": {
+            "additionalProperties": false,
+            "description": "Mining defaults and ordered exceptions.",
+            "properties": {
+              "damage_per_block": {
+                "description": "Durability spent per mined block.",
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "default_mining_speed": {
+                "description": "Mining speed when no rule matches.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              },
+              "rules": {
+                "default": [],
+                "description": "Rules in descending priority.",
+                "items": {
+                  "$ref": "#/components/schemas/item.engine.get.Output/$defs/ToolRule"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "default_mining_speed",
+              "damage_per_block",
+              "rules"
+            ],
+            "type": "object"
+          },
+          "ToolRule": {
+            "additionalProperties": false,
+            "description": "Mining behavior for one tag from the block registry.",
+            "properties": {
+              "block_tag": {
+                "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
+                "description": "Namespaced tag without the leading hash."
+              },
+              "correct_for_drops": {
+                "description": "Allow harvesting blocks that require the matching tool.",
+                "type": "boolean"
+              },
+              "speed": {
+                "description": "Mining speed for matching blocks.",
+                "format": "float",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "block_tag",
+              "speed",
+              "correct_for_drops"
+            ],
+            "type": "object"
+          },
+          "UseCooldown": {
+            "additionalProperties": false,
+            "description": "Cooldown imposed after using an item.",
+            "properties": {
+              "group": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional group shared by multiple items."
+              },
+              "seconds": {
+                "description": "Positive duration in seconds.",
+                "exclusiveMinimum": 0,
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "seconds",
+              "group"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "An authored item plus its release-specific model and normalized overrides.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/item.engine.get.Output/$defs/ContentId",
+            "description": "Permanent logical identity."
+          },
+          "item": {
+            "$ref": "#/components/schemas/item.engine.get.Output/$defs/Item",
+            "description": "Authored definition, including all translations and server-side tags."
+          },
+          "item_model": {
+            "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
+            "description": "Retained, target-specific item definition selector."
+          },
+          "key": {
+            "$ref": "#/components/schemas/item.engine.get.Output/$defs/Key",
+            "description": "Editable lookup key at this revision."
+          },
+          "patch": {
+            "$ref": "#/components/schemas/item.engine.get.Output/$defs/ItemComponents",
+            "description": "Component patch with an explicit effective stack limit."
+          },
+          "schema_version": {
+            "description": "Payload schema understood by this release.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "schema_version",
+          "item",
+          "item_model",
+          "patch"
+        ],
+        "title": "RegisteredItem",
+        "type": "object"
+      },
+      "item.engine.list.Input": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/item.engine.list.Input/$defs/GroupId"
+          },
+          "instance_id": {
+            "$ref": "#/components/schemas/item.engine.list.Input/$defs/InstanceId"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/item.engine.list.Input/$defs/NetworkId"
+          },
+          "release": {
+            "$ref": "#/components/schemas/item.engine.list.Input/$defs/ReleaseId"
+          }
+        },
+        "required": [
+          "network_id",
+          "group_id",
+          "instance_id",
+          "generation",
+          "release"
+        ],
+        "title": "Deployment",
+        "type": "object"
+      },
+      "item.engine.list.Output": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ItemSummary": {
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/item.engine.list.Output/$defs/ContentId"
+              },
+              "item_model": {
+                "$ref": "#/components/schemas/item.engine.list.Output/$defs/Key"
+              },
+              "key": {
+                "$ref": "#/components/schemas/item.engine.list.Output/$defs/Key"
+              },
+              "material": {
+                "$ref": "#/components/schemas/item.engine.list.Output/$defs/Key"
+              }
+            },
+            "required": [
+              "id",
+              "key",
+              "material",
+              "item_model"
+            ],
+            "type": "object"
+          },
+          "Key": {
+            "description": "An editable `namespace:path/to/resource` name. Every segment is nonempty,\nuses lowercase ASCII letters, digits, dot, underscore or hyphen, and must\ncontain a non-dot character. No implicit namespace or path normalization.",
+            "pattern": "^[.]*[a-z0-9_-][a-z0-9._-]*:[.]*[a-z0-9_-][a-z0-9._-]*(/[.]*[a-z0-9_-][a-z0-9._-]*)*$",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/item.engine.list.Output/$defs/ItemSummary"
+        },
+        "title": "Array_of_ItemSummary",
+        "type": "array"
+      },
       "item.get.Input": {
         "$defs": {
           "ContentId": {
@@ -25176,6 +26515,15 @@
               "model": {
                 "$ref": "#/components/schemas/item.get.Output/$defs/AssetRef",
                 "description": "Static Java model or rigid Blockbench project for the pack compiler."
+              },
+              "permission": {
+                "description": "Permission node, such as `port:item.token`, that a player needs to use,\nhit with, consume or wear this item. The server enforces it and never\nsends it to clients. Without a node every player may interact.",
+                "maxLength": 128,
+                "minLength": 3,
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "tags": {
                 "default": [],
@@ -26266,7 +27614,7 @@
               },
               "display_name": {
                 "$ref": "#/components/schemas/item.give.Output/$defs/ItemText",
-                "description": "Localized `minecraft:item_name`."
+                "description": "Localized, styled `minecraft:custom_name`."
               },
               "item_model": {
                 "$ref": "#/components/schemas/item.give.Output/$defs/Key",
@@ -27039,7 +28387,7 @@
               },
               "display_name": {
                 "$ref": "#/components/schemas/item.lookup.Input/$defs/ItemText",
-                "description": "Localized `minecraft:item_name`."
+                "description": "Localized, styled `minecraft:custom_name`."
               },
               "item_model": {
                 "$ref": "#/components/schemas/item.lookup.Input/$defs/Key",
@@ -27576,6 +28924,15 @@
               "model": {
                 "$ref": "#/components/schemas/item.lookup.Output/$defs/AssetRef",
                 "description": "Static Java model or rigid Blockbench project for the pack compiler."
+              },
+              "permission": {
+                "description": "Permission node, such as `port:item.token`, that a player needs to use,\nhit with, consume or wear this item. The server enforces it and never\nsends it to clients. Without a node every player may interact.",
+                "maxLength": 128,
+                "minLength": 3,
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "tags": {
                 "default": [],
@@ -46447,6 +47804,1151 @@
         "title": "Array_of_Standing",
         "type": "array"
       },
+      "moderation.assist.configure.Input": {
+        "additionalProperties": false,
+        "description": "Input of `moderation.assist.configure`.",
+        "properties": {
+          "allow_remote_evidence": {
+            "default": false,
+            "description": "Allow sending redacted moderation material to a remote provider.",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "Turn triage on. Also clears an automatic pause.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "ConfigureInput",
+        "type": "object"
+      },
+      "moderation.assist.configure.Output": {
+        "description": "Setting after apply.",
+        "properties": {
+          "allow_remote_evidence": {
+            "description": "Remote disclosure approval.",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "The manager's setting.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "allow_remote_evidence"
+        ],
+        "title": "Configured",
+        "type": "object"
+      },
+      "moderation.assist.get.Input": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Input naming one case.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/moderation.assist.get.Input/$defs/CaseId",
+            "description": "The case."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "CaseInput",
+        "type": "object"
+      },
+      "moderation.assist.get.Output": {
+        "$defs": {
+          "Annotation": {
+            "description": "One advisory model assessment of a case.",
+            "properties": {
+              "advisory": {
+                "description": "Always true.",
+                "type": "boolean"
+              },
+              "assessment": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Assessment",
+                "description": "The validated answer."
+              },
+              "at": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Timestamp",
+                "description": "Time of the answer."
+              },
+              "case_revision": {
+                "description": "Case revision the assessment saw.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "model": {
+                "description": "Model that answered.",
+                "type": "string"
+              },
+              "number": {
+                "description": "Position in the case's history, starting at zero.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "provider": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/ProviderKind",
+                "description": "Provider kind that answered."
+              },
+              "requested_by": {
+                "description": "Staff member who asked.",
+                "type": "string"
+              },
+              "review": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Review"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent until a staff member reviews the suggestion."
+              },
+              "sources": {
+                "description": "What the indexes in `assessment.sources` refer to, without text.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/SourceRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "number",
+              "advisory",
+              "assessment",
+              "sources",
+              "provider",
+              "model",
+              "case_revision",
+              "requested_by",
+              "at",
+              "review"
+            ],
+            "type": "object"
+          },
+          "Assessment": {
+            "additionalProperties": false,
+            "description": "A validated, advisory assessment.",
+            "properties": {
+              "labels": {
+                "description": "Assigned categories, at least one.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Label"
+                },
+                "type": "array"
+              },
+              "score": {
+                "description": "Toxicity from 0 (none) to 100 (severe).",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sources": {
+                "description": "Zero-based indexes of the excerpts the assessment relies on.",
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "description": "Neutral case summary in at most 600 characters.",
+                "type": "string"
+              },
+              "uncertainty": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Uncertainty",
+                "description": "Claimed uncertainty."
+              }
+            },
+            "required": [
+              "score",
+              "labels",
+              "summary",
+              "uncertainty",
+              "sources"
+            ],
+            "type": "object"
+          },
+          "Label": {
+            "description": "Behavior categories a model may assign.",
+            "oneOf": [
+              {
+                "const": "harassment",
+                "description": "Insults or targeted harassment.",
+                "type": "string"
+              },
+              {
+                "const": "hate",
+                "description": "Attacks on protected characteristics.",
+                "type": "string"
+              },
+              {
+                "const": "threat",
+                "description": "Threats of violence.",
+                "type": "string"
+              },
+              {
+                "const": "spam",
+                "description": "Repeated or commercial spam.",
+                "type": "string"
+              },
+              {
+                "const": "sexual",
+                "description": "Sexual content.",
+                "type": "string"
+              },
+              {
+                "const": "self_harm",
+                "description": "Self-harm content.",
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "description": "Nothing problematic.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProviderKind": {
+            "description": "Where inference runs.",
+            "oneOf": [
+              {
+                "const": "remote",
+                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
+                "type": "string"
+              }
+            ]
+          },
+          "Review": {
+            "description": "A staff decision about a suggestion.",
+            "properties": {
+              "accepted": {
+                "description": "Whether the staff member agreed.",
+                "type": "boolean"
+              },
+              "at": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Timestamp",
+                "description": "When."
+              },
+              "by": {
+                "description": "Who reviewed.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "accepted",
+              "by",
+              "at"
+            ],
+            "type": "object"
+          },
+          "SourceRef": {
+            "description": "A source the model saw.",
+            "properties": {
+              "kind": {
+                "description": "`report` or `chat`.",
+                "type": "string"
+              },
+              "reference": {
+                "description": "Case timeline revision of a report, or the preserved message ID.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reference"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Uncertainty": {
+            "description": "How sure the model claims to be.",
+            "oneOf": [
+              {
+                "const": "low",
+                "description": "The excerpts are clear.",
+                "type": "string"
+              },
+              {
+                "const": "medium",
+                "description": "Context is missing or the language is ambiguous.",
+                "type": "string"
+              },
+              {
+                "const": "high",
+                "description": "The model could not judge the excerpts.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Annotation"
+        },
+        "title": "Array_of_Annotation",
+        "type": "array"
+      },
+      "moderation.assist.review.Input": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Input of `moderation.assist.review`.",
+        "properties": {
+          "accepted": {
+            "description": "Whether you agree with the suggestion.",
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/components/schemas/moderation.assist.review.Input/$defs/CaseId",
+            "description": "The case."
+          },
+          "number": {
+            "default": null,
+            "description": "Annotation number; the latest when omitted.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "accepted"
+        ],
+        "title": "ReviewInput",
+        "type": "object"
+      },
+      "moderation.assist.review.Output": {
+        "$defs": {
+          "Assessment": {
+            "additionalProperties": false,
+            "description": "A validated, advisory assessment.",
+            "properties": {
+              "labels": {
+                "description": "Assigned categories, at least one.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Label"
+                },
+                "type": "array"
+              },
+              "score": {
+                "description": "Toxicity from 0 (none) to 100 (severe).",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sources": {
+                "description": "Zero-based indexes of the excerpts the assessment relies on.",
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "description": "Neutral case summary in at most 600 characters.",
+                "type": "string"
+              },
+              "uncertainty": {
+                "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Uncertainty",
+                "description": "Claimed uncertainty."
+              }
+            },
+            "required": [
+              "score",
+              "labels",
+              "summary",
+              "uncertainty",
+              "sources"
+            ],
+            "type": "object"
+          },
+          "Label": {
+            "description": "Behavior categories a model may assign.",
+            "oneOf": [
+              {
+                "const": "harassment",
+                "description": "Insults or targeted harassment.",
+                "type": "string"
+              },
+              {
+                "const": "hate",
+                "description": "Attacks on protected characteristics.",
+                "type": "string"
+              },
+              {
+                "const": "threat",
+                "description": "Threats of violence.",
+                "type": "string"
+              },
+              {
+                "const": "spam",
+                "description": "Repeated or commercial spam.",
+                "type": "string"
+              },
+              {
+                "const": "sexual",
+                "description": "Sexual content.",
+                "type": "string"
+              },
+              {
+                "const": "self_harm",
+                "description": "Self-harm content.",
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "description": "Nothing problematic.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProviderKind": {
+            "description": "Where inference runs.",
+            "oneOf": [
+              {
+                "const": "remote",
+                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
+                "type": "string"
+              }
+            ]
+          },
+          "Review": {
+            "description": "A staff decision about a suggestion.",
+            "properties": {
+              "accepted": {
+                "description": "Whether the staff member agreed.",
+                "type": "boolean"
+              },
+              "at": {
+                "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Timestamp",
+                "description": "When."
+              },
+              "by": {
+                "description": "Who reviewed.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "accepted",
+              "by",
+              "at"
+            ],
+            "type": "object"
+          },
+          "SourceRef": {
+            "description": "A source the model saw.",
+            "properties": {
+              "kind": {
+                "description": "`report` or `chat`.",
+                "type": "string"
+              },
+              "reference": {
+                "description": "Case timeline revision of a report, or the preserved message ID.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reference"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Uncertainty": {
+            "description": "How sure the model claims to be.",
+            "oneOf": [
+              {
+                "const": "low",
+                "description": "The excerpts are clear.",
+                "type": "string"
+              },
+              {
+                "const": "medium",
+                "description": "Context is missing or the language is ambiguous.",
+                "type": "string"
+              },
+              {
+                "const": "high",
+                "description": "The model could not judge the excerpts.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "One advisory model assessment of a case.",
+        "properties": {
+          "advisory": {
+            "description": "Always true.",
+            "type": "boolean"
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Assessment",
+            "description": "The validated answer."
+          },
+          "at": {
+            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Timestamp",
+            "description": "Time of the answer."
+          },
+          "case_revision": {
+            "description": "Case revision the assessment saw.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "description": "Model that answered.",
+            "type": "string"
+          },
+          "number": {
+            "description": "Position in the case's history, starting at zero.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/ProviderKind",
+            "description": "Provider kind that answered."
+          },
+          "requested_by": {
+            "description": "Staff member who asked.",
+            "type": "string"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Review"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent until a staff member reviews the suggestion."
+          },
+          "sources": {
+            "description": "What the indexes in `assessment.sources` refer to, without text.",
+            "items": {
+              "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/SourceRef"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "number",
+          "advisory",
+          "assessment",
+          "sources",
+          "provider",
+          "model",
+          "case_revision",
+          "requested_by",
+          "at",
+          "review"
+        ],
+        "title": "Annotation",
+        "type": "object"
+      },
+      "moderation.assist.status.Input": {
+        "additionalProperties": false,
+        "description": "Input without fields.",
+        "title": "Empty",
+        "type": "object"
+      },
+      "moderation.assist.status.Output": {
+        "$defs": {
+          "OffReason": {
+            "description": "Why triage is not running.",
+            "oneOf": [
+              {
+                "const": "disabled",
+                "description": "Nobody turned it on. The default.",
+                "type": "string"
+              },
+              {
+                "const": "no_provider",
+                "description": "The network has no model provider.",
+                "type": "string"
+              },
+              {
+                "const": "remote_not_approved",
+                "description": "The provider is remote and sending moderation material to it was not approved.",
+                "type": "string"
+              },
+              {
+                "const": "budget_exhausted",
+                "description": "The token or cost budget is spent. Raise it and turn triage on again.",
+                "type": "string"
+              },
+              {
+                "const": "provider_failed",
+                "description": "The provider failed or answered invalidly. Turn triage on again to retry.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProviderKind": {
+            "description": "Where inference runs.",
+            "oneOf": [
+              {
+                "const": "remote",
+                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProviderSettings": {
+            "additionalProperties": false,
+            "description": "Non-secret provider configuration. Safe to show to any assistant user.",
+            "properties": {
+              "endpoint": {
+                "description": "Base URL of the API, such as `https://api.example.com/v1`. The client\nappends `/chat/completions`.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/moderation.assist.status.Output/$defs/ProviderKind",
+                "description": "Where inference runs."
+              },
+              "model": {
+                "description": "Model name sent with each request.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "endpoint",
+              "model"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Whether triage runs, and why not.",
+        "properties": {
+          "active": {
+            "description": "Whether a triage request would be sent now.",
+            "type": "boolean"
+          },
+          "advisory": {
+            "description": "Always true: results never take effect on their own.",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "The manager's setting.",
+            "type": "boolean"
+          },
+          "off_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.assist.status.Output/$defs/OffReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why not, when inactive."
+          },
+          "paused_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.assist.status.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When triage turned itself off."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.assist.status.Output/$defs/ProviderSettings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The network's provider, shared with Tern."
+          },
+          "remaining_tokens": {
+            "description": "Tokens left in the shared budget.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "advisory",
+          "enabled",
+          "active",
+          "off_reason",
+          "paused_at",
+          "provider",
+          "remaining_tokens"
+        ],
+        "title": "AssistStatus",
+        "type": "object"
+      },
+      "moderation.assist.triage.Input": {
+        "$defs": {
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Input naming one case.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/moderation.assist.triage.Input/$defs/CaseId",
+            "description": "The case."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "CaseInput",
+        "type": "object"
+      },
+      "moderation.assist.triage.Output": {
+        "$defs": {
+          "Annotation": {
+            "description": "One advisory model assessment of a case.",
+            "properties": {
+              "advisory": {
+                "description": "Always true.",
+                "type": "boolean"
+              },
+              "assessment": {
+                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Assessment",
+                "description": "The validated answer."
+              },
+              "at": {
+                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Timestamp",
+                "description": "Time of the answer."
+              },
+              "case_revision": {
+                "description": "Case revision the assessment saw.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "model": {
+                "description": "Model that answered.",
+                "type": "string"
+              },
+              "number": {
+                "description": "Position in the case's history, starting at zero.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "provider": {
+                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/ProviderKind",
+                "description": "Provider kind that answered."
+              },
+              "requested_by": {
+                "description": "Staff member who asked.",
+                "type": "string"
+              },
+              "review": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Review"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent until a staff member reviews the suggestion."
+              },
+              "sources": {
+                "description": "What the indexes in `assessment.sources` refer to, without text.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/SourceRef"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "number",
+              "advisory",
+              "assessment",
+              "sources",
+              "provider",
+              "model",
+              "case_revision",
+              "requested_by",
+              "at",
+              "review"
+            ],
+            "type": "object"
+          },
+          "Assessment": {
+            "additionalProperties": false,
+            "description": "A validated, advisory assessment.",
+            "properties": {
+              "labels": {
+                "description": "Assigned categories, at least one.",
+                "items": {
+                  "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Label"
+                },
+                "type": "array"
+              },
+              "score": {
+                "description": "Toxicity from 0 (none) to 100 (severe).",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sources": {
+                "description": "Zero-based indexes of the excerpts the assessment relies on.",
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "description": "Neutral case summary in at most 600 characters.",
+                "type": "string"
+              },
+              "uncertainty": {
+                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Uncertainty",
+                "description": "Claimed uncertainty."
+              }
+            },
+            "required": [
+              "score",
+              "labels",
+              "summary",
+              "uncertainty",
+              "sources"
+            ],
+            "type": "object"
+          },
+          "AssistStatus": {
+            "description": "Whether triage runs, and why not.",
+            "properties": {
+              "active": {
+                "description": "Whether a triage request would be sent now.",
+                "type": "boolean"
+              },
+              "advisory": {
+                "description": "Always true: results never take effect on their own.",
+                "type": "boolean"
+              },
+              "enabled": {
+                "description": "The manager's setting.",
+                "type": "boolean"
+              },
+              "off_reason": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/OffReason"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why not, when inactive."
+              },
+              "paused_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When triage turned itself off."
+              },
+              "provider": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/ProviderSettings"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The network's provider, shared with Tern."
+              },
+              "remaining_tokens": {
+                "description": "Tokens left in the shared budget.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "advisory",
+              "enabled",
+              "active",
+              "off_reason",
+              "paused_at",
+              "provider",
+              "remaining_tokens"
+            ],
+            "type": "object"
+          },
+          "Label": {
+            "description": "Behavior categories a model may assign.",
+            "oneOf": [
+              {
+                "const": "harassment",
+                "description": "Insults or targeted harassment.",
+                "type": "string"
+              },
+              {
+                "const": "hate",
+                "description": "Attacks on protected characteristics.",
+                "type": "string"
+              },
+              {
+                "const": "threat",
+                "description": "Threats of violence.",
+                "type": "string"
+              },
+              {
+                "const": "spam",
+                "description": "Repeated or commercial spam.",
+                "type": "string"
+              },
+              {
+                "const": "sexual",
+                "description": "Sexual content.",
+                "type": "string"
+              },
+              {
+                "const": "self_harm",
+                "description": "Self-harm content.",
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "description": "Nothing problematic.",
+                "type": "string"
+              }
+            ]
+          },
+          "OffReason": {
+            "description": "Why triage is not running.",
+            "oneOf": [
+              {
+                "const": "disabled",
+                "description": "Nobody turned it on. The default.",
+                "type": "string"
+              },
+              {
+                "const": "no_provider",
+                "description": "The network has no model provider.",
+                "type": "string"
+              },
+              {
+                "const": "remote_not_approved",
+                "description": "The provider is remote and sending moderation material to it was not approved.",
+                "type": "string"
+              },
+              {
+                "const": "budget_exhausted",
+                "description": "The token or cost budget is spent. Raise it and turn triage on again.",
+                "type": "string"
+              },
+              {
+                "const": "provider_failed",
+                "description": "The provider failed or answered invalidly. Turn triage on again to retry.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProviderKind": {
+            "description": "Where inference runs.",
+            "oneOf": [
+              {
+                "const": "remote",
+                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProviderSettings": {
+            "additionalProperties": false,
+            "description": "Non-secret provider configuration. Safe to show to any assistant user.",
+            "properties": {
+              "endpoint": {
+                "description": "Base URL of the API, such as `https://api.example.com/v1`. The client\nappends `/chat/completions`.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/ProviderKind",
+                "description": "Where inference runs."
+              },
+              "model": {
+                "description": "Model name sent with each request.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "endpoint",
+              "model"
+            ],
+            "type": "object"
+          },
+          "Review": {
+            "description": "A staff decision about a suggestion.",
+            "properties": {
+              "accepted": {
+                "description": "Whether the staff member agreed.",
+                "type": "boolean"
+              },
+              "at": {
+                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Timestamp",
+                "description": "When."
+              },
+              "by": {
+                "description": "Who reviewed.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "accepted",
+              "by",
+              "at"
+            ],
+            "type": "object"
+          },
+          "SourceRef": {
+            "description": "A source the model saw.",
+            "properties": {
+              "kind": {
+                "description": "`report` or `chat`.",
+                "type": "string"
+              },
+              "reference": {
+                "description": "Case timeline revision of a report, or the preserved message ID.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reference"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Uncertainty": {
+            "description": "How sure the model claims to be.",
+            "oneOf": [
+              {
+                "const": "low",
+                "description": "The excerpts are clear.",
+                "type": "string"
+              },
+              {
+                "const": "medium",
+                "description": "Context is missing or the language is ambiguous.",
+                "type": "string"
+              },
+              {
+                "const": "high",
+                "description": "The model could not judge the excerpts.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Result of a triage request.",
+        "properties": {
+          "advisory": {
+            "description": "Always true: nothing here takes effect.",
+            "type": "boolean"
+          },
+          "annotation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Annotation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The new annotation, absent when triage is off."
+          },
+          "status": {
+            "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/AssistStatus",
+            "description": "State after the request."
+          }
+        },
+        "required": [
+          "advisory",
+          "status",
+          "annotation"
+        ],
+        "title": "Triaged",
+        "type": "object"
+      },
       "moderation.case.claim.Input": {
         "$defs": {
           "CaseId": {
@@ -51216,6 +53718,118 @@
         "title": "CaseView",
         "type": "object"
       },
+      "moderation.support.summary.Input": {
+        "additionalProperties": false,
+        "title": "SummaryInput",
+        "type": "object"
+      },
+      "moderation.support.summary.Output": {
+        "description": "Case and appeal totals of one network.",
+        "properties": {
+          "appeals_lifted": {
+            "description": "Appeals that lifted the sanction.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "appeals_pending": {
+            "description": "Appeals without a decision.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "appeals_reduced": {
+            "description": "Appeals that shortened the sanction.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "appeals_upheld": {
+            "description": "Appeals that kept the sanction.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "claimed": {
+            "description": "Cases claimed and not resolved.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "high_priority": {
+            "description": "Unresolved cases at high priority.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "median_resolution_seconds": {
+            "description": "Median time from opening to the latest resolution, in seconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "median_unresolved_seconds": {
+            "description": "Median age of unresolved cases, in seconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "no_action": {
+            "description": "Cases closed without action.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "oldest_appeal_seconds": {
+            "description": "Age of the oldest pending appeal, in seconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "oldest_unresolved_seconds": {
+            "description": "Age of the oldest unresolved case, in seconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "open": {
+            "description": "Cases waiting for a claim.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resolved": {
+            "description": "Closed cases.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sanctioned": {
+            "description": "Cases closed with a sanction.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "open",
+          "claimed",
+          "resolved",
+          "high_priority",
+          "oldest_unresolved_seconds",
+          "median_unresolved_seconds",
+          "median_resolution_seconds",
+          "no_action",
+          "sanctioned",
+          "appeals_pending",
+          "oldest_appeal_seconds",
+          "appeals_upheld",
+          "appeals_reduced",
+          "appeals_lifted"
+        ],
+        "title": "SupportSummary",
+        "type": "object"
+      },
       "network.create.Input": {
         "$defs": {
           "Resources": {
@@ -55735,7 +58349,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Finished. Restored is false only when nothing had changed yet.",
+                "description": "Finished. Restored is false when nothing had changed yet, or when the\nsnapshot's server no longer exists.",
                 "properties": {
                   "closed": {
                     "properties": {
@@ -55810,6 +58424,36 @@
           }
         ],
         "title": "Nullable_View"
+      },
+      "observe.link.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "observe.link.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Single-use code for the staff member's own character.",
+        "properties": {
+          "command": {
+            "description": "Type this in the game chat while connected with that character.",
+            "type": "string"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/observe.link.Output/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "command",
+          "expires_at"
+        ],
+        "title": "LinkCode",
+        "type": "object"
       },
       "observe.start.Input": {
         "$defs": {
@@ -56013,7 +58657,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Finished. Restored is false only when nothing had changed yet.",
+                "description": "Finished. Restored is false when nothing had changed yet, or when the\nsnapshot's server no longer exists.",
                 "properties": {
                   "closed": {
                     "properties": {
@@ -56191,7 +58835,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Finished. Restored is false only when nothing had changed yet.",
+                "description": "Finished. Restored is false when nothing had changed yet, or when the\nsnapshot's server no longer exists.",
                 "properties": {
                   "closed": {
                     "properties": {
@@ -58429,6 +61073,58 @@
         },
         "title": "Array_of_Session",
         "type": "array"
+      },
+      "player.summary.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "player.summary.Output": {
+        "description": "Player totals of a network. Numbers only, no names or references.",
+        "properties": {
+          "active_24h": {
+            "description": "Distinct players with a session started in the last 24 hours.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hourly_starts": {
+            "description": "Session starts per hour, oldest first, for the last 24 hours.",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "known": {
+            "description": "Players with a profile in this network.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "online": {
+            "description": "Players with a live session now.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions_24h": {
+            "description": "Sessions started in the last 24 hours, including ended ones.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "known",
+          "online",
+          "sessions_24h",
+          "active_24h",
+          "hourly_starts"
+        ],
+        "title": "PlayerSummary",
+        "type": "object"
       },
       "player.unlink.Input": {
         "$defs": {
@@ -68449,9 +71145,28 @@
               "kraken.release.rolled_back",
               "map.release.published",
               "sanction.decided",
+              "case.opened",
+              "case.escalated",
+              "appeal.filed",
+              "appeal.decided",
               "webhook.test"
             ],
             "type": "string"
+          },
+          "Format": {
+            "description": "Body format of a destination.",
+            "oneOf": [
+              {
+                "const": "atoll",
+                "description": "The signed Atoll JSON envelope.",
+                "type": "string"
+              },
+              {
+                "const": "discord",
+                "description": "A Discord incoming-webhook message with mentions disabled. The\nsignature headers are still sent.",
+                "type": "string"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -68484,6 +71199,19 @@
             },
             "type": "array",
             "uniqueItems": true
+          },
+          "format": {
+            "$ref": "#/components/schemas/webhook.create.Input/$defs/Format",
+            "default": "atoll",
+            "description": "Body format: the signed Atoll envelope or a Discord message."
+          },
+          "studio_url": {
+            "default": null,
+            "description": "HTTPS address of Studio for links in moderation notifications.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "url": {
             "description": "Public endpoint without embedded credentials or query parameters.",
@@ -68664,9 +71392,28 @@
               "kraken.release.rolled_back",
               "map.release.published",
               "sanction.decided",
+              "case.opened",
+              "case.escalated",
+              "appeal.filed",
+              "appeal.decided",
               "webhook.test"
             ],
             "type": "string"
+          },
+          "Format": {
+            "description": "Body format of a destination.",
+            "oneOf": [
+              {
+                "const": "atoll",
+                "description": "The signed Atoll JSON envelope.",
+                "type": "string"
+              },
+              {
+                "const": "discord",
+                "description": "A Discord incoming-webhook message with mentions disabled. The\nsignature headers are still sent.",
+                "type": "string"
+              }
+            ]
           },
           "OperationId": {
             "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -68721,6 +71468,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "format": {
+            "$ref": "#/components/schemas/webhook.get.Output/$defs/Format",
+            "default": "atoll",
+            "description": "Body format. Destinations created before step 88 use the envelope."
+          },
           "id": {
             "$ref": "#/components/schemas/webhook.get.Output/$defs/OperationId"
           },
@@ -68756,6 +71508,14 @@
           "state": {
             "$ref": "#/components/schemas/webhook.get.Output/$defs/State"
           },
+          "studio_url": {
+            "default": null,
+            "description": "Studio address that moderation notifications link to, behind sign-in.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "url": {
             "type": "string"
           }
@@ -68774,7 +71534,9 @@
           "pause_reason",
           "failed",
           "consecutive_failures",
-          "last_failure_at"
+          "last_failure_at",
+          "format",
+          "studio_url"
         ],
         "title": "View",
         "type": "object"
@@ -68824,6 +71586,10 @@
       },
       "webhook.history.Output": {
         "$defs": {
+          "AppealId": {
+            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "Attempt": {
             "properties": {
               "at": {
@@ -68870,6 +71636,10 @@
               "error"
             ],
             "type": "object"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Category": {
             "enum": [
@@ -68991,6 +71761,10 @@
               "kraken.release.rolled_back",
               "map.release.published",
               "sanction.decided",
+              "case.opened",
+              "case.escalated",
+              "appeal.filed",
+              "appeal.decided",
               "webhook.test"
             ],
             "type": "string"
@@ -69002,6 +71776,26 @@
           "MapReleaseId": {
             "pattern": "^mrel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "OutcomeCategory": {
+            "description": "Outcome without the new end date or the response text.",
+            "oneOf": [
+              {
+                "const": "upheld",
+                "description": "The sanction stays.",
+                "type": "string"
+              },
+              {
+                "const": "reduced",
+                "description": "The sanction ends earlier.",
+                "type": "string"
+              },
+              {
+                "const": "lifted",
+                "description": "The sanction is withdrawn.",
+                "type": "string"
+              }
+            ]
           },
           "Payload": {
             "anyOf": [
@@ -69057,7 +71851,74 @@
               },
               {
                 "additionalProperties": false,
+                "properties": {
+                  "case": {
+                    "$ref": "#/components/schemas/webhook.history.Output/$defs/CaseId"
+                  },
+                  "priority": {
+                    "$ref": "#/components/schemas/webhook.history.Output/$defs/Priority"
+                  },
+                  "reference": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "case",
+                  "reference",
+                  "priority"
+                ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "appeal": {
+                    "$ref": "#/components/schemas/webhook.history.Output/$defs/AppealId"
+                  },
+                  "case": {
+                    "$ref": "#/components/schemas/webhook.history.Output/$defs/CaseId"
+                  },
+                  "outcome": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/webhook.history.Output/$defs/OutcomeCategory"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "reference": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "appeal",
+                  "case",
+                  "reference",
+                  "outcome"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "type": "object"
+              }
+            ],
+            "description": "Recipient-safe fields only. Moderation payloads carry an opaque digest\nreference, the record ID a Studio link needs and closed categories."
+          },
+          "Priority": {
+            "description": "Triage order. Report counts raise priority but never impose a sanction.",
+            "oneOf": [
+              {
+                "const": "normal",
+                "description": "One or two independent reporters.",
+                "type": "string"
+              },
+              {
+                "const": "high",
+                "description": "Three or more independent reporters.",
+                "type": "string"
               }
             ]
           },
@@ -69104,9 +71965,28 @@
               "kraken.release.rolled_back",
               "map.release.published",
               "sanction.decided",
+              "case.opened",
+              "case.escalated",
+              "appeal.filed",
+              "appeal.decided",
               "webhook.test"
             ],
             "type": "string"
+          },
+          "Format": {
+            "description": "Body format of a destination.",
+            "oneOf": [
+              {
+                "const": "atoll",
+                "description": "The signed Atoll JSON envelope.",
+                "type": "string"
+              },
+              {
+                "const": "discord",
+                "description": "A Discord incoming-webhook message with mentions disabled. The\nsignature headers are still sent.",
+                "type": "string"
+              }
+            ]
           },
           "OperationId": {
             "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -69161,6 +72041,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "format": {
+                "$ref": "#/components/schemas/webhook.list.Output/$defs/Format",
+                "default": "atoll",
+                "description": "Body format. Destinations created before step 88 use the envelope."
+              },
               "id": {
                 "$ref": "#/components/schemas/webhook.list.Output/$defs/OperationId"
               },
@@ -69196,6 +72081,14 @@
               "state": {
                 "$ref": "#/components/schemas/webhook.list.Output/$defs/State"
               },
+              "studio_url": {
+                "default": null,
+                "description": "Studio address that moderation notifications link to, behind sign-in.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "url": {
                 "type": "string"
               }
@@ -69214,7 +72107,9 @@
               "pause_reason",
               "failed",
               "consecutive_failures",
-              "last_failure_at"
+              "last_failure_at",
+              "format",
+              "studio_url"
             ],
             "type": "object"
           }
@@ -69510,9 +72405,28 @@
               "kraken.release.rolled_back",
               "map.release.published",
               "sanction.decided",
+              "case.opened",
+              "case.escalated",
+              "appeal.filed",
+              "appeal.decided",
               "webhook.test"
             ],
             "type": "string"
+          },
+          "Format": {
+            "description": "Body format of a destination.",
+            "oneOf": [
+              {
+                "const": "atoll",
+                "description": "The signed Atoll JSON envelope.",
+                "type": "string"
+              },
+              {
+                "const": "discord",
+                "description": "A Discord incoming-webhook message with mentions disabled. The\nsignature headers are still sent.",
+                "type": "string"
+              }
+            ]
           },
           "OperationId": {
             "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -69540,8 +72454,21 @@
             "type": "array",
             "uniqueItems": true
           },
+          "format": {
+            "$ref": "#/components/schemas/webhook.update.Input/$defs/Format",
+            "default": "atoll",
+            "description": "Body format: the signed Atoll envelope or a Discord message."
+          },
           "id": {
             "$ref": "#/components/schemas/webhook.update.Input/$defs/OperationId"
+          },
+          "studio_url": {
+            "default": null,
+            "description": "HTTPS address of Studio for links in moderation notifications.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "url": {
             "description": "Public endpoint without embedded credentials or query parameters.",
@@ -73861,6 +76788,399 @@
         "x-version": 1
       }
     },
+    "/v1/operations/discord.link.confirm": {
+      "post": {
+        "description": "For the network's Discord integration. Links the Discord account to the player only if the code was issued to that player, is unused and has not expired. Every refusal returns the same message.",
+        "operationId": "discord.link.confirm",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/discord.link.confirm.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/discord.link.confirm.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Confirm a Discord link code for a player",
+        "x-capability": "discord.link",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/discord.link.remove": {
+      "post": {
+        "description": "Linked players only. Deletes the Discord link and any open code.",
+        "operationId": "discord.link.remove",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/discord.link.remove.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/discord.link.remove.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Remove your Discord link",
+        "x-capability": "social.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/discord.link.request": {
+      "post": {
+        "description": "Linked players only. Returns a single-use code that expires after ten minutes and replaces any earlier code. Type it in the network's Discord integration together with your player.",
+        "operationId": "discord.link.request",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/discord.link.request.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/discord.link.request.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Get a code that links your Discord account",
+        "x-capability": "social.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/environment.create": {
       "post": {
         "description": "Add a deployment environment",
@@ -76924,6 +80244,397 @@
         "x-idempotent": false,
         "x-risk": "destructive",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/item.deliver": {
+      "post": {
+        "description": "Apply queues a grant for one running generation. Check item.delivery.get with the returned request ID. Delivery requires the player to be online with inventory space when the engine processes the request.",
+        "operationId": "item.deliver",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/item.deliver.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/item.deliver.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Queue one custom stack for an online player",
+        "x-capability": "content.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/item.delivery.get": {
+      "post": {
+        "description": "Read the result by request and generation. Unknown means pending or no longer retained. Never reissue a grant on that basis.",
+        "operationId": "item.delivery.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/item.delivery.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/item.delivery.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Check a queued item grant on the target server",
+        "x-capability": "content.write",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/item.engine.get": {
+      "post": {
+        "description": "Return the definition, model selector and compiled component patch confirmed by the running generation's manifest.",
+        "operationId": "item.engine.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/item.engine.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/item.engine.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect one custom item installed on a running instance",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/item.engine.list": {
+      "post": {
+        "description": "Return active items in permanent ID order after matching the engine's generation, release and manifest to the published Java pack.",
+        "operationId": "item.engine.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/item.engine.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/item.engine.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the custom items installed on a running instance",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
@@ -86661,6 +90372,527 @@
         "x-version": 1
       }
     },
+    "/v1/operations/moderation.assist.configure": {
+      "post": {
+        "description": "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence. Turning it on clears an automatic pause after a spent budget or a provider failure.",
+        "operationId": "moderation.assist.configure",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.assist.configure.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.assist.configure.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Turn AI moderation assist on or off",
+        "x-capability": "moderation.assist.manage",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.assist.get": {
+      "post": {
+        "description": "Returns every advisory model assessment of the case, oldest first, with its sources, requester, provider kind, model, time and staff review.",
+        "operationId": "moderation.assist.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.assist.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.assist.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read the advisory annotations of a case",
+        "x-capability": "moderation.assist",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.assist.review": {
+      "post": {
+        "description": "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. Changes neither the case nor any sanction.",
+        "operationId": "moderation.assist.review",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.assist.review.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.assist.review.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Record whether you agree with an advisory suggestion",
+        "x-capability": "moderation.assist",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.assist.status": {
+      "post": {
+        "description": "Returns the setting, whether triage would run now, the reason it is off (disabled, no provider, remote disclosure not approved, budget exhausted or provider failed) and the shared provider. Results are always advisory.",
+        "operationId": "moderation.assist.status",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.assist.status.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.assist.status.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show whether AI moderation assist runs and why not",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.assist.triage": {
+      "post": {
+        "description": "Sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Returns an advisory annotation that never sanctions, replies or changes the case. When triage is off, returns why instead of failing. Spends the shared assistant budget.",
+        "operationId": "moderation.assist.triage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.assist.triage.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.assist.triage.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Ask for an advisory toxicity score and case summary",
+        "x-capability": "moderation.assist",
+        "x-idempotent": false,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/moderation.case.claim": {
       "post": {
         "description": "Supply the observed revision and change claim. Exactly one concurrent claim wins. The loser receives a conflict and must refresh.",
@@ -87362,6 +91594,89 @@
         "x-idempotent": true,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/moderation.support.summary": {
+      "post": {
+        "description": "Returns counts by state, unresolved and resolution ages in seconds, case outcomes and appeal outcomes of the network. Numbers only, no text or identities.",
+        "operationId": "moderation.support.summary",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.support.summary.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.support.summary.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Count cases and appeals for the support dashboard",
+        "x-capability": "moderation.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
@@ -88866,6 +93181,136 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/observe.link": {
+      "post": {
+        "description": "Returns a command to type in the game with the character you want to use for spectate and teleport. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.",
+        "operationId": "observe.link",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/observe.link.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/observe.link.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Create a code that links your staff character",
+        "x-capability": "moderation.observe",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
@@ -90778,6 +95223,89 @@
         ],
         "summary": "Read retained session epochs and last confirmed locations",
         "x-capability": "players.sessions",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.summary": {
+      "post": {
+        "description": "Count known, online and recently active players of the network",
+        "operationId": "player.summary",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/player.summary.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/player.summary.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Count known, online and recently active players of the network",
+        "x-capability": "players.read",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,

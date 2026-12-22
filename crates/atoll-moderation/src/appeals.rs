@@ -377,6 +377,7 @@ pub fn file(
     let mut ids = index.map(|row| row.value).unwrap_or_default();
     ids.push(appeal.id);
     tx.put(BY_SANCTION, &(network, sanction), &ids, index_version)?;
+    crate::notify::appeal(tx, network, appeal.id, appeal.case_id, None, now)?;
     Ok(PlayerAppeal::from(&appeal))
 }
 
@@ -418,6 +419,21 @@ pub fn standing(
     }
     found.reverse();
     Ok(found)
+}
+
+/// Visit every appeal of a network, in storage order.
+pub fn visit(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    mut f: impl FnMut(&Appeal),
+) -> Result<(), ApiError> {
+    tx.visit(APPEALS, |(owner, _), row| {
+        if owner == network {
+            f(&row.value);
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// Newest appeals first, optionally only pending ones. `limit` is 1 to 100.
@@ -612,6 +628,14 @@ pub fn decide(
     case.status = Status::Resolved;
     cases::close(tx, network, &case)?;
     tx.put(CASES, &key, &case, Some(row.version))?;
+    crate::notify::appeal(
+        tx,
+        network,
+        appeal.id,
+        appeal.case_id,
+        Some(&input.outcome),
+        now,
+    )?;
     Ok(Decided {
         appeal,
         case,

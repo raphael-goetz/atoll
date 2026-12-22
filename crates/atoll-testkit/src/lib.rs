@@ -32,6 +32,7 @@
 //! # }
 //! ```
 
+mod items;
 mod session;
 mod terrain;
 
@@ -226,6 +227,8 @@ pub enum BotEvent {
         /// Position after applying the movement.
         position: [f64; 3],
     },
+    /// An inventory slot, window or item cooldown update.
+    Item(atoll_wire::items::ItemPacket),
     /// An item display entered view, such as one bone of a rigged actor.
     DisplaySpawned {
         /// Entity ID within this world.

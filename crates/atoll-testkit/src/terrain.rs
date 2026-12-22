@@ -54,7 +54,7 @@ pub(super) fn observe(bytes: &[u8], chunks: bool) -> Result<Option<BotEvent>, Wi
             (event[0] == CHANGE_GAME_MODE).then_some(BotEvent::GameMode(value as u8))
         }
         SET_CAMERA => Some(BotEvent::Camera(read_varint(&mut body)?)),
-        _ => None,
+        _ => return super::items::observe(bytes),
     })
 }
 

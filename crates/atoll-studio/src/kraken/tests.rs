@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod designer;
+mod models;
 
 use atoll_api::Limits;
 use atoll_client::Client;
@@ -21,6 +22,7 @@ fn routes_round_trip_without_carrying_a_draft_across_networks() {
     for view in [
         View::Explorer,
         View::Packs,
+        View::Models,
         View::Designer {
             schema: "game.quest".into(),
             version: 3,

@@ -176,6 +176,8 @@ async fn check_assets(http: &Client, base: &str) {
         "/queues",
         "/chat",
         "/players/live",
+        "/players",
+        "/support",
         "/groups",
         "/groups/example",
         "/groups/example/instances/replica",

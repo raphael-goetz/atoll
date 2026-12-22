@@ -103,7 +103,7 @@ pub struct ItemStack {
     pub item_model: Key,
     /// All overrides other than identity, model, name and lore.
     pub patch: ItemComponents,
-    /// Localized `minecraft:item_name`.
+    /// Localized, styled `minecraft:custom_name`.
     pub display_name: ItemText,
     /// Localized `minecraft:lore`.
     pub lore: Vec<ItemText>,

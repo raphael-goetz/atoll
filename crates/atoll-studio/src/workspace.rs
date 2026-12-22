@@ -130,6 +130,7 @@ fn destinations(
             },
         );
     }
+    crate::support::navigation(network, catalog, &mut links);
     if catalog.iter().any(|op| op.name == "kraken.schema.list") {
         links.push(Destination {
             name: "Kraken CMS".into(),
@@ -257,6 +258,9 @@ pub(super) fn Workspace(
         Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
         Route::Players { .. } => ("Live players", Route::players(network)),
         Route::Chat { .. } => ("Chat", Route::chat(network)),
+        Route::Support { .. } | Route::PlayerStats { .. } => {
+            (crate::support::title(&route), route.clone())
+        }
         Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
         Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
         Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => {
@@ -289,6 +293,8 @@ pub(super) fn Workspace(
             | Route::Queues { .. }
             | Route::Players { .. }
             | Route::Chat { .. }
+            | Route::Support { .. }
+            | Route::PlayerStats { .. }
             | Route::Groups { .. }
             | Route::Group { .. }
     );

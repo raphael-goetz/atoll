@@ -1,0 +1,955 @@
+//! Custom items inside the engine: Java encoding, stable identity, refresh,
+//! delivery and the interaction hooks of patches P036 through P039.
+//!
+//! The installed [`ItemRegistry`] is the only source of appearance and
+//! behavior. A stack carries only its permanent ID and schema version in
+//! `minecraft:custom_data`; every other component is rebuilt from the
+//! registry on join, so renames and tooltip edits reach saved stacks while the
+//! identity stays fixed. See `docs/architecture/items.md`.
+
+#[cfg(test)]
+mod containers;
+mod extra;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    str::FromStr,
+    sync::{Arc, Mutex, PoisonError, RwLock},
+};
+
+use atoll_content::{
+    ContentId, ItemComponents, ItemIdentity, ItemRegistry, ItemText, Key, StackError,
+};
+use atoll_types::{PlayerId, ReleaseId};
+use pumpkin_core::{
+    entity::player::Player,
+    item::hooks::{ItemAction, ItemHook},
+    plugin::{BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent},
+    server::Server,
+};
+use pumpkin_data::{
+    data_component::DataComponent,
+    data_component_impl::{
+        CustomDataImpl, CustomNameImpl, DamageImpl, DataComponentImpl, ItemModelImpl, LoreImpl,
+        read_data,
+    },
+    item::Item,
+    item_stack::ItemStack,
+};
+use pumpkin_inventory::Inventory;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_util::{permission::PermissionLvl, text::TextComponent};
+use uuid::Uuid;
+
+use crate::RunningEngine;
+
+pub use atoll_wire::items::SlotStack;
+
+const ID: &str = "atoll:id";
+const SCHEMA: &str = "atoll:schema_version";
+const INERT: &str = "atoll:inert";
+/// Model shown for a stack whose definition is retired or unknown.
+pub const RETIRED_MODEL: &str = "minecraft:barrier";
+
+/// Why a custom stack could not be encoded, delivered or used.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ItemError {
+    /// No registry is installed on this engine.
+    #[error("no item registry installed")]
+    NoRegistry,
+    /// The registry refused the ID, count or locale.
+    #[error(transparent)]
+    Stack(#[from] atoll_content::StackError),
+    /// The engine has no such vanilla material.
+    #[error("unknown vanilla material")]
+    Material,
+    /// The pinned engine cannot represent this component without loss.
+    #[error("component {0} is not supported by the engine yet")]
+    Unsupported(&'static str),
+    /// The player is not on this server.
+    #[error("player is not online on this server")]
+    Offline,
+    /// The forwarding proxy has not confirmed this release's base pack.
+    #[error("item pack is not active for this player")]
+    PackUnavailable,
+    /// No free inventory slot. Nothing was inserted.
+    #[error("player inventory is full")]
+    InventoryFull,
+    /// The engine stopped before the delivery ran.
+    #[error("engine unavailable")]
+    Unavailable,
+}
+
+/// How an engine stack relates to the installed registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Classified {
+    /// No Atoll identity. Vanilla handling applies.
+    Vanilla,
+    /// Atoll identity without a valid ID or version. Kept untouched, never active.
+    Malformed,
+    /// An identity with a readable schema version.
+    Custom {
+        /// Permanent identity read from the stack.
+        identity: ItemIdentity,
+        /// The stack carries the retired fallback marker.
+        inert: bool,
+    },
+}
+
+/// Read the Atoll identity of an engine stack.
+fn classify(stack: &ItemStack) -> Classified {
+    let Some(data) = stack.get_data_component::<CustomDataImpl>() else {
+        return Classified::Vanilla;
+    };
+    let atoll = data
+        .data
+        .child_tags
+        .iter()
+        .any(|(key, _)| key.starts_with("atoll:"));
+    if !atoll {
+        return Classified::Vanilla;
+    }
+    let id = data
+        .data
+        .get_string(ID)
+        .and_then(|text| ContentId::from_str(text).ok());
+    let schema = data
+        .data
+        .get_int(SCHEMA)
+        .and_then(|version| u32::try_from(version).ok());
+    match (id, schema) {
+        (Some(id), Some(schema_version)) => Classified::Custom {
+            identity: ItemIdentity { id, schema_version },
+            inert: data.data.get_byte(INERT).is_some(),
+        },
+        _ => Classified::Malformed,
+    }
+}
+
+fn component(id: DataComponent, data: Box<dyn DataComponentImpl>) -> ComponentEntry {
+    (id, Some(data))
+}
+
+type ComponentEntry = (DataComponent, Option<Box<dyn DataComponentImpl>>);
+
+fn decoded(
+    id: DataComponent,
+    name: &'static str,
+    tag: NbtTag,
+) -> Result<ComponentEntry, ItemError> {
+    read_data(id, &tag)
+        .map(|data| component(id, data))
+        .ok_or(ItemError::Unsupported(name))
+}
+
+fn text(value: &ItemText) -> Result<TextComponent, ItemError> {
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(|_| ItemError::Unsupported("minecraft:custom_name"))
+}
+
+fn identity(identity: ItemIdentity, inert: bool) -> Result<ComponentEntry, ItemError> {
+    let mut data = NbtCompound::new();
+    data.put_string(ID, identity.id.to_string());
+    data.put_int(
+        SCHEMA,
+        i32::try_from(identity.schema_version).map_err(|_| ItemError::Unsupported(SCHEMA))?,
+    );
+    if inert {
+        data.put_byte(INERT, 1);
+    }
+    Ok(component(
+        DataComponent::CustomData,
+        CustomDataImpl::new(data).to_dyn(),
+    ))
+}
+
+fn material(key: &Key) -> Result<&'static Item, ItemError> {
+    if key.namespace() != "minecraft" {
+        return Err(ItemError::Material);
+    }
+    Item::from_registry_key(key.path())
+        .filter(|item| item.id != Item::AIR.id)
+        .ok_or(ItemError::Material)
+}
+
+/// Encode a canonical registry stack with the pinned Java components.
+///
+/// The styled name goes into `minecraft:custom_name`, because the pinned
+/// engine keeps only a translation key in `minecraft:item_name`. Every run
+/// carries explicit `italic`, so clients render it like an item name.
+fn encode_inner(
+    registry: &ItemRegistry,
+    locale: &str,
+    stack: &atoll_content::ItemStack,
+    depth: usize,
+) -> Result<ItemStack, ItemError> {
+    // Remainders carry their complete component patch, including any next remainder.
+    if depth > 16 {
+        return Err(ItemError::Unsupported("minecraft:use_remainder"));
+    }
+    let mut patch = vec![
+        identity(stack.custom_data, false)?,
+        component(
+            DataComponent::ItemModel,
+            ItemModelImpl {
+                id: stack.item_model.to_string().into(),
+            }
+            .to_dyn(),
+        ),
+        component(
+            DataComponent::CustomName,
+            CustomNameImpl {
+                name: text(&stack.display_name)?,
+            }
+            .to_dyn(),
+        ),
+    ];
+    if !stack.lore.is_empty() {
+        let lines = stack.lore.iter().map(text).collect::<Result<_, _>>()?;
+        patch.push(component(DataComponent::Lore, LoreImpl { lines }.to_dyn()));
+    }
+    components(&stack.patch, &stack.item_model, &mut patch)?;
+    extra::components(registry, locale, &stack.patch, depth, &mut patch)?;
+    Ok(ItemStack::new_with_component(
+        stack.count,
+        material(&stack.material)?,
+        patch,
+    ))
+}
+
+fn components(
+    patch: &ItemComponents,
+    model: &Key,
+    out: &mut Vec<ComponentEntry>,
+) -> Result<(), ItemError> {
+    use DataComponent as C;
+    if let Some(size) = patch.max_stack_size {
+        out.push(decoded(
+            C::MaxStackSize,
+            "minecraft:max_stack_size",
+            NbtTag::Int(i32::from(size)),
+        )?);
+    }
+    if let Some(glint) = patch.enchantment_glint_override {
+        out.push(decoded(
+            C::EnchantmentGlintOverride,
+            "minecraft:enchantment_glint_override",
+            NbtTag::Byte(i8::from(glint)),
+        )?);
+    }
+    if let Some(rarity) = patch.rarity {
+        let name = serde_json::to_value(rarity)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .ok_or(ItemError::Unsupported("minecraft:rarity"))?;
+        out.push(decoded(
+            C::Rarity,
+            "minecraft:rarity",
+            NbtTag::String(name.into()),
+        )?);
+    }
+    if patch.unbreakable {
+        out.push(decoded(
+            C::Unbreakable,
+            "minecraft:unbreakable",
+            NbtTag::Compound(NbtCompound::new()),
+        )?);
+    }
+    if let Some(data) = &patch.custom_model_data {
+        let mut compound = NbtCompound::new();
+        compound.put_list(
+            "floats",
+            data.floats.iter().copied().map(NbtTag::Float).collect(),
+        );
+        compound.put_list(
+            "flags",
+            data.flags
+                .iter()
+                .map(|flag| NbtTag::Byte(i8::from(*flag)))
+                .collect(),
+        );
+        compound.put_list(
+            "strings",
+            data.strings
+                .iter()
+                .map(|text| NbtTag::String(text.as_str().into()))
+                .collect(),
+        );
+        compound.put_list(
+            "colors",
+            data.colors.iter().copied().map(NbtTag::Int).collect(),
+        );
+        out.push(decoded(
+            C::CustomModelData,
+            "minecraft:custom_model_data",
+            NbtTag::Compound(compound),
+        )?);
+    }
+    if let Some(durability) = patch.durability {
+        out.push(decoded(
+            C::MaxDamage,
+            "minecraft:max_damage",
+            NbtTag::Int(durability),
+        )?);
+    }
+    if let Some(value) = patch.enchantable {
+        let mut compound = NbtCompound::new();
+        compound.put_int("value", value);
+        out.push(decoded(
+            C::Enchantable,
+            "minecraft:enchantable",
+            NbtTag::Compound(compound),
+        )?);
+    }
+    if let Some(food) = &patch.food {
+        let mut compound = NbtCompound::new();
+        compound.put_int("nutrition", food.nutrition);
+        compound.put_float("saturation", food.saturation);
+        compound.put_bool("can_always_eat", food.can_always_eat);
+        out.push(decoded(
+            C::Food,
+            "minecraft:food",
+            NbtTag::Compound(compound),
+        )?);
+    }
+    if let Some(action) = &patch.consumable {
+        let (animation, sound) = match action.animation {
+            atoll_content::ConsumeAnimation::Eat => ("eat", "minecraft:entity.generic.eat"),
+            atoll_content::ConsumeAnimation::Drink => ("drink", "minecraft:entity.generic.drink"),
+        };
+        let mut compound = NbtCompound::new();
+        compound.put_float("consume_seconds", action.consume_seconds);
+        compound.put_string("animation", animation.into());
+        compound.put_string("sound", sound.into());
+        compound.put_bool("has_consume_particles", action.consume_particles);
+        out.push(decoded(
+            C::Consumable,
+            "minecraft:consumable",
+            NbtTag::Compound(compound),
+        )?);
+    }
+    if let Some(cooldown) = &patch.use_cooldown {
+        let mut compound = NbtCompound::new();
+        compound.put_float("seconds", cooldown.seconds);
+        compound.put_string("cooldown_group", cooldown_group(patch, model));
+        out.push(decoded(
+            C::UseCooldown,
+            "minecraft:use_cooldown",
+            NbtTag::Compound(compound),
+        )?);
+    }
+    Ok(())
+}
+
+/// The explicit group, or the item's own selector so that items sharing a
+/// material never share a cooldown.
+fn cooldown_group(patch: &ItemComponents, model: &Key) -> String {
+    patch
+        .use_cooldown
+        .as_ref()
+        .and_then(|cooldown| cooldown.group.as_ref())
+        .unwrap_or(model)
+        .to_string()
+}
+
+/// A canonical stack with the server-recorded wear of `damage`. Wear is the
+/// only mutable state a custom stack carries. It is valid only below the
+/// definition's durability, so neither a refresh nor a release switch can
+/// repair, break or invent it. Clients cannot write it: creative input of
+/// custom stacks is refused, and every other path copies server stacks.
+fn worn(canonical: ItemStack, damage: i32) -> Option<ItemStack> {
+    if damage == 0 {
+        return Some(canonical);
+    }
+    let max = canonical.get_max_damage().unwrap_or(0);
+    if damage < 0 || damage >= max || canonical.is_unbreakable() {
+        return None;
+    }
+    let mut stack = canonical;
+    stack.set_data_component(DamageImpl { damage });
+    Some(stack)
+}
+
+/// The defined fallback for a retired or unknown definition. Material, count,
+/// identity and recorded wear stay; presentation becomes a labeled barrier and
+/// every behavior component is dropped. The identity is never removed.
+fn retired(material: &'static Item, count: u8, id: ItemIdentity, damage: i32) -> ItemStack {
+    let mut patch = Vec::with_capacity(5);
+    if let Ok(entry) = identity(id, true) {
+        patch.push(entry);
+    }
+    if damage != 0 {
+        patch.push(component(
+            DataComponent::Damage,
+            DamageImpl { damage }.to_dyn(),
+        ));
+    }
+    patch.push(component(
+        DataComponent::ItemModel,
+        ItemModelImpl {
+            id: RETIRED_MODEL.into(),
+        }
+        .to_dyn(),
+    ));
+    patch.push(component(
+        DataComponent::CustomName,
+        CustomNameImpl {
+            name: TextComponent::text("Retired item"),
+        }
+        .to_dyn(),
+    ));
+    patch.push(component(
+        DataComponent::Lore,
+        LoreImpl {
+            lines: vec![TextComponent::text("Kept until its definition returns")],
+        }
+        .to_dyn(),
+    ));
+    ItemStack::new_with_component(count, material, patch)
+}
+
+/// True when both stacks have the same material, count and component patch.
+fn same_stack(left: &ItemStack, right: &ItemStack) -> bool {
+    left.item_count == right.item_count && same_components(left, right)
+}
+
+fn same_components(left: &ItemStack, right: &ItemStack) -> bool {
+    left.item.id == right.item.id
+        && left.patch.len() == right.patch.len()
+        && left.patch.iter().all(|(id, data)| {
+            right.patch.iter().any(|(other, value)| {
+                id == other
+                    && match (data, value) {
+                        (Some(a), Some(b)) => a.write_data() == b.write_data(),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+        })
+}
+
+/// What a player did with a custom item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemActionKind {
+    /// Right click.
+    Use,
+    /// Melee hit.
+    Hit,
+    /// Finished eating or drinking.
+    Consume,
+    /// Started wearing an armor piece.
+    Equip,
+}
+
+/// Why the engine refused an interaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The player lacks the definition's permission node.
+    Permission,
+    /// The item's cooldown group is still running.
+    Cooldown,
+    /// The definition is retired, unknown or malformed.
+    Inert,
+}
+
+/// One allowed or refused interaction, in dispatch order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemEvent {
+    /// Acting player.
+    pub player: Uuid,
+    /// Permanent item ID.
+    pub item: ContentId,
+    /// Editable key at the installed revision, absent for inert stacks.
+    pub key: Option<Key>,
+    /// The interaction.
+    pub action: ItemActionKind,
+    /// `None` when allowed.
+    pub refused: Option<Refusal>,
+}
+
+/// Receives item events on the engine's network and tick tasks. A game host
+/// subscribes here. Handlers must return quickly and must not block.
+pub trait ItemListener: Send + Sync {
+    /// Observe one decision after the engine has made it.
+    fn on_item(&self, event: &ItemEvent);
+}
+
+/// Encode every definition off the tick thread before publishing a release.
+/// Never advertise a registry if a Java component cannot be represented.
+struct Installed {
+    release: Option<ReleaseId>,
+    registry: Arc<ItemRegistry>,
+    templates: BTreeMap<ContentId, ItemStack>,
+    selectors: BTreeSet<String>,
+}
+
+impl Installed {
+    fn prepare(
+        release: Option<ReleaseId>,
+        registry: Arc<ItemRegistry>,
+        locale: &str,
+    ) -> Result<Self, ItemError> {
+        let locale =
+            atoll_content::rich_text::normalize_locale(locale).ok_or(StackError::InvalidLocale)?;
+        let mut templates = BTreeMap::new();
+        let mut selectors = BTreeSet::new();
+        for item in registry.iter() {
+            let stack = registry.stack(item.id, 1, &locale)?;
+            templates.insert(item.id, encode_inner(&registry, &locale, &stack, 0)?);
+            selectors.insert(item.item_model.to_string());
+        }
+        Ok(Self {
+            release,
+            registry,
+            templates,
+            selectors,
+        })
+    }
+
+    fn stack(&self, id: ContentId, count: u8) -> Result<ItemStack, StackError> {
+        let template = self.templates.get(&id).ok_or(StackError::UnknownId)?;
+        if count == 0 || count > template.get_max_stack_size() {
+            return Err(StackError::Count);
+        }
+        Ok(template.copy_with_count(count))
+    }
+
+    fn visible(&self, server: &Server, player: Uuid) -> bool {
+        server.pack_channel.get().is_none()
+            || self.release.is_some_and(|release| {
+                crate::packs::current(server, PlayerId(player))
+                    .is_some_and(|gate| gate.base_usable(release))
+            })
+    }
+
+    fn matches(&self, identity: ItemIdentity, stack: &ItemStack) -> bool {
+        self.canonical(identity, stack)
+            .is_some_and(|expected| same_stack(&expected, stack))
+    }
+
+    /// The stack this release defines for a saved or held stack: the same ID
+    /// and count, the template's components and the stack's valid wear.
+    /// `None` when the definition is absent, incompatible or cannot hold
+    /// the count or wear.
+    fn canonical(&self, identity: ItemIdentity, stack: &ItemStack) -> Option<ItemStack> {
+        self.registry
+            .get(identity.id)
+            .filter(|item| item.schema_version == identity.schema_version)?;
+        let canonical = self.stack(identity.id, stack.item_count).ok()?;
+        worn(canonical, stack.get_damage())
+    }
+}
+
+/// Definitions and listeners shared by the hook and the login handler.
+pub(crate) struct ItemRuntime {
+    registry: RwLock<Option<Arc<Installed>>>,
+    listeners: Mutex<Vec<Arc<dyn ItemListener>>>,
+}
+
+impl ItemRuntime {
+    fn current(&self) -> Option<Arc<Installed>> {
+        self.registry
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn emit(&self, event: &ItemEvent) {
+        let listeners = self
+            .listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for listener in listeners {
+            listener.on_item(event);
+        }
+    }
+
+    /// Rebuild custom stacks from the registry. Active IDs become canonical,
+    /// retired and unknown IDs become the fallback, malformed stacks stay.
+    fn refresh(&self, player: &Player, sync: bool) -> usize {
+        let Some(active) = self.current() else {
+            return 0;
+        };
+        let inventory = player.inventory();
+        let mut changed = 0;
+        for slot in 0..inventory.size() {
+            let stack = inventory.get_stack(slot);
+            let Classified::Custom { identity, .. } = classify(&stack) else {
+                continue;
+            };
+            let canonical = active.canonical(identity, &stack).unwrap_or_else(|| {
+                retired(stack.item, stack.item_count, identity, stack.get_damage())
+            });
+            if !same_stack(&canonical, &stack) {
+                inventory.set_stack(slot, canonical);
+                changed += 1;
+            }
+        }
+        if sync && changed > 0 {
+            player.sync_inventory_to_client();
+        }
+        changed
+    }
+
+    fn decide(&self, player: &Player, action: &ItemAction, stack: &ItemStack) -> bool {
+        let kind = match action {
+            ItemAction::Use(_) | ItemAction::UseOnBlock(_) => ItemActionKind::Use,
+            ItemAction::Attack(_) => ItemActionKind::Hit,
+            ItemAction::Consume(_) => ItemActionKind::Consume,
+            ItemAction::Equip(_) => ItemActionKind::Equip,
+        };
+        let (identity, inert) = match classify(stack) {
+            Classified::Vanilla => return !self.reserved_model(stack),
+            // An Atoll marker without a valid identity never gets behavior.
+            Classified::Malformed => return false,
+            Classified::Custom { identity, inert } => (identity, inert),
+        };
+        let uuid = player.gameprofile.id;
+        let mut event = ItemEvent {
+            player: uuid,
+            item: identity.id,
+            key: None,
+            action: kind,
+            refused: Some(Refusal::Inert),
+        };
+        let (Some(active), Some(server)) = (self.current(), player.world().server.upgrade()) else {
+            self.emit(&event);
+            return false;
+        };
+        let Some(item) = active.registry.get(identity.id).filter(|_| {
+            !inert
+                && active.matches(identity, stack)
+                && active.visible(&server, uuid)
+                && match action {
+                    ItemAction::Consume(hand) => {
+                        same_stack(stack, &player.inventory().get_stack_in_hand(*hand))
+                    }
+                    _ => true,
+                }
+        }) else {
+            self.emit(&event);
+            return false;
+        };
+        event.key = Some(item.key.clone());
+        if let Some(node) = &item.item.permission {
+            let level: PermissionLvl = player.permission_lvl.load();
+            let allowed = server.permission_manager.has_permission(&uuid, node, level);
+            if !allowed {
+                event.refused = Some(Refusal::Permission);
+                self.emit(&event);
+                return false;
+            }
+        }
+        if kind == ItemActionKind::Use
+            && let Some(cooldown) = &item.patch.use_cooldown
+        {
+            let group = cooldown_group(&item.patch, &item.item_model);
+            if player.is_on_cooldown(&group) {
+                event.refused = Some(Refusal::Cooldown);
+                self.emit(&event);
+                return false;
+            }
+            // The engine starts the cooldown of consumables when they finish.
+            if item.patch.consumable.is_none() {
+                player.start_cooldown(group, (cooldown.seconds * 20.0).ceil() as i32);
+            }
+        }
+        event.refused = None;
+        self.emit(&event);
+        // An accepted custom block interaction belongs to the host. Placing
+        // or consuming the vanilla carrier would also spend the custom stack.
+        !matches!(action, ItemAction::UseOnBlock(_))
+    }
+
+    fn reserved_model(&self, stack: &ItemStack) -> bool {
+        stack
+            .get_data_component::<ItemModelImpl>()
+            .is_some_and(|model| {
+                self.current()
+                    .is_some_and(|release| release.selectors.contains(model.id.as_ref()))
+            })
+    }
+
+    // A client could otherwise wrap a server-owned stack in a vanilla bundle
+    // and extract it later. Bound both nesting and the total work per packet.
+    fn creative_stack(&self, stack: &ItemStack, depth: usize, remaining: &mut usize) -> bool {
+        use pumpkin_data::data_component_impl::{
+            BundleContentsImpl, ContainerImpl, UseRemainderImpl,
+        };
+
+        if depth > 16
+            || *remaining == 0
+            || classify(stack) != Classified::Vanilla
+            || self.reserved_model(stack)
+        {
+            return false;
+        }
+        *remaining -= 1;
+        let mut allowed = |child: &ItemStack| self.creative_stack(child, depth + 1, remaining);
+        stack
+            .get_data_component::<BundleContentsImpl>()
+            .is_none_or(|bundle| bundle.items.iter().all(&mut allowed))
+            && stack
+                .get_data_component::<ContainerImpl>()
+                .is_none_or(|container| container.items.iter().all(|(_, child)| allowed(child)))
+            && stack
+                .get_data_component::<UseRemainderImpl>()
+                .and_then(|component| component.remainder.as_ref())
+                .is_none_or(allowed)
+    }
+}
+
+struct Hook(Arc<ItemRuntime>);
+
+impl ItemHook for Hook {
+    fn allow(&self, player: &Player, action: &ItemAction, stack: &ItemStack) -> bool {
+        self.0.decide(player, action, stack)
+    }
+
+    fn allow_creative(&self, stack: &ItemStack) -> bool {
+        // Even a perfect copy is not authority to mint a second stack.
+        self.0.creative_stack(stack, 0, &mut 1024)
+    }
+
+    fn allow_move(&self, stack: &ItemStack) -> bool {
+        match classify(stack) {
+            Classified::Vanilla => !self.0.reserved_model(stack),
+            Classified::Malformed => false,
+            Classified::Custom {
+                identity,
+                inert: true,
+            } => same_stack(
+                &retired(stack.item, stack.item_count, identity, stack.get_damage()),
+                stack,
+            ),
+            Classified::Custom {
+                identity,
+                inert: false,
+            } => self
+                .0
+                .current()
+                .is_some_and(|active| active.matches(identity, stack)),
+        }
+    }
+
+    fn reserved(&self, stack: &ItemStack) -> bool {
+        classify(stack) != Classified::Vanilla || self.0.reserved_model(stack)
+    }
+}
+
+struct Login(Arc<ItemRuntime>);
+
+impl EventRwHandler<PlayerLoginEvent> for Login {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerLoginEvent,
+    ) -> BoxFuture<'a, ()> {
+        // Login runs after loading player data, before the first inventory sync.
+        self.0.refresh(&event.player, false);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// Install the hook and join refresh once per server.
+pub(crate) fn install(server: &Arc<Server>) -> Arc<ItemRuntime> {
+    let runtime = Arc::new(ItemRuntime {
+        registry: RwLock::new(None),
+        listeners: Mutex::new(Vec::new()),
+    });
+    if server
+        .item_hook
+        .set(Arc::new(Hook(Arc::clone(&runtime))))
+        .is_ok()
+    {
+        server.plugin_manager.register_blocking(
+            Arc::new(Login(Arc::clone(&runtime))),
+            EventPriority::Highest,
+            None,
+        );
+    }
+    runtime
+}
+
+/// One delivered stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delivery {
+    /// Recipient.
+    pub player: Uuid,
+    /// Permanent item ID.
+    pub item: ContentId,
+    /// Items delivered.
+    pub count: u8,
+    /// The stack exactly as sent to the client.
+    pub stack: SlotStack,
+}
+
+impl RunningEngine {
+    /// Switch to a release's item registry at the next tick boundary and
+    /// refresh every online inventory. `locale` renders names and lore.
+    pub async fn install_items(
+        &self,
+        registry: Arc<ItemRegistry>,
+        locale: &str,
+    ) -> Result<usize, ItemError> {
+        self.install_item_release(None, registry, locale).await
+    }
+
+    /// Install a pinned release. Forwarded players require a matching,
+    /// proxy-confirmed base pack before a grant or action is allowed.
+    pub async fn install_item_release(
+        &self,
+        release: Option<ReleaseId>,
+        registry: Arc<ItemRegistry>,
+        locale: &str,
+    ) -> Result<usize, ItemError> {
+        let locale = locale.to_owned();
+        let installed =
+            tokio::task::spawn_blocking(move || Installed::prepare(release, registry, &locale))
+                .await
+                .map_err(|_| ItemError::Unavailable)??;
+        let runtime = Arc::clone(&self.items);
+        let server = Arc::clone(&self.server);
+        let receipt = self
+            .commands()
+            .try_enqueue(move |_| {
+                *runtime
+                    .registry
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(installed));
+                let mut refreshed = 0;
+                server.for_each_player(|player| refreshed += runtime.refresh(player, true));
+                refreshed
+            })
+            .map_err(|_| ItemError::Unavailable)?;
+        Ok(receipt.wait().await.map_err(|_| ItemError::Unavailable)?.1)
+    }
+
+    /// The registry this engine renders and enforces, if any.
+    pub fn item_registry(&self) -> Option<Arc<ItemRegistry>> {
+        self.items
+            .current()
+            .map(|release| Arc::clone(&release.registry))
+    }
+
+    /// Subscribe to item events. Listeners stay for the engine's lifetime.
+    pub fn subscribe_items(&self, listener: Arc<dyn ItemListener>) {
+        self.items
+            .listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(listener);
+    }
+
+    /// Grant or revoke one permission node for a player on this instance.
+    pub fn set_player_permission(&self, player: Uuid, node: &str, allowed: bool) {
+        self.server
+            .permission_manager
+            .set_permission(player, node, allowed);
+    }
+
+    /// Give a stack to an online player at the next tick boundary. The whole
+    /// stack lands in the inventory, or nothing changes.
+    pub async fn give_item(
+        &self,
+        player: Uuid,
+        id: ContentId,
+        count: u8,
+    ) -> Result<Delivery, ItemError> {
+        let release = self.items.current().ok_or(ItemError::NoRegistry)?;
+        let stack = release.stack(id, count)?;
+        let described = atoll_wire::items::describe(&stack).ok_or(ItemError::Unavailable)?;
+        let runtime = Arc::clone(&self.items);
+        let server = Arc::clone(&self.server);
+        let receipt = self
+            .commands()
+            .try_enqueue(move |_| {
+                // A release switch may already be ahead of this command.
+                let active = runtime.current().ok_or(ItemError::NoRegistry)?;
+                if !Arc::ptr_eq(&release, &active) {
+                    return Err(ItemError::Unavailable);
+                }
+                let online = server
+                    .get_player_by_uuid(player)
+                    .ok_or(ItemError::Offline)?;
+                if !active.visible(&server, player) {
+                    return Err(ItemError::PackUnavailable);
+                }
+                let inventory = online.inventory();
+                // Reserve and replace one empty slot under the same lock.
+                let mut slots = inventory
+                    .main_inventory
+                    .write()
+                    .map_err(|_| ItemError::Unavailable)?;
+                let slot = slots
+                    .iter_mut()
+                    .find(|old| old.is_empty())
+                    .ok_or(ItemError::InventoryFull)?;
+                *slot = stack;
+                drop(slots);
+                online.sync_inventory_to_client();
+                Ok(())
+            })
+            .map_err(|_| ItemError::Unavailable)?;
+        receipt
+            .wait()
+            .await
+            .map_err(|_| ItemError::Unavailable)?
+            .1?;
+        Ok(Delivery {
+            player,
+            item: id,
+            count,
+            stack: described,
+        })
+    }
+
+    /// Describe the canonical stack for an ID as this engine would send it.
+    pub fn describe_item(&self, id: ContentId, count: u8) -> Result<SlotStack, ItemError> {
+        let release = self.items.current().ok_or(ItemError::NoRegistry)?;
+        let stack = release.stack(id, count)?;
+        atoll_wire::items::describe(&stack).ok_or(ItemError::Unavailable)
+    }
+
+    /// The position and complete stack of every item entity in the loaded
+    /// worlds, vanilla or custom, for inspection tools and tests.
+    pub fn item_entities(&self) -> Vec<([f64; 3], SlotStack)> {
+        let mut found = Vec::new();
+        for world in self.server.worlds.load().iter() {
+            for entity in world.entities.load().iter() {
+                if let Some(item) = entity.get_item_entity() {
+                    let stack = item
+                        .get_item_stack()
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    let at = entity.get_entity().pos.load();
+                    found.extend(
+                        atoll_wire::items::describe(&stack)
+                            .map(|stack| ([at.x, at.y, at.z], stack)),
+                    );
+                }
+            }
+        }
+        found
+    }
+
+    /// Describe every non-empty slot of an online player's inventory.
+    pub fn inventory(&self, player: Uuid) -> Result<BTreeMap<usize, SlotStack>, ItemError> {
+        let online = self
+            .server
+            .get_player_by_uuid(player)
+            .ok_or(ItemError::Offline)?;
+        let inventory = online.inventory();
+        Ok((0..inventory.size())
+            .filter_map(|slot| {
+                Some((
+                    slot,
+                    atoll_wire::items::describe(&inventory.get_stack(slot))?,
+                ))
+            })
+            .collect())
+    }
+}

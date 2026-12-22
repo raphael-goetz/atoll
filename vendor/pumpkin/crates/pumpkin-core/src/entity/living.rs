@@ -1054,6 +1054,27 @@ impl LivingEntity {
             },
         );
         drop(reported);
+        // P036: ask the host about newly worn armor before announcing it. A
+        // refused piece goes back into the inventory, or drops when it is full.
+        changed.retain(|(slot, stack)| {
+            if slot.slot_type() != pumpkin_data::data_component_impl::EquipmentType::HumanoidArmor
+                || crate::item::hooks::allow(
+                    player,
+                    &crate::item::hooks::ItemAction::Equip(slot.clone()),
+                    stack,
+                )
+            {
+                return true;
+            }
+            let inventory = player.inventory();
+            inventory
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .put(slot, ItemStack::EMPTY.clone());
+            inventory.offer(stack.clone(), true, player);
+            false
+        });
         self.send_equipment_changes(&changed);
     }
 
@@ -5421,7 +5442,24 @@ impl EntityBase for LivingEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            if let Some(item) = item_in_use.as_ref() {
+            let hand = self
+                .active_hand
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or(Hand::Right);
+            let refused = item_in_use.as_ref().is_some_and(|item| {
+                caller.get_player().is_some_and(|player| {
+                    !crate::item::hooks::allow(
+                        player,
+                        &crate::item::hooks::ItemAction::Consume(hand),
+                        item,
+                    )
+                })
+            });
+            if refused {
+                self.clear_active_hand();
+            }
+            if let Some(item) = item_in_use.as_ref().filter(|_| !refused) {
                 // Consume item
                 self.consume_food_and_effects(caller, item);
 

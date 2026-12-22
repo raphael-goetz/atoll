@@ -596,18 +596,22 @@ async fn a_session_with_every_grant_sees_every_eligible_operation() {
         .count();
     assert_eq!(tools.len(), eligible);
     // Only changes with secret inputs or one-time secret results, the
-    // approval control and the Studio assistant's own turns stay out.
+    // approval control, the Studio assistant's own turns and the moderation
+    // assist's model turn stay out.
     // Every other read is a tool.
     let excluded: Vec<_> = registry
         .all_descriptors()
         .filter(|op| !registry.mcp_allowed(op.name))
         .collect();
-    assert!(
-        excluded
-            .iter()
-            .all(|op| op.supports_plan || op.name.starts_with("assistant."))
-    );
-    for name in ["plan.approve", "token.create", "auth.login"] {
+    assert!(excluded.iter().all(|op| op.supports_plan
+        || op.name.starts_with("assistant.")
+        || op.name == "moderation.assist.triage"));
+    for name in [
+        "plan.approve",
+        "token.create",
+        "auth.login",
+        "moderation.assist.triage",
+    ] {
         assert!(excluded.iter().any(|op| op.name == name), "{name}");
     }
     client.cancel().await.unwrap();
