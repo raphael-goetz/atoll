@@ -13,7 +13,12 @@ use atoll_world::{
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use crate::{Error, Physics, Project, Visit};
+use crate::{
+    Error, Physics, Project, Visit,
+    apply::Progress,
+    edit::{Cell, Limits, Mask, Operation, Pattern, PhysicsPolicy, Plan, Selection, Transform},
+    state_from_name,
+};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const GRACE: Duration = Duration::from_secs(10);
@@ -383,5 +388,183 @@ async fn empty_host_has_no_implicit_builder_and_read_only_projects_fail_early() 
     );
     assert!(engine.online_players().is_empty());
     engine.shutdown().await?;
+    Ok(())
+}
+
+/// A plan for the present state of a world.
+async fn plan(edit: &crate::Edit, selection: Selection, operation: Operation) -> Result<Plan> {
+    Ok(Plan {
+        base: edit.revision().await?,
+        selection,
+        mask: Mask::Any,
+        operation,
+        seed: 7,
+        physics: PhysicsPolicy::Quiet,
+        limits: Limits::default(),
+    })
+}
+
+fn fill(name: &str) -> Operation {
+    let state = state_from_name(name).unwrap_or_else(|| panic!("unknown state {name}"));
+    Operation::Fill(Pattern::One(Cell::plain(state)))
+}
+
+/// Wait until a client was told that every block of the area has this state.
+async fn sees(bot: &mut Bot, area: Selection, state: u16) -> Result {
+    let mut left: std::collections::HashSet<_> = area.positions().collect();
+    bot.wait_for(
+        |event| {
+            if let BotEvent::BlocksChanged { states, .. } = event {
+                for (pos, sent) in states {
+                    if *sent == state {
+                        left.remove(pos);
+                    }
+                }
+            }
+            left.is_empty()
+        },
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_bulk_edit_reaches_two_clients_and_is_undone_after_a_restart() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Castle", Generator::Flat)?;
+    let host = fixture.host(map, Physics::default());
+    let (first, second) = tokio::try_join!(
+        host.visit(writer(), id("Creator")),
+        host.visit(writer(), id("Observer")),
+    )?;
+    let mut clients = Vec::new();
+    for (visit, name) in [(&first, "Creator"), (&second, "Observer")] {
+        let mut bot = Bot::connect(
+            visit.address(),
+            BotOptions {
+                name: name.into(),
+                observe_chunks: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        bot.wait_for(|event| matches!(event, BotEvent::ChunkBatchFinished), WAIT)
+            .await?;
+        clients.push(bot);
+    }
+    let [x, y, z] = clients[0].position().map(|n| n.floor() as i32);
+    // Four blocks on each side of a chunk border, in the air.
+    let border = (x >> 4) << 4;
+    let area = Selection::new([border - 4, y + 3, z], [border + 3, y + 5, z + 1]);
+    let edit = first.begin_edit()?;
+    let wool = plan(&edit, area, fill("minecraft:white_wool")).await?;
+    let prepared = edit.prepare(wool.clone()).await?;
+    assert_eq!(prepared.preview().blocks, area.volume());
+    assert_eq!(prepared.preview().chunks.len() as u64, area.chunk_count());
+    let progress = Arc::new(Progress::default());
+    let (outcome, ()) = tokio::try_join!(
+        async {
+            let outcome = edit.apply(prepared, progress.clone()).await?;
+            Ok::<_, Box<dyn std::error::Error>>(outcome)
+        },
+        async {
+            let state = state_from_name("minecraft:white_wool").ok_or("unknown state")?;
+            for bot in &mut clients {
+                sees(bot, area, state).await?;
+            }
+            Ok::<_, Box<dyn std::error::Error>>(())
+        },
+    )?;
+    assert_eq!(progress.get(), (area.volume(), area.volume()));
+    assert_eq!(outcome.chunks.len() as u64, area.chunk_count());
+    let number = outcome.number.ok_or("no number")?;
+    assert!(matches!(
+        edit.prepare(wool).await,
+        Err(Error::Edit(crate::edit::EditError::Stale))
+    ));
+
+    // Somebody else changes one block, then everybody leaves.
+    let kept = area.min();
+    second.begin_edit()?.set_block(kept, STONE).await?;
+    for bot in clients {
+        bot.disconnect().await?;
+    }
+    timeout(WAIT, async {
+        while !first.engine.online_players().is_empty() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    drop((edit, first, second));
+    let now = Instant::now();
+    assert!(host.evict_idle(now).await?.is_none());
+    assert!(host.evict_idle(now + GRACE).await?.is_some());
+
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let edit = visit.begin_edit()?;
+    assert_eq!(edit.history().await?.len(), 1);
+    let back = edit.undo(number, Arc::default()).await?;
+    assert_eq!(back.conflicts, [crate::edit::Conflict::Block(kept)]);
+    assert_eq!(back.changed, area.volume() - 1);
+    let _hold = visit.engine.hold_build_chunk(kept).await?;
+    assert_eq!(visit.block(kept)?, STONE);
+    assert_eq!(visit.block([kept[0] + 1, kept[1], kept[2]])?, 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_cancelled_bulk_edit_restores_containers_and_copies_turn() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Sky", Generator::Void)?;
+    let host = fixture.host(map, Physics::default());
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let edit = visit.begin_edit()?;
+    let area = Selection::new([-40, 60, -40], [40, 75, 40]);
+    let chest = Selection::new([-1, 60, 0], [-1, 60, 0]);
+    let north = "minecraft:chest[facing=north,type=single,waterlogged=false]";
+    let placed = edit.prepare(plan(&edit, chest, fill(north)).await?).await?;
+    edit.apply(placed, Arc::default()).await?;
+    let copied = edit.copy(chest, Mask::Any, [-1, 60, 0]).await?;
+
+    let stone = edit
+        .prepare(plan(&edit, area, fill("minecraft:stone")).await?)
+        .await?;
+    let progress = Arc::new(Progress::default());
+    let watched = progress.clone();
+    let (result, ()) = tokio::join!(edit.apply(stone, progress), async move {
+        // More than 100,000 blocks take many ticks, so this is midway.
+        while watched.get().0 == 0 {
+            sleep(Duration::from_millis(1)).await;
+        }
+        watched.cancel();
+    });
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    let left = edit.copy(area, Mask::Not(Box::new(Mask::Air)), area.min());
+    let left = left.await?;
+    let blocks: Vec<_> = area
+        .positions()
+        .filter(|pos| {
+            let at = std::array::from_fn(|i| pos[i].abs_diff(area.min()[i]));
+            left.get(at).is_some()
+        })
+        .collect();
+    assert_eq!(blocks, [[-1, 60, 0]]);
+    assert_eq!(edit.copy(chest, Mask::Any, [-1, 60, 0]).await?, copied);
+    assert_eq!(edit.history().await?.len(), 1);
+
+    let paste = Operation::Paste {
+        clipboard: Arc::new(copied),
+        origin: [20, 60, -20],
+        transform: Transform::IDENTITY.turned(1),
+        air: true,
+    };
+    let paste = edit.prepare(plan(&edit, chest, paste).await?).await?;
+    edit.apply(paste, Arc::default()).await?;
+    let _hold = visit.engine.hold_build_chunk([20, 60, -20]).await?;
+    assert_eq!(
+        Some(visit.block([20, 60, -20])?),
+        state_from_name("minecraft:chest[facing=east,type=single,waterlogged=false]")
+    );
     Ok(())
 }
