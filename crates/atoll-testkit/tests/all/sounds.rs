@@ -9,7 +9,7 @@ use atoll_pumpkin::{
     Distro, Engine, MatchTemplate, RunningEngine, SoundClock, SoundContent, SoundWorld, Sounds,
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions, run_scenario};
-use atoll_types::PlayerId;
+use atoll_types::{PlayerId, ReleaseId};
 use atoll_wire::sounds::{SoundPacket, SoundPlace};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -22,16 +22,25 @@ const WAIT: Duration = Duration::from_secs(20);
 const GROUP: &str = "grp_00000000000000000000000001";
 /// Ten ticks, twenty ticks and one tick long.
 const BELL: usize = 1;
-const TRACK: usize = 2;
+pub(crate) const TRACK: usize = 2;
 const MARKER: usize = 3;
 
-fn id(n: usize) -> ContentId {
+pub(crate) fn id(n: usize) -> ContentId {
     format!("cnt_{n:026}")
         .parse()
         .unwrap_or_else(|_| unreachable!())
 }
 
 fn install(server: &RunningEngine, emitters: Vec<Value>) -> Result<Sounds> {
+    install_for(server, emitters, None)
+}
+
+/// With a release, only viewers whose proxy reports its pack hear anything.
+pub(crate) fn install_for(
+    server: &RunningEngine,
+    emitters: Vec<Value>,
+    release: Option<ReleaseId>,
+) -> Result<Sounds> {
     let mut assets = BTreeMap::new();
     let mut recordings = BTreeMap::new();
     let mut entries = Vec::new();
@@ -69,8 +78,8 @@ fn install(server: &RunningEngine, emitters: Vec<Value>) -> Result<Sounds> {
     let content: ContentSet = serde_json::from_value(json!({"assets":assets,"entries":entries}))?;
     Ok(server.install_sounds(SoundContent {
         registry: Arc::new(SoundRegistry::compile(&content, &recordings)?),
-        release: None,
-        direct_pack: true,
+        release,
+        direct_pack: release.is_none(),
         group: Some(GROUP.parse()?),
         seed: 7,
         clock: SoundClock::Manual,

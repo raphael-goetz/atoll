@@ -19,6 +19,9 @@ use atoll_wire::{
 
 use super::*;
 
+#[path = "pack_sounds.rs"]
+mod sounds;
+
 const TARGET: Target = Target::Java26_4_1;
 const PROMPT: &str = "Load the island resources?";
 
