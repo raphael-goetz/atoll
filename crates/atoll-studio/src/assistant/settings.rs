@@ -89,6 +89,30 @@ pub(crate) struct Form {
     pub(crate) key_action: KeyAction,
     pub(crate) token_budget: String,
     pub(crate) cost_budget: String,
+    /// Prices per million tokens, in the currency of the cost budget.
+    pub(crate) prompt_price: String,
+    pub(crate) completion_price: String,
+}
+
+/// Costs are stored in millionths.
+const COST_SCALE: f64 = 1_000_000.0;
+/// Prices are typed per million tokens and stored in millionths per 1,000.
+const PRICE_SCALE: f64 = 1000.0;
+
+/// A stored whole number in the unit the person types. Exact, so saving an
+/// untouched field stores the same number again.
+fn amount_text(stored: &Value, scale: f64) -> String {
+    (stored.as_u64().unwrap_or(0) as f64 / scale).to_string()
+}
+
+/// An amount typed by the person, scaled to the stored whole number.
+fn amount(text: &str, scale: f64, what: &str) -> Result<u64, String> {
+    text.trim()
+        .parse()
+        .ok()
+        .filter(|value: &f64| value.is_finite() && *value >= 0.0)
+        .map(|value| (value * scale).round() as u64)
+        .ok_or_else(|| format!("Enter the {what} as a number, such as 5.00."))
 }
 
 impl Form {
@@ -98,7 +122,6 @@ impl Form {
             endpoint: "http://127.0.0.1:11434/v1".into(),
             model: String::new(),
         });
-        let micros = status.limits["cost_budget_micros"].as_u64().unwrap_or(0);
         Self {
             kind: provider.kind,
             endpoint: provider.endpoint,
@@ -109,7 +132,9 @@ impl Form {
                 .as_u64()
                 .unwrap_or(200_000)
                 .to_string(),
-            cost_budget: format!("{:.2}", micros as f64 / 1_000_000.0),
+            cost_budget: amount_text(&status.limits["cost_budget_micros"], COST_SCALE),
+            prompt_price: amount_text(&status.pricing["prompt_micros_per_1k"], PRICE_SCALE),
+            completion_price: amount_text(&status.pricing["completion_micros_per_1k"], PRICE_SCALE),
         }
     }
 
@@ -120,13 +145,13 @@ impl Form {
             .trim()
             .parse()
             .map_err(|_| "Enter the token budget as a whole number.".to_owned())?;
-        let cost: f64 = self
-            .cost_budget
-            .trim()
-            .parse()
-            .ok()
-            .filter(|c: &f64| c.is_finite() && *c >= 0.0)
-            .ok_or_else(|| "Enter the cost budget as a number, such as 5.00.".to_owned())?;
+        let cost = amount(&self.cost_budget, COST_SCALE, "cost budget")?;
+        let prompt = amount(&self.prompt_price, PRICE_SCALE, "price for prompt tokens")?;
+        let completion = amount(
+            &self.completion_price,
+            PRICE_SCALE,
+            "price for answer tokens",
+        )?;
         if self.endpoint.trim().is_empty() || self.model.trim().is_empty() {
             return Err("Enter the base address and the model name.".into());
         }
@@ -137,16 +162,19 @@ impl Form {
                 "max_rounds":12,"max_repairs":2})
         };
         limits["token_budget"] = json!(token_budget);
-        limits["cost_budget_micros"] = json!((cost * 1_000_000.0).round() as u64);
+        limits["cost_budget_micros"] = json!(cost);
         let mut input = json!({
             "provider": {"kind": self.kind, "endpoint": self.endpoint.trim(), "model": self.model.trim()},
             "limits": limits,
+            "pricing": {"prompt_micros_per_1k": prompt, "completion_micros_per_1k": completion},
         });
-        if status.pricing.is_object() {
-            input["pricing"] = status.pricing.clone();
-        }
         let remote = self.kind == "remote";
-        match self.key_action {
+        // The first key is typed without pressing Replace.
+        let action = match self.key_action {
+            KeyAction::Keep if !status.key_configured && !self.key.is_empty() => KeyAction::Replace,
+            action => action,
+        };
+        match action {
             KeyAction::Replace if remote && !self.key.is_empty() => {
                 input["api_key"] = json!(self.key);
             }
@@ -189,18 +217,25 @@ pub(crate) fn TernSettings(network: Option<String>) -> Element {
     }
     let client = session.client;
     let mut generation = use_signal(|| 0u64);
+    // The notice outlives the form, which starts over after every change.
+    let notice = use_signal(|| None::<Notice>);
     let status = use_resource(move || async move {
-        let _ = generation();
-        read::<Status>(&client(), STATUS, &json!({})).await
+        let generation = generation();
+        let status = read::<Status>(&client(), STATUS, &json!({})).await;
+        (generation, status)
     });
     let current = status.read().clone();
     match current {
         None => rsx! { Spinner { label: "Loading {ASSISTANT_NAME} settings" } },
-        Some(Err(error)) => rsx! {
+        Some((_, Err(error))) => rsx! {
             Alert { title: "{ASSISTANT_NAME} settings unavailable", tone: AlertTone::Warning, body: error.message }
         },
-        Some(Ok(status)) => rsx! {
-            ProviderForm { key: "{generation}", status, on_saved: move |_| generation += 1 }
+        // The key belongs to the loaded status, not to the reload in flight:
+        // a form keyed by the latter would start from the old status.
+        Some((loaded, Ok(status))) => rsx! {
+            for loaded in [loaded] {
+                ProviderForm { key: "{loaded}", status: status.clone(), notice, on_saved: move |_| generation += 1 }
+            }
         },
     }
 }
@@ -209,11 +244,16 @@ pub(crate) fn TernSettings(network: Option<String>) -> Element {
 enum Notice {
     Saved(String),
     Tested { ok: bool, message: String },
+    NotTested(String),
     Failed(String),
 }
 
 #[component]
-fn ProviderForm(status: Status, on_saved: EventHandler<()>) -> Element {
+fn ProviderForm(
+    status: Status,
+    notice: Signal<Option<Notice>>,
+    on_saved: EventHandler<()>,
+) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
     let mut form = use_signal({
@@ -221,7 +261,7 @@ fn ProviderForm(status: Status, on_saved: EventHandler<()>) -> Element {
         move || Form::from_status(&status)
     });
     let mut busy = use_signal(|| false);
-    let mut notice = use_signal(|| None::<Notice>);
+    let mut notice = notice;
     let mut configure = move |input: Value, done: &'static str| {
         busy.set(true);
         notice.set(None);
@@ -252,10 +292,13 @@ fn ProviderForm(status: Status, on_saved: EventHandler<()>) -> Element {
                 return;
             }
             let built = form.read().input(&status);
-            // The key leaves the page state before the request is sent.
-            form.write().key.clear();
             match built {
-                Ok(input) => configure(input, "Saved."),
+                Ok(input) => {
+                    // The key leaves the page state before the request is sent.
+                    form.write().key.clear();
+                    configure(input, "Saved.");
+                }
+                // Nothing was sent, so the person can correct the form.
                 Err(message) => notice.set(Some(Notice::Failed(message))),
             }
         }
@@ -274,7 +317,7 @@ fn ProviderForm(status: Status, on_saved: EventHandler<()>) -> Element {
                     ok: answer["outcome"] == "ok",
                     message: answer["message"].as_str().unwrap_or_default().to_owned(),
                 },
-                Err(e) => Notice::Failed(e.message),
+                Err(e) => Notice::NotTested(e.message),
             }));
         });
     };
@@ -333,6 +376,16 @@ fn ProviderForm(status: Status, on_saved: EventHandler<()>) -> Element {
                         value: f.cost_budget.clone(),
                         hint: "Total spending allowed. Zero keeps paid requests off.".to_string(),
                         on_edit: move |v| form.write().cost_budget = v }
+                    TextField { id: "tern-settings-prompt-price", label: "Price per million prompt tokens", kind: TextKind::Number,
+                        value: f.prompt_price.clone(),
+                        hint: "From the provider's price list, in the currency of the cost budget. While both prices are zero, only the token budget limits use.".to_string(),
+                        on_edit: move |v| form.write().prompt_price = v }
+                    TextField { id: "tern-settings-completion-price", label: "Price per million answer tokens", kind: TextKind::Number,
+                        value: f.completion_price.clone(),
+                        on_edit: move |v| form.write().completion_price = v }
+                } else if saved_key {
+                    p { id: "tern-settings-key-dropped", class: "ui-caption", role: "note",
+                        "A local endpoint takes no key. Saving removes the saved key." }
                 }
                 TextField { id: "tern-settings-tokens", label: "Token budget", kind: TextKind::Number,
                     value: f.token_budget.clone(), unit: "tokens".to_string(),
@@ -347,8 +400,12 @@ fn ProviderForm(status: Status, on_saved: EventHandler<()>) -> Element {
                             on_press: turn_off, disabled: busy() }
                     }
                 }
-                if !configured {
-                    p { class: "ui-caption", "Save first, then test the connection." }
+                p { class: "ui-caption",
+                    if configured {
+                        "The test uses the saved settings. Turning {ASSISTANT_NAME} off also removes a saved key."
+                    } else {
+                        "Save first, then test the connection."
+                    }
                 }
             }
             match notice() {
@@ -358,6 +415,9 @@ fn ProviderForm(status: Status, on_saved: EventHandler<()>) -> Element {
                 },
                 Some(Notice::Tested { ok: false, message }) => rsx! {
                     Alert { title: "Connection failed", tone: AlertTone::Warning, body: message }
+                },
+                Some(Notice::NotTested(message)) => rsx! {
+                    Alert { title: "Not tested", tone: AlertTone::Warning, body: message }
                 },
                 Some(Notice::Failed(message)) => rsx! {
                     Alert { title: "Not saved", tone: AlertTone::Danger, body: message }
@@ -390,7 +450,8 @@ mod tests {
     fn the_form_sends_the_key_only_when_replacing_it() {
         let saved = status(true);
         let mut form = Form::from_status(&saved);
-        assert_eq!(form.cost_budget, "5.00");
+        assert_eq!(form.cost_budget, "5");
+        assert_eq!(form.prompt_price, "0.001");
         assert!(form.key.is_empty());
         let kept = form.input(&saved).unwrap();
         assert_eq!(kept["keep_key"], true);
@@ -406,6 +467,16 @@ mod tests {
         let limits = &form.input(&saved).unwrap()["limits"];
         assert_eq!(limits["token_budget"], 1000);
         assert_eq!(limits["cost_budget_micros"], 500_000);
+        // An untouched price is sent back exactly as stored.
+        assert_eq!(kept["pricing"], saved.pricing);
+        form.prompt_price = "2.50".into();
+        form.completion_price = "10".into();
+        let pricing = &form.input(&saved).unwrap()["pricing"];
+        assert_eq!(pricing["prompt_micros_per_1k"], 2500);
+        assert_eq!(pricing["completion_micros_per_1k"], 10_000);
+        form.prompt_price = "-1".into();
+        assert!(form.input(&saved).is_err());
+        form.prompt_price = "0".into();
         form.key_action = KeyAction::Remove;
         let error = form.input(&saved).unwrap_err();
         assert!(!error.contains("sk-new"));
@@ -414,6 +485,15 @@ mod tests {
         assert!(local.get("api_key").is_none() && local.get("keep_key").is_none());
         form.token_budget = "lots".into();
         assert!(form.input(&saved).is_err());
+    }
+
+    #[test]
+    fn the_first_key_needs_no_replace_step() {
+        let fresh = status(false);
+        let mut form = Form::from_status(&fresh);
+        assert!(form.input(&fresh).is_err(), "a remote provider needs a key");
+        form.key = "sk-first".into();
+        assert_eq!(form.input(&fresh).unwrap()["api_key"], "sk-first");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 use std::{
+    any::Any,
     net::{Ipv4Addr, SocketAddr},
     rc::Rc,
     time::Duration,
@@ -12,6 +13,7 @@ use atoll_api::{Api, Limits};
 use atoll_auth::Authenticator;
 use atoll_store::{Storage, Store};
 use atoll_types::{OperationId, TokenId};
+use dioxus::dioxus_core::{AttributeValue, DynamicNode, ElementId, Event, NoOpMutations, VNode};
 use dioxus_history::{History, MemoryHistory};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, time::timeout};
@@ -50,9 +52,59 @@ fn assert_control_references(html: &str) {
     }
 }
 
+// Find mounted elements by their public control IDs. Render order and
+// the numeric IDs assigned during a particular render are incidental.
+fn control(dom: &VirtualDom, node: &VNode, id: &str) -> Option<ElementId> {
+    for (index, attrs) in node.dynamic_attrs.iter().enumerate() {
+        if attrs
+            .iter()
+            .any(|a| a.name == "id" && matches!(&a.value, AttributeValue::Text(v) if v == id))
+        {
+            return node.mounted_dynamic_attribute(index, dom);
+        }
+    }
+    node.dynamic_nodes
+        .iter()
+        .enumerate()
+        .find_map(|(i, child)| match child {
+            DynamicNode::Component(c) => {
+                control(dom, c.mounted_scope(i, node, dom)?.try_root_node()?, id)
+            }
+            DynamicNode::Fragment(children) => {
+                children.iter().find_map(|row| control(dom, row, id))
+            }
+            _ => None,
+        })
+}
+
+/// Click a mounted control, or give a field the value a person entered.
+pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
+    use dioxus_html::{
+        PlatformEventData, SerializedFormData, SerializedHtmlEventConverter, SerializedMouseData,
+        set_event_converter,
+    };
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let target = control(dom, dom.base_scope().root_node(), id)
+        .unwrap_or_else(|| panic!("missing control {id}"));
+    let (name, data): (&str, Box<dyn Any>) = match value {
+        Some(value) => (
+            if id.ends_with("-type") || id.ends_with("-kind") {
+                "change"
+            } else {
+                "input"
+            },
+            Box::new(SerializedFormData::new(value.into(), vec![])),
+        ),
+        None => ("click", Box::<SerializedMouseData>::default()),
+    };
+    let event = Event::new(Rc::new(PlatformEventData::new(data)) as Rc<dyn Any>, true);
+    dom.runtime().handle_event(name, event, target);
+    dom.render_immediate(&mut NoOpMutations);
+}
+
 /// Activate a named control from the initial mount without a browser.
 pub(crate) fn click(dom: &mut VirtualDom, mount: &dioxus::dioxus_core::Mutations, name: &str) {
-    use dioxus::dioxus_core::{AttributeValue, Event, Mutation, NoOpMutations};
+    use dioxus::dioxus_core::Mutation;
     use dioxus_html::{
         PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
     };
@@ -453,39 +505,20 @@ async fn member(
     Client::new(base).unwrap().cookie(token)
 }
 
-/// Load `path`, wait for `ready`, press the header's Tern button and return
-/// the page once `drawer` text shows.
+/// Load `path`, press the header's Tern button and return the page once
+/// `drawer` shows.
 async fn open_tern(client: &Client, path: &str, drawer: &str) -> String {
-    use dioxus::dioxus_core::Mutations;
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
     let mut dom = VirtualDom::new(App)
         .with_root_context(history)
         .with_root_context(client.clone());
-    let mut edits = dom.rebuild_to_vec();
-    timeout(Duration::from_secs(8), async {
-        while !dioxus::ssr::render(&dom).contains("studio-assistant-open") {
-            dom.wait_for_work().await;
-            edits.edits.extend(dom.render_immediate_to_vec().edits);
-        }
+    dom.rebuild_in_place();
+    settle(&mut dom, "the Tern button", |html| {
+        html.contains("studio-assistant-open")
     })
-    .await
-    .expect("the Tern button");
-    let all = Mutations {
-        edits: std::mem::take(&mut edits.edits),
-        ..Mutations::default()
-    };
-    click(&mut dom, &all, "studio-assistant-open");
-    timeout(Duration::from_secs(8), async {
-        while !dioxus::ssr::render(&dom).contains(drawer) {
-            dom.wait_for_work().await;
-            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("drawer never showed {drawer}"));
-    let html = dioxus::ssr::render(&dom);
-    assert_control_references(&html);
-    html
+    .await;
+    interact(&mut dom, "studio-assistant-open", None);
+    settle(&mut dom, drawer, |html| html.contains(drawer)).await
 }
 
 #[tokio::test]
@@ -599,6 +632,177 @@ async fn a_saved_key_never_reaches_the_page_or_an_operation_output() {
     assert!(!html.contains(MARKER));
     // The password field is not even rendered until the person replaces the key.
     assert!(!html.contains("tern-settings-key\""));
+    server.abort();
+}
+
+/// Render until `done` holds for the page.
+async fn settle(dom: &mut VirtualDom, what: &str, done: impl Fn(&str) -> bool) -> String {
+    timeout(Duration::from_secs(8), async {
+        loop {
+            let html = dioxus::ssr::render(dom);
+            if done(&html) {
+                assert_control_references(&html);
+                return html;
+            }
+            dom.wait_for_work().await;
+            dom.render_immediate(&mut NoOpMutations);
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the page never showed {what}"))
+}
+
+#[tokio::test]
+async fn an_admin_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
+    use atoll_ai::fake::{FakeProvider, Reply};
+    const MARKER: &str = "sk-SYNTHETIC-FORM-MARKER-77ab";
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let admin = member(&owner, &store, &base, id, "admin").await;
+    let fake = FakeProvider::start([Reply::Answer(r#"{"ok":true}"#.into()), Reply::Status(401)])
+        .await
+        .unwrap();
+    let path = format!("/settings/tern?network={id}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(admin.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the empty form", |html| {
+        html.contains("Save first, then test the connection")
+    })
+    .await;
+
+    interact(&mut dom, "tern-settings-kind", Some("remote"));
+    interact(&mut dom, "tern-settings-endpoint", Some(fake.endpoint()));
+    interact(&mut dom, "tern-settings-model", Some("fake-remote"));
+    interact(&mut dom, "tern-settings-key", Some(MARKER));
+    interact(&mut dom, "tern-settings-cost", Some("5"));
+    interact(&mut dom, "tern-settings-prompt-price", Some("2.5"));
+    interact(&mut dom, "tern-settings-save", None);
+    // The key is gone from the page before the answer arrives.
+    assert!(!dioxus::ssr::render(&dom).contains(MARKER));
+    let html = settle(&mut dom, "the saved provider", |html| {
+        html.contains("A key is saved") && html.contains("tern-settings-off")
+    })
+    .await;
+    assert!(html.contains("Saved."), "the notice survives the reload");
+    assert!(!html.contains(MARKER));
+    // The form starts over from what was saved, not from the old status.
+    for value in ["fake-remote", fake.endpoint(), "2.5"] {
+        assert!(html.contains(&format!("value=\"{value}\"")), "{value}");
+    }
+
+    interact(&mut dom, "tern-settings-test", None);
+    settle(&mut dom, "a working connection", |html| {
+        html.contains("Connection works")
+    })
+    .await;
+    interact(&mut dom, "tern-settings-test", None);
+    let html = settle(&mut dom, "a refused key", |html| {
+        html.contains("The provider refused the key")
+    })
+    .await;
+    assert!(!html.contains(MARKER));
+    assert_eq!(
+        fake.requests()[0].authorization.as_deref(),
+        Some(format!("Bearer {MARKER}").as_str())
+    );
+
+    interact(&mut dom, "tern-settings-off", None);
+    let html = settle(&mut dom, "the off state", |html| {
+        html.contains("Turned off.") && html.contains("Save first, then test the connection")
+    })
+    .await;
+    assert!(!html.contains("tern-settings-off") && !html.contains("fake-remote"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_drawer_applies_an_operate_plan_and_finishes_an_item_draft() {
+    use atoll_ai::fake::{FakeProvider, Reply};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = change(
+        &owner,
+        "network.create",
+        json!({"name":"tern","budget":{"cpu_millis":1000,"memory_mib":1024}}),
+    )
+    .await;
+    let id: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    change(&scoped, "kraken.schema.install_packs", json!({})).await;
+    let operate = json!({"operation":"kraken.draft.create",
+        "input":{"environment":"dev","name":"Operate check","brief":{"source":null}},
+        "summary":"Open an empty draft"});
+    let fake = FakeProvider::start([
+        Reply::Answer(operate.to_string()),
+        Reply::Answer(draft_reply().to_string()),
+    ])
+    .await
+    .unwrap();
+    change(
+        &scoped,
+        "assistant.configure",
+        json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}}),
+    )
+    .await;
+    let path = format!("/overview?network={id}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the Tern button", |html| {
+        html.contains("studio-assistant-open")
+    })
+    .await;
+    interact(&mut dom, "studio-assistant-open", None);
+    settle(&mut dom, "the provider", |html| html.contains("fake-local")).await;
+
+    // Operate: one plan, applied, done. It does not continue as a Draft turn.
+    interact(&mut dom, "tern-mode-option-operate", None);
+    interact(&mut dom, "tern-prompt", Some("Open an empty draft"));
+    interact(&mut dom, "tern-prompt-send", None);
+    let html = settle(&mut dom, "the operate plan", |html| {
+        html.contains("Review plan · Change")
+    })
+    .await;
+    let (review, raw) = html.split_once("Show raw input").unwrap();
+    let review = review.split_once("Review plan").unwrap().1;
+    assert!(review.contains("Operate check") && !review.contains("null"));
+    assert!(raw.contains("null"), "the raw input stays complete");
+    interact(&mut dom, "tern-apply", None);
+    let html = settle(&mut dom, "the applied operate plan", |html| {
+        html.contains("Applied.") || html.contains("could not finish")
+    })
+    .await;
+    assert!(!html.contains("could not finish") && !html.contains("Review plan"));
+
+    // Draft: the plan opens a draft, a second one stages the item.
+    interact(&mut dom, "tern-mode-option-draft", None);
+    interact(&mut dom, "tern-prompt", Some("draft an item"));
+    interact(&mut dom, "tern-prompt-send", None);
+    settle(&mut dom, "the plan for the draft", |html| {
+        html.contains("Review plan · Open draft")
+    })
+    .await;
+    interact(&mut dom, "tern-apply", None);
+    settle(&mut dom, "the staging plan", |html| {
+        html.contains("Review plan · Stage entry") || html.contains("could not finish")
+    })
+    .await;
+    interact(&mut dom, "tern-apply", None);
+    let html = settle(&mut dom, "the staged item", |html| {
+        html.contains("Open the staged item in the item editor")
+            || html.contains("could not finish")
+    })
+    .await;
+    assert!(html.contains("Content stays in its draft until a reviewer releases it"));
+    assert!(!html.contains("could not finish") && !html.contains("Review plan"));
     server.abort();
 }
 

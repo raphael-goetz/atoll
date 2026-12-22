@@ -696,7 +696,9 @@ impl ReadOperation for TakeTurn {
                 let (schema, version) = draft_schema(kind);
                 let cms = kraken::service(ctx)?;
                 if cms.schema(schema, version)?.is_none() {
-                    let mut error = unavailable("Install the content schema for this kind first");
+                    let mut error = unavailable(
+                        "The content schema for this kind is not installed. Open Kraken CMS and choose Install pack schemas",
+                    );
                     error.details = json!({ "schema": schema, "version": version });
                     return Err(error);
                 }

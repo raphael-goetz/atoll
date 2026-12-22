@@ -325,7 +325,8 @@ content schema and the user's prompt. No project content leaves the host.
 may call `assistant.configure`, and linked from the drawer while Tern is off)
 sets the provider kind (local endpoint or OpenAI-compatible endpoint), base
 address, model name, API key, token budget and, for a remote provider, the
-cost budget. The key field is a password field that appears only while no
+cost budget and the prices per million prompt and answer tokens. While both
+prices are zero no cost is counted, so only the token budget limits use. The key field is a password field that appears only while no
 key is saved or after **Replace key**. The page never receives the key: it
 only shows "A key is saved", and the typed key is cleared from page state
 before Save sends it. **Remove key** drops it on the next save, which only

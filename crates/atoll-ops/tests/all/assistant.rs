@@ -1,5 +1,6 @@
 //! Tern through the operation registry, against a deterministic fake
 //! OpenAI-compatible provider on a local HTTP endpoint.
+#![cfg(test)]
 
 use std::sync::{Arc, Mutex};
 

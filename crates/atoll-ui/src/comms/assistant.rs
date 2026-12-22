@@ -218,10 +218,10 @@ pub fn AssistantPanel(
                     tag: rsx! { Badge { label: "{plan.operation}" } },
                     footer: rsx! {
                         div { class: "ui-row",
-                            Button { label: "Apply", variant: ButtonVariant::Primary, on_press: move |_| on_apply.call(()),
+                            Button { id: "{id}-apply", label: "Apply", variant: ButtonVariant::Primary, on_press: move |_| on_apply.call(()),
                                 disabled: blocked, pending: applying.then(|| "Applying".to_string()),
                                 described_by: format!("{id}-plan-note") }
-                            Button { label: "Discard", variant: ButtonVariant::Ghost, on_press: move |_| on_discard.call(()),
+                            Button { id: "{id}-discard", label: "Discard", variant: ButtonVariant::Ghost, on_press: move |_| on_discard.call(()),
                                 disabled: applying }
                         }
                     },

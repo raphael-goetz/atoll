@@ -1,5 +1,6 @@
 //! Tern is reachable through the built-in roles alone: nothing here grants a
 //! capability by hand, so a role table that forgets the assistant fails.
+#![cfg(test)]
 
 use atoll_auth::{Authenticator, Scope, registry};
 use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
