@@ -694,6 +694,34 @@ impl Rig {
         self.join().await
     }
 
+    /// The way home is given up: `server` makes the character a normal
+    /// player there, as often asked as the proxy would.
+    async fn give_up(&self, server: usize, home: &Snapshot) -> Result {
+        let (staff, id) = (self.uuid().to_string().parse()?, self.servers[server].id);
+        timeout(WAIT, async {
+            loop {
+                let command = HostCommand::Restore {
+                    staff,
+                    snapshot: home.clone(),
+                    place: false,
+                };
+                let answer = self.servers[server]
+                    .engine
+                    .commands()
+                    .try_enqueue(move |ctx| ctx.observe(command, id))?
+                    .wait()
+                    .await?
+                    .1;
+                if answer == HostReply::Done(true) {
+                    return Ok::<_, Box<dyn std::error::Error>>(());
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
+        Ok(())
+    }
+
     async fn audited(&self, operation: &str) -> Result<usize> {
         let rows = self
             .call(
@@ -982,5 +1010,30 @@ async fn a_character_in_another_world_of_the_server_is_brought_back() -> Result 
     })
     .await??;
     rig.assert_restored(&before, Outcome::Ended).await?;
+    rig.shutdown().await
+}
+
+// Creative on the home server, observing on another one, a reconnect that
+// lands there, and a home server that never takes the character back. The
+// other server knows its own mode and place for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn giving_up_the_way_home_never_brings_the_home_servers_mode() -> Result {
+    let mut rig = Rig::new().await?;
+    let home = rig.settle().await?;
+    assert_eq!(home.game_mode, GameMode::Creative);
+    let effects = rig.start(false).await?;
+    rig.run(effects, |_| false).await?;
+    assert_eq!(rig.stage()?, Stage::Active);
+    rig.reconnect().await?;
+    rig.move_staff(GAME).await?;
+    assert!(matches!(rig.stage()?, Stage::Restoring { .. }));
+    let own = rig.snapshot(GAME).await?.ok_or("staff missing")?;
+    assert_eq!(own.game_mode, GameMode::Survival);
+
+    rig.give_up(GAME, &home).await?;
+    let now = rig.snapshot(GAME).await?.ok_or("staff missing")?;
+    assert_eq!(now.game_mode, GameMode::Survival);
+    assert_eq!(now.position, own.position);
+    assert!(now.visible && now.own_camera);
     rig.shutdown().await
 }

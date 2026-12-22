@@ -72,7 +72,7 @@ impl TickContext<'_> {
                 staff,
                 snapshot,
                 place: false,
-            } => HostReply::Done(self.leave_observer(staff.0, &snapshot)),
+            } => HostReply::Done(self.leave_observer(staff.0, &snapshot, server)),
         }
     }
 
@@ -185,14 +185,17 @@ impl TickContext<'_> {
     /// Make the staff character a normal player where it stands, in the mode
     /// it has on this server. A save still stores its own place here, so the
     /// observation is no way to travel.
-    fn leave_observer(&self, staff: Uuid, snapshot: &Snapshot) -> bool {
+    fn leave_observer(&self, staff: Uuid, snapshot: &Snapshot, server: InstanceId) -> bool {
         let Some(player) = self.present(staff) else {
             return false;
         };
-        let own = match player.kept_gamemode() {
-            Some(Engine::Spectator) => self.server.basic_config.default_gamemode,
-            Some(own) => own,
-            None => engine(snapshot.game_mode),
+        // The snapshot's mode belongs to the snapshot's server alone. After a
+        // fresh login nothing is recorded, and the character has its own mode.
+        let own = match (player.kept_gamemode(), player.gamemode.load()) {
+            (Some(own), _) => own,
+            (None, _) if snapshot.server == server => engine(snapshot.game_mode),
+            (None, Engine::Spectator) => self.server.basic_config.default_gamemode,
+            (None, own) => own,
         };
         self.reset(&player, own, snapshot)
     }
