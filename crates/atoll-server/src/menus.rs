@@ -651,10 +651,12 @@ mod tests {
         }
     }
 
+    /// The next contents of a menu. Window 0 is the player's own inventory,
+    /// which the server also sends after a join, even while a menu is open.
     async fn contents(bot: &mut Bot) -> Result<Window> {
         let event = bot
             .wait_for(
-                |e| matches!(e, BotEvent::Window(WindowPacket::Content { slots, .. }) if slots.len() > 36),
+                |e| matches!(e, BotEvent::Window(WindowPacket::Content { window, .. }) if *window != 0),
                 WAIT,
             )
             .await?;

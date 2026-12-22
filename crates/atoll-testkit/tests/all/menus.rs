@@ -1,10 +1,10 @@
 //! Server-owned inventory menus in a running engine, observed and clicked
 //! through real Java packets.
 
-use std::{error::Error, time::Duration};
+use std::{error::Error, path::PathBuf, time::Duration};
 
 use atoll_pumpkin::{
-    Engine, EngineConfig, MenuEvent, MenuEventKind, MenuStack, MenuView, WorldKind,
+    Engine, EngineConfig, MenuEvent, MenuEventKind, MenuStack, MenuView, RunningEngine, WorldKind,
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions};
 use atoll_types::PlayerId;
@@ -128,26 +128,66 @@ async fn event(events: &mut UnboundedReceiver<MenuEvent>) -> Result<MenuEvent> {
         .ok_or("menu events closed")?)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn menu_clicks_run_only_current_actions_and_never_move_stacks() -> Result {
-    let dir = tempfile::tempdir()?;
-    let engine = Engine::start(EngineConfig {
-        data_dir: dir.path().to_owned(),
+async fn engine(data_dir: PathBuf, max_players: u32) -> Result<RunningEngine> {
+    let config = EngineConfig {
+        data_dir,
         port: 0,
         online_mode: false,
         view_distance: 2,
         simulation_distance: 2,
         world: WorldKind::Flat,
+        max_players,
         ..Default::default()
-    })
-    .await?;
+    };
+    Ok(Engine::start(config).await?)
+}
+
+async fn online(engine: &RunningEngine, count: usize) {
+    let started = Instant::now();
+    while engine.online_players().len() != count && started.elapsed() < WAIT {
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(engine.online_players().len(), count);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_close_packet_leaves_the_next_menu_usable() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = engine(dir.path().to_owned(), 20).await?;
     let (menus, mut events) = engine.install_menus();
     let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Shopper")).await?;
     let viewer = PlayerId(bot.uuid());
-    let joined = Instant::now();
-    while engine.online_players().is_empty() && joined.elapsed() < WAIT {
-        sleep(Duration::from_millis(50)).await;
-    }
+    online(&engine, 1).await;
+    menus.open(viewer, &page("One", "Gold", 5))?;
+    let first = opened(&mut bot, "One").await?;
+    menus.update(viewer, &page("Two", "Gold", 5))?;
+    let second = opened(&mut bot, "Two").await?;
+
+    // The client closed the first window before it saw the second one.
+    bot.close_window(first.id).await?;
+    bot.click_window(second.id, second.state, 0, 0, ClickMode::Pickup)
+        .await?;
+    let clicked = event(&mut events).await?;
+    assert_eq!(
+        (clicked.revision, clicked.kind),
+        (2, MenuEventKind::Action(BUY))
+    );
+    // Its own close still ends it.
+    bot.close_window(second.id).await?;
+    assert_eq!(event(&mut events).await?.kind, MenuEventKind::Closed);
+    bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn menu_clicks_run_only_current_actions_and_never_move_stacks() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = engine(dir.path().to_owned(), 20).await?;
+    let (menus, mut events) = engine.install_menus();
+    let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Shopper")).await?;
+    let viewer = PlayerId(bot.uuid());
+    online(&engine, 1).await;
 
     assert_eq!(menus.open(viewer, &page("Shop 1/2", "Gold", 5))?, 1);
     let first = opened(&mut bot, "Shop 1/2").await?;
