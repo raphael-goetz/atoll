@@ -132,7 +132,7 @@ private event and evidence in the same transaction.
 
 ### Cases of someone who left
 
-A claim never outlives its owner's rights. An assignee who is disabled or no
+A claim does not block a case once its owner lost the rights. An assignee who is disabled or no
 longer holds `moderation.sanction` in the network counts as departed, and
 any other moderator can claim the case. `moderation.staff.remove` releases
 the claims of the removed account in the same change. A holder of
