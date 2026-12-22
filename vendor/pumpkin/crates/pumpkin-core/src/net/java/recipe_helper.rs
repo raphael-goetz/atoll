@@ -24,6 +24,7 @@ pub fn take_n_ingredient(
     inventory: &PlayerInventory,
     ingredient: &GenericIngredient<'_>,
     count: u8,
+    reserved: &dyn Fn(&ItemStack) -> bool,
 ) -> ItemStack {
     let mut taken = 0u8;
     let mut result: Option<ItemStack> = None;
@@ -33,7 +34,8 @@ pub fn take_n_ingredient(
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for stack in main_inventory.iter_mut() {
-        if !stack.is_empty() && ingredient.match_item(stack.item) {
+        // Atoll P038: a host-owned stack is never a vanilla ingredient.
+        if !stack.is_empty() && ingredient.match_item(stack.item) && !reserved(stack) {
             if let Some(existing) = &result
                 && !existing.are_items_and_components_equal(stack)
             {
@@ -66,6 +68,7 @@ pub fn take_n_ingredient(
 pub fn compute_biggest_craftable(
     ingredients: &[GenericIngredient<'_>],
     inventory: &PlayerInventory,
+    reserved: &dyn Fn(&ItemStack) -> bool,
 ) -> u8 {
     let mut available: Vec<(&'static Item, u8, u32)> = Vec::new();
     let main_inventory = inventory
@@ -73,7 +76,7 @@ pub fn compute_biggest_craftable(
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for stack in main_inventory.iter() {
-        if !stack.is_empty() {
+        if !stack.is_empty() && !reserved(stack) {
             let max_stack = stack.get_max_stack_size();
             if let Some(e) = available
                 .iter_mut()

@@ -16,6 +16,7 @@ flate2.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 pumpkin-data.workspace = true
+pumpkin-nbt.workspace = true
 pumpkin-protocol.workspace = true
 pumpkin-util.workspace = true
 rand.workspace = true

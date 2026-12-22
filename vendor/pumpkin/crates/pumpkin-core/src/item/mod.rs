@@ -1,3 +1,4 @@
+pub mod hooks;
 pub mod items;
 pub mod potion;
 pub mod registry;
