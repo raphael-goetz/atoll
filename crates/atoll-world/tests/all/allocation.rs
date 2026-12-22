@@ -1,7 +1,7 @@
 //! Reviewed variants, per-generation restoration and collection barriers.
 #![cfg(test)]
 
-#[path = "support/arena.rs"]
+#[path = "../support/arena.rs"]
 mod fixture;
 
 use std::{collections::BTreeMap, fs, time::Duration};

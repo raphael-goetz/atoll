@@ -1,3 +1,4 @@
+// Own test program: an optional import benchmark over private worlds.
 //! Optional read-only import benchmark. Paths and uploaded content are never logged.
 
 use std::{env, time::Instant};

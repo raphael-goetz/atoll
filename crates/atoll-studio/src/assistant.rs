@@ -112,6 +112,11 @@ fn usage_view(status: &Value) -> Option<AssistantUsage> {
     })
 }
 
+/// A role without `assistant.use` is refused with `forbidden`.
+fn lacks_assistant(error: &atoll_types::ApiError) -> bool {
+    error.code == atoll_types::ErrorCode::Forbidden
+}
+
 fn failure(error: &atoll_types::ApiError) -> AssistantReply {
     let rejection = &error.details["rejection"];
     AssistantReply::Failed {
@@ -166,13 +171,16 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         client()
             .read::<Value>("assistant.status", &json!({}))
             .await
-            .ok()
             .map(|response| response.output)
     });
+    let denied = status
+        .read()
+        .as_ref()
+        .is_some_and(|result| result.as_ref().is_err_and(lacks_assistant));
     let usage = status
         .read()
         .as_ref()
-        .and_then(|status| status.as_ref().and_then(usage_view));
+        .and_then(|status| status.as_ref().ok().and_then(usage_view));
     let send = move |text: String| {
         if pending() || text.trim().is_empty() {
             return;
@@ -287,7 +295,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                 prompt: prompt(), on_edit: move |text| prompt.set(text), on_send: send,
                 exchanges: exchanges(), plan, on_apply: apply,
                 on_discard: move |_| { planned.set(None); },
-                applying: applying(), pending: pending(), error: error() }
+                applying: applying(), pending: pending(), error: error(), denied }
             if let Some(to) = editor() { Link { class: "ui-nav-link", to, "Open the staged item in the item editor" } }
         }
     }
@@ -326,6 +334,16 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn only_a_refusal_means_the_role_lacks_the_assistant() {
+        use atoll_types::{ApiError, ErrorCode};
+        assert!(lacks_assistant(&ApiError::new(ErrorCode::Forbidden, "no")));
+        assert!(!lacks_assistant(&ApiError::new(
+            ErrorCode::Unavailable,
+            "down"
+        )));
     }
 
     #[test]

@@ -55,7 +55,7 @@ wasm-bindgen --target nodejs --out-dir "$trace_dir" --out-name animation_trace "
 node "$trace_dir/animation_trace.js"
 ```
 
-Both targets assert the same BLAKE3 digest over little-endian local channels, world matrices and ordered event times, types and IDs. A mismatch traps in WASM. [Golden tests](../../crates/atoll-model/tests/animation.rs) independently check numeric poses, marker sequences, skips, interruptions, rewinds and distant updates.
+Both targets assert the same BLAKE3 digest over little-endian local channels, world matrices and ordered event times, types and IDs. A mismatch traps in WASM. [Golden tests](../../crates/atoll-model/tests/all/animation.rs) independently check numeric poses, marker sequences, skips, interruptions, rewinds and distant updates.
 
 The [benchmark](../../crates/atoll-model/benches/animation.rs) advances 100 staggered actors with 12 bones each at 20 simulated Hz. Each actor has two looping Catmull–Rom layers, a five-bone additive mask and one two-bone IK solve. It checks all 100 solves each tick and includes world composition. Viewer planning, packets and engine work are outside this measurement.
 

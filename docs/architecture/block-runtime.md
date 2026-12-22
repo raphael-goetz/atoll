@@ -33,8 +33,8 @@ Handlers run at the highest priority, before other plugins.
 
 | Event | Behaviour |
 | --- | --- |
-| Use item on block | A held stack whose identity and schema match an item with `Block.item` places that block on the clicked face, or in the clicked cell when it is replaceable. Placement checks reach, replaceability, ownership and player overlap for solid blocks, consumes one item outside creative and plays `sounds.place`. A failed placement resyncs both cells. Using an owned cell suppresses the carrier's own use and plays `sounds.interact`, unless the player sneaks with an item. |
-| Block break | Always cancelled for owned cells. An active cell is removed through the same commit, then plays `sounds.break_sound` and rolls `drops` outside creative. `required_for_drops` is checked against the held item's tag. Drops split by the item's stack limit. An inert cell does not break. |
+| Use item on block | A held stack whose identity and schema match an item with `Block.item` places that block on the clicked face, or in the clicked cell when it is replaceable. Placement checks spawn protection (like vanilla, operators are exempt), reach, replaceability, ownership and player overlap for solid blocks, consumes one item outside creative and plays `sounds.place`. A failed placement resyncs both cells. Using an owned cell suppresses the carrier's own use and plays `sounds.interact`, unless the player sneaks with an item. |
+| Block break | Pumpkin's mining path runs first: spawn protection, reach and the carrier's vanilla mining time (five times slower off the ground). The event is then always cancelled for owned cells. An active cell is removed through the same commit, then plays `sounds.break_sound` and rolls `drops` outside creative. `required_for_drops` is checked against the held item's tag. Drops split by the item's stack limit. An inert cell does not break. |
 | Note play, piston extend and retract | Cancelled for owned cells. |
 
 Hosts use `RunningEngine::set_custom_blocks` for tools and bulk edits. Each

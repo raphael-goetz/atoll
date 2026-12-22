@@ -1,3 +1,4 @@
+// Own test program: a benchmark that re-runs its own executable as a fixture child.
 //! KR-030 and KR-031. Run alone with a release build for meaningful timings.
 //! `cargo test --release -p atoll-kraken --features client --test distribution_bench -- --ignored --nocapture`
 

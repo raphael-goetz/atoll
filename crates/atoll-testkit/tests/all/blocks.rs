@@ -177,6 +177,14 @@ fn above(bot: &Bot, dx: i32) -> ([i32; 3], [i32; 3]) {
     ([x + dx, y - 1, z], [x + dx, y, z])
 }
 
+/// Walk past the default spawn protection radius of 16 blocks. Players who
+/// are not operators can neither place nor break blocks inside it.
+async fn leave_spawn(bot: &mut Bot) -> Result {
+    let [x, y, z] = bot.position();
+    bot.move_to(x + 24.0, y, z).await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn placed_block_reaches_viewers_with_its_sound_and_survives_restarts() -> Result {
     let root = tempfile::tempdir()?;
@@ -186,8 +194,9 @@ async fn placed_block_reaches_viewers_with_its_sound_and_survives_restarts() -> 
     // Survival mining through the testkit never reaches the break event yet,
     // so the break, drop and sound path has no bot check here.
     let engine = start(&dir, true, true).await?;
-    let (builder, _) = join(&engine, "Builder").await?;
+    let (mut builder, _) = join(&engine, "Builder").await?;
     let (mut viewer, _) = join(&engine, "Viewer").await?;
+    leave_spawn(&mut builder).await?;
     let (ground, kept) = above(&builder, 2);
     let (other_ground, second) = above(&builder, -2);
     let mut carrier = 0;
@@ -325,6 +334,65 @@ async fn chunk_single_and_section_forms_agree_at_section_boundaries_after_many_e
         assert_eq!(sent(&chunks, at)?, 0);
     }
     late.disconnect().await?;
+    viewer.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn survival_bot_breaks_a_custom_block_with_its_drop_and_sound() -> Result {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("world");
+    let engine = start(&dir, true, true).await?;
+    let (mut builder, _) = join(&engine, "Builder").await?;
+    let (mut viewer, _) = join(&engine, "Viewer").await?;
+    // Inside spawn protection the placement is refused, like vanilla.
+    let (ground, _) = above(&builder, 2);
+    engine.give_block_item(builder.uuid(), id(LAMP), 1)?;
+    builder.use_item_on(ground, 1).await?;
+    builder
+        .wait_for(|e| matches!(e, BotEvent::BlockAck(1)), WAIT)
+        .await?;
+    assert!(engine.placed_blocks().is_empty());
+    leave_spawn(&mut builder).await?;
+    let (ground, target) = above(&builder, 2);
+    builder.use_item_on(ground, 2).await?;
+    assert_ne!(change_with_sound(&mut viewer, target).await?, 0);
+    assert_eq!(engine.placed_blocks().len(), 1);
+
+    // The placement used up the stack, so the builder mines by hand. Like a
+    // real client it keeps ending its ticks until the server breaks the block.
+    builder.dig(target, 3).await?;
+    let pump = async {
+        loop {
+            builder.tick_end().await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        #[allow(unreachable_code)]
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let state = tokio::select! {
+        state = change_with_sound(&mut viewer, target) => state?,
+        error = pump => return error,
+    };
+    assert_eq!(state, 0);
+    assert_eq!(engine.loaded_block_state(target), Some(0));
+    assert!(engine.placed_blocks().is_empty());
+    timeout(WAIT, async {
+        while engine.dropped_items() != [(id(ITEM), 1)] {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    builder.disconnect().await?;
+    viewer.disconnect().await?;
+    engine.shutdown().await?;
+
+    // The removal was saved together with the terrain.
+    let engine = start(&dir, true, true).await?;
+    assert!(engine.placed_blocks().is_empty());
+    let (viewer, chunks) = join(&engine, "Viewer").await?;
+    assert_eq!(sent(&chunks, target)?, 0);
     viewer.disconnect().await?;
     engine.shutdown().await?;
     Ok(())

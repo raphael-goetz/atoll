@@ -17,8 +17,7 @@ use atoll_types::{
     },
 };
 
-mod common;
-use common::{Network, invite};
+use crate::common::{Network, invite};
 
 impl Network {
     fn restrict(&self, subject: PlayerRef, kind: SanctionKind, scope: SanctionScope) -> Timestamp {
