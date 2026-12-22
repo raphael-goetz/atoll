@@ -15,9 +15,16 @@ credential, the command exits without exposing even the demo tools.
    atoll api serve --mcp --origin http://localhost:8080
    ```
 
-2. In a separate staff terminal, set `ATOLL_SERVER` to that origin and provide
-   `ATOLL_SESSION` through your secret manager. Keep the staff session out of
-   the agent process. Set `EXPIRY_UTC` to a short, future RFC 3339 timestamp.
+2. In a separate staff terminal, sign in. The command asks for the password
+   without showing it and keeps the session in `~/.atoll/sessions.json`, readable
+   only by you. A secret manager can set `ATOLL_SESSION` instead, which overrides
+   the saved session. Keep the staff session out of the agent process.
+
+   ```sh
+   atoll auth login --server http://localhost:8080 --handle owner
+   ```
+
+   Set `EXPIRY_UTC` to a short, future RFC 3339 timestamp.
    The following command requests inspection of one namespace. It prints
    the proposed scope, grants and expiry to the terminal before confirmation.
 
@@ -27,7 +34,8 @@ credential, the command exits without exposing even the demo tools.
      --capability system.read --capability plans.read --capability jobs.read
    ```
 
-   Review the exact effects and type `apply` to issue the token once.
+   Review the exact effects and type `apply` to issue the token once. A
+   script [reviews in two steps](#review-from-a-script) instead.
    Put only the returned credential in `ATOLL_BUILD_AGENT` in the client
    environment. Keep it out of command arguments, configuration, logs and
    source control. Rotate by issuing a replacement and revoking the old
@@ -204,7 +212,9 @@ credential management, player records, audit and approval grants.
      --input @confirmation.json --review
    ```
 
-   The first input contains `plan_id`. The second contains that same
+   `atoll ops call plan.list` shows the plans you may confirm, newest first,
+   with the operation, the scope and who asked. Without `--scope` it covers
+   every scope your role reaches. The first input contains `plan_id`. The second contains that same
    `plan_id` and the exact `digest` from the trusted plan. The CLI shows
    the original effects before asking for confirmation. Approval never
    executes the proposal. Changing a target or losing reviewer authority
@@ -216,6 +226,22 @@ credential management, player records, audit and approval grants.
    plan-derived request ID and returns the original receipt. The transaction
    records the actor, delegation, reviewer, digest, audit, receipt and outbox
    together.
+
+### Review from a script
+
+`--review` always needs a person at a terminal. A script signs in as staff,
+prints the plan, checks it and then confirms exactly that plan by its digest:
+
+```sh
+atoll ops call role.create --input @role.json --plan --json > plan.json
+atoll ops call role.create --input @role.json \
+  --apply "$PLAN_ID" --approve-plan "$DIGEST" --json
+```
+
+`$PLAN_ID` and `$DIGEST` are `output.plan_id` and `output.digest` of the first
+result. The host refuses a digest that does not belong to the plan, a changed
+input and an expired plan. `atoll agent token create` takes the same `--plan`,
+`--apply` and `--approve-plan` options. An API or agent token cannot confirm.
 
 Every MCP call is audited, including dry-runs and plans. A row records the
 actor, delegation, operation, scope, outcome and `metadata.request` with the
