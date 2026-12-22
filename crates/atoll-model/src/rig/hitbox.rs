@@ -95,7 +95,7 @@ impl Volume {
         let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for corner in 0..8 {
             let point = frame.transform_point(std::array::from_fn(|i| {
-                if corner >> i & 1 == 0 {
+                if (corner >> i) & 1 == 0 {
                     shape.min[i]
                 } else {
                     shape.max[i]

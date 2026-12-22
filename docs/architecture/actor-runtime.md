@@ -16,7 +16,7 @@ from the pack manifest. IDs come from the engine's entity counter
 (`Entity::reserve_ids`), so they never collide with world entities, and every
 viewer sees the same IDs. Nothing is saved with the world and Pumpkin's tracker
 never sees the displays, so a private audience cannot leak through broadcasts.
-No vendor patch is needed.
+Displays need no vendor patch.
 
 - **Pairing** requires a loaded Java session in the play state that holds the
   actor's chunk, matches the audience and stands within `range`. A released
@@ -32,6 +32,33 @@ No vendor patch is needed.
 - **Batching** encodes each change once and shares it across the batch's
   viewers. The queue sends removals first, then spawns and updates. It splits
   at 4,096 packets per bundle and omits delimiters for a single packet.
+
+## Hitboxes
+
+An actor can carry up to 64 boxes ([RT-020](../requirements/runtime.md),
+[CT-045](../requirements/content.md)). A mob's hitbox may name a `bone`. The
+corners are then relative to that bone's pivot, and the box moves, turns and
+scales with it. Without a bone the box stays at the actor's origin. The pack
+compiler refuses a build whose hitbox names a bone the rig lacks or has twice.
+
+- **Children:** each box is one client-side interaction entity with an ID from
+  the same counter. It is paired and removed together with the displays and is
+  never saved. Interaction entities are upright with a square base, so the
+  client's box encloses the exact one. It moves when the volume changed by
+  more than 1/64 block.
+- **Clicks:** the engine reports attacks and interactions on IDs outside the
+  world (vendor patch P092). The ID only selects an actor. At the next tick
+  boundary the [validator](../../crates/atoll-model/src/rig/hitbox.rs) checks
+  the actor generation, the pairing, the world, the player's view ray against
+  the exact boxes, the reach and the actor's optional permission node. It never
+  reads the hit position the client claims.
+- **Limits:** the reach is the player's attribute plus `REACH_MARGIN` (one
+  block). The ray is tested against the last `POSE_HISTORY` (five) poses, with
+  the player's current view first and the view at the click second.
+- **Result:** `Actors::subscribe_hitboxes` receives one event per accepted
+  click, for the box the ray meets first. A player causes at most one attack
+  and one use per actor and tick. Attack events carry no damage amount. Health,
+  death and drops belong to step 46.
 
 ## Animation
 
@@ -55,7 +82,8 @@ sounds, particles or scripts themselves.
 The tick registry exports gauges for live actors (`atoll_actors`), visible
 bones (`atoll_actor_bones`) and paired displays (`atoll_actor_displays`), and
 counters for spawned actors, display spawns, updates, removals, packets,
-bundles and events (`atoll_actor_*_total`). `Actors::stats` returns the same
+bundles, events, ticks with actors, hitbox poses, hitbox spawns and removals,
+accepted hits and refused clicks (`atoll_actor_*_total`). `Actors::stats` returns the same
 values to tests and tools. The [bot test](../../crates/atoll-testkit/tests/all/actors.rs)
 asserts the behaviour through these counters and the decoded packets, without
 timing checks. A [proxy test](../../crates/atoll-testkit/tests/all/proxy/packs.rs)
@@ -96,6 +124,9 @@ The proxy must offer the matching base pack for clients to see these actors.
 ## Limits
 
 - Actors live in the instance's default world and do not move after spawning.
+- Hits do not check for blocks or other actors between the player and the box.
+- A rig without a visible bone never pairs, so its hitboxes cannot be clicked.
+- `actor.spawn` places rigs only. Released mobs get hitboxes with step 46.
 - Party audiences are rejected until the engine has party membership.
 - Actors use the engine's client-loaded and chunk readiness checks. A viewer
   that loses readiness for a tick receives a fresh pose on return.

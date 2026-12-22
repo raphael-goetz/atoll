@@ -5,6 +5,7 @@ mod arena;
 mod blocks;
 mod distros;
 mod embedded;
+mod hitboxes;
 mod hud;
 mod items;
 mod menus;

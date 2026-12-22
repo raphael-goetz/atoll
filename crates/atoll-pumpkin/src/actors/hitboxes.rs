@@ -1,0 +1,333 @@
+//! Interaction children of actors: one packet-only entity per hitbox.
+//!
+//! A child is paired and removed together with its actor's displays, for each
+//! viewer, and never reaches the world or its save. A click names an entity
+//! ID. The ID only selects the actor to test. [`Hitboxes::check`] decides at
+//! the tick boundary what was hit, from positions and views the server has.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Weak},
+};
+
+use atoll_model::rig::{
+    Affine, Attempt, Hitboxes, Interaction, Refusal, RigInstance, Sight, ViewerId, Volume,
+};
+use atoll_types::PlayerId;
+use bytes::Bytes;
+use pumpkin_core::{
+    entity::{EntityBase, player::Player},
+    plugin::{
+        BoxFuture, EventRwHandler,
+        player::player_interact_unknown_entity_event::PlayerInteractUnknownEntityEvent,
+    },
+    server::Server,
+};
+use pumpkin_protocol::java::server::play::ActionType;
+use pumpkin_util::GameMode;
+use uuid::Uuid;
+
+use super::{ActorId, Inner, Metrics, Queue, Session, State, Total, lock, wire};
+
+/// Clicks on actors one viewer can queue per tick. Vanilla sends one.
+pub const MAX_CLICKS: usize = 8;
+
+/// One box of one actor incarnation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HitboxId {
+    /// Owning actor.
+    pub actor: ActorId,
+    /// Position in [`super::ActorSpec::hitboxes`].
+    pub index: usize,
+}
+
+/// A click that passed every check. With [`Interaction::Attack`] this is the
+/// actor's one damage event for this player and tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActorHit {
+    /// Runtime tick whose boundary accepted the click.
+    pub tick: u64,
+    /// Who clicked.
+    pub player: PlayerId,
+    /// The first box the player's view ray met.
+    pub hitbox: HitboxId,
+    /// Attack or use.
+    pub action: Interaction,
+    /// Blocks from the player's eye to the box.
+    pub distance: f64,
+}
+
+/// Lifecycle and input of interaction children, in observation order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HitboxEvent {
+    /// This player can now see and click the box.
+    Paired(PlayerId, HitboxId),
+    /// The box was withdrawn from this player, or the player left.
+    Removed(PlayerId, HitboxId),
+    /// An accepted click.
+    Hit(ActorHit),
+}
+
+/// Runs like [`super::Listener`]: on the ticker, outside the runtime lock.
+pub type HitboxListener = Arc<dyn Fn(&HitboxEvent) + Send + Sync>;
+
+/// An untrusted click, resolved to the actor that owned the ID on arrival.
+pub(super) struct Click {
+    viewer: ViewerId,
+    actor: ActorId,
+    action: Interaction,
+    sight: Sight,
+    reach: f64,
+}
+
+pub(super) struct Children {
+    actor: ActorId,
+    pub(super) boxes: Hitboxes,
+    /// Entity ID and UUID per box, shared by all viewers.
+    pub(super) entities: Vec<(i32, Uuid)>,
+    pub(super) permission: Option<String>,
+    /// Volumes every paired viewer has. Empty without viewers.
+    sent: Vec<Volume>,
+    players: BTreeMap<ViewerId, PlayerId>,
+}
+
+impl Children {
+    pub(super) fn new(
+        actor: ActorId,
+        boxes: Hitboxes,
+        entities: Vec<(i32, Uuid)>,
+        permission: Option<String>,
+    ) -> Self {
+        Self {
+            actor,
+            boxes,
+            entities,
+            permission,
+            sent: Vec::new(),
+            players: BTreeMap::new(),
+        }
+    }
+
+    /// Follow the pairings and the pose the display planner just settled.
+    pub(super) fn step(
+        &mut self,
+        instance: &RigInstance,
+        bones: &[Affine],
+        sessions: &BTreeMap<ViewerId, Session>,
+        queues: &mut BTreeMap<ViewerId, Queue>,
+        events: &mut Vec<HitboxEvent>,
+        metrics: &Metrics,
+    ) {
+        let actor = self.actor;
+        let mut viewers: BTreeSet<ViewerId> = instance.paired().collect();
+        if viewers.is_empty() && self.players.is_empty() {
+            return;
+        }
+        if !viewers.is_empty() {
+            metrics.add(Total::HitboxPoses, 1);
+            if let Err(error) = self.boxes.advance(instance.transform, bones) {
+                tracing::warn!(actor = actor.0, %error, "Actor hitboxes withdrawn");
+                viewers.clear();
+            }
+        }
+        let (entered, left) = self.boxes.pair(viewers);
+        let hitbox = |index| HitboxId { actor, index };
+        for viewer in left {
+            if let Some(player) = self.players.remove(&viewer) {
+                events.extend(
+                    (0..self.entities.len()).map(|i| HitboxEvent::Removed(player, hitbox(i))),
+                );
+            }
+            let gone = self.entities.iter().map(|&(entity, _)| entity);
+            queues
+                .entry(viewer)
+                .or_default()
+                .hitboxes_removed
+                .extend(gone);
+        }
+
+        let volumes = self.boxes.volumes();
+        if self.sent.len() == volumes.len() {
+            let moved = self.moves(&volumes);
+            if !moved.is_empty() {
+                for viewer in self.players.keys() {
+                    let queue = queues.entry(*viewer).or_default();
+                    queue.packets.extend(moved.iter().cloned());
+                }
+            }
+        } else {
+            // The first viewer entered or the last one left.
+            self.sent = volumes;
+        }
+
+        if entered.is_empty() {
+            return;
+        }
+        let mut packets = Vec::with_capacity(self.sent.len() * 2);
+        for (&(entity, uuid), volume) in self.entities.iter().zip(&self.sent) {
+            packets.extend(
+                wire::interaction(entity, uuid, volume)
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        for viewer in entered {
+            let Some(session) = sessions.get(&viewer) else {
+                continue;
+            };
+            let player = PlayerId(session.player.gameprofile.id);
+            self.players.insert(viewer, player);
+            events.extend((0..self.entities.len()).map(|i| HitboxEvent::Paired(player, hitbox(i))));
+            let queue = queues.entry(viewer).or_default();
+            queue.packets.extend(packets.iter().cloned());
+            queue.hitbox_spawns += self.entities.len() as u64;
+        }
+    }
+
+    /// Packets for volumes that changed noticeably. Records them as sent.
+    fn moves(&mut self, volumes: &[Volume]) -> Vec<Bytes> {
+        let mut packets = Vec::new();
+        for ((&(entity, _), sent), volume) in self.entities.iter().zip(&mut self.sent).zip(volumes)
+        {
+            if !volume.differs(sent) {
+                continue;
+            }
+            packets.extend(wire::interaction_move(entity, volume));
+            if (volume.width, volume.height) != (sent.width, sent.height) {
+                packets.extend(wire::interaction_size(entity, volume));
+            }
+            *sent = *volume;
+        }
+        packets
+    }
+}
+
+pub(super) fn viewer_id(player: &Player) -> ViewerId {
+    ViewerId(u64::from(player.get_entity().entity_id.cast_unsigned()))
+}
+
+fn sight(player: &Player) -> Option<Sight> {
+    let eye = player.eye_position();
+    let (yaw, pitch) = player.rotation();
+    Sight::new([eye.x, eye.y, eye.z], yaw, pitch)
+}
+
+/// Feeds clicks on IDs outside the world into the next tick boundary.
+pub(super) struct Clicks(pub(super) Weak<Inner>);
+
+impl EventRwHandler<PlayerInteractUnknownEntityEvent> for Clicks {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerInteractUnknownEntityEvent,
+    ) -> BoxFuture<'a, ()> {
+        let action = match event.action {
+            ActionType::Attack => Interaction::Attack,
+            ActionType::Interact | ActionType::InteractAt => Interaction::Use,
+        };
+        if let Some(inner) = self.0.upgrade()
+            && inner.click(&event.player, event.entity_id, action)
+        {
+            event.cancelled = true;
+        }
+        Box::pin(async {})
+    }
+}
+
+impl Inner {
+    /// Queue a click if the ID belongs to a live hitbox. Other IDs, including
+    /// those of removed actors, are not ours and have no effect.
+    fn click(&self, player: &Player, entity: i32, action: Interaction) -> bool {
+        let mut state = lock(&self.state);
+        let Some(&actor) = state.targets.get(&entity) else {
+            return false;
+        };
+        let viewer = viewer_id(player);
+        let able = player.gamemode.load() != GameMode::Spectator
+            && player.living_entity.health.load() > 0.;
+        let queued = state.clicks.iter().filter(|c| c.viewer == viewer).count();
+        // The view of this moment. The look packet of the client tick that
+        // clicked follows the click, so the boundary adds the later view.
+        match sight(player) {
+            Some(sight) if able && queued < MAX_CLICKS => state.clicks.push(Click {
+                viewer,
+                actor,
+                action,
+                sight,
+                reach: player.entity_interaction_range(),
+            }),
+            _ => self.metrics.add(Total::Refused, 1),
+        }
+        true
+    }
+
+    /// Decide the queued clicks against the poses viewers had before this
+    /// tick's step. One player causes at most one hit per actor, action and
+    /// tick, however many boxes the clicks named.
+    pub(super) fn judge(
+        &self,
+        server: &Server,
+        state: &mut State,
+        sessions: &BTreeMap<ViewerId, Session>,
+        events: &mut Vec<HitboxEvent>,
+    ) {
+        let mut accepted = BTreeSet::new();
+        for click in std::mem::take(&mut state.clicks) {
+            match decide(server, state, sessions, &click) {
+                Ok(hit) => {
+                    let attack = click.action == Interaction::Attack;
+                    if accepted.insert((click.viewer, click.actor, attack)) {
+                        self.metrics.add(Total::Hits, 1);
+                        events.push(HitboxEvent::Hit(hit));
+                    } else {
+                        self.metrics.add(Total::Refused, 1);
+                    }
+                }
+                Err(refusal) => {
+                    tracing::debug!(actor = click.actor.0, %refusal, "Actor click refused");
+                    self.metrics.add(Total::Refused, 1);
+                }
+            }
+        }
+    }
+}
+
+fn decide(
+    server: &Server,
+    state: &State,
+    sessions: &BTreeMap<ViewerId, Session>,
+    click: &Click,
+) -> Result<ActorHit, Refusal> {
+    let session = sessions.get(&click.viewer).ok_or(Refusal::Unpaired)?;
+    let children = state
+        .actors
+        .get(&click.actor)
+        .filter(|actor| !actor.removing)
+        .and_then(|actor| actor.children.as_ref())
+        .ok_or(Refusal::Stale)?;
+    let player = &session.player;
+    let uuid = player.gameprofile.id;
+    let permitted = children.permission.as_ref().is_none_or(|node| {
+        let level = player.permission_lvl.load();
+        server.permission_manager.has_permission(&uuid, node, level)
+    });
+    let sights: Vec<Sight> = sight(player).into_iter().chain([click.sight]).collect();
+    let hit = children.boxes.check(&Attempt {
+        viewer: click.viewer,
+        actor: click.actor,
+        world: session.world,
+        sights: &sights,
+        reach: click.reach,
+        permitted,
+    })?;
+    Ok(ActorHit {
+        tick: state.tick,
+        player: PlayerId(uuid),
+        hitbox: HitboxId {
+            actor: click.actor,
+            index: hit.hitbox,
+        },
+        action: click.action,
+        distance: hit.distance,
+    })
+}
