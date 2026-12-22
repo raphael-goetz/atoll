@@ -82,6 +82,17 @@ impl Settings {
         self.provider.kind == ProviderKind::Local || self.share_library
     }
 
+    /// A loopback or private endpoint saved before [PRIVATE] existed. Nothing
+    /// is sent there until an owner saves the provider again. This reads only
+    /// saved settings and says nothing about the target.
+    pub(crate) fn needs_owner(&self) -> bool {
+        !self.private_target
+            && self
+                .provider
+                .validate()
+                .is_ok_and(|url| private_target(&self.provider, &url).unwrap_or(false))
+    }
+
     /// May a request go to this resolved address? A private target may also
     /// resolve to link-local addresses, as `.local` names do; those are left
     /// out. Any other address that is not allowed refuses the whole set.
@@ -861,6 +872,18 @@ fn system_prompt(input: &TurnInput, assets: &str) -> String {
 /// provider, or about a name that leads to no permitted address.
 const NOT_USABLE: &str = "No usable provider answered at the saved address. Check the base address, the key, the model name and that the server is running.";
 
+/// For [Settings::needs_owner].
+const SAVE_AGAIN: &str = "This provider uses a loopback or private address and was saved before that needed an owner's permission. An owner of the whole installation must save it again in the Tern settings.";
+
+/// What to say when [connect] found no permitted address.
+fn unusable(settings: &Settings) -> &'static str {
+    if settings.needs_owner() {
+        SAVE_AGAIN
+    } else {
+        NOT_USABLE
+    }
+}
+
 /// `private` hides what answered at a loopback or private address, in the
 /// message and in the recorded rounds.
 fn turn_error(error: TurnError, private: bool) -> ApiError {
@@ -1046,7 +1069,7 @@ impl ReadOperation for TakeTurn {
         let private = settings.private_target;
         let (provider, meter) = connect(&store, &network, &settings, remaining.min(host.timeout))
             .await?
-            .ok_or_else(|| unavailable(NOT_USABLE))?;
+            .ok_or_else(|| unavailable(unusable(&settings)))?;
         let messages = vec![
             Message::new(Role::System, system_prompt(&input, &assets)),
             Message::new(Role::User, input.prompt.clone()),
@@ -1264,7 +1287,7 @@ impl ReadOperation for TestConnection {
         else {
             return Ok(TestResult {
                 outcome: TestOutcome::NotUsable,
-                message: NOT_USABLE.into(),
+                message: unusable(&settings).into(),
                 model: None,
             });
         };

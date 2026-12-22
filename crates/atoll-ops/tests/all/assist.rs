@@ -404,3 +404,43 @@ async fn an_approval_planned_for_one_provider_is_stale_for_another() {
     let status = f.read("moderation.assist.status", json!({})).await;
     assert_eq!(status["off_reason"], "remote_not_approved");
 }
+
+#[tokio::test]
+async fn a_private_provider_from_before_the_grant_waits_for_the_owner() {
+    use atoll_store::{ReadTransaction, Table, WriteTransaction};
+    const SAVED: Table<str, Value> = Table::new("assistant.settings", 1);
+    let f = Fixture::new();
+    let fake = FakeProvider::start([Reply::Answer(r#"{"ok":true}"#.into())])
+        .await
+        .unwrap();
+    f.provider(&fake, 100_000).await;
+    f.change("moderation.assist.configure", json!({"enabled": true}))
+        .await;
+    // As an earlier version stored it: without the mark of the grant.
+    let network = f.network.to_string();
+    f.store
+        .write(|tx| {
+            let mut row = tx.get(SAVED, network.as_str())?.unwrap();
+            let marked = row.value.as_object_mut().unwrap().remove("private_target");
+            assert_eq!(marked, Some(json!(true)));
+            tx.put(SAVED, network.as_str(), &row.value, Some(row.version))?;
+            Ok(())
+        })
+        .unwrap();
+
+    let test = f.read("assistant.test", json!({})).await;
+    assert_eq!(test["outcome"], "not_usable");
+    let message = test["message"].as_str().unwrap();
+    assert!(message.contains("must save it again"), "{message}");
+    let triaged = f.triage().await;
+    assert_eq!(triaged["status"]["off_reason"], "provider_needs_owner");
+    assert_eq!(triaged["status"]["paused_at"], Value::Null, "not paused");
+    assert!(fake.requests().is_empty());
+
+    // Saving it again is all it takes.
+    f.provider(&fake, 100_000).await;
+    let status = f.read("moderation.assist.status", json!({})).await;
+    assert_eq!(status["active"], true, "{status}");
+    let test = f.read("assistant.test", json!({})).await;
+    assert_eq!(test["outcome"], "ok");
+}

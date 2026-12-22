@@ -135,6 +135,15 @@ recovery time.
 5. Start Atoll. `atoll --version` prints the version, source revision and
    build target.
 
+### After the upgrade: save a local model provider again
+
+A model provider at a loopback or private address, so every local provider,
+now needs a permission that only an owner of the whole installation has. One
+saved by an earlier version is not contacted until an owner opens **Tern
+settings** in each network concerned, checks the address and saves it again.
+Until then Tern says so and AI moderation assist is off; it resumes by itself
+after the save. A provider at a public address keeps working.
+
 ### Store versions and migrations
 
 | Check | What happens |

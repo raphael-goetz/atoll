@@ -71,6 +71,10 @@ pub enum OffReason {
     Disabled,
     /// The network has no model provider.
     NoProvider,
+    /// The provider has a loopback or private address and was saved before
+    /// that needed permission. An owner of the installation must save it again;
+    /// triage then resumes by itself.
+    ProviderNeedsOwner,
     /// The provider is remote and sending moderation material to it was not approved.
     RemoteNotApproved,
     /// The token or cost budget is spent. Raise it and turn triage on again.
@@ -162,6 +166,8 @@ fn status_of(
     } else {
         match &provider {
             None => Some(OffReason::NoProvider),
+            // Not a pause: it ends as soon as an owner saved the provider.
+            Some(p) if p.needs_owner() => Some(OffReason::ProviderNeedsOwner),
             Some(p) if p.provider.kind == ProviderKind::Remote && !settings.remote_evidence => {
                 Some(OffReason::RemoteNotApproved)
             }
