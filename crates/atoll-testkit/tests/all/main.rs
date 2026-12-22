@@ -2,6 +2,7 @@
 
 mod actors;
 mod arena;
+mod block_writes;
 mod blocks;
 mod distros;
 mod embedded;
