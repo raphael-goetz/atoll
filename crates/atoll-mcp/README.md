@@ -94,6 +94,6 @@ relay above: it keeps the credential out of client configuration files.
 ## Tests
 
 `cargo test -p atoll-mcp` covers discovery, paging, resources and prompts with
-an in-process rmcp client. `cargo test -p atoll-api --test mcp_protocol` runs
+an in-process rmcp client. `cargo test -p atoll-api --test all mcp_protocol::` runs
 the same protocol checks over the stdio framing and over Streamable HTTP with
 real scoped agent credentials, plan and apply, and audit rows.

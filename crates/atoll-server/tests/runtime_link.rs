@@ -1,3 +1,4 @@
+// Own test program: a `harness = false` [[test]] target with `required-features`.
 //! Exercise the real child process, detached monitor and enrolled node over the control API.
 
 #[cfg(feature = "arena")]

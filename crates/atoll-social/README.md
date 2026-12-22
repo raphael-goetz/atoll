@@ -124,4 +124,4 @@ The [admission authority](../atoll-control/src/admission.rs) rechecks
 membership and sanctions while allocating party seats. The social core runs
 without a proxy or an external broker. Run `cargo test -p atoll-social` for
 transition, race, deadline and policy tests, and
-`cargo test -p atoll-ops --test social` for credential, audit, plan and retry checks.
+`cargo test -p atoll-ops --test all social::` for credential, audit, plan and retry checks.

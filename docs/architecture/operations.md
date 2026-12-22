@@ -97,7 +97,7 @@ services. The local demo grants only `system.read`.
    commit with the same scoped request ID and payload. Credential issuance
    is single-use. Retrying it returns a conflict to avoid persisting secrets.
 
-See `crates/atoll-ops/tests/registry.rs` for a working
+See `crates/atoll-ops/tests/all/registry.rs` for a working
 mutation and `docs/adr/0005-operation-registry.md` for the
 shared client contract.
 

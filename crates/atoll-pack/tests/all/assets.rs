@@ -11,7 +11,7 @@ use atoll_types::ErrorCode;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const SOUND: &[u8] = include_bytes!("fixtures/short.ogg");
+const SOUND: &[u8] = include_bytes!("../fixtures/short.ogg");
 const MODEL: &[u8] =
     br#"  {"parent":"minecraft:item/generated","textures":{"layer0":"demo:item/coin"}}"#;
 const PROJECT: &[u8] =

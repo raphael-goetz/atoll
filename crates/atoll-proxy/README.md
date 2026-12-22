@@ -204,7 +204,7 @@ and on each change in play. Reserve `atoll:pack_gate` on both packet tables,
 require trusted forwarding and protect the backend link. Never accept a gate
 from an end client or log observer events.
 
-See the [bot scenarios](../atoll-testkit/tests/proxy/packs.rs) and
+See the [bot scenarios](../atoll-testkit/tests/all/proxy/packs.rs) and
 [50-player comparison](../../docs/architecture/distros.md#step-34-proxy-lobby-joins).
 
 ## Network sanctions
@@ -236,7 +236,7 @@ The following manual steps apply to separately hosted proxies.
    using the same store and network as the operations. Bind this route to
    loopback or protect it with TLS. Set `endpoint` to the HTTPS origin,
    without a path, query or credentials. Plain HTTP requires a numeric
-   loopback address. The [integration tests](../atoll-testkit/tests/proxy/sanctions.rs)
+   loopback address. The [integration tests](../atoll-testkit/tests/all/proxy/sanctions.rs)
    show credential issuance and router setup.
 3. Give each proxy its own writable `data_dir`. Preserve the directory across
    restarts and limit access to the proxy account. The cache contains
@@ -338,12 +338,12 @@ transaction. Banned players appeal through a linked web session. See
 Age and lag are unknown before the first corresponding observation.
 Clock-based latency requires synchronized clocks. The histogram uses
 issuance times received with pages or snapshots in this process. The
-[socket benchmark](../atoll-testkit/tests/proxy/sanctions.rs) independently
+[socket benchmark](../atoll-testkit/tests/all/proxy/sanctions.rs) independently
 measures the client receiving the disconnect and waits for both durable
 cursors on every trial. Run it with the following command.
 
 ```sh
-cargo test -p atoll-testkit --test proxy live_ban_p99_across_two_proxies -- --ignored --nocapture
+cargo test -p atoll-testkit --test all proxy::sanctions::live_ban_p99_across_two_proxies -- --ignored --nocapture
 ```
 
 The step 82B run used the default test profile on one machine, with an
@@ -421,7 +421,7 @@ A standalone admission authority is useful in tests and does not persist
 seat history across a coordinator process restart.
 
 See the [ownership and recovery tests](src/sanctions/authority/cluster/tests.rs)
-and [two-listener Java test](../atoll-testkit/tests/proxy/sanctions.rs).
+and [two-listener Java test](../atoll-testkit/tests/all/proxy/sanctions.rs).
 
 ## Player social commands
 
@@ -726,8 +726,8 @@ age of the oldest hold, failures by bounded reason and reconciliations.
 The binary uses
 `atoll-observe` tracing and opens no metrics port.
 
-Run the [loopback scenarios](../atoll-testkit/tests/proxy.rs) with
-`cargo test -p atoll-testkit --test proxy`. They use a test session verifier
+Run the [loopback scenarios](../atoll-testkit/tests/all/proxy.rs) with
+`cargo test -p atoll-testkit --test all proxy::`. They use a test session verifier
 and require no account or external login service. Run the
 [controlled packet exchanges](tests/handoff.rs) with
 `cargo test -p atoll-proxy --test handoff` and report idle memory with
