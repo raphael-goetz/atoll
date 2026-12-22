@@ -59,7 +59,7 @@ not change the pack: the release needs a content change.
 A release that cannot be used is not pinned: its pack does not build, it
 targets another distro, or it requires a capability the distro lacks. The
 group then shows `content.blocked` with the release, the error code, its
-message, the number of attempts and whether the controller retries. Input
+message and whether the controller retries. Input
 errors are final for that release. Any other error is tried again after 5
 seconds, then after twice as long each time, up to 5 minutes. A release whose
 rollout rolled back is final too, and the message names the gate that failed.

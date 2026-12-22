@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use atoll_kraken::Kraken;
-use atoll_store::{ReadTransaction, Store, WriteTx};
+use atoll_store::{ReadTransaction, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{
     ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, NodeId, ReleaseId, Timestamp,
 };
@@ -57,13 +57,18 @@ pub struct FollowBlock {
     /// The controller tries again on its own. Otherwise it waits for another
     /// release or for `group.content.set`.
     pub retrying: bool,
-    /// Failed attempts in a row for this release.
-    #[serde(default)]
-    pub attempts: u32,
-    /// Earliest time of the next attempt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retry_at: Option<Timestamp>,
 }
+
+/// When the controller tries a blocked release again. Apart from the desired
+/// state, because a new version of that makes every open plan of the network
+/// stale. Counts only while the group shows a passing problem.
+#[derive(Serialize, Deserialize)]
+struct Retry {
+    attempts: u32,
+    at: Option<Timestamp>,
+}
+
+const RETRIES: Table<(NetworkId, GroupId), Retry> = Table::new("control.follow_retries", 1);
 
 /// Set or clear the content release policy of one group.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -306,7 +311,7 @@ fn pause(attempts: u32) -> Duration {
 }
 
 /// Show on the group why its followed release was not pinned, or clear an
-/// earlier reason. Unchanged reasons do not write. For the installation's
+/// earlier reason. Only a new reason changes the group. For the installation's
 /// controller only, like the scaling pass.
 pub fn record_follow(
     tx: &mut WriteTx,
@@ -327,29 +332,24 @@ pub fn record_follow(
     if policy.retry && blocked.is_some_and(Blocked::rolled_back) {
         return Ok(());
     }
-    let blocked = blocked.map(|b| {
-        let earlier = policy
+    if let Some(b) = blocked.filter(|b| b.retrying) {
+        let key = (network_id, group_id);
+        let again = policy
             .blocked
             .as_ref()
-            .filter(|old| old.release == b.release && old.retrying)
-            .map_or(0, |old| old.attempts);
-        let attempts = if b.retrying {
-            earlier.saturating_add(1)
-        } else {
-            1
-        };
-        FollowBlock {
-            release: b.release,
-            code: b.error.code,
-            message: b.error.message.clone(),
-            retrying: b.retrying,
-            attempts,
-            retry_at: if b.retrying {
-                now.checked_add(pause(attempts))
-            } else {
-                None
-            },
-        }
+            .is_some_and(|old| old.release == b.release && old.retrying);
+        let earlier = tx.get(RETRIES, &key)?.filter(|_| again);
+        let attempts = earlier
+            .map_or(0, |row| row.value.attempts)
+            .saturating_add(1);
+        let at = now.checked_add(pause(attempts));
+        tx.put(RETRIES, &key, &Retry { attempts, at }, None)?;
+    }
+    let blocked = blocked.map(|b| FollowBlock {
+        release: b.release,
+        code: b.error.code,
+        message: b.error.message.clone(),
+        retrying: b.retrying,
     });
     if policy.blocked == blocked {
         return Ok(());
@@ -407,7 +407,9 @@ pub fn pending_follows(
                 continue;
             };
             let key = (network_id, group.id);
-            match next(&s, &cms, group, policy, now) {
+            let retry = tx.get(RETRIES, &key)?.and_then(|row| row.value.at);
+            let paused = retry.is_some_and(|at| at > now);
+            match next(&s, &cms, group, policy, (paused, now)) {
                 Next::Step(step) => follows.steps.push(*step),
                 Next::Settled => follows.settled.push(key),
                 Next::Blocked(blocked) => follows.blocked.push((key, blocked)),
@@ -418,7 +420,13 @@ pub fn pending_follows(
     Ok(follows)
 }
 
-fn next(s: &Snapshot, cms: &Kraken, group: &Group, policy: &ContentPolicy, now: Timestamp) -> Next {
+fn next(
+    s: &Snapshot,
+    cms: &Kraken,
+    group: &Group,
+    policy: &ContentPolicy,
+    (paused, now): (bool, Timestamp),
+) -> Next {
     if group.canary.is_some()
         || group
             .rollout
@@ -430,9 +438,10 @@ fn next(s: &Snapshot, cms: &Kraken, group: &Group, policy: &ContentPolicy, now: 
     }
     // A known problem waits for its next attempt, or for an operator.
     let waiting = |release: Option<ReleaseId>| {
-        policy.blocked.as_ref().is_some_and(|b| {
-            b.release == release && (!b.retrying || b.retry_at.is_some_and(|at| at > now))
-        })
+        policy
+            .blocked
+            .as_ref()
+            .is_some_and(|b| b.release == release && (!b.retrying || paused))
     };
     let blocked = |release: Option<ReleaseId>, error: ApiError| {
         if waiting(release) {

@@ -209,12 +209,16 @@ async fn a_passing_problem_is_retried_after_a_pause() {
     let first = group(&host, &f).await["content"]["blocked"].clone();
     assert_eq!(first["release"], json!(release));
     assert_eq!(first["retrying"], true);
-    assert_eq!(first["attempts"], 1);
-    let at: Timestamp = first["retry_at"].as_str().unwrap().parse().unwrap();
-    assert!(at > Timestamp::now());
-    // The next pass comes too early and changes nothing.
+    // The next pass comes too early and does not try.
     pass(&host).await;
+    // An operator plans something. Another failed attempt before they
+    // confirm changes no reason, so the plan stays valid.
+    let input = f.scale(2);
+    let plan = op.plan("group.scale", &input).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5_100)).await;
+    assert_eq!(problems(&host).await.len(), 1);
     assert_eq!(group(&host, &f).await["content"]["blocked"], first);
+    op.apply("group.scale", input, &plan).await.unwrap();
 }
 
 #[tokio::test]

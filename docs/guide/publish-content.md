@@ -66,7 +66,7 @@ not build, no server is touched. `group.get` shows the release and the
 reason under `content.blocked`. Publish a corrected release, or call
 `group.content.set` again to retry the same one. A release whose rollout
 failed shows up there too. Short errors go away by themselves: the entry
-says `retrying` and when the next attempt is due.
+says `retrying`, and the next attempt comes within five minutes.
 
 A server that cannot fetch or verify its release does not start. Its
 status shows `failed` with a reason such as `content_unavailable`, and
