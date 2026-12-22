@@ -12,10 +12,11 @@ use atoll_auth::Authenticator;
 use atoll_control::{
     Capacity, CreateEnvironment, CreateGroup, CreateNetwork, CreateTemplate, Environment, Group,
     GroupKind, JAVA_PROTOCOL, Manifest, Network, Node, Policy, PortRange, PublishTemplate,
-    RegisterNode, ResourceProfile, Resources, Revision, SetNodePorts, Template, WorldPolicy,
+    RegisterNode, ResourceProfile, Resources, Revision, SetContentPolicy, SetNodePorts, Template,
+    WorldPolicy,
 };
 use atoll_ops::{Call, Context, Mode, Plan, Principal, Registry};
-use atoll_store::{Storage, Store};
+use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, NodeId, TokenId};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -23,6 +24,9 @@ use tempfile::NamedTempFile;
 
 const ENVIRONMENT: &str = "dev";
 const LOBBY: &str = "lobby";
+/// Lobbies that `atoll up` has set to follow published content once. From
+/// then on the policy belongs to the operator, also when they clear it.
+const FOLLOWED: Table<GroupId, ()> = Table::new("up.followed_lobbies", 1);
 const BUDGET: Resources = Resources {
     cpu_millis: 2_500,
     memory_mib: 2_304,
@@ -460,7 +464,7 @@ async fn lobby(
         .await?;
     }
     let groups: Vec<Group> = read(registry, setup, "group.list", scope).await?;
-    match groups.into_iter().find(|g| g.name == LOBBY) {
+    let group = match groups.into_iter().find(|g| g.name == LOBBY) {
         Some(g)
             if g.kind == GroupKind::Lobby
                 && g.environment == ENVIRONMENT
@@ -468,9 +472,9 @@ async fn lobby(
         {
             // The local agent has not started yet. After downtime its last
             // heartbeat can be stale. Supervision reconciles after reconnect.
-            Ok(g)
+            g
         }
-        Some(_) => Err(conflicting_installation()),
+        Some(_) => return Err(conflicting_installation()),
         None => {
             // The bundled lobby follows the default Kraken environment, so a
             // published release reaches it without any further step. One
@@ -492,15 +496,59 @@ async fn lobby(
                     follow: Some(ENVIRONMENT.into()),
                 },
             )
-            .await
+            .await?
         }
+    };
+    let pinned = template
+        .revisions
+        .get(&group.revision)
+        .is_some_and(|manifest| manifest.content_release.is_some());
+    follow_once(registry, setup, store, network_id, group, pinned).await
+}
+
+// A lobby from before content policies existed starts to follow like a new
+// one. A release that an operator pinned by hand stays.
+async fn follow_once(
+    registry: &Registry,
+    setup: &Context,
+    store: &Store,
+    network_id: NetworkId,
+    mut group: Group,
+    pinned: bool,
+) -> Result<Group, ApiError> {
+    let id = group.id;
+    if store.read(|tx| tx.get(FOLLOWED, &id))?.is_some() {
+        return Ok(group);
     }
+    if group.content.is_none() && !pinned {
+        let policy = SetContentPolicy {
+            network_id,
+            group_id: id,
+            follow: Some(ENVIRONMENT.into()),
+            accept_replacement: false,
+        };
+        match apply(registry, setup, "group.content.set", policy).await {
+            Ok(updated) => group = updated,
+            // Such as a lobby with writable worlds. It runs as before.
+            Err(error) if error.code == ErrorCode::InvalidInput => {
+                tracing::warn!(%error, "the lobby does not follow published content");
+                return Ok(group);
+            }
+            Err(error) => return Err(error),
+        }
+        tracing::info!("the lobby now follows content published to dev");
+    }
+    store.write(|tx| {
+        tx.put(FOLLOWED, &id, &(), None)?;
+        Ok(())
+    })?;
+    Ok(group)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_control::{Instance, Phase, ScaleGroup, SetContentPolicy};
+    use atoll_control::{Instance, Phase, ScaleGroup};
 
     #[test]
     fn an_added_port_range_keeps_the_reserved_ports() {
@@ -611,6 +659,82 @@ mod tests {
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].phase, Phase::Assigned);
         assert_eq!(after[0].assignment.generation, prior.generation + 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_lobby_from_an_earlier_version_starts_to_follow_once() -> anyhow::Result<()> {
+        const DESIRED: Table<NetworkId, Value> = Table::new("control.desired", 1);
+        let data = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let registry = atoll_auth::registry()?;
+        let auth = Authenticator::new(store.clone());
+        let first = provision(data.path(), &store, &auth, &registry).await?;
+        let setup = auth.context(Principal::new(
+            "local-setup",
+            ["network.read", "network.write", "network.scale"],
+        ));
+        let read_group = async |id: GroupId| {
+            let input = json!({"network_id": first.network_id, "group_id": id});
+            read::<Group>(&registry, &setup, "group.get", input).await
+        };
+        let template = read_group(first.group_id).await?.template_id;
+        let other: Group = apply(
+            &registry,
+            &setup,
+            "group.create",
+            CreateGroup {
+                network_id: first.network_id,
+                name: "second".into(),
+                environment: ENVIRONMENT.into(),
+                kind: GroupKind::Lobby,
+                template_id: template,
+                revision: 1,
+                policy: Some(Policy::Fixed { replicas: 0 }),
+                placement: None,
+                capacity: None,
+                follow: None,
+            },
+        )
+        .await?;
+        // Stored state as an earlier version left it, with or without a pin.
+        let downgrade = |pin: Option<atoll_types::ReleaseId>| {
+            store.write(|tx| {
+                let mut state = tx.get(DESIRED, &first.network_id)?.unwrap().value;
+                state["groups"][first.group_id.to_string()]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("content");
+                state["templates"][template.to_string()]["revisions"]["1"]["content_release"] =
+                    json!(pin);
+                tx.put(DESIRED, &first.network_id, &state, None)?;
+                tx.delete(FOLLOWED, &first.group_id, None)?;
+                Ok(())
+            })
+        };
+        downgrade(None)?;
+        assert!(read_group(first.group_id).await?.content.is_none());
+        provision(data.path(), &store, &auth, &registry).await?;
+        let lobby = read_group(first.group_id).await?;
+        assert_eq!(
+            lobby.content.map(|c| c.follow).as_deref(),
+            Some(ENVIRONMENT)
+        );
+        assert!(read_group(other.id).await?.content.is_none());
+        // Only once: the operator's decision holds from then on.
+        let clear = SetContentPolicy {
+            network_id: first.network_id,
+            group_id: first.group_id,
+            follow: None,
+            accept_replacement: false,
+        };
+        apply::<Group>(&registry, &setup, "group.content.set", clear).await?;
+        provision(data.path(), &store, &auth, &registry).await?;
+        assert!(read_group(first.group_id).await?.content.is_none());
+        // A release pinned by hand was a decision as well.
+        downgrade(Some(atoll_types::ReleaseId::generate()))?;
+        provision(data.path(), &store, &auth, &registry).await?;
+        assert!(read_group(first.group_id).await?.content.is_none());
         Ok(())
     }
 

@@ -68,6 +68,11 @@ environment tries the same release once more. An environment that does not
 exist is recorded in the same place, without a release. A problem of one group
 or network never stops the others.
 
+The bundled lobby of `atoll up` follows `dev`. A lobby that an earlier version
+created starts to follow at the next start, once, unless an operator pinned a
+release on it by hand. After that the policy belongs to the operator, and a
+restart does not turn it on again. Other groups are never changed.
+
 A guarded Kraken rollout (`kraken.rollout.schedule`) holds back following
 groups. While the gate is open or halted they stay on its baseline. They move
 to the candidate when `kraken.rollout.finish` widens it. A gate that restored
