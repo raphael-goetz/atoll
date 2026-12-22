@@ -848,7 +848,7 @@ fn a_script_confirms_the_plan_it_has_read() {
     let error = refused(&wrong, 3);
     assert_eq!(error.message, "Staff approval required");
     let guidance = error.details["guidance"].as_str().unwrap();
-    assert!(guidance.contains("digest"), "{guidance}");
+    assert!(guidance.contains("does not match this plan"), "{guidance}");
     let roles = || printed(&run("", &["ops", "call", "role.list"])).to_string();
     assert!(!roles().contains("script-reader"));
     let short = run(
@@ -1221,4 +1221,30 @@ fn the_advice_for_a_refused_variable_does_not_lead_back_to_it() {
     assert!(text.starts_with("Unset ATOLL_TOKEN first"), "{text}");
     // Following the advice works: the saved sign-in is still good.
     printed(&person(home.path(), "", &["ops", "list"]));
+}
+
+#[test]
+fn a_sign_in_that_waits_for_the_password_keeps_what_others_saved() {
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let home = tempfile::tempdir().unwrap();
+    let passwords = (owner(first.path()), owner(second.path()));
+    let (_first, first) = start_server(first.path(), false);
+    let (_second, second) = start_server(second.path(), false);
+    let mut waiting = command()
+        .env("HOME", home.path())
+        .args(["--json", "auth", "login", "--server", &first])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Let it get to the password. The result must be the same if it does not.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    signed_in(home.path(), &second, &passwords.1);
+    writeln!(waiting.stdin.take().unwrap(), "{}", passwords.0).unwrap();
+    printed(&waiting.wait_with_output().unwrap());
+    for server in [&first, &second] {
+        let status = person(home.path(), "", &["auth", "status", "--server", server]);
+        assert_eq!(printed(&status)["server"], json!(server));
+    }
 }

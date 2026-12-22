@@ -1551,19 +1551,33 @@ async fn a_waiting_plan_is_listed_only_for_those_who_may_act_on_it() {
             .collect()
     };
 
+    // The second staff member sees an ordinary plan, so what is missing below
+    // is missing because of its own rule.
+    let ordinary = f
+        .plan(&f.owner, "network.deploy", &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed(&second).await, [ordinary.plan_id]);
+
     // A private review stays with the person who asked.
     let private = f
         .plan(&f.owner, "network.private", &json!({}))
         .await
         .unwrap();
-    assert_eq!(listed(&f.owner).await, [private.plan_id]);
-    assert!(listed(&second).await.is_empty());
+    assert!(listed(&f.owner).await.contains(&private.plan_id));
+    assert_eq!(listed(&second).await, [ordinary.plan_id]);
 
     // Someone who took part in the earlier decision is not asked to confirm.
     let input = json!({"excluded":second.principal.id});
     let appeal = f.plan(&f.owner, "network.appeal", &input).await.unwrap();
     assert!(listed(&f.owner).await.contains(&appeal.plan_id));
-    assert!(listed(&second).await.is_empty());
+    assert_eq!(listed(&second).await, [ordinary.plan_id]);
+    // The same operation without the exclusion is shown.
+    let open = f
+        .plan(&f.owner, "network.appeal", &json!({}))
+        .await
+        .unwrap();
+    assert!(listed(&second).await.contains(&open.plan_id));
 
     // An agent sees its own plans and not those of another one.
     let mut agents = Vec::new();
