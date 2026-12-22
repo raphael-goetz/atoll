@@ -280,7 +280,9 @@ pub struct Mob {
     pub model: ContentId,
     /// Base statistics.
     pub stats: MobStats,
-    /// Damage targets relative to the actor.
+    /// Damage targets relative to the actor, at most 64. Walls do not protect a
+    /// target: a click within reach counts even through a block. A game that cares
+    /// must check the line of sight itself.
     pub hitboxes: Vec<Hitbox>,
     /// Highest priority first.
     #[serde(default)]

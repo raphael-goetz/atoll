@@ -43,8 +43,13 @@ pub struct HitboxId {
     pub index: usize,
 }
 
-/// A click that passed every check. With [`Interaction::Attack`] this is the
-/// actor's one damage event for this player and tick.
+/// A click that passed the checks for pairing, world, view ray, reach and
+/// permission. With [`Interaction::Attack`] this is the actor's one damage
+/// event for this player and tick.
+///
+/// Obstacles are not checked. A click can come through a wall within reach, as
+/// it can for entities in the plain game. A game that cares must check the
+/// line of sight itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ActorHit {
     /// Runtime tick whose boundary accepted the click.

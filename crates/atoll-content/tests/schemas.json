@@ -2415,7 +2415,7 @@
             }
           },
           "hitboxes": {
-            "description": "Damage targets relative to the actor.",
+            "description": "Damage targets relative to the actor, at most 64. Walls do not protect a\ntarget: a click within reach counts even through a block. A game that cares\nmust check the line of sight itself.",
             "type": "array",
             "items": {
               "$ref": "#/$defs/Hitbox"
