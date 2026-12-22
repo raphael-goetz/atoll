@@ -670,3 +670,39 @@ async fn an_item_draft_prompt_lists_the_network_assets() {
         .unwrap_err();
     assert_eq!(refused.details["path"], "/draft/payload/model");
 }
+
+#[tokio::test]
+async fn a_kept_key_never_moves_to_another_address() {
+    let f = Fixture::new();
+    let user = f.user(&ALL);
+    let remote =
+        |endpoint: &str| json!({"provider":{"kind":"remote","endpoint":endpoint,"model":"m"}});
+    let mut first = remote("https://models.example.test/v1");
+    first["api_key"] = json!(MARKER);
+    user.configure(first).await;
+    for moved in [
+        "https://other.example.test/v1",
+        "https://models.example.test:8443/v1",
+        "http://127.0.0.1:9/v1",
+    ] {
+        let mut input = remote(moved);
+        input["keep_key"] = json!(true);
+        let refused = user
+            .call("assistant.configure", Mode::Plan, input)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidInput, "{moved}");
+        assert_eq!(refused.details["path"], "/api_key", "{moved}");
+        assert_eq!(refused.message, "Enter the key for the new address");
+    }
+    // The same scheme, host and port keep it, also with another path.
+    for same in [
+        "https://models.example.test/v1",
+        "https://models.example.test:443/v2",
+    ] {
+        let mut input = remote(same);
+        input["keep_key"] = json!(true);
+        let saved = user.change("assistant.configure", input).await.unwrap();
+        assert_eq!(saved["key_configured"], true, "{same}");
+    }
+}

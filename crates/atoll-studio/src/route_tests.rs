@@ -632,6 +632,21 @@ async fn a_saved_key_never_reaches_the_page_or_an_operation_output() {
     assert!(!html.contains(MARKER));
     // The password field is not even rendered until the person replaces the key.
     assert!(!html.contains("tern-settings-key\""));
+    // Another address never gets the saved key, so the page asks for one.
+    interact(
+        &mut dom,
+        "tern-settings-endpoint",
+        Some("https://other.example.test/v1"),
+    );
+    settle(&mut dom, "the key field for the new address", |html| {
+        html.contains("tern-settings-key\"") && html.contains("belongs to the old address")
+    })
+    .await;
+    interact(&mut dom, "tern-settings-save", None);
+    settle(&mut dom, "the request for a key", |html| {
+        html.contains("Enter the key for the new address.") && html.contains("Not saved")
+    })
+    .await;
     server.abort();
 }
 

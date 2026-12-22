@@ -192,7 +192,8 @@ pub struct ConfigureInput {
     /// New key for a remote provider. Never returned or logged.
     #[serde(default)]
     pub api_key: Option<String>,
-    /// Keep the stored key instead of supplying a new one.
+    /// Keep the stored key instead of supplying a new one. Only while the
+    /// scheme, host and port of the endpoint stay the same.
     #[serde(default)]
     pub keep_key: bool,
     /// Prices for reservations. Ignored for local providers.
@@ -249,10 +250,10 @@ fn check(input: &ConfigureInput, current: Option<&Settings>) -> Result<KeyChange
         }
         return Ok(KeyChange::None);
     };
-    provider
+    let url = provider
         .validate()
         .map_err(|error| invalid("/provider", &error.to_string()))?;
-    let stored = current.is_some_and(|s| s.key.is_some());
+    let stored = current.filter(|s| s.key.is_some());
     match (provider.kind, &input.api_key, input.keep_key) {
         (_, Some(_), true) => Err(invalid("/keep_key", "Supply a new key or keep the old one")),
         (ProviderKind::Local, Some(_), _) | (ProviderKind::Local, None, true) => {
@@ -263,7 +264,18 @@ fn check(input: &ConfigureInput, current: Option<&Settings>) -> Result<KeyChange
             ApiKey::new(key.as_str()).map_err(|error| invalid("/api_key", &error.to_string()))?;
             Ok(KeyChange::Replace)
         }
-        (ProviderKind::Remote, None, true) if stored => Ok(KeyChange::Keep),
+        // A key belongs to the scheme, host and port it was entered for. A
+        // new address must never receive it.
+        (ProviderKind::Remote, None, true) if stored.is_some() => {
+            let same = stored
+                .and_then(|s| s.provider.validate().ok())
+                .is_some_and(|saved| saved.origin() == url.origin());
+            if same {
+                Ok(KeyChange::Keep)
+            } else {
+                Err(invalid("/api_key", "Enter the key for the new address"))
+            }
+        }
         (ProviderKind::Remote, None, _) => {
             Err(invalid("/api_key", "A remote provider needs a key"))
         }

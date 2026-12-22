@@ -115,7 +115,41 @@ fn amount(text: &str, scale: f64, what: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("Enter the {what} as a number, such as 5.00."))
 }
 
+/// Scheme, host and port of an address, without the default port.
+fn origin(address: &str) -> String {
+    let address = address.trim().to_ascii_lowercase();
+    let Some((scheme, rest)) = address.split_once("://") else {
+        return address;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let default = match scheme {
+        "https" => ":443",
+        "http" => ":80",
+        _ => "",
+    };
+    let host = authority.strip_suffix(default).unwrap_or(authority);
+    format!("{scheme}://{host}")
+}
+
 impl Form {
+    /// Does the saved key belong to another scheme, host or port than the
+    /// typed address? The operation refuses to keep it then.
+    fn key_moved(&self, status: &Status) -> bool {
+        status.key_configured
+            && status
+                .provider
+                .as_ref()
+                .is_some_and(|saved| origin(&saved.endpoint) != origin(&self.endpoint))
+    }
+
+    /// Whether the page asks for a key.
+    fn needs_key(&self, status: &Status) -> bool {
+        self.kind == "remote"
+            && (!status.key_configured
+                || self.key_action == KeyAction::Replace
+                || self.key_moved(status))
+    }
+
     pub(crate) fn from_status(status: &Status) -> Self {
         let provider = status.provider.clone().unwrap_or_else(|| Provider {
             kind: "local".into(),
@@ -169,8 +203,14 @@ impl Form {
             "pricing": {"prompt_micros_per_1k": prompt, "completion_micros_per_1k": completion},
         });
         let remote = self.kind == "remote";
-        // The first key is typed without pressing Replace.
+        let moved = self.key_moved(status);
+        if remote && moved && self.key.is_empty() {
+            return Err("Enter the key for the new address.".into());
+        }
+        // The first key, and the key of a new address, are typed without
+        // pressing Replace.
         let action = match self.key_action {
+            _ if moved && !self.key.is_empty() => KeyAction::Replace,
             KeyAction::Keep if !status.key_configured && !self.key.is_empty() => KeyAction::Replace,
             action => action,
         };
@@ -331,7 +371,8 @@ fn ProviderForm(
     let remote = f.kind == "remote";
     let configured = status.provider.is_some();
     let saved_key = status.key_configured;
-    let typing_key = remote && (!saved_key || f.key_action == KeyAction::Replace);
+    let moved = f.key_moved(&status);
+    let typing_key = f.needs_key(&status);
     let kinds: Vec<Choice> = KINDS.iter().map(|(id, l)| Choice::new(*id, *l)).collect();
     rsx! {
         div { class: "ui-stack studio-tern-settings",
@@ -354,7 +395,13 @@ fn ProviderForm(
                 if remote {
                     div { class: "ui-stack", role: "group", aria_label: "API key",
                         if saved_key {
-                            p { id: "tern-settings-key-saved", class: "ui-caption", "A key is saved." }
+                            p { id: "tern-settings-key-saved", class: "ui-caption",
+                                if moved {
+                                    "The saved key belongs to the old address and is not sent to another one. Enter the key for the new address."
+                                } else {
+                                    "A key is saved."
+                                }
+                            }
                             div { class: "ui-row",
                                 Button { id: "tern-settings-key-replace", label: "Replace key", variant: ButtonVariant::Secondary,
                                     on_press: move |_| form.write().key_action = KeyAction::Replace }
@@ -494,6 +541,37 @@ mod tests {
         assert!(form.input(&fresh).is_err(), "a remote provider needs a key");
         form.key = "sk-first".into();
         assert_eq!(form.input(&fresh).unwrap()["api_key"], "sk-first");
+    }
+
+    #[test]
+    fn a_changed_address_asks_for_its_own_key() {
+        let saved = status(true);
+        let mut form = Form::from_status(&saved);
+        // Another path or the spelled-out default port is the same address.
+        for same in [
+            "https://api.example.com/v2",
+            "https://API.example.com:443/v1",
+        ] {
+            form.endpoint = same.into();
+            assert!(!form.needs_key(&saved), "{same}");
+            assert_eq!(form.input(&saved).unwrap()["keep_key"], true, "{same}");
+        }
+        for other in [
+            "https://other.example.com/v1",
+            "https://api.example.com:8443/v1",
+            "http://api.example.com/v1",
+            "https://api.example.com.other.test/v1",
+        ] {
+            form.endpoint = other.into();
+            form.key.clear();
+            assert!(form.needs_key(&saved), "{other}");
+            let error = form.input(&saved).unwrap_err();
+            assert_eq!(error, "Enter the key for the new address.");
+            form.key = "sk-SYNTHETIC-other".into();
+            let input = form.input(&saved).unwrap();
+            assert_eq!(input["api_key"], "sk-SYNTHETIC-other");
+            assert!(input.get("keep_key").is_none());
+        }
     }
 
     #[test]

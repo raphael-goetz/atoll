@@ -327,7 +327,9 @@ sets the provider kind (local endpoint or OpenAI-compatible endpoint), base
 address, model name, API key, token budget and, for a remote provider, the
 cost budget and the prices per million prompt and answer tokens. While both
 prices are zero no cost is counted, so only the token budget limits use. The key field is a password field that appears only while no
-key is saved or after **Replace key**. The page never receives the key: it
+key is saved, after **Replace key**, or when the scheme, host or port of the
+base address differs from the saved one: a kept key never moves to another
+address, and `assistant.configure` refuses that at `/api_key`. The page never receives the key: it
 only shows "A key is saved", and the typed key is cleared from page state
 before Save sends it. **Remove key** drops it on the next save, which only
 succeeds for a local endpoint. **Test connection** calls `assistant.test`,
