@@ -1,3 +1,4 @@
+// Own test program: a `harness = false` [[test]] target that also builds for WASM.
 //! Run this identical golden test natively and as a WASM start function.
 //! See `docs/development/fonts-and-hud.md` for the browser-target command.
 #![allow(clippy::unwrap_used)]

@@ -11,8 +11,7 @@ use atoll_types::{
     social::{Activity, PartyAction, PartyId, PartyInvite, PartyRoster, SessionEvent},
 };
 
-mod common;
-use common::{Network, invite};
+use crate::common::{Network, invite};
 
 fn accept(offer: PartyInvite) -> Change {
     Change::Party(PartyAction::Accept {
@@ -22,10 +21,6 @@ fn accept(offer: PartyInvite) -> Change {
 }
 
 impl Network {
-    fn tail(&self) -> u64 {
-        self.store.read(|tx| tx.outbox_tail()).unwrap()
-    }
-
     fn roster(&self, party: PartyId) -> PartyRoster {
         self.store
             .read(|tx| Ok(roster(tx, self.id, party, self.now)?))

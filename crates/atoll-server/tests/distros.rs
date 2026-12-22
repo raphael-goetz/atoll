@@ -1,3 +1,4 @@
+// Own test program: a load probe that launches each compiled profile as a child process.
 //! Launch each compiled profile in isolation and measure the listener before joining.
 
 #![cfg(unix)]

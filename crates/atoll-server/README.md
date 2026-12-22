@@ -248,10 +248,10 @@ and produced no download warnings.
 
 ```sh
 cargo build --frozen -p atoll-server
-cargo test --frozen -p atoll-server --test boot
+cargo test --frozen -p atoll-server --test all boot::
 ```
 
-[crates/atoll-server/tests/boot.rs](tests/boot.rs)
+[crates/atoll-server/tests/all/boot.rs](tests/all/boot.rs)
 starts a temporary offline void world on a loopback port, checks Java status
 and the pong echo through `atoll-wire`, then allows ten seconds for shutdown.
 
@@ -329,7 +329,7 @@ fresh directory. Set `directory` to that copy. For an overlay, keep the same
 
 See [crates/atoll-pumpkin/src/storage.rs](../atoll-pumpkin/src/storage.rs),
 [crates/atoll-pumpkin/src/checkpoint.rs](../atoll-pumpkin/src/checkpoint.rs),
-[crates/atoll-testkit/tests/storage.rs](../atoll-testkit/tests/storage.rs)
+[crates/atoll-testkit/tests/all/storage.rs](../atoll-testkit/tests/all/storage.rs)
 and [Pumpkin-MC/Pumpkin/crates/pumpkin-world/src/level.rs](../../vendor/pumpkin/crates/pumpkin-world/src/level.rs).
 
 ## Runtime controls
@@ -341,7 +341,7 @@ writable directories. Startup waits for the first complete tick.
 For in-process Java clients, `RunningEngine::connect_java()` opens a bounded
 duplex stream with the usual login and admission checks. Forwarding-only
 backends require a trusted TCP peer. Call `request_stop()` repeatedly if needed
-and await `wait()` to verify teardown. The [sibling test](../atoll-testkit/tests/embedded.rs)
+and await `wait()` to verify teardown. The [sibling test](../atoll-testkit/tests/all/embedded.rs)
 joins two engines with `Bot::connect_embedded` and checks a broadcast on one
 after the other fails its final save.
 

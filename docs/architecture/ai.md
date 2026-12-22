@@ -256,6 +256,6 @@ trusted public origin with `--origin`. Each request needs an agent-audience
 bearer and the exact JSON `X-Atoll-Scope` header. The host checks Host and
 any supplied Origin, denies session cookies and confirmation headers,
 and authenticates every request independently. Forwarded headers cannot
-upgrade a plaintext connection. See the [transport tests](../../crates/atoll-api/tests/mcp.rs),
+upgrade a plaintext connection. See the [transport tests](../../crates/atoll-api/tests/all/mcp.rs),
 [stdio checks](../../crates/atoll/tests/cli.rs) and
 [rmcp client tests](../../crates/atoll-mcp/tests/tools.rs).
