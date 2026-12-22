@@ -94,6 +94,18 @@ pub enum EngineError {
         /// Most bytes one tick may wait for.
         limit: u64,
     },
+    /// Copying what changed in the last seconds kept the game waiting too long.
+    #[error(
+        "world checkpoint given up: {copied} of {bytes} bytes copied between two ticks within {budget:?}"
+    )]
+    CheckpointTooSlow {
+        /// Bytes copied until then.
+        copied: u64,
+        /// Bytes there were to copy.
+        bytes: u64,
+        /// Longest time one tick may wait for the copy.
+        budget: Duration,
+    },
     /// A copy of the world could fill the disk the running world writes to.
     #[error("no room for a world checkpoint: {needed} bytes needed, {available} bytes free")]
     CheckpointSpace {
@@ -364,6 +376,7 @@ pub struct RunningEngine {
 async fn save_beside(
     background: Arc<storage::Background>,
     limit: u64,
+    budget: Duration,
     server: Arc<Server>,
     blocks: Arc<blocks::Slot>,
     commands: &CommandQueue,
@@ -395,27 +408,27 @@ async fn save_beside(
     let receipt = commands.try_enqueue(move |_| {
         let started = Instant::now();
         let mut copy = Duration::ZERO;
+        let mut bytes = 0;
         // The save itself is done by then, so a checkpoint that is given up is
         // not reported as a failed save.
         let settled = server.runtime.block_on(server.checkpoint(|| {
             blocks.save().map_err(|e| e.to_string())?;
             let started = Instant::now();
-            let copied = live.settle(&mut draft, limit);
+            let copied = live.settle(&mut draft, limit, budget);
             copy = started.elapsed();
+            bytes = draft.copied;
             Ok(copied)
         }));
         let settled = settled.map_err(EngineError::Checkpoint).flatten();
-        (draft, settled, started.elapsed(), copy)
+        (draft, settled, started.elapsed(), copy, bytes)
     })?;
-    let (draft, settled, settle, copy) = receipt.wait().await?.1;
+    let (draft, settled, settle, copy, bytes) = receipt.wait().await?.1;
     stalls.settle = settle;
     stalls.copy = copy;
-    match settled {
-        Ok(bytes) => stalls.copied_bytes = bytes,
-        Err(error) => {
-            discard(draft).await;
-            return Err(error);
-        }
+    stalls.copied_bytes = bytes;
+    if let Err(error) = settled {
+        discard(draft).await;
+        return Err(error);
     }
     tokio::task::spawn_blocking(move || background.seal(draft)).await?
 }
@@ -522,22 +535,24 @@ impl RunningEngine {
     /// copied again beside the game, and a later tick copies just the files
     /// that changed in those few seconds. Verification follows after it.
     /// Too much left to copy gives the checkpoint up with
-    /// [`EngineError::CheckpointTooLarge`]. A failed required write fails the
-    /// checkpoint. Both leave the previous one current. A shutdown supersedes
+    /// [`EngineError::CheckpointTooLarge`], and a copy that takes too long with
+    /// [`EngineError::CheckpointTooSlow`]. A failed required write fails the
+    /// checkpoint. Each leaves the previous one current. A shutdown supersedes
     /// a checkpoint in progress.
     ///
     /// The returned future does not borrow the engine.
     pub fn background_checkpoint(
         &self,
     ) -> impl Future<Output = BackgroundSave> + Send + 'static + use<> {
-        self.background_checkpoint_within(checkpoint::SETTLE_LIMIT)
+        self.background_checkpoint_within(checkpoint::SETTLE_LIMIT, checkpoint::SETTLE_BUDGET)
     }
 
-    /// [`Self::background_checkpoint`] that copies at most `limit` bytes while
-    /// the game waits. Tests pass a small one.
+    /// [`Self::background_checkpoint`] that copies at most `limit` bytes and for
+    /// about `budget` at most while the game waits. Tests pass small ones.
     fn background_checkpoint_within(
         &self,
         limit: u64,
+        budget: Duration,
     ) -> impl Future<Output = BackgroundSave> + Send + 'static + use<> {
         let background = self
             .storage
@@ -554,6 +569,7 @@ impl RunningEngine {
                     save_beside(
                         Arc::new(background),
                         limit,
+                        budget,
                         server,
                         blocks,
                         &commands,

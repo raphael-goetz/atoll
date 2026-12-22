@@ -71,6 +71,8 @@ impl Checkpoints {
     fn report(&mut self, save: BackgroundSave, elapsed_ms: u64) {
         let flush_ms = millis(save.stalls.flush);
         let stalled_ms = millis(save.stalls.settle);
+        let settling_ms = millis(save.stalls.copy);
+        let copied_bytes = save.stalls.copied_bytes;
         match save.outcome {
             Ok(SaveOutcome::Saved { digest, .. }) => {
                 self.given_up = 0;
@@ -79,33 +81,38 @@ impl Checkpoints {
                     elapsed_ms,
                     flush_ms,
                     stalled_ms,
-                    settling_ms = millis(save.stalls.copy),
-                    copied_bytes = save.stalls.copied_bytes,
+                    settling_ms,
+                    copied_bytes,
                     "world checkpoint published"
                 );
             }
             Ok(SaveOutcome::Discarded) => self.interval = None,
-            Err(EngineError::CheckpointTooLarge { bytes, limit }) => {
+            Err(
+                error @ (EngineError::CheckpointTooLarge { .. }
+                | EngineError::CheckpointTooSlow { .. }),
+            ) => {
                 self.given_up = self.given_up.saturating_add(1);
                 let given_up = self.given_up;
                 if given_up < GIVEN_UP {
                     info!(
-                        bytes,
-                        limit,
+                        %error,
                         given_up,
                         elapsed_ms,
                         flush_ms,
                         stalled_ms,
+                        settling_ms,
+                        copied_bytes,
                         "world checkpoint given up, too much changed at once"
                     );
                 } else {
                     warn!(
-                        bytes,
-                        limit,
+                        %error,
                         given_up,
                         elapsed_ms,
                         flush_ms,
                         stalled_ms,
+                        settling_ms,
+                        copied_bytes,
                         "world checkpoint failed, the previous one stays current"
                     );
                 }

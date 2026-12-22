@@ -133,8 +133,13 @@ impl Background {
         self.writer.refresh(draft)
     }
 
-    pub(crate) fn settle(&self, draft: &mut Draft, limit: u64) -> Result<u64, EngineError> {
-        self.writer.settle(draft, limit)
+    pub(crate) fn settle(
+        &self,
+        draft: &mut Draft,
+        limit: u64,
+        budget: Duration,
+    ) -> Result<u64, EngineError> {
+        self.writer.settle(draft, limit, budget)
     }
 
     pub(crate) fn seal(&self, draft: Draft) -> Result<crate::SaveOutcome, EngineError> {
@@ -627,7 +632,9 @@ mod tests {
         file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))?;
         drop(file);
 
-        let save = owner.background_checkpoint_within(LIMIT).await;
+        let save = owner
+            .background_checkpoint_within(LIMIT, Duration::from_secs(60))
+            .await;
         assert!(
             matches!(
                 save.outcome,
@@ -661,6 +668,44 @@ mod tests {
         }
         assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
         fs::remove_file(&large)?;
+        owner.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_checkpoint_out_of_time_leaves_the_previous_one_current() -> Result {
+        const LIMIT: u64 = 64 * 1024 * 1024;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("world");
+        let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
+        let SaveOutcome::Saved { digest: first, .. } = owner.checkpoint().await? else {
+            return Err("writable checkpoint discarded".into());
+        };
+        let current = fs::read(root.join(".atoll/CURRENT"))?;
+        fs::write(root.join("extra"), b"changed since")?;
+
+        let save = owner
+            .background_checkpoint_within(LIMIT, Duration::ZERO)
+            .await;
+        assert!(
+            matches!(save.outcome, Err(EngineError::CheckpointTooSlow { copied, .. })
+                if copied == save.stalls.copied_bytes),
+            "{save:?}"
+        );
+        assert!(!save.stalls.flush.is_zero() && !save.stalls.settle.is_zero());
+        assert_eq!(fs::read(root.join(".atoll/CURRENT"))?, current);
+        assert!(root.join(".atoll/checkpoints").join(&first).is_dir());
+
+        let save = owner
+            .background_checkpoint_within(LIMIT, Duration::from_secs(60))
+            .await;
+        let SaveOutcome::Saved { digest: second, .. } = save.outcome? else {
+            return Err("writable checkpoint discarded".into());
+        };
+        assert_ne!(first, second);
+        let published = root.join(".atoll/checkpoints").join(&second);
+        assert_eq!(fs::read(published.join("extra"))?, b"changed since");
         owner.shutdown().await?;
         Ok(())
     }

@@ -101,9 +101,20 @@ checkpoint_seconds = 900
 A new world gets its first checkpoint after a minute at the latest. A
 checkpoint needs free space for a full copy of the world and a tenth more, and
 the two newest ones are kept. If one fails, the previous one stays current and
-the server logs a warning. A checkpoint is given up when too much of the world
-changed at once; from the third in a row that is logged as the same warning.
-The log line shows how long the game waited, in `flush_ms` and `stalled_ms`.
+the server logs a warning.
+
+A checkpoint makes the game wait twice, each time within one tick. The log
+line shows both, in `flush_ms` and `stalled_ms`:
+
+| Wait | Limit |
+| --- | --- |
+| The server writes unsaved changes to disk (`flush_ms`, and again at the start of `stalled_ms`) | None. The engine cannot stop halfway through a save |
+| It copies what changed in the last seconds (`settling_ms`, part of `stalled_ms`) | About half a second and 256 MiB. Past either, the checkpoint is given up and the previous one stays current. From the third in a row that is logged as a warning |
+
+The checkpoint at shutdown has neither limit. If the flush takes long, set a
+shorter `checkpoint_seconds`, so that less is unsaved each time. Entities of
+all loaded chunks are written every time, so a smaller `view_distance` or
+a faster disk helps as well.
 
 While checkpoints and backups succeed, a world in the newest backup is at most
 as old as both intervals together.
