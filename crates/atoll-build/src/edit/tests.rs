@@ -598,11 +598,11 @@ fn a_paste_is_checked_where_it_lands() -> Result {
         )
     };
     assert_eq!(attempt(&pasted), Err(EditError::Forbidden));
-    // Turned away from the border it is fine, unless physics reaches it.
+    // Turned away from the border it is fine.
     pasted.operation = paste(&clipboard, [0, 60, 0], Transform::IDENTITY.turned(2));
     assert!(attempt(&pasted).is_ok());
     pasted.physics = PhysicsPolicy::Neighbors;
-    assert_eq!(attempt(&pasted), Err(EditError::Forbidden));
+    assert_eq!(attempt(&pasted), Err(EditError::NeighborsUnavailable));
     for origin in [[i32::MAX, 60, 0], [0, 320, 0], [0, -65, 0]] {
         let away = plan(scene_box(), paste(&clipboard, origin, Transform::IDENTITY));
         assert_eq!(attempt(&away), Err(EditError::OutOfWorld), "{origin:?}");
@@ -741,8 +741,8 @@ fn undo_notices_changed_contents_and_displays_and_ignores_skipped_blocks() -> Re
     let id = moved.id;
     moved.yaw = 91.0;
     grid.add(moved);
-    let skipped = HashSet::from([[1, 60, 0]]);
-    let back = undo(&grid, edit, &skipped)?;
+    let skipped = HashSet::from([Conflict::Block([1, 60, 0])]);
+    let back = undo(&grid, edit.clone(), &skipped)?;
     assert_eq!(
         back.conflicts,
         [Conflict::Block([0, 60, 1]), Conflict::Display(id)]
@@ -750,6 +750,10 @@ fn undo_notices_changed_contents_and_displays_and_ignores_skipped_blocks() -> Re
     let positions: Vec<_> = back.changes.blocks.iter().map(|c| c.pos).collect();
     assert_eq!(positions, [[0, 60, 0]]);
     assert!(back.changes.displays.is_empty());
+    // A display the engine refused is nobody's conflict either.
+    let skipped = HashSet::from([Conflict::Display(id)]);
+    let back = undo(&grid, edit, &skipped)?;
+    assert_eq!(back.conflicts, [Conflict::Block([0, 60, 1])]);
     Ok(())
 }
 
@@ -826,6 +830,11 @@ fn records_round_trip_and_damage_is_never_partial() -> Result {
 
 /// One stair and a chest in a row, with a display, in Sponge v3.
 fn schematic(entity: &str) -> Result<Vec<u8>> {
+    schematic_with(entity, "minecraft:chest", 5141)
+}
+
+/// The same with another block entity in place of the chest.
+fn schematic_with(entity: &str, block: &str, data_version: i32) -> Result<Vec<u8>> {
     use std::io::Write;
     fn tag(out: &mut Vec<u8>, id: u8, name: &str) {
         out.push(id);
@@ -842,7 +851,7 @@ fn schematic(entity: &str) -> Result<Vec<u8>> {
     let mut doc = vec![10, 0, 0];
     tag(&mut doc, 10, "Schematic");
     int(&mut doc, "Version", 3);
-    int(&mut doc, "DataVersion", 5141);
+    int(&mut doc, "DataVersion", data_version);
     for (name, value) in [("Width", 2_u16), ("Height", 1), ("Length", 1)] {
         tag(&mut doc, 2, name);
         doc.extend(value.to_be_bytes());
@@ -852,7 +861,7 @@ fn schematic(entity: &str) -> Result<Vec<u8>> {
     tag(&mut doc, 10, "Blocks");
     tag(&mut doc, 10, "Palette");
     int(&mut doc, "minecraft:oak_stairs[facing=east]", 5);
-    int(&mut doc, "minecraft:chest[facing=north]", 9);
+    int(&mut doc, &format!("{block}[facing=north]"), 9);
     doc.push(0);
     tag(&mut doc, 7, "Data");
     doc.extend(2_i32.to_be_bytes());
@@ -860,11 +869,13 @@ fn schematic(entity: &str) -> Result<Vec<u8>> {
     tag(&mut doc, 9, "BlockEntities");
     doc.extend([10, 0, 0, 0, 1]);
     tag(&mut doc, 8, "Id");
-    text(&mut doc, "minecraft:chest");
+    text(&mut doc, block);
     tag(&mut doc, 11, "Pos");
     doc.extend([3_i32, 1, 0, 0].into_iter().flat_map(i32::to_be_bytes));
     tag(&mut doc, 10, "Data");
     int(&mut doc, "loot", 64);
+    tag(&mut doc, 1, "allow_op_features");
+    doc.push(1);
     doc.extend([0; 3]); // Data, entry, Blocks
     tag(&mut doc, 9, "Entities");
     doc.extend([10, 0, 0, 0, 1]);
@@ -893,8 +904,8 @@ fn a_schematic_pastes_turns_and_undoes_like_any_clipboard() -> Result {
     };
     let known = |name: &str| resolve(name).is_some();
     let file = Schematic::import(&schematic("minecraft:item_display")?, known)?;
-    let (clipboard, others) = clipboard_from_schematic(&file, &resolve)?;
-    assert!(others.is_empty());
+    let clipboard = clipboard_from_schematic(&file, 5141, &resolve)?;
+    assert_eq!(*clipboard.omitted(), Omitted::default());
     assert_eq!(clipboard.offset(), [-2, 0, 1]);
     let clipboard = Arc::new(clipboard);
 
@@ -932,14 +943,120 @@ fn a_schematic_pastes_turns_and_undoes_like_any_clipboard() -> Result {
     assert_eq!(grid, before);
 
     let file = Schematic::import(&schematic("minecraft:cow")?, known)?;
-    let (clipboard, others) = clipboard_from_schematic(&file, &resolve)?;
-    assert_eq!(others, ["minecraft:cow"]);
+    let clipboard = clipboard_from_schematic(&file, 5141, &resolve)?;
+    assert_eq!(clipboard.omitted().entities, ["minecraft:cow"]);
     assert!(clipboard.displays().is_empty());
     assert_eq!(
-        clipboard_from_schematic(&file, &|_| None).err(),
+        clipboard_from_schematic(&file, 5141, &|_| None).err(),
         Some(EditError::UnknownName(
             "minecraft:chest[facing=north]".into()
         ))
     );
+    Ok(())
+}
+
+#[test]
+fn a_foreign_or_powerful_block_entity_is_left_out_and_reported() -> Result {
+    use atoll_world::chunk::schematic::Schematic;
+    let resolve = |name: &str| match name.split_once('[').map_or(name, |(name, _)| name) {
+        "minecraft:oak_stairs" => Some(STAIRS + 1),
+        _ => Some(CHEST),
+    };
+    let read = |block: &str, version| -> Result<Clipboard> {
+        let bytes = schematic_with("minecraft:item_display", block, version)?;
+        let file = Schematic::import(&bytes, |_| true)?;
+        Ok(clipboard_from_schematic(&file, 5141, &resolve)?)
+    };
+    // The block comes along, only its data does not.
+    let empty = Cell::plain(CHEST);
+    let old = read("minecraft:chest", 3465)?;
+    assert_eq!(old.get([1, 0, 0]), Some(&empty));
+    assert_eq!(
+        *old.omitted(),
+        Omitted {
+            data_version: Some(3465),
+            block_entities: 1,
+            ..Omitted::default()
+        }
+    );
+    for block in [
+        "minecraft:command_block",
+        "minecraft:chain_command_block",
+        "minecraft:repeating_command_block",
+        "minecraft:structure_block",
+        "minecraft:jigsaw",
+    ] {
+        let powerful = read(block, 5141)?;
+        assert_eq!(powerful.get([1, 0, 0]), Some(&empty), "{block}");
+        assert_eq!(powerful.omitted().operator_blocks, 1, "{block}");
+        assert_eq!(powerful.omitted().data_version, None);
+    }
+    // A sign keeps its text and loses the right to run commands.
+    let sign = read("minecraft:oak_sign", 5141)?;
+    let data = sign
+        .get([1, 0, 0])
+        .and_then(|cell| cell.extra.as_ref()?.entity.clone())
+        .ok_or("no sign data")?;
+    let has = |name: &[u8]| data.windows(name.len()).any(|bytes| bytes == name);
+    assert!(has(b"loot"));
+    assert!(!has(b"allow_op_features"));
+
+    // The preview names what is missing, also after a turn.
+    let paste = paste(&Arc::new(old), [0, 60, 0], Transform::IDENTITY.turned(1));
+    let preview = prepare(&Grid::default(), &plan(border(), paste))?.preview;
+    assert_eq!(preview.omitted.data_version, Some(3465));
+    assert_eq!(preview.omitted.block_entities, 1);
+    Ok(())
+}
+
+#[test]
+fn a_stacked_display_is_neither_cut_nor_copied_and_is_listed() -> Result {
+    let mut grid = scene();
+    let mut stacked = display(2, [0.5, 60.5, -1.5], 0.0);
+    stacked.stacked = true;
+    let id = stacked.id;
+    grid.add(stacked.clone());
+    let clipboard = copied(&grid, [0; 3])?;
+    assert_eq!(clipboard.displays().len(), 1);
+    assert_eq!(clipboard.omitted().stacked, [id]);
+    let clear = prepare(&grid, &plan(scene_box(), Operation::Clear))?;
+    assert_eq!(clear.preview().left, [Conflict::Display(id)]);
+    assert_eq!(clear.preview().displays, 1);
+    grid.apply(clear.changes());
+    assert_eq!(grid.all_displays(), [&stacked]);
+
+    // Stacked during the edit: the rollback cannot take it back, and says so.
+    let added = Changes {
+        blocks: Vec::new(),
+        displays: vec![DisplayChange::Added(display(2, [0.5, 60.5, -1.5], 0.0))],
+    };
+    let back = rollback(&grid, added)?;
+    assert!(back.changes.is_empty());
+    assert_eq!(back.conflicts, [Conflict::Display(id)]);
+    Ok(())
+}
+
+#[test]
+fn a_block_entity_that_ticks_is_no_conflict() -> Result {
+    let mut grid = Grid::default();
+    let hopper = |ticks: &str| chest(format!("loot|{ticks}").as_bytes());
+    grid.set([0, 60, 0], hopper("8"));
+    let before = grid.clone();
+    let one = Selection::new([0, 60, 0], [0, 60, 0]);
+    let cut = prepare(&grid, &plan(one, Operation::Clear))?.changes;
+    // It ticks between the plan and the write.
+    grid.set([0, 60, 0], hopper("7"));
+    assert!(rollback(&grid, cut.clone())?.changes.is_empty());
+    grid.apply(&cut);
+    let back = undo(&grid, cut.clone(), &HashSet::new())?;
+    grid.apply(&back.changes);
+    // The record kept the counter.
+    assert_eq!(grid, before);
+    grid.set([0, 60, 0], hopper("3"));
+    let again = redo(&grid, cut, &HashSet::new())?;
+    assert!(again.conflicts.is_empty());
+    grid.set([0, 60, 0], chest(b"less|3"));
+    let changes = again.changes.blocks[0].clone();
+    assert!(!grid.write(changes.pos, &changes.old, &changes.new));
     Ok(())
 }

@@ -22,7 +22,8 @@ pub struct Contents {
     pub block_entities: Vec<BlockEntity>,
     /// Display entities.
     pub displays: Vec<Display>,
-    /// Identifiers of entities that are no displays, in document order.
+    /// Identifiers of entities that are no displays and of the displays'
+    /// passengers, in document order.
     pub other_entities: Vec<String>,
 }
 
@@ -31,7 +32,9 @@ pub struct Contents {
 pub struct BlockEntity {
     /// Block relative to the lowest corner.
     pub position: [u16; 3],
-    /// Unnamed NBT compound: the tag type, `id` and the data.
+    /// Unnamed NBT compound: the tag type, `id` and the data. The right to run
+    /// commands (`allow_op_features` on signs) is taken out: a file from
+    /// outside must not grant it.
     pub nbt: Vec<u8>,
 }
 
@@ -42,7 +45,8 @@ pub struct Display {
     pub position: [f64; 3],
     /// Yaw and pitch in degrees.
     pub rotation: [f32; 2],
-    /// Unnamed NBT compound with `id`, without position, rotation and UUID.
+    /// Unnamed NBT compound with `id`, without position, rotation, UUID and
+    /// passengers.
     pub nbt: Vec<u8>,
     /// Whether the display has its own transformation, which a mirror image
     /// would have to change.
@@ -115,7 +119,11 @@ impl Schematic {
             }
             out.block_entities.push(BlockEntity {
                 position: place,
-                nbt: self.compound(id, entry.child("Data")?, &["x", "y", "z"]),
+                nbt: self.compound(
+                    id,
+                    entry.child("Data")?,
+                    &["x", "y", "z", "allow_op_features"],
+                ),
             });
         }
         Ok(())
@@ -140,10 +148,16 @@ impl Schematic {
             }
             Some(_) => return Err(invalid("Entities.Data.Rotation", "expected two floats")),
         };
+        if let Some(data) = data {
+            for passenger in data.list("Passengers", 10)? {
+                let id = passenger.compound("Entities.Data.Passengers")?.text("id")?;
+                out.other_entities.push(id.unwrap_or_default().to_owned());
+            }
+        }
         out.displays.push(Display {
             position: [*x, *y, *z],
             rotation,
-            nbt: self.compound(id, data, &["Pos", "Rotation", "UUID"]),
+            nbt: self.compound(id, data, &["Pos", "Rotation", "UUID", "Passengers"]),
             transformed: data.is_some_and(|data| data.get("transformation").is_some()),
         });
         Ok(())

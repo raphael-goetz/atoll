@@ -4,17 +4,20 @@
 
 use std::collections::HashSet;
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{Change, Changes, DisplayChange, EditError, Pos, Selection, View, same_display};
 
-/// Something the inverse edit leaves as it is, because it no longer looks the
-/// way the edit left it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Something an edit or its inverse leaves as it is, because it no longer looks
+/// the way it should or cannot be written.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Conflict {
     /// Another block, or the same with other contents.
     Block(Pos),
-    /// A display that was removed, moved or changed.
+    /// A display that was removed, moved or changed, that carries or rides
+    /// something, or that the engine refused.
     Display(Uuid),
 }
 
@@ -47,37 +50,49 @@ pub fn invert(changes: Changes) -> Changes {
     }
 }
 
-/// Restore what an edit replaced. `skipped` are positions the edit itself
+/// Restore what an edit replaced. `skipped` is what the edit itself
 /// could not write; they are nobody's conflict and stay out of both lists.
-pub fn undo(view: &dyn View, edit: Changes, skipped: &HashSet<Pos>) -> Result<Inverse, EditError> {
+pub fn undo(
+    view: &dyn View,
+    edit: Changes,
+    skipped: &HashSet<Conflict>,
+) -> Result<Inverse, EditError> {
     redo(view, invert(edit), skipped)
 }
 
 /// Write what an undone edit had written: the mirror image of [`undo`].
-pub fn redo(view: &dyn View, edit: Changes, skipped: &HashSet<Pos>) -> Result<Inverse, EditError> {
+pub fn redo(
+    view: &dyn View,
+    edit: Changes,
+    skipped: &HashSet<Conflict>,
+) -> Result<Inverse, EditError> {
     let mut inverse = Inverse::default();
     for change in edit.blocks {
-        if skipped.contains(&change.pos) {
+        if skipped.contains(&Conflict::Block(change.pos)) {
             continue;
         }
-        if view.cell(change.pos).ok_or(EditError::Unloaded)? == change.old {
+        let now = view.cell(change.pos).ok_or(EditError::Unloaded)?;
+        if view.same(&now, &change.old) {
             inverse.changes.blocks.push(change);
         } else {
             inverse.conflicts.push(Conflict::Block(change.pos));
         }
     }
     for change in edit.displays {
+        let id = change.display().id;
+        if skipped.contains(&Conflict::Display(id)) {
+            continue;
+        }
         let present = present(view, change.display())?;
         let expected = match &change {
             DisplayChange::Added(_) => present.is_none(),
             DisplayChange::Removed(display) => {
-                present.is_some_and(|present| same_display(&present, display))
+                present.is_some_and(|now| !now.stacked && same_display(&now, display))
             }
         };
         if expected {
             inverse.changes.displays.push(change);
         } else {
-            let id = change.display().id;
             inverse.conflicts.push(Conflict::Display(id));
         }
     }
@@ -91,7 +106,7 @@ pub fn rollback(view: &dyn View, edit: Changes) -> Result<Inverse, EditError> {
     let mut inverse = Inverse::default();
     for Change { pos, old, new } in edit.blocks {
         let now = view.cell(pos).ok_or(EditError::Unloaded)?;
-        if now == old {
+        if view.same(&now, &old) {
             continue;
         }
         let custom =
@@ -115,6 +130,10 @@ pub fn rollback(view: &dyn View, edit: Changes) -> Result<Inverse, EditError> {
     for change in edit.displays {
         let present = present(view, change.display())?;
         match (change, present) {
+            // The engine cannot take a stack apart and put it back.
+            (DisplayChange::Added(added), Some(now)) if now.stacked => {
+                inverse.conflicts.push(Conflict::Display(added.id));
+            }
             // Whatever became of the copy, it did not exist before.
             (DisplayChange::Added(_), Some(now)) => {
                 inverse.changes.displays.push(DisplayChange::Removed(now));

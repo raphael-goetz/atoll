@@ -5,18 +5,19 @@ use std::{collections::HashMap, io, sync::Arc, time::Duration};
 
 use atoll_pumpkin::{
     BlockWrite, BuildChunk, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions,
-    EditWriteError, RunningEngine, block_of_state, canonical_entity, state_from_name, turn_state,
+    EditSkipped, EditWriteError, RunningEngine, block_of_state, canonical_entity, same_block,
+    state_from_name, turn_state,
 };
 use atoll_store::edits::EditRow;
-use atoll_world::chunk::schematic::Schematic;
+use atoll_world::{DATA_VERSION, chunk::schematic::Schematic};
 use tokio::{runtime::Handle, sync::Mutex as AsyncMutex, task::spawn_blocking};
 
 use crate::{
     Access, Edit, Error, Result,
     apply::{self, Authority, Outcome, Progress, Recovered, Target},
     edit::{
-        self, Bounds, Cell, Changes, Clipboard, Display, DisplayChange, Extra, Limits, Mask,
-        PhysicsPolicy, Plan, Pos, Prepared, Revision, Selection, States, Transform, View,
+        self, Bounds, Cell, Changes, Clipboard, Conflict, Display, DisplayChange, Extra, Limits,
+        Mask, PhysicsPolicy, Plan, Pos, Prepared, Revision, Selection, States, Transform, View,
     },
     journal::Journal,
 };
@@ -41,10 +42,64 @@ impl Bulk {
         }
     }
 
-    /// Take back what a crash left in the world. Blocks: call it from a
-    /// blocking worker, before the first visit.
-    pub(crate) fn recover(&self, engine: Arc<RunningEngine>) -> Result<Option<Recovered>> {
+    /// Bring index and world in line when a world is opened. Blocks: call it
+    /// from a blocking worker, before the first visit.
+    pub(crate) fn open(&self, engine: Arc<RunningEngine>) -> Result<Option<Recovered>> {
         apply::recover(&self.journal, &mut Live::new(engine, None))
+    }
+
+    /// Take back an edit whose own rollback failed. Costs nothing if there is
+    /// none. Blocks, and expects that no bulk step runs.
+    pub(crate) fn repair(&self, engine: Arc<RunningEngine>) -> Result<()> {
+        if !self.journal.is_marked()? {
+            return Ok(());
+        }
+        match apply::recover(&self.journal, &mut Live::new(engine, None)) {
+            Ok(edit) => {
+                if let Some(edit) = edit {
+                    tracing::warn!(
+                        edit = edit.number,
+                        restored = edit.restored,
+                        conflicts = edit.conflicts.len(),
+                        "took back an edit after its own rollback had failed"
+                    );
+                }
+                Ok(())
+            }
+            Err(error) => {
+                tracing::error!(%error, "an unfinished edit is still in the world");
+                Err(Error::Recovery)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Bulk {
+    /// Write an edit but never close it, as if its rollback had failed.
+    pub(crate) async fn leave_unfinished(
+        self: &Arc<Self>,
+        engine: Arc<RunningEngine>,
+        prepared: Prepared,
+    ) -> Result<()> {
+        let bulk = self.clone();
+        spawn_blocking(move || {
+            let intent = crate::journal::Intent {
+                actor: "builder",
+                kind: atoll_store::edits::EditKind::Edit,
+                plan: serde_json::Value::Null,
+            };
+            let mut live = Live::new(engine, None);
+            live.hold(&prepared.preview().chunks, Authority::Recovery)?;
+            let batches = edit::batches(prepared.changes);
+            let entry = bulk.journal.begin(intent, batches.len() as u32)?;
+            for batch in &batches {
+                bulk.journal.record(&entry, batch)?;
+                live.write(&batch.changes, PhysicsPolicy::Quiet, Authority::Recovery)?;
+            }
+            Ok(())
+        })
+        .await?
     }
 }
 
@@ -100,6 +155,7 @@ fn display(display: EditDisplay) -> Display {
         pitch: display.rotation[1],
         data: Arc::from(display.nbt),
         mirrors: display.untransformed,
+        stacked: display.stacked,
     }
 }
 
@@ -110,6 +166,7 @@ fn engine_display(display: &Display) -> EditDisplay {
         rotation: [display.yaw, display.pitch],
         nbt: display.data.to_vec(),
         untransformed: display.mirrors,
+        stacked: display.stacked,
     }
 }
 
@@ -124,6 +181,10 @@ impl View for Live {
             .into_iter()
             .map(display)
             .collect()
+    }
+
+    fn same(&self, now: &Cell, recorded: &Cell) -> bool {
+        now == recorded || same_block(&block(now), &block(recorded))
     }
 }
 
@@ -155,15 +216,25 @@ impl States for Live {
 }
 
 impl Target for Live {
-    fn hold(&mut self, chunks: &[[i32; 2]]) -> Result<()> {
+    fn hold(&mut self, chunks: &[[i32; 2]], authority: Authority) -> Result<()> {
         self.held.retain(|chunk, _| chunks.contains(chunk));
         for &[x, z] in chunks {
+            if authority == Authority::Builder
+                && let Some(session) = &self.session
+                && session.progress.is_cancelled()
+            {
+                return Err(Error::Cancelled);
+            }
             if !self.held.contains_key(&[x, z]) {
                 // Any height inside the world names the whole column.
                 let position = [x << 4, 0, z << 4];
                 let chunk = self
                     .handle
                     .block_on(self.engine.hold_build_chunk(position))?;
+                // Without a player nearby the engine leaves saved displays on
+                // disk, where no edit could see them.
+                self.handle
+                    .block_on(self.engine.load_edit_displays([x, z]))?;
                 self.held.insert([x, z], chunk);
             }
         }
@@ -175,7 +246,7 @@ impl Target for Live {
         changes: &Changes,
         physics: PhysicsPolicy,
         authority: Authority,
-    ) -> Result<Vec<Pos>> {
+    ) -> Result<Vec<Conflict>> {
         let batch = EditBatch {
             blocks: changes
                 .blocks
@@ -191,7 +262,9 @@ impl Target for Live {
                 .iter()
                 .map(|change| match change {
                     DisplayChange::Added(display) => DisplayWrite::Add(engine_display(display)),
-                    DisplayChange::Removed(display) => DisplayWrite::Remove(display.id),
+                    DisplayChange::Removed(display) => {
+                        DisplayWrite::Remove(engine_display(display))
+                    }
                 })
                 .collect(),
         };
@@ -211,7 +284,8 @@ impl Target for Live {
             options.written = Arc::new(move |changes| progress.advance(changes));
             cancelled = Some(session.progress.clone());
         }
-        self.handle
+        let EditSkipped { blocks, displays } = self
+            .handle
             .block_on(self.engine.write_edit(Arc::new(batch), options))
             .map_err(|error| match error {
                 EditWriteError::Denied if cancelled.as_ref().is_some_and(|p| p.is_cancelled()) => {
@@ -219,7 +293,12 @@ impl Target for Live {
                 }
                 EditWriteError::Denied => Error::Forbidden,
                 EditWriteError::Engine(error) => error.into(),
-            })
+            })?;
+        Ok(blocks
+            .into_iter()
+            .map(Conflict::Block)
+            .chain(displays.into_iter().map(Conflict::Display))
+            .collect())
     }
 
     fn save_then(
@@ -238,8 +317,9 @@ fn permits(access: &Access, _area: &Selection) -> bool {
 }
 
 impl Edit {
-    /// Run a step on a blocking worker while no other bulk step runs. It goes
-    /// on to its end if the caller stops waiting.
+    /// Run a step on a blocking worker while no other bulk step runs, after
+    /// taking back what a failed one left. It goes on to its end if the
+    /// caller stops waiting, unless `progress` is cancelled.
     async fn exclusive<T: Send + 'static>(
         &self,
         progress: Arc<Progress>,
@@ -250,6 +330,7 @@ impl Edit {
         spawn_blocking(move || {
             let _running = running;
             access.edit()?;
+            bulk.repair(engine.clone())?;
             let session = Session {
                 access: access.clone(),
                 progress,
@@ -268,13 +349,14 @@ impl Edit {
 
     /// Check a plan and compute what it would change. Writes nothing. The
     /// result can be applied as long as no other bulk edit came first.
-    pub async fn prepare(&self, plan: Plan) -> Result<Prepared> {
-        self.exclusive(Arc::default(), move |bulk, live, access| {
+    /// Cancelling `progress` stops it while chunks load.
+    pub async fn prepare(&self, plan: Plan, progress: Arc<Progress>) -> Result<Prepared> {
+        self.exclusive(progress, move |bulk, live, access| {
             let current = bulk.journal.revision()?;
             let bounds = Bounds::default();
             // Load nothing before the limits and the permission are checked.
             let area = plan.check(&current, bulk.limits, bounds, |area| permits(access, area))?;
-            live.hold(&area.chunks().collect::<Vec<_>>())?;
+            live.hold(&area.chunks().collect::<Vec<_>>(), Authority::Builder)?;
             let live = &*live;
             Ok(
                 plan.prepare(live, live, &current, bulk.limits, bounds, |area| {
@@ -289,7 +371,7 @@ impl Edit {
     /// or cancel it through `progress`; pass a new one for every edit.
     pub async fn apply(&self, prepared: Prepared, progress: Arc<Progress>) -> Result<Outcome> {
         self.exclusive(progress.clone(), move |bulk, live, access| {
-            live.hold(&prepared.preview().chunks)?;
+            live.hold(&prepared.preview().chunks, Authority::Builder)?;
             apply::apply(
                 &bulk.journal,
                 live,
@@ -334,8 +416,15 @@ impl Edit {
 
     /// Copy the selected blocks that match the mask, and the displays in the
     /// selection. `origin` is the block that a paste puts at its own origin.
-    pub async fn copy(&self, selection: Selection, mask: Mask, origin: Pos) -> Result<Clipboard> {
-        self.exclusive(Arc::default(), move |bulk, live, _| {
+    /// Cancelling `progress` stops it while chunks load.
+    pub async fn copy(
+        &self,
+        selection: Selection,
+        mask: Mask,
+        origin: Pos,
+        progress: Arc<Progress>,
+    ) -> Result<Clipboard> {
+        self.exclusive(progress, move |bulk, live, _| {
             // The same limits as an edit of this size, before loading.
             let (limit, chunks) = (bulk.limits.chunks, selection.chunk_count());
             if chunks > limit {
@@ -347,7 +436,7 @@ impl Edit {
                 }
                 .into());
             }
-            live.hold(&selection.chunks().collect::<Vec<_>>())?;
+            live.hold(&selection.chunks().collect::<Vec<_>>(), Authority::Builder)?;
             let live = &*live;
             let memory = bulk.limits.memory;
             Ok(edit::copy(live, live, &selection, &mask, origin, memory)?)
@@ -355,13 +444,15 @@ impl Edit {
         .await
     }
 
-    /// Read a schematic into a clipboard for [`edit::Operation::Paste`]. Also
-    /// returns the identifiers of entities that are left out.
-    pub async fn read_schematic(&self, schematic: Schematic) -> Result<(Clipboard, Vec<String>)> {
+    /// Read a schematic into a clipboard for [`edit::Operation::Paste`]. What
+    /// it leaves out is in [`Clipboard::omitted`], and from there in the
+    /// preview and the outcome of the paste.
+    pub async fn read_schematic(&self, schematic: Schematic) -> Result<Clipboard> {
         self.access.edit()?;
         spawn_blocking(move || {
             Ok(edit::clipboard_from_schematic(
                 &schematic,
+                DATA_VERSION,
                 &state_from_name,
             )?)
         })

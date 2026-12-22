@@ -1,8 +1,29 @@
 use std::collections::HashMap;
 
+use uuid::Uuid;
+
 use super::{
     Cell, Display, EditError, MAX_EDIT_BLOCKS, Mask, Pos, Selection, States, Transform, View,
 };
+
+/// What a clipboard lacks although its source had it, so that nothing gets
+/// lost without a word.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Omitted {
+    /// Copied displays that carry or ride another entity.
+    pub stacked: Vec<Uuid>,
+    /// Identifiers of a schematic's entities that are no displays, among them
+    /// the passengers of its displays.
+    pub entities: Vec<String>,
+    /// Data version of a schematic that is not the server's. The data of its
+    /// block entities is dropped, because the engine would misread it.
+    pub data_version: Option<i32>,
+    /// Blocks of such a schematic that lost their data.
+    pub block_entities: u64,
+    /// Command, structure and jigsaw blocks that lost their data, because it
+    /// acts with an operator's powers.
+    pub operator_blocks: u64,
+}
 
 /// Copied blocks and displays, kept apart from any world.
 #[derive(Clone, Debug, PartialEq)]
@@ -11,6 +32,7 @@ pub struct Clipboard {
     offset: Pos,
     cells: Vec<Option<Cell>>,
     displays: Vec<Display>,
+    omitted: Omitted,
 }
 
 impl Clipboard {
@@ -42,7 +64,17 @@ impl Clipboard {
             offset,
             cells,
             displays,
+            omitted: Omitted::default(),
         })
+    }
+
+    pub(super) fn with_omitted(self, omitted: Omitted) -> Self {
+        Self { omitted, ..self }
+    }
+
+    /// What the source had and this clipboard lacks.
+    pub fn omitted(&self) -> &Omitted {
+        &self.omitted
     }
 
     /// Extents.
@@ -159,7 +191,7 @@ impl Clipboard {
                 ..display
             });
         }
-        Self::new(size, min, cells, displays)
+        Ok(Self::new(size, min, cells, displays)?.with_omitted(self.omitted.clone()))
     }
 
     pub(super) fn bytes(&self) -> u64 {
@@ -189,7 +221,7 @@ pub(super) fn canonical(states: &dyn States, cell: &Cell) -> Result<Cell, EditEr
 }
 
 /// Copy the selected blocks that match the mask, and every display in the
-/// selection. `origin` becomes the paste origin. `memory` bounds the result.
+/// selection that carries and rides nothing. `origin` becomes the paste origin. `memory` bounds the result.
 pub fn copy(
     view: &dyn View,
     states: &dyn States,
@@ -230,6 +262,13 @@ pub fn copy(
     }
     let mut displays = view.displays(selection);
     displays.sort_unstable_by_key(|display| display.id);
+    let mut omitted = Omitted::default();
+    displays.retain(|display| {
+        if display.stacked {
+            omitted.stacked.push(display.id);
+        }
+        !display.stacked
+    });
     for display in &mut displays {
         display.position = std::array::from_fn(|i| display.position[i] - f64::from(min[i]));
         used += (size_of::<Display>() + display.data.len()) as u64;
@@ -237,5 +276,5 @@ pub fn copy(
     if used > memory {
         return Err(too_large);
     }
-    Clipboard::new(size, offset, cells, displays)
+    Ok(Clipboard::new(size, offset, cells, displays)?.with_omitted(omitted))
 }

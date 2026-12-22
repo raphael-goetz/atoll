@@ -16,7 +16,10 @@ use uuid::Uuid;
 use crate::{
     Error, Physics, Project, Visit,
     apply::Progress,
-    edit::{Cell, Limits, Mask, Operation, Pattern, PhysicsPolicy, Plan, Selection, Transform},
+    edit::{
+        Cell, Clipboard, Conflict, Display, Limits, Mask, Operation, Pattern, PhysicsPolicy, Plan,
+        Selection, Transform,
+    },
     state_from_name,
 };
 
@@ -459,7 +462,7 @@ async fn a_bulk_edit_reaches_two_clients_and_is_undone_after_a_restart() -> Resu
     let area = Selection::new([border - 4, y + 3, z], [border + 3, y + 5, z + 1]);
     let edit = first.begin_edit()?;
     let wool = plan(&edit, area, fill("minecraft:white_wool")).await?;
-    let prepared = edit.prepare(wool.clone()).await?;
+    let prepared = edit.prepare(wool.clone(), Arc::default()).await?;
     assert_eq!(prepared.preview().blocks, area.volume());
     assert_eq!(prepared.preview().chunks.len() as u64, area.chunk_count());
     let progress = Arc::new(Progress::default());
@@ -480,7 +483,7 @@ async fn a_bulk_edit_reaches_two_clients_and_is_undone_after_a_restart() -> Resu
     assert_eq!(outcome.chunks.len() as u64, area.chunk_count());
     let number = outcome.number.ok_or("no number")?;
     assert!(matches!(
-        edit.prepare(wool).await,
+        edit.prepare(wool, Arc::default()).await,
         Err(Error::Edit(crate::edit::EditError::Stale))
     ));
 
@@ -505,7 +508,7 @@ async fn a_bulk_edit_reaches_two_clients_and_is_undone_after_a_restart() -> Resu
     let edit = visit.begin_edit()?;
     assert_eq!(edit.history().await?.len(), 1);
     let back = edit.undo(number, Arc::default()).await?;
-    assert_eq!(back.conflicts, [crate::edit::Conflict::Block(kept)]);
+    assert_eq!(back.conflicts, [Conflict::Block(kept)]);
     assert_eq!(back.changed, area.volume() - 1);
     let _hold = visit.engine.hold_build_chunk(kept).await?;
     assert_eq!(visit.block(kept)?, STONE);
@@ -523,12 +526,19 @@ async fn a_cancelled_bulk_edit_restores_containers_and_copies_turn() -> Result {
     let area = Selection::new([-40, 60, -40], [40, 75, 40]);
     let chest = Selection::new([-1, 60, 0], [-1, 60, 0]);
     let north = "minecraft:chest[facing=north,type=single,waterlogged=false]";
-    let placed = edit.prepare(plan(&edit, chest, fill(north)).await?).await?;
+    let placed = edit
+        .prepare(plan(&edit, chest, fill(north)).await?, Arc::default())
+        .await?;
     edit.apply(placed, Arc::default()).await?;
-    let copied = edit.copy(chest, Mask::Any, [-1, 60, 0]).await?;
+    let copied = edit
+        .copy(chest, Mask::Any, [-1, 60, 0], Arc::default())
+        .await?;
 
     let stone = edit
-        .prepare(plan(&edit, area, fill("minecraft:stone")).await?)
+        .prepare(
+            plan(&edit, area, fill("minecraft:stone")).await?,
+            Arc::default(),
+        )
         .await?;
     let progress = Arc::new(Progress::default());
     let watched = progress.clone();
@@ -540,7 +550,12 @@ async fn a_cancelled_bulk_edit_restores_containers_and_copies_turn() -> Result {
         watched.cancel();
     });
     assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
-    let left = edit.copy(area, Mask::Not(Box::new(Mask::Air)), area.min());
+    let left = edit.copy(
+        area,
+        Mask::Not(Box::new(Mask::Air)),
+        area.min(),
+        Arc::default(),
+    );
     let left = left.await?;
     let blocks: Vec<_> = area
         .positions()
@@ -550,7 +565,11 @@ async fn a_cancelled_bulk_edit_restores_containers_and_copies_turn() -> Result {
         })
         .collect();
     assert_eq!(blocks, [[-1, 60, 0]]);
-    assert_eq!(edit.copy(chest, Mask::Any, [-1, 60, 0]).await?, copied);
+    assert_eq!(
+        edit.copy(chest, Mask::Any, [-1, 60, 0], Arc::default())
+            .await?,
+        copied
+    );
     assert_eq!(edit.history().await?.len(), 1);
 
     let paste = Operation::Paste {
@@ -559,12 +578,127 @@ async fn a_cancelled_bulk_edit_restores_containers_and_copies_turn() -> Result {
         transform: Transform::IDENTITY.turned(1),
         air: true,
     };
-    let paste = edit.prepare(plan(&edit, chest, paste).await?).await?;
+    let paste = edit
+        .prepare(plan(&edit, chest, paste).await?, Arc::default())
+        .await?;
     edit.apply(paste, Arc::default()).await?;
     let _hold = visit.engine.hold_build_chunk([20, 60, -20]).await?;
     assert_eq!(
         Some(visit.block([20, 60, -20])?),
         state_from_name("minecraft:chest[facing=east,type=single,waterlogged=false]")
     );
+    Ok(())
+}
+
+/// Nobody ever joins this world, so no player's view loads a display.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn displays_far_from_any_player_are_cut_undone_and_rolled_back() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Gallery", Generator::Void)?;
+    let host = fixture.host(map, Physics::default());
+    let area = Selection::new([200, 60, -200], [201, 60, -200]);
+    let mut now = Instant::now();
+    let mut reopen = async || -> Result {
+        assert!(host.evict_idle(now).await?.is_none());
+        assert!(host.evict_idle(now + GRACE).await?.is_some());
+        now += 2 * GRACE;
+        Ok(())
+    };
+    let find = async |edit: &crate::Edit| -> Result<Vec<Display>> {
+        let copied = edit
+            .copy(area, Mask::Any, area.min(), Arc::default())
+            .await?;
+        Ok(copied.displays().to_vec())
+    };
+
+    // `id` in name order, as the engine adapter sorts it.
+    let nbt = b"\x0a\x08\0\x02id\0\x17minecraft:block_display\0";
+    let display = Display {
+        id: Uuid::from_u128(1),
+        position: [0.5, 0.25, 0.5],
+        yaw: 90.0,
+        pitch: 0.0,
+        data: Arc::from(&nbt[..]),
+        mirrors: true,
+        stacked: false,
+    };
+    let clipboard = Clipboard::new([2, 1, 1], [0; 3], vec![None, None], vec![display])?;
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let edit = visit.begin_edit()?;
+    let paste = Operation::Paste {
+        clipboard: Arc::new(clipboard),
+        origin: area.min(),
+        transform: Transform::IDENTITY,
+        air: true,
+    };
+    let first = plan(&edit, area, paste.clone()).await?;
+    let first = edit.prepare(first, Arc::default()).await?;
+    let pasted = edit.apply(first, Arc::default()).await?;
+    assert_eq!((pasted.changed, pasted.conflicts.len()), (1, 0));
+    let shown = find(&edit).await?;
+    assert_eq!(shown.len(), 1);
+    drop((edit, visit));
+    reopen().await?;
+
+    // The display now lies only in the saved records of its chunk.
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let edit = visit.begin_edit()?;
+    let clear = plan(&edit, area, Operation::Clear).await?;
+    let clear = edit.prepare(clear, Arc::default()).await?;
+    assert_eq!(clear.preview().displays, 1);
+    let cut = edit.apply(clear, Arc::default()).await?;
+    assert!(cut.conflicts.is_empty());
+    assert!(find(&edit).await?.is_empty());
+    drop((edit, visit));
+    reopen().await?;
+
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let edit = visit.begin_edit()?;
+    assert!(find(&edit).await?.is_empty(), "it came back from the disk");
+    let cut = cut.number.ok_or("no number")?;
+    let back = edit.undo(cut, Arc::default()).await?;
+    assert_eq!((back.changed, back.conflicts.len()), (1, 0));
+    assert_eq!(find(&edit).await?, shown);
+    drop((edit, visit));
+    reopen().await?;
+
+    // An unfinished paste, as a failed rollback leaves it. The next step has
+    // to take the second display back, even if it left the live world.
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let edit = visit.begin_edit()?;
+    let second = plan(&edit, area, paste).await?;
+    let second = edit.prepare(second, Arc::default()).await?;
+    edit.bulk
+        .leave_unfinished(edit.engine.clone(), second)
+        .await?;
+    timeout(WAIT, async {
+        while !edit.engine.edit_displays(area.min(), area.max()).is_empty() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(find(&edit).await?, shown);
+    let pasted = pasted.number.ok_or("no number")?;
+    let gone = edit.undo(pasted, Arc::default()).await?;
+    assert_eq!((gone.changed, gone.conflicts.len()), (1, 0));
+    assert!(find(&edit).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_cancelled_step_stops_before_it_loads_chunks() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Sky", Generator::Void)?;
+    let host = fixture.host(map, Physics::default());
+    let visit = host.visit(writer(), id("Creator")).await?;
+    let edit = visit.begin_edit()?;
+    let area = Selection::new([0, 60, 0], [500, 60, 500]);
+    let progress = Arc::new(Progress::default());
+    progress.cancel();
+    let fill = plan(&edit, area, fill("minecraft:stone")).await?;
+    let prepared = edit.prepare(fill, progress.clone()).await;
+    assert!(matches!(prepared, Err(Error::Cancelled)));
+    let copied = edit.copy(area, Mask::Any, area.min(), progress).await;
+    assert!(matches!(copied, Err(Error::Cancelled)));
     Ok(())
 }

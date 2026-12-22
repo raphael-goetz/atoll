@@ -94,6 +94,19 @@ impl View for Grid {
             .cloned()
             .collect()
     }
+
+    fn same(&self, now: &Cell, recorded: &Cell) -> bool {
+        settled(now) == settled(recorded)
+    }
+}
+
+/// Contents without what follows a `|`, which stands for a ticking counter.
+fn settled(cell: &Cell) -> (u16, Option<&[u8]>, Option<&str>) {
+    let extra = cell.extra.as_deref();
+    let entity = extra.and_then(|extra| extra.entity.as_deref());
+    let custom = extra.and_then(|extra| extra.custom.as_deref());
+    let entity = entity.and_then(|bytes| bytes.split(|byte| *byte == b'|').next());
+    (cell.state, entity, custom)
 }
 
 impl Grid {
@@ -121,7 +134,8 @@ impl Grid {
 
     /// Write one block if it is what the edit expects.
     pub(crate) fn write(&mut self, pos: Pos, old: &Cell, new: &Cell) -> bool {
-        if self.cells.get(&pos).cloned().unwrap_or_default() != *old {
+        let now = self.cells.get(&pos).cloned().unwrap_or_default();
+        if settled(&now) != settled(old) {
             return false;
         }
         self.set(pos, new.clone());
@@ -210,5 +224,6 @@ pub(crate) fn display(id: u128, position: [f64; 3], yaw: f32) -> Display {
         pitch: 12.0,
         data: Arc::from(&b"item"[..]),
         mirrors: true,
+        stacked: false,
     }
 }

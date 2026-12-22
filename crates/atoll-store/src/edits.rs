@@ -72,6 +72,10 @@ pub struct EditRow {
     pub at: Timestamp,
     /// Writer generation of the world.
     pub generation: u64,
+    /// Branch head the world was opened from.
+    pub head: BlobId,
+    /// The last undo or redo, if there was one.
+    pub switched: Option<EditSwitch>,
     /// New edit, undo or redo.
     pub kind: EditKind,
     /// Progress.
@@ -82,10 +86,21 @@ pub struct EditRow {
     pub total: u32,
     /// Batches journaled so far, in order.
     pub batches: Vec<BlobId>,
-    /// Positions the edit left alone because they had changed.
+    /// Blocks and displays the edit left alone.
     pub skipped: Option<BlobId>,
     /// Bytes of all batches.
     pub bytes: u64,
+}
+
+/// An undo or redo of an edit, as far as it takes to forget it again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EditSwitch {
+    /// Writer generation of the world it happened in.
+    pub generation: u64,
+    /// Branch head that world was opened from.
+    pub head: BlobId,
+    /// State of the edit in that head.
+    pub before: EditState,
 }
 
 /// How much history to keep.
@@ -201,7 +216,18 @@ pub fn commit(
                 row.skipped = skipped;
             })?;
         } else {
-            update(tx, branch, of, |row| row.state = state)?;
+            let generation = row.generation;
+            update(tx, branch, of, |row| {
+                // Several switches in one world count as one.
+                if row.switched.is_none_or(|last| last.head != head) {
+                    row.switched = Some(EditSwitch {
+                        generation,
+                        head,
+                        before: row.state,
+                    });
+                }
+                row.state = state;
+            })?;
             discard(tx, branch, number)?;
         }
     }
@@ -263,15 +289,38 @@ pub fn prune(
     Ok(dropped)
 }
 
-/// Forget the history of a branch, for example when an abandoned world is
-/// given up and the branch opens again from an older head: undoing an edit
-/// that this world never saw could only be wrong.
-pub fn forget(tx: &mut impl WriteTransaction, branch: &EditBranch) -> Result<usize> {
-    let rows = list(tx, branch)?;
-    for (number, _) in &rows {
-        discard(tx, branch, *number)?;
+/// Forget what an older writer generation finished on this head. The branch
+/// opens from its head again, so that world was never published: its edits
+/// are gone, and the undos and redos of older edits did not happen. What was
+/// published belongs to an older head and stays. Returns the number of
+/// changed entries.
+pub fn drop_lost(
+    tx: &mut impl WriteTransaction,
+    branch: &EditBranch,
+    head: BlobId,
+    generation: u64,
+) -> Result<usize> {
+    let mut changed = 0;
+    for (number, row) in list(tx, branch)? {
+        if !finished(&row) {
+            continue;
+        }
+        if row.head == head && row.generation < generation {
+            discard(tx, branch, number)?;
+        } else if let Some(last) = row.switched
+            && last.head == head
+            && last.generation < generation
+        {
+            update(tx, branch, number, |row| {
+                row.state = last.before;
+                row.switched = None;
+            })?;
+        } else {
+            continue;
+        }
+        changed += 1;
     }
-    Ok(rows.len())
+    Ok(changed)
 }
 
 /// Blobs the index still needs.
@@ -356,6 +405,8 @@ mod tests {
                 .checked_sub(Duration::from_secs(age))
                 .expect("a recent time"),
             generation: 1,
+            head: BlobId::digest(b"head"),
+            switched: None,
             kind: EditKind::Edit,
             state: EditState::Started,
             plan: Value::Null,
@@ -440,7 +491,15 @@ mod tests {
             live,
             HashSet::from([BlobId::digest(&900_u64.to_le_bytes())])
         );
-        assert_eq!(store.write(|tx| forget(tx, &main))?, 1);
+        // An older generation's edits on this head are gone with its world. The
+        // running one is not finished.
+        let last = add(&main, row("one", 1, 1))?;
+        let lost = |head, generation| store.write(|tx| drop_lost(tx, &main, head, generation));
+        assert_eq!(lost(head, 1)?, 0, "the same writer");
+        assert_eq!(lost(BlobId::digest(b"next"), 2)?, 0, "published");
+        assert_eq!(numbers(&store, &main)?, [running, last]);
+        assert_eq!(lost(head, 2)?, 1);
+        assert_eq!(numbers(&store, &main)?, [running]);
         Ok(())
     }
 

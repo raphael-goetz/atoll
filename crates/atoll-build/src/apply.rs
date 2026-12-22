@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::{
     Error, Result,
     edit::{
-        self, Batch, Changes, Conflict, Inverse, PhysicsPolicy, Pos, Prepared, Revision, View,
+        self, Batch, Changes, Conflict, Inverse, Omitted, PhysicsPolicy, Prepared, Revision, View,
         batches,
     },
     journal::{Intent, Journal},
@@ -37,16 +37,19 @@ pub enum Authority {
 /// long as this exists.
 pub trait Target: View {
     /// Make these chunks readable and writable. It may release others.
-    fn hold(&mut self, chunks: &[[i32; 2]]) -> Result<()>;
+    /// Saved displays in them become readable too. A builder's hold stops
+    /// when the edit is cancelled, a recovery's never does.
+    fn hold(&mut self, chunks: &[[i32; 2]], authority: Authority) -> Result<()>;
 
-    /// Write a batch, over as many ticks as it needs. Each position is
-    /// written only if it still has its old content; the others are returned.
+    /// Write a batch, over as many ticks as it needs. Each block and
+    /// display is written only if it still has its old content; the others
+    /// are returned.
     fn write(
         &mut self,
         changes: &Changes,
         physics: PhysicsPolicy,
         authority: Authority,
-    ) -> Result<Vec<Pos>>;
+    ) -> Result<Vec<Conflict>>;
 
     /// Save every block written so far, then run the step in the same tick,
     /// before anything else can change or copy the world.
@@ -96,8 +99,11 @@ pub struct Outcome {
     pub revision: Revision,
     /// Blocks and displays the edit changed.
     pub changed: u64,
-    /// What it left alone, because somebody changed it in the meantime.
+    /// What it left alone, because somebody changed it in the meantime or
+    /// because it cannot be written.
     pub conflicts: Vec<Conflict>,
+    /// What a pasted clipboard lacked of its source.
+    pub omitted: Omitted,
     /// Chunks with changes, for preview generation.
     pub chunks: Vec<[i32; 2]>,
 }
@@ -109,12 +115,15 @@ pub struct Recovered {
     pub number: u64,
     /// Blocks and displays restored.
     pub restored: u64,
-    /// Positions that hold something the edit never wrote. Left alone.
+    /// Places that hold something the edit never wrote. Left alone.
     pub conflicts: Vec<Conflict>,
 }
 
-/// Apply a prepared edit. On any error the world is as it was before, except
-/// for [`Error::Recovery`]: then the next load takes the edit back.
+/// Apply a prepared edit. After an error the world is as it was before, with
+/// three exceptions: [`Error::RolledBack`] lists what stayed different,
+/// [`Error::Unrecorded`] means that the edit is complete but cannot be undone,
+/// and after [`Error::Recovery`] a part of it may still be there. Then
+/// [`recover`] has to succeed before anything else is written.
 pub fn apply(
     journal: &Journal,
     target: &mut impl Target,
@@ -133,19 +142,23 @@ pub fn apply(
         "displays": preview.displays,
         "quiet": prepared.physics == PhysicsPolicy::Quiet,
     });
+    let (left, omitted) = (preview.left.clone(), preview.omitted.clone());
     let intent = Intent {
         actor,
         kind: EditKind::Edit,
         plan,
     };
-    run(
+    let mut outcome = run(
         journal,
         target,
         intent,
         prepared.changes,
         prepared.physics,
         progress,
-    )
+    )?;
+    outcome.conflicts.splice(0..0, left);
+    outcome.omitted = omitted;
+    Ok(outcome)
 }
 
 /// Take back one of the builder's own edits. Blocks somebody changed since
@@ -172,7 +185,7 @@ pub fn redo(
 }
 
 type Invert =
-    fn(&dyn View, Changes, &HashSet<Pos>) -> std::result::Result<Inverse, edit::EditError>;
+    fn(&dyn View, Changes, &HashSet<Conflict>) -> std::result::Result<Inverse, edit::EditError>;
 
 fn reverse(
     journal: &Journal,
@@ -197,7 +210,7 @@ fn reverse(
         changes.blocks.extend(batch.changes.blocks);
         changes.displays.extend(batch.changes.displays);
     }
-    target.hold(&chunks(&changes))?;
+    target.hold(&chunks(&changes), Authority::Builder)?;
     let skipped: HashSet<_> = skipped.into_iter().collect();
     let Inverse { changes, conflicts } = inverse(&*target as &dyn View, changes, &skipped)?;
     let intent = Intent {
@@ -233,6 +246,7 @@ fn run(
             changed: 0,
             conflicts: Vec::new(),
             chunks: Vec::new(),
+            omitted: Omitted::default(),
         });
     }
     let touched = chunks(&changes);
@@ -254,12 +268,15 @@ fn run(
         // have happened. If its folder is gone, the edit was saved and closed
         // before the failure, and it counts as done.
         if !matches!(journal.unfinished(), Ok(None)) {
-            journal
-                .abandon(entry.number())
-                .and_then(|()| recover(journal, target))
-                // The folder is still there for the next load.
-                .map_err(|_| Error::Recovery)?;
-            return Err(error);
+            // On failure the folder is still there for the next attempt.
+            let recovered = recover(journal, target).map_err(|_| Error::Recovery)?;
+            return Err(match recovered {
+                Some(Recovered { conflicts, .. }) if !conflicts.is_empty() => Error::RolledBack {
+                    cause: Box::new(error),
+                    conflicts,
+                },
+                _ => error,
+            });
         }
     }
     // The edit is closed: it stays, whatever happens to the index now.
@@ -268,8 +285,9 @@ fn run(
         number: Some(entry.number()),
         revision,
         changed: total.saturating_sub(skipped.len() as u64),
-        conflicts: skipped.into_iter().map(Conflict::Block).collect(),
+        conflicts: skipped,
         chunks: touched,
+        omitted: Omitted::default(),
     })
 }
 
@@ -280,7 +298,7 @@ fn write(
     batches: &[Batch],
     physics: PhysicsPolicy,
     progress: &Progress,
-    skipped: &mut Vec<Pos>,
+    skipped: &mut Vec<Conflict>,
 ) -> Result<()> {
     for batch in batches {
         if progress.is_cancelled() {
@@ -292,14 +310,17 @@ fn write(
     target.save_then(Box::new(journal.close()))
 }
 
-/// Call after a world was loaded and before anybody can change it. If it
-/// holds a part of an edit, restore what was there before. Repeating this
-/// after another crash is safe: it compares every block first.
+/// If the world holds a part of an edit, restore what was there before. Call
+/// it after an edit that failed, before the next step, and when a world is
+/// loaded. Repeating it is safe: it compares every block first.
 pub fn recover(journal: &Journal, target: &mut impl Target) -> Result<Option<Recovered>> {
     let Some(unfinished) = journal.unfinished()? else {
         journal.settle()?;
         return Ok(None);
     };
+    // First, so that a crash after the folder was closed cannot pass the edit
+    // off as complete.
+    journal.abandon(unfinished.number())?;
     let mut recovered = Recovered {
         number: unfinished.number(),
         restored: 0,
@@ -307,15 +328,13 @@ pub fn recover(journal: &Journal, target: &mut impl Target) -> Result<Option<Rec
     };
     for number in (0..unfinished.batches()).rev() {
         let changes = journal.batch(number)?.changes;
-        target.hold(&chunks(&changes))?;
+        target.hold(&chunks(&changes), Authority::Recovery)?;
         let Inverse { changes, conflicts } = edit::rollback(&*target as &dyn View, changes)?;
         recovered.restored += (changes.blocks.len() + changes.displays.len()) as u64;
         recovered.conflicts.extend(conflicts);
         let missed = target.write(&changes, PhysicsPolicy::Quiet, Authority::Recovery)?;
         recovered.restored -= missed.len() as u64;
-        recovered
-            .conflicts
-            .extend(missed.into_iter().map(Conflict::Block));
+        recovered.conflicts.extend(missed);
     }
     target.save_then(Box::new(journal.close()))?;
     journal.rolled_back(&unfinished)?;

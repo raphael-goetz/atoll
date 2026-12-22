@@ -110,6 +110,7 @@ impl Batch {
                 pitch: f32::from_le_bytes(input.array()?),
                 mirrors: input.flag()?,
                 data: Arc::from(input.blob()?),
+                stacked: false,
             };
             changes.displays.push(if added {
                 DisplayChange::Added(display)

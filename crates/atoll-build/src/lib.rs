@@ -79,6 +79,19 @@ pub enum Error {
     /// The builder cancelled a bulk edit. The world is as it was before.
     #[error("edit cancelled")]
     Cancelled,
+    /// A bulk edit stopped early and was taken back, but some places held
+    /// something the edit never wrote. They stay as they are.
+    #[error("{cause}; {} places had changed meanwhile and were left alone", conflicts.len())]
+    RolledBack {
+        /// Why it stopped.
+        cause: Box<Error>,
+        /// What the rollback left alone.
+        conflicts: Vec<edit::Conflict>,
+    },
+    /// The world holds the whole edit, but the history does not: nobody can
+    /// undo it.
+    #[error("the edit is in the world but could not be entered into the history: {0}")]
+    Unrecorded(Box<Error>),
     /// The history has no such edit, or it is not in a state for this.
     #[error("no such edit to undo or redo")]
     NoSuchEdit,

@@ -12,6 +12,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
 
 use atoll_store::{
@@ -24,7 +25,7 @@ use serde_json::Value;
 
 use crate::{
     Error, Result,
-    edit::{Batch, Pos, Revision},
+    edit::{Batch, Conflict, Revision},
 };
 
 /// Name of the running edit's folder in the world. Its presence means that
@@ -45,6 +46,8 @@ pub struct Journal {
     world: PathBuf,
     staging: PathBuf,
     history: EditHistory,
+    /// Edits in this world that the index could not record.
+    unrecorded: AtomicU64,
 }
 
 /// A running edit.
@@ -126,6 +129,7 @@ impl Journal {
             world,
             staging,
             history,
+            unrecorded: AtomicU64::new(0),
         }
     }
 
@@ -140,14 +144,14 @@ impl Journal {
             .read(|tx| edits::counter(tx, &self.branch, self.head))?;
         Ok(Revision {
             head: self.head.to_string(),
-            counter,
+            counter: counter + self.unrecorded.load(Relaxed),
         })
     }
 
     /// Announce an edit of `total` batches. Afterwards the world is marked,
-    /// but not changed.
+    /// but not changed. After an error it is not marked either.
     pub fn begin(&self, intent: Intent<'_>, total: u32) -> Result<Entry> {
-        if self.folder().try_exists()? {
+        if self.is_marked()? {
             return Err(Error::Recovery);
         }
         let id = OperationId::generate();
@@ -156,6 +160,8 @@ impl Journal {
             actor: intent.actor.to_owned(),
             at: Timestamp::now(),
             generation: self.generation,
+            head: self.head,
+            switched: None,
             kind: intent.kind,
             state: EditState::Started,
             plan: intent.plan,
@@ -172,6 +178,19 @@ impl Journal {
             number,
             kind: intent.kind,
         };
+        self.mark(header).inspect_err(|_| {
+            // Nothing was written yet. A folder that stayed would make every
+            // later edit wait for a recovery. What fails here is left to that.
+            if self.is_marked().unwrap_or(false) {
+                let _ = self.close()();
+            }
+            let _ = self.discard(number);
+        })?;
+        Ok(Entry { number })
+    }
+
+    fn mark(&self, header: Header) -> Result<()> {
+        let Header { id, number, .. } = header;
         let staged = self.staging.join(id.to_string());
         fs::create_dir_all(&staged)?;
         self.publish(
@@ -185,7 +204,7 @@ impl Journal {
                 row.state = EditState::Writing;
             })
         })?;
-        Ok(Entry { number })
+        Ok(())
     }
 
     /// Make a batch durable. Only then may its first block be written.
@@ -224,7 +243,7 @@ impl Journal {
     /// The step that ends an edit, forwards or backwards: move its folder out
     /// of the world. Run it at a tick boundary, right after everything the
     /// edit wrote was saved. Until it has run, a crash rolls the edit back.
-    pub fn close(&self) -> impl FnOnce() -> io::Result<()> + Send + 'static {
+    pub fn close(&self) -> impl FnOnce() -> io::Result<()> + Send + 'static + use<> {
         let (folder, world, staging) = (self.folder(), self.world.clone(), self.staging.clone());
         move || {
             fs::create_dir_all(&staging)?;
@@ -235,8 +254,17 @@ impl Journal {
         }
     }
 
-    /// Enter a closed edit into the history and raise the revision.
-    pub fn commit(&self, entry: &Entry, skipped: &[Pos]) -> Result<Revision> {
+    /// Enter a closed edit into the history and raise the revision. If that
+    /// fails with [`Error::Unrecorded`], the revision rises all the same:
+    /// plans from before the edit are stale.
+    pub fn commit(&self, entry: &Entry, skipped: &[Conflict]) -> Result<Revision> {
+        self.enter(entry, skipped).map_err(|error| {
+            self.unrecorded.fetch_add(1, Relaxed);
+            Error::Unrecorded(Box::new(error))
+        })
+    }
+
+    fn enter(&self, entry: &Entry, skipped: &[Conflict]) -> Result<Revision> {
         let skipped = if skipped.is_empty() {
             None
         } else {
@@ -251,7 +279,7 @@ impl Journal {
         self.sweep();
         Ok(Revision {
             head: self.head.to_string(),
-            counter,
+            counter: counter + self.unrecorded.load(Relaxed),
         })
     }
 
@@ -278,6 +306,11 @@ impl Journal {
     /// failure only costs space until the next attempt.
     fn sweep(&self) {
         let _ = fs::remove_dir_all(&self.staging);
+    }
+
+    /// Whether this world may hold a part of an edit.
+    pub fn is_marked(&self) -> Result<bool> {
+        Ok(is_unfinished(&self.world)?)
     }
 
     /// The edit this world holds a part of, if any.
@@ -331,22 +364,31 @@ impl Journal {
         Ok(())
     }
 
-    /// Finish rows that a crash left behind, for a world without a running
-    /// edit. An edit that was writing was closed, so it is complete. One that
-    /// had not begun to write, or was being rolled back, is not in the world.
+    /// Bring the index in line with a world without a running edit when it is
+    /// opened. An unfinished edit of this writer generation that was writing
+    /// was closed, so it is complete. One that had not begun to write, or was
+    /// being rolled back, is not in the world.
+    ///
+    /// Every session starts from the branch head in a new directory. What an
+    /// older generation left unfinished, or finished on the present head and
+    /// never published, was lost with its directory.
     pub fn settle(&self) -> Result<()> {
         self.store.write(|tx| {
             for (number, row) in edits::list(tx, &self.branch)? {
                 match row.state {
-                    EditState::Started => edits::discard(tx, &self.branch, number)?,
-                    EditState::Writing if row.batches.len() == row.total as usize => {
+                    EditState::Writing
+                        if row.generation == self.generation
+                            && row.batches.len() == row.total as usize =>
+                    {
                         edits::commit(tx, &self.branch, self.head, number, None)?;
                     }
-                    // Cannot happen without an edit of the index by hand.
-                    EditState::Writing => edits::discard(tx, &self.branch, number)?,
+                    EditState::Started | EditState::Writing => {
+                        edits::discard(tx, &self.branch, number)?;
+                    }
                     EditState::Done | EditState::Undone => {}
                 }
             }
+            edits::drop_lost(tx, &self.branch, self.head, self.generation)?;
             Ok(())
         })?;
         self.sweep();
@@ -358,8 +400,8 @@ impl Journal {
         Ok(self.store.read(|tx| edits::list(tx, &self.branch))?)
     }
 
-    /// One entry of the history with all its batches and skipped positions.
-    pub fn load(&self, number: u64) -> Result<(EditRow, Vec<Batch>, Vec<Pos>)> {
+    /// One entry of the history with all its batches and what it skipped.
+    pub fn load(&self, number: u64) -> Result<(EditRow, Vec<Batch>, Vec<Conflict>)> {
         let row = self
             .store
             .read(|tx| edits::get(tx, &self.branch, number))?

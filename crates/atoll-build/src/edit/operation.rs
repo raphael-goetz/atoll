@@ -3,8 +3,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{
-    Cell, Change, Changes, Clipboard, Display, DisplayChange, EditError, Mask, Pattern, Pos,
-    Selection, States, Transform, View, mix,
+    Cell, Change, Changes, Clipboard, Conflict, Display, DisplayChange, EditError, Mask, Omitted,
+    Pattern, Pos, Selection, States, Transform, View, mix,
 };
 
 /// What to do with the selected blocks. Copying changes nothing and is
@@ -78,6 +78,24 @@ impl Operation {
             Self::Clear => 0,
             // The original and the turned copy.
             Self::Paste { clipboard, .. } => clipboard.bytes().saturating_mul(2),
+        }
+    }
+
+    /// What its clipboard lacks of its source.
+    pub(super) fn omitted(&self) -> Omitted {
+        match self {
+            Self::Paste { clipboard, .. }
+            | Self::Fill(Pattern::Repeat { clipboard, .. })
+            | Self::Outline(Pattern::Repeat { clipboard, .. })
+            | Self::Replace {
+                to: Pattern::Repeat { clipboard, .. },
+                ..
+            }
+            | Self::Hollow {
+                inside: Pattern::Repeat { clipboard, .. },
+                ..
+            } => clipboard.omitted().clone(),
+            _ => Omitted::default(),
         }
     }
 
@@ -175,7 +193,8 @@ impl Ready {
         }
     }
 
-    /// Compute every change. `memory` bounds what the result may hold; the
+    /// Compute every change, and list the displays that stay because they
+    /// carry or ride something. `memory` bounds what the result may hold; the
     /// caller has already bounded the volume.
     pub(super) fn changes(
         &self,
@@ -185,10 +204,11 @@ impl Ready {
         seed: u64,
         salt: u64,
         memory: u64,
-    ) -> Result<Changes, EditError> {
+    ) -> Result<(Changes, Vec<Conflict>), EditError> {
         let too_large = || EditError::TooMuchMemory { limit: memory };
         let mut used = 0_u64;
         let mut changes = Changes::default();
+        let mut left = Vec::new();
         for pos in self.area.positions() {
             let old = view.cell(pos).ok_or(EditError::Unloaded)?;
             if !mask.matches(states, pos, &old) {
@@ -213,7 +233,10 @@ impl Ready {
             Kind::Clear => {
                 let mut displays = view.displays(&self.area);
                 displays.sort_unstable_by_key(|display| display.id);
-                changes.displays = displays.into_iter().map(DisplayChange::Removed).collect();
+                let (stacked, single): (Vec<_>, Vec<_>) =
+                    displays.into_iter().partition(|display| display.stacked);
+                left.extend(stacked.iter().map(|display| Conflict::Display(display.id)));
+                changes.displays = single.into_iter().map(DisplayChange::Removed).collect();
             }
             Kind::Paste { clipboard, .. } => {
                 for display in clipboard.displays() {
@@ -244,7 +267,7 @@ impl Ready {
         if used > memory {
             return Err(too_large());
         }
-        Ok(changes)
+        Ok((changes, left))
     }
 }
 

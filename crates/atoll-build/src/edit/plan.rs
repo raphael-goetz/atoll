@@ -1,5 +1,6 @@
 use super::{
-    Change, Changes, EditError, MAX_EDIT_BLOCKS, Mask, Operation, Selection, States, View, mix,
+    Change, Changes, Conflict, EditError, MAX_EDIT_BLOCKS, Mask, Omitted, Operation, Selection,
+    States, View, mix,
 };
 
 /// The state of an open world: its branch head and the number of edits
@@ -26,8 +27,9 @@ pub enum PhysicsPolicy {
     /// Show the blocks exactly as planned. Neighbors are not updated.
     #[default]
     Quiet,
-    /// Update neighbors as if each block were placed by hand. Blocks next to
-    /// the area can change too and are not part of the edit's undo.
+    /// Update neighbors as if each block were placed by hand. Not available
+    /// yet: [`Plan::check`] refuses it. Writes would change blocks of the same
+    /// edit after they were recorded.
     Neighbors,
 }
 
@@ -131,6 +133,11 @@ pub struct Preview {
     pub regions: Vec<[i32; 2]>,
     /// Estimated peak memory in bytes.
     pub memory: u64,
+    /// Displays in the volume that the edit leaves alone, because they carry
+    /// or ride something.
+    pub left: Vec<Conflict>,
+    /// What the pasted clipboard lacks of its source.
+    pub omitted: Omitted,
 }
 
 /// A plan with its checks passed and its changes computed.
@@ -179,6 +186,9 @@ impl Plan {
     ) -> Result<Selection, EditError> {
         if self.base != *current {
             return Err(EditError::Stale);
+        }
+        if self.physics == PhysicsPolicy::Neighbors {
+            return Err(EditError::NeighborsUnavailable);
         }
         self.mask.check()?;
         let limits = self.limits.lowered(host);
@@ -236,7 +246,7 @@ impl Plan {
         let limits = self.limits.lowered(host);
         let own = self.operation.bytes();
         let ready = self.operation.ready(states, &self.selection)?;
-        let changes = ready.changes(
+        let (changes, left) = ready.changes(
             view,
             states,
             &self.mask,
@@ -260,6 +270,8 @@ impl Plan {
                 chunks: area.chunks().collect(),
                 regions: area.regions().collect(),
                 memory: held + own,
+                left,
+                omitted: self.operation.omitted(),
             },
             changes,
         })

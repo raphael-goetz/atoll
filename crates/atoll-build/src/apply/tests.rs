@@ -7,8 +7,8 @@ use atoll_store::{BlobId, Store, edits::EditHistory};
 
 use super::*;
 use crate::edit::{
-    Bounds, Cell, Display, EditError, Limits, Mask, Operation, Pattern, Plan, Selection, Transform,
-    copy,
+    Bounds, Cell, Display, EditError, Limits, Mask, Operation, Pattern, Plan, Pos, Selection,
+    Transform, copy,
     grid::{DIRT, Grid, Registry, STAIRS, STONE, chest, display},
 };
 
@@ -26,6 +26,8 @@ struct World {
     written: usize,
     /// Somebody else's block, placed right before the next batch.
     intruder: Option<(Pos, Cell)>,
+    /// The engine refuses these displays.
+    refused: Vec<uuid::Uuid>,
     cancel_after: Option<(usize, Arc<Progress>)>,
     held: usize,
     /// Stop after the step of a save instead of before it.
@@ -64,7 +66,7 @@ impl View for World {
 }
 
 impl Target for World {
-    fn hold(&mut self, chunks: &[[i32; 2]]) -> Result<()> {
+    fn hold(&mut self, chunks: &[[i32; 2]], _: Authority) -> Result<()> {
         self.alive()?;
         self.held = self.held.max(chunks.len());
         Ok(())
@@ -75,7 +77,7 @@ impl Target for World {
         changes: &Changes,
         _: PhysicsPolicy,
         authority: Authority,
-    ) -> Result<Vec<Pos>> {
+    ) -> Result<Vec<Conflict>> {
         self.alive()?;
         if authority == Authority::Builder && self.revoked_after.is_some_and(|n| self.written >= n)
         {
@@ -90,14 +92,19 @@ impl Target for World {
         let count = changes.blocks.len();
         for change in &changes.blocks[..if dies { count / 2 } else { count }] {
             if !self.grid.write(change.pos, &change.old, &change.new) {
-                skipped.push(change.pos);
+                skipped.push(Conflict::Block(change.pos));
             }
         }
         if dies {
             return Err(Error::Unavailable);
         }
         for change in &changes.displays {
-            self.grid.write_display(change);
+            let id = change.display().id;
+            if self.refused.contains(&id) {
+                skipped.push(Conflict::Display(id));
+            } else {
+                self.grid.write_display(change);
+            }
         }
         self.written += 1;
         if let Some((after, progress)) = &self.cancel_after
@@ -143,11 +150,16 @@ impl Fixture {
     }
 
     fn journal_with(&self, history: EditHistory) -> Journal {
+        self.journal_of(b"head", 1, history)
+    }
+
+    /// The journal of a world that this writer opened from this head.
+    fn journal_of(&self, head: &[u8], generation: u64, history: EditHistory) -> Journal {
         Journal::new(
             self.store.clone(),
             ("local".into(), "map".into(), "main".into()),
-            BlobId::digest(b"head"),
-            1,
+            BlobId::digest(head),
+            generation,
             self.world(),
             self.root.path().join("staging"),
             history,
@@ -588,5 +600,189 @@ fn history_is_bounded_and_its_blobs_can_be_collected() -> TestResult {
         undo(&journal, &mut world, "one", 1, &Progress::default()),
         Err(Error::NoSuchEdit)
     ));
+    Ok(())
+}
+
+/// A published edit, undone in a session that never published anything.
+#[test]
+fn an_undo_lost_with_its_world_did_not_happen() -> TestResult {
+    for finished in [true, false] {
+        let fixture = Fixture::new()?;
+        let open =
+            |head: &[u8], generation| fixture.journal_of(head, generation, EditHistory::default());
+        let mut world = World::new(Grid::default());
+        let one = Selection::new([0, 60, 0], [0, 60, 0]);
+        let first = open(b"empty", 1);
+        let edit = prepare(&first, &world, one, stone())?;
+        let quiet = Progress::default();
+        let number = apply(&first, &mut world, "one", edit, &quiet)?
+            .number
+            .ok_or("no number")?;
+        let published = world.grid.clone();
+
+        let second = open(b"published", 2);
+        recover(&second, &mut world)?;
+        if finished {
+            undo(&second, &mut world, "one", number, &quiet)?;
+            redo(&second, &mut world, "one", number, &quiet)?;
+            undo(&second, &mut world, "one", number, &quiet)?;
+        } else {
+            // The process dies with every batch recorded, and the folder goes
+            // with the directory.
+            let (_, list, _) = second.load(number)?;
+            let intent = Intent {
+                actor: "one",
+                kind: EditKind::Undo(number),
+                plan: Value::Null,
+            };
+            let entry = second.begin(intent, 1)?;
+            second.record(&entry, &list[0])?;
+            std::fs::remove_dir_all(fixture.world().join(crate::journal::FOLDER))?;
+        }
+
+        // The branch opens from its head again: there the edit is present.
+        let third = open(b"published", 3);
+        let mut world = World::new(published);
+        assert_eq!(recover(&third, &mut world)?, None);
+        let history = third.history()?;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].1.state, EditState::Done);
+        let back = undo(&third, &mut world, "one", number, &quiet)?;
+        assert!(back.conflicts.is_empty());
+        assert_eq!(world.grid, Grid::default());
+    }
+    Ok(())
+}
+
+#[test]
+fn edits_lost_with_their_world_leave_the_history() -> TestResult {
+    let fixture = Fixture::new()?;
+    let open =
+        |head: &[u8], generation| fixture.journal_of(head, generation, EditHistory::default());
+    let quiet = Progress::default();
+    let fill = |journal: &Journal, world: &mut World, x| -> TestResult<u64> {
+        let one = Selection::new([x, 60, 0], [x, 60, 0]);
+        let edit = prepare(journal, world, one, stone())?;
+        let outcome = apply(journal, world, "one", edit, &quiet)?;
+        Ok(outcome.number.ok_or("no number")?)
+    };
+    let mut world = World::new(Grid::default());
+    let kept = fill(&open(b"empty", 1), &mut world, 0)?;
+    let published = world.grid.clone();
+    let second = open(b"published", 2);
+    for x in 1..5 {
+        fill(&second, &mut world, x)?;
+    }
+    assert_eq!(second.history()?.len(), 5);
+
+    let third = open(b"published", 3);
+    let mut world = World::new(published);
+    recover(&third, &mut world)?;
+    let numbers = |journal: &Journal| -> TestResult<Vec<u64>> {
+        Ok(journal.history()?.into_iter().map(|(n, _)| n).collect())
+    };
+    assert_eq!(numbers(&third)?, [kept]);
+    // Opening the same world again drops nothing of its own.
+    let next = fill(&third, &mut world, 7)?;
+    recover(&third, &mut world)?;
+    assert_eq!(numbers(&third)?, [kept, next]);
+    Ok(())
+}
+
+#[test]
+fn a_rollback_names_what_it_left_alone() -> TestResult {
+    let fixture = Fixture::new()?;
+    let journal = fixture.journal();
+    let progress = Arc::new(Progress::default());
+    let mut world = World::new(Grid::default());
+    let edit = prepare(&journal, &world, large(), stone())?;
+    world.intruder = Some(([0, 60, 0], Cell::plain(DIRT)));
+    world.cancel_after = Some((1, Arc::clone(&progress)));
+    let result = apply(&journal, &mut world, "one", edit, &progress);
+    let Err(Error::RolledBack { cause, conflicts }) = result else {
+        panic!("expected a rollback with conflicts: {result:?}");
+    };
+    assert!(matches!(*cause, Error::Cancelled));
+    assert_eq!(conflicts, [Conflict::Block([0, 60, 0])]);
+    let mut expected = Grid::default();
+    expected.set([0, 60, 0], Cell::plain(DIRT));
+    assert_eq!(world.grid, expected);
+    assert!(!journal.is_marked()?);
+    Ok(())
+}
+
+#[test]
+fn a_failed_recovery_is_made_up_for_before_the_next_edit() -> TestResult {
+    let fixture = Fixture::new()?;
+    let journal = fixture.journal();
+    let mut world = World::new(scene());
+    let before = world.grid.clone();
+    let edit = turn_scene(&world)?;
+    world.left = Some(2);
+    let result = apply(
+        &journal,
+        &mut world,
+        "one",
+        edit.clone(),
+        &Progress::default(),
+    );
+    assert!(matches!(result, Err(Error::Recovery)));
+    assert!(journal.is_marked()?);
+    // The world answers again. The same journal takes the rest back.
+    world.left = None;
+    recover(&journal, &mut world)?.ok_or("nothing to recover")?;
+    assert_eq!(world.grid, before);
+    apply(&journal, &mut world, "one", edit, &Progress::default())?;
+    Ok(())
+}
+
+#[test]
+fn a_refused_display_is_a_conflict_and_not_counted() -> TestResult {
+    let fixture = Fixture::new()?;
+    let journal = fixture.journal();
+    let mut world = World::new(scene());
+    let edit = prepare(&journal, &world, large(), Operation::Clear)?;
+    let total = edit.preview().blocks + edit.preview().displays;
+    let refused = uuid::Uuid::from_u128(1);
+    world.refused = vec![refused];
+    let outcome = apply(&journal, &mut world, "one", edit, &Progress::default())?;
+    assert_eq!(outcome.conflicts, [Conflict::Display(refused)]);
+    assert_eq!(outcome.changed, total - 1);
+    // Its undo neither adds it a second time nor reports it.
+    let number = outcome.number.ok_or("no number")?;
+    let back = undo(&journal, &mut world, "one", number, &Progress::default())?;
+    assert!(back.conflicts.is_empty());
+    assert_eq!(world.grid, scene());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn an_edit_the_history_missed_still_makes_older_plans_stale() -> TestResult {
+    let fixture = Fixture::new()?;
+    let journal = fixture.journal();
+    let mut world = World::new(Grid::default());
+    let one = Selection::new([0, 60, 0], [0, 60, 0]);
+    let older = prepare(&journal, &world, one, stone())?;
+    let list = batches(older.changes.clone());
+    let intent = Intent {
+        actor: "one",
+        kind: EditKind::Edit,
+        plan: Value::Null,
+    };
+    let entry = journal.begin(intent, 1)?;
+    journal.record(&entry, &list[0])?;
+    journal.close()()?;
+    // The list of skipped blocks cannot be stored: its directory is a file.
+    let blobs = fixture.root.path().join("store/blobs");
+    std::fs::rename(&blobs, fixture.root.path().join("away"))?;
+    std::fs::write(&blobs, b"")?;
+    let result = journal.commit(&entry, &[Conflict::Block([0, 60, 0])]);
+    assert!(matches!(result, Err(Error::Unrecorded(_))));
+    std::fs::remove_file(&blobs)?;
+    std::fs::rename(fixture.root.path().join("away"), &blobs)?;
+    assert_eq!(journal.revision()?.counter, 1);
+    let result = apply(&journal, &mut world, "two", older, &Progress::default());
+    assert!(matches!(result, Err(Error::Edit(EditError::Stale))));
     Ok(())
 }

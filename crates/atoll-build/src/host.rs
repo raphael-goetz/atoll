@@ -173,6 +173,10 @@ impl Project {
             {
                 return Ok(None);
             }
+            // An edit whose rollback failed gets another chance before the last
+            // save. If that fails too, the session stays for the next poll.
+            let (bulk, engine) = (session.bulk.clone(), session.engine.clone());
+            spawn_blocking(move || bulk.repair(engine)).await??;
             let State::Live(session) = std::mem::replace(&mut *state, State::Failed) else {
                 return Err(Error::Unavailable);
             };
@@ -275,16 +279,13 @@ impl Config {
         // Nobody can join yet, so nothing else changes the world meanwhile.
         let recovered = {
             let (bulk, engine) = (bulk.clone(), engine.clone());
-            spawn_blocking(move || bulk.recover(engine)).await?
+            spawn_blocking(move || bulk.open(engine)).await?
         };
         match recovered {
             Ok(None) => {}
-            Ok(Some(edit)) => tracing::warn!(
-                edit = edit.number,
-                restored = edit.restored,
-                conflicts = edit.conflicts.len(),
-                "took back an edit that a crash interrupted"
-            ),
+            // Only a revision that was published with a part of an edit in
+            // it could bring one along, and `save` refuses that.
+            Ok(Some(edit)) => tracing::warn!(edit = edit.number, "took back an unfinished edit"),
             Err(error) => {
                 if let Ok(engine) = Arc::try_unwrap(engine) {
                     engine.shutdown().await?;
@@ -317,7 +318,8 @@ impl Loaded {
         spawn_blocking(move || {
             let world = self.root.join("instance/world");
             // The catalog drops files it does not know, the journal too. A
-            // part of an edit must never get there: its next load repairs it.
+            // part of an edit must never get there. The directory and the
+            // lease stay, but no host opens such a directory again yet.
             if journal::is_unfinished(&world)? {
                 return Err(Error::Recovery);
             }

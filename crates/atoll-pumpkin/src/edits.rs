@@ -8,7 +8,7 @@
 
 use std::{
     io::{self, Cursor},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -27,14 +27,13 @@ use pumpkin_nbt::{
     Nbt, NbtCompound, deserializer::NbtReadHelperJava, serializer::NbtWriteHelperJava, tag::NbtTag,
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_world::chunk_system::ChunkPos;
 use uuid::Uuid;
 
 use crate::{CommandError, EngineError, RunningEngine, blocks::BlockRuntime};
 
 /// Display entities an edit can place and take back.
 const DISPLAYS: [&str; 3] = ["block_display", "item_display", "text_display"];
-/// Changes between two looks at the clock.
-const CLOCK_INTERVAL: usize = 8;
 /// How long to wait when the tick queue is full.
 const QUEUE_RETRY: Duration = Duration::from_millis(50);
 
@@ -64,6 +63,9 @@ pub struct EditDisplay {
     /// Whether the display has no translation or rotation of its own, which a
     /// mirror image would have to change. Read from `nbt`, ignored on writes.
     pub untransformed: bool,
+    /// Whether it carries or rides another entity. An edit leaves it alone,
+    /// because the engine cannot mount it again. Never part of `nbt`.
+    pub stacked: bool,
 }
 
 /// One block to write.
@@ -80,10 +82,10 @@ pub struct BlockWrite {
 /// One display to add or remove.
 #[derive(Clone, Debug)]
 pub enum DisplayWrite {
-    /// Add it, unless an entity with its UUID exists.
+    /// Add it, unless another entity with its UUID exists.
     Add(EditDisplay),
-    /// Remove the entity with this UUID, if it exists.
-    Remove(Uuid),
+    /// Remove it if it still looks like this.
+    Remove(EditDisplay),
 }
 
 /// Blocks, then displays.
@@ -95,10 +97,20 @@ pub struct EditBatch {
     pub displays: Vec<DisplayWrite>,
 }
 
+/// What a write left alone, because it no longer was what the edit expects or
+/// because the engine refused it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct EditSkipped {
+    /// Positions.
+    pub blocks: Vec<[i32; 3]>,
+    /// UUIDs of displays.
+    pub displays: Vec<Uuid>,
+}
+
 /// How to write a batch.
 #[derive(Clone)]
 pub struct EditOptions {
-    /// Time one tick may spend. Every tick writes at least a few blocks.
+    /// Time one tick may spend. Every tick writes at least one change.
     pub budget: Duration,
     /// Update neighbors as if the blocks were placed by hand.
     pub neighbors: bool,
@@ -209,6 +221,89 @@ pub fn canonical_entity(state: u16, nbt: Option<&[u8]>) -> Option<Option<Vec<u8>
     entity_bytes(&*entity).map(Some)
 }
 
+/// Values that the engine changes from tick to tick while the block does what
+/// it is there for. Contents and settings are not among them.
+fn counters(id: &str) -> &'static [&'static str] {
+    match id.strip_prefix("minecraft:").unwrap_or(id) {
+        "hopper" => &["TransferCooldown"],
+        "furnace" | "smoker" | "blast_furnace" => &[
+            "cooking_total_time",
+            "cooking_time_spent",
+            "lit_total_time",
+            "lit_time_remaining",
+        ],
+        "brewing_stand" => &["BrewTime", "total_brew_time"],
+        "campfire" => &["CookingTimes", "CookingTotalTimes"],
+        "mob_spawner" => &["Delay"],
+        "trial_spawner" => &[
+            "registered_players",
+            "current_mobs",
+            "cooldown_ends_at",
+            "next_mob_spawns_at",
+            "total_mobs_spawned",
+            "spawn_data",
+            "ejecting_loot_table",
+        ],
+        "beacon" => &["Levels"],
+        "conduit" => &["Target"],
+        "creaking_heart" => &["creaking"],
+        "crafter" => &["crafting_ticks_remaining"],
+        "end_gateway" => &["Age"],
+        "jukebox" => &["ticks_since_song_started"],
+        "potent_sulfur" => &["countdown"],
+        "comparator" => &["OutputSignal"],
+        "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker" => {
+            &["listener", "last_vibration_frequency"]
+        }
+        _ => &[],
+    }
+}
+
+/// Block entity data without its counters.
+fn settled(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut nbt = decode(bytes)?;
+    let id = nbt.get_string("id")?.to_owned();
+    for name in counters(&id) {
+        nbt.child_tags.remove(*name);
+    }
+    if id == "minecraft:beehive"
+        && let Some(NbtTag::List(bees)) = nbt.child_tags.get_mut("bees")
+    {
+        for bee in bees {
+            if let NbtTag::Compound(bee) = bee {
+                bee.child_tags.remove("ticks_in_hive");
+            }
+        }
+    }
+    encode(&nbt)
+}
+
+/// Whether two contents are the same for an edit. A block entity that ticks
+/// changes its counters all the time: they do not count, but a record keeps
+/// them.
+pub fn same_block(a: &EditBlock, b: &EditBlock) -> bool {
+    a.state == b.state
+        && a.custom == b.custom
+        && (a.entity == b.entity
+            || match (&a.entity, &b.entity) {
+                (Some(a), Some(b)) => settled(a).is_some_and(|a| Some(a) == settled(b)),
+                _ => false,
+            })
+}
+
+/// Whether two displays are the same for an edit. A world may keep an angle in
+/// another range or lose its last bits.
+pub fn same_display(a: &EditDisplay, b: &EditDisplay) -> bool {
+    let same_angle = |(a, b): (f32, f32)| {
+        let turn = (a - b).rem_euclid(360.0);
+        turn.min(360.0 - turn) < 0.001
+    };
+    a.id == b.id
+        && a.position.map(f64::to_bits) == b.position.map(f64::to_bits)
+        && a.rotation.into_iter().zip(b.rotation).all(same_angle)
+        && a.nbt == b.nbt
+}
+
 fn decode(bytes: &[u8]) -> Option<NbtCompound> {
     let mut reader = NbtReadHelperJava::new(Cursor::new(bytes));
     Some(Nbt::read_unnamed(&mut reader).ok()?.root_tag)
@@ -304,7 +399,7 @@ fn write(
 ) -> bool {
     let [x, y, z] = change.position;
     let position = BlockPos::new(x, y, z);
-    if read(world, runtime, position).as_ref() != Some(&change.old) {
+    if !read(world, runtime, position).is_some_and(|now| same_block(&now, &change.old)) {
         return false;
     }
     let (Some(mut old), Some(new)) = (
@@ -325,13 +420,22 @@ fn write(
         let custom = logical.is_some();
         // The runtime's commit knows no flags. Take a container away first,
         // or it spills what the journal already holds.
-        if custom && change.old.entity.is_some() {
+        let container = if custom {
+            change.old.entity.as_ref()
+        } else {
+            None
+        };
+        if container.is_some() {
             world.remove_block_entity(&position);
         }
         // One commit of the carrier and its data, under the chunk's lock.
         if change.old.custom != change.new.custom
             && runtime.write(world, position, logical, old).is_err()
         {
+            // The block stayed, so its contents have to stay too.
+            if let Some(entity) = container.and_then(|bytes| block_entity(bytes, position)) {
+                world.add_block_entity(entity);
+            }
             return false;
         }
         if custom {
@@ -372,6 +476,7 @@ fn display_of(entity: &dyn EntityBase) -> Option<EditDisplay> {
     entity.write_nbt(&mut nbt);
     for key in [
         "UUID",
+        "Passengers",
         "Pos",
         "Rotation",
         "Motion",
@@ -389,6 +494,7 @@ fn display_of(entity: &dyn EntityBase) -> Option<EditDisplay> {
         position: [position.x, position.y, position.z],
         rotation: [base.yaw.load().rem_euclid(360.0), base.pitch.load()],
         untransformed: untransformed(&nbt),
+        stacked: base.has_passengers() || base.has_vehicle(),
         nbt: encode(&nbt)?,
     })
 }
@@ -426,15 +532,37 @@ fn display_entity(world: &Arc<World>, display: &EditDisplay) -> Option<Arc<dyn E
         .then_some(entity)
 }
 
+/// Add or remove one display. Returns false if it was left alone.
+fn write_display(world: &Arc<World>, change: &DisplayWrite) -> bool {
+    match change {
+        DisplayWrite::Add(display) => match world.get_entity_by_uuid(display.id) {
+            Some(entity) => display_of(&*entity).is_some_and(|now| same_display(&now, display)),
+            None => display_entity(world, display).is_some_and(|entity| world.spawn_entity(entity)),
+        },
+        DisplayWrite::Remove(display) => {
+            let Some(entity) = world.get_entity_by_uuid(display.id) else {
+                return false;
+            };
+            let same =
+                display_of(&*entity).is_some_and(|now| !now.stacked && same_display(&now, display));
+            if same {
+                world.remove_entity(&*entity);
+            }
+            same
+        }
+    }
+}
+
 /// Write from `next` until the batch or the budget ends. Returns where to go
-/// on. Every call writes at least [`CLOCK_INTERVAL`] changes.
+/// on. Every call writes at least one change and overruns the budget by one at
+/// most.
 fn slice(
     world: &Arc<World>,
     runtime: Option<&Arc<BlockRuntime>>,
     batch: &EditBatch,
     mut next: usize,
     options: &EditOptions,
-    skipped: &mut Vec<[i32; 3]>,
+    skipped: &mut EditSkipped,
 ) -> usize {
     let start = Instant::now();
     // The edit restores contents itself: nothing may drop or spill.
@@ -449,30 +577,18 @@ fn slice(
     };
     let first = next;
     while next < batch.blocks.len() + batch.displays.len() {
-        if next > first
-            && (next - first).is_multiple_of(CLOCK_INTERVAL)
-            && start.elapsed() >= options.budget
-        {
+        if next > first && start.elapsed() >= options.budget {
             break;
         }
         if let Some(change) = batch.blocks.get(next) {
             if !write(world, runtime, change, flags) {
-                skipped.push(change.position);
+                skipped.blocks.push(change.position);
             }
         } else {
-            match &batch.displays[next - batch.blocks.len()] {
-                DisplayWrite::Add(display) => {
-                    if world.get_entity_by_uuid(display.id).is_none()
-                        && let Some(entity) = display_entity(world, display)
-                    {
-                        world.spawn_entity(entity);
-                    }
-                }
-                DisplayWrite::Remove(id) => {
-                    if let Some(entity) = world.get_entity_by_uuid(*id) {
-                        world.remove_entity(&*entity);
-                    }
-                }
+            let change = &batch.displays[next - batch.blocks.len()];
+            if !write_display(world, change) {
+                let (DisplayWrite::Add(display) | DisplayWrite::Remove(display)) = change;
+                skipped.displays.push(display.id);
             }
         }
         next += 1;
@@ -494,6 +610,18 @@ impl RunningEngine {
             self.blocks.runtime().as_ref(),
             BlockPos::new(x, y, z),
         )
+    }
+
+    /// Load the saved entities of a chunk, so that [`Self::edit_displays`]
+    /// finds the displays in it without a player nearby. Call it after
+    /// [`Self::hold_build_chunk`], whose ticket keeps them loaded.
+    pub async fn load_edit_displays(&self, [x, z]: [i32; 2]) -> Result<(), EngineError> {
+        let world = self.build_world().ok_or(EngineError::ChunkUnavailable)?;
+        if world.load_held_entity_chunk(ChunkPos::new(x, z)).await {
+            Ok(())
+        } else {
+            Err(EngineError::ChunkUnavailable)
+        }
     }
 
     /// Read the loaded displays of a build world between two blocks, both
@@ -524,19 +652,19 @@ impl RunningEngine {
     }
 
     /// Write a batch over as many ticks as its budget needs. The caller holds
-    /// a ticket for every chunk and has journaled the batch. Returns the
-    /// positions that no longer had their old content and were left alone.
+    /// a ticket for every chunk and has journaled the batch. Returns what no
+    /// longer had its old content and was left alone.
     ///
     /// Dropping the future stops after the slice that is already queued.
     pub async fn write_edit(
         &self,
         batch: Arc<EditBatch>,
         options: EditOptions,
-    ) -> Result<Vec<[i32; 3]>, EditWriteError> {
+    ) -> Result<EditSkipped, EditWriteError> {
         let world = self.build_world().ok_or(EngineError::ChunkUnavailable)?;
         let runtime = self.blocks.runtime();
         let total = batch.blocks.len() + batch.displays.len();
-        let mut skipped = Vec::new();
+        let mut skipped = EditSkipped::default();
         let mut next = 0;
         while next < total {
             let command = {
@@ -546,7 +674,7 @@ impl RunningEngine {
                     if !(options.allowed)() {
                         return None;
                     }
-                    let mut skipped = Vec::new();
+                    let mut skipped = EditSkipped::default();
                     let end = slice(
                         &world,
                         runtime.as_ref(),
@@ -571,7 +699,8 @@ impl RunningEngine {
             let (_, result) = receipt.wait().await.map_err(EngineError::from)?;
             let (end, left_alone) = result.ok_or(EditWriteError::Denied)?;
             (options.written)((end - next) as u64);
-            skipped.extend(left_alone);
+            skipped.blocks.extend(left_alone.blocks);
+            skipped.displays.extend(left_alone.displays);
             next = end;
         }
         Ok(skipped)
@@ -588,20 +717,38 @@ impl RunningEngine {
         let storage = self.storage.upgrade().ok_or(CommandError::Closed)?;
         let server = Arc::clone(&self.server);
         let blocks = Arc::clone(&self.blocks);
-        let receipt = self.commands().try_enqueue(move |_| {
-            let Some(writer) = &storage.writer else {
-                return Err(EngineError::Checkpoint("this world has no writer".into()));
+        // A full queue drops the command. Keep the step for the next try.
+        let step = Arc::new(Mutex::new(Some(step)));
+        loop {
+            let (storage, server) = (Arc::clone(&storage), Arc::clone(&server));
+            let (blocks, step) = (Arc::clone(&blocks), Arc::clone(&step));
+            let command = move |_: &crate::TickContext<'_>| {
+                let Some(writer) = &storage.writer else {
+                    return Err(EngineError::Checkpoint("this world has no writer".into()));
+                };
+                writer.check()?;
+                let start = Instant::now();
+                let result = server
+                    .runtime
+                    .block_on(server.checkpoint(|| {
+                        blocks.save().map_err(|error| error.to_string())?;
+                        let step = step.lock().unwrap_or_else(PoisonError::into_inner).take();
+                        step.map_or(Ok(()), |step| step().map_err(|error| error.to_string()))
+                    }))
+                    .map_err(EngineError::Checkpoint);
+                // The game waits for all of it.
+                tracing::info!(
+                    elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "saved the world inside a tick to end an edit"
+                );
+                result
             };
-            writer.check()?;
-            server
-                .runtime
-                .block_on(server.checkpoint(|| {
-                    blocks.save().map_err(|error| error.to_string())?;
-                    step().map_err(|error| error.to_string())
-                }))
-                .map_err(EngineError::Checkpoint)
-        })?;
-        receipt.wait().await?.1
+            match self.commands().try_enqueue(command) {
+                Ok(receipt) => return receipt.wait().await?.1,
+                Err(CommandError::Full) => tokio::time::sleep(QUEUE_RETRY).await,
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 }
 

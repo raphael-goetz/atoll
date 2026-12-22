@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-pub use clipboard::{Clipboard, copy};
+pub use clipboard::{Clipboard, Omitted, copy};
 pub use history::{Conflict, Inverse, invert, redo, rollback, undo};
 pub use mask::Mask;
 pub use operation::Operation;
@@ -52,6 +52,9 @@ pub enum EditError {
     /// The builder may not edit everything the plan touches.
     #[error("the edit reaches blocks this builder may not change")]
     Forbidden,
+    /// [`PhysicsPolicy::Neighbors`] was asked for.
+    #[error("updating the neighbors of an edit is not available yet")]
+    NeighborsUnavailable,
     /// The affected volume leaves the world.
     #[error("the edit leaves the world")]
     OutOfWorld,
@@ -184,6 +187,10 @@ pub struct Display {
     /// Whether a mirror image needs nothing but another yaw. False for a
     /// display with its own transformation matrix.
     pub mirrors: bool,
+    /// Whether it carries or rides another entity. No edit touches or copies
+    /// such a display, because the engine cannot mount it again. A record
+    /// never holds one.
+    pub stacked: bool,
 }
 
 /// Whether two records mean the same display in the same place. A world may
@@ -263,6 +270,11 @@ pub trait View {
     fn cell(&self, pos: Pos) -> Option<Cell>;
     /// Every display whose position lies in the area, in any order.
     fn displays(&self, area: &Selection) -> Vec<Display>;
+    /// Whether a cell still holds what a record says. An adapter ignores what
+    /// a ticking block entity changes by itself, such as a hopper's cooldown.
+    fn same(&self, now: &Cell, recorded: &Cell) -> bool {
+        now == recorded
+    }
 }
 
 /// The block registry, as far as an edit needs it.
