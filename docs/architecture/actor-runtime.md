@@ -61,9 +61,12 @@ compiler refuses a build whose hitbox names a bone the rig lacks or has twice.
   the actor generation, the pairing, the world, the player's view ray against
   the exact boxes, the reach and the actor's optional permission node. It never
   reads the hit position the client claims.
-- **Limits:** the reach is the player's attribute plus `REACH_MARGIN` (one
+- **Tolerances:** the reach is the player's attribute plus `REACH_MARGIN` (one
   block). The ray is tested against the last `POSE_HISTORY` (five) poses, with
-  the player's current view first and the view at the click second.
+  the player's current view first and the view at the click second. The client
+  sends the view it clicked with after the click, so a click that only missed is
+  judged once more at the next boundary with the view of that tick. Any other
+  refusal is final. At most eight clicks per player wait at a time.
 - **Result:** `Actors::subscribe_hitboxes` receives one event per accepted
   click, for the box the ray meets first. A player causes at most one attack
   and one use per actor and tick. Attack events carry no damage amount. Health,

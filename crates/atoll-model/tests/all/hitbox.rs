@@ -214,3 +214,44 @@ fn authored_bone_names_resolve_or_are_refused() {
         Err(HitboxError::AmbiguousBone("body".into()))
     );
 }
+
+#[test]
+fn a_click_and_its_look_count_in_either_order_around_a_boundary() {
+    let old = Sight::new([0.; 3], 180., 0.).unwrap();
+    let new = Sight::new([0.; 3], 0., 0.).unwrap();
+    let mut boxes = paired(vec![cube(2., None)]);
+    boxes.advance(at(0.), &[]).unwrap();
+    let judge = |aim: &mut Aim, current| {
+        aim.judge(Some(current), |sights| boxes.check(&attempt(sights)))
+            .map(|result| result.map(|hit| hit.hitbox))
+    };
+
+    // Click, boundary, look, boundary.
+    let mut aim = Aim::new(old);
+    assert_eq!(judge(&mut aim, old), None);
+    assert_eq!(judge(&mut aim, new), Some(Ok(0)));
+    // Click, look, boundary.
+    assert_eq!(judge(&mut Aim::new(old), new), Some(Ok(0)));
+    // Look, click, boundary, even if the player looks away right after.
+    assert_eq!(judge(&mut Aim::new(new), new), Some(Ok(0)));
+    assert_eq!(judge(&mut Aim::new(new), old), Some(Ok(0)));
+    // A real miss is refused at the second boundary, not kept again.
+    let mut aim = Aim::new(old);
+    assert_eq!(judge(&mut aim, old), None);
+    assert_eq!(judge(&mut aim, old), Some(Err(Refusal::Missed)));
+}
+
+#[test]
+fn only_a_miss_waits_for_the_next_boundary() {
+    let ahead = Sight::new([0.; 3], 0., 0.).unwrap();
+    for refusal in [
+        Refusal::Stale,
+        Refusal::Unpaired,
+        Refusal::WrongWorld,
+        Refusal::OutOfReach,
+        Refusal::Forbidden,
+    ] {
+        let result = Aim::new(ahead).judge(Some(ahead), |_| Err::<(), _>(refusal));
+        assert_eq!(result, Some(Err(refusal)));
+    }
+}

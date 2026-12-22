@@ -7,6 +7,7 @@
 //! transform metadata relative to the actor's anchor is narrowed to floats.
 
 mod adapter;
+mod aim;
 mod display;
 mod feed;
 mod hitbox;
@@ -22,6 +23,7 @@ use atoll_content::Key;
 use crate::{BakedRig, RigNode, RuntimeDisplay, RuntimeRig};
 
 pub use adapter::*;
+pub use aim::*;
 pub use display::*;
 pub use feed::*;
 pub use hitbox::*;

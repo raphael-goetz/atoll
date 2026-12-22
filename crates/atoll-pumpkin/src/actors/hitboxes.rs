@@ -11,7 +11,7 @@ use std::{
 };
 
 use atoll_model::rig::{
-    Affine, Attempt, ClickZone, Hitboxes, Interaction, Refusal, RigInstance, Sight, ViewerId,
+    Affine, Aim, Attempt, ClickZone, Hitboxes, Interaction, Refusal, RigInstance, Sight, ViewerId,
     VolumeChange, VolumeFeed,
 };
 use atoll_types::PlayerId;
@@ -30,7 +30,8 @@ use uuid::Uuid;
 
 use super::{ActorId, Inner, Metrics, Queue, Session, State, Step, Total, lock, wire};
 
-/// Clicks on actors one viewer can queue per tick. Vanilla sends one.
+/// Clicks on actors one viewer can have waiting, including one kept for a
+/// second boundary. Vanilla sends one per tick.
 pub const MAX_CLICKS: usize = 8;
 
 /// One box of one actor incarnation.
@@ -77,7 +78,7 @@ pub(super) struct Click {
     viewer: ViewerId,
     actor: ActorId,
     action: Interaction,
-    sight: Sight,
+    aim: Aim,
     reach: f64,
 }
 
@@ -263,13 +264,14 @@ impl Inner {
             && player.living_entity.health.load() > 0.;
         let queued = state.clicks.iter().filter(|c| c.viewer == viewer).count();
         // The view of this moment. The look packet of the client tick that
-        // clicked follows the click, so the boundary adds the later view.
+        // clicked follows the click, so the boundary adds the later view. If
+        // the look misses that boundary too, `Aim` waits for the next one.
         match sight(player) {
             Some(sight) if able && queued < MAX_CLICKS => state.clicks.push(Click {
                 viewer,
                 actor,
                 action,
-                sight,
+                aim: Aim::new(sight),
                 reach: player.entity_interaction_range(),
             }),
             _ => self.metrics.add(Total::Refused, 1),
@@ -279,7 +281,8 @@ impl Inner {
 
     /// Decide the queued clicks against the poses viewers had before this
     /// tick's step. One player causes at most one hit per actor, action and
-    /// tick, however many boxes the clicks named.
+    /// tick, however many boxes the clicks named. A click whose rays all
+    /// missed stays queued for exactly one more boundary.
     pub(super) fn judge(
         &self,
         server: &Server,
@@ -288,9 +291,10 @@ impl Inner {
         events: &mut Vec<HitboxEvent>,
     ) {
         let mut accepted = BTreeSet::new();
-        for click in std::mem::take(&mut state.clicks) {
-            match decide(server, state, sessions, &click) {
-                Ok(hit) => {
+        for mut click in std::mem::take(&mut state.clicks) {
+            match decide(server, state, sessions, &mut click) {
+                None => state.clicks.push(click),
+                Some(Ok(hit)) => {
                     let attack = click.action == Interaction::Attack;
                     if accepted.insert((click.viewer, click.actor, attack)) {
                         self.metrics.add(Total::Hits, 1);
@@ -299,7 +303,7 @@ impl Inner {
                         self.metrics.add(Total::Refused, 1);
                     }
                 }
-                Err(refusal) => {
+                Some(Err(refusal)) => {
                     tracing::debug!(actor = click.actor.0, %refusal, "Actor click refused");
                     self.metrics.add(Total::Refused, 1);
                 }
@@ -308,42 +312,49 @@ impl Inner {
     }
 }
 
+/// `None` if the click has to wait for the next boundary.
 fn decide(
     server: &Server,
     state: &State,
     sessions: &BTreeMap<ViewerId, Session>,
-    click: &Click,
-) -> Result<ActorHit, Refusal> {
-    let session = sessions.get(&click.viewer).ok_or(Refusal::Unpaired)?;
-    let children = state
+    click: &mut Click,
+) -> Option<Result<ActorHit, Refusal>> {
+    let Some(session) = sessions.get(&click.viewer) else {
+        return Some(Err(Refusal::Unpaired));
+    };
+    let Some(children) = state
         .actors
         .get(&click.actor)
         .filter(|actor| !actor.removing)
         .and_then(|actor| actor.children.as_ref())
-        .ok_or(Refusal::Stale)?;
+    else {
+        return Some(Err(Refusal::Stale));
+    };
     let player = &session.player;
     let uuid = player.gameprofile.id;
     let permitted = children.permission.as_ref().is_none_or(|node| {
         let level = player.permission_lvl.load();
         server.permission_manager.has_permission(&uuid, node, level)
     });
-    let sights: Vec<Sight> = sight(player).into_iter().chain([click.sight]).collect();
-    let hit = children.boxes.check(&Attempt {
-        viewer: click.viewer,
-        actor: click.actor,
-        world: session.world,
-        sights: &sights,
-        reach: click.reach,
-        permitted,
+    let (viewer, actor, reach) = (click.viewer, click.actor, click.reach);
+    let result = click.aim.judge(sight(player), |sights| {
+        children.boxes.check(&Attempt {
+            viewer,
+            actor,
+            world: session.world,
+            sights,
+            reach,
+            permitted,
+        })
     })?;
-    Ok(ActorHit {
+    Some(result.map(|hit| ActorHit {
         tick: state.tick,
         player: PlayerId(uuid),
         hitbox: HitboxId {
-            actor: click.actor,
+            actor,
             index: hit.hitbox,
         },
         action: click.action,
         distance: hit.distance,
-    })
+    }))
 }
