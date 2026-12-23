@@ -145,6 +145,18 @@ fn writer_and_metadata_races_have_one_winner_and_stale_owner_is_fenced() -> Resu
         maps.close_workspace(&owner),
         Err(WorldError::Conflict)
     ));
+    // The race for the metadata starts when no session holds the branch.
+    assert!(matches!(
+        maps.update_metadata(
+            SCOPE,
+            map.id,
+            "main",
+            first.id(),
+            &maps.metadata(first.id())?
+        ),
+        Err(WorldError::InUse { .. })
+    ));
+    maps.close_workspace(&next)?;
     let change = |max| {
         let mut metadata = maps.metadata(first.id())?;
         metadata.players.max = max;
