@@ -151,6 +151,7 @@ pub(super) async fn connect(
     let (updates, events) = broadcast::channel(512);
     let (location, position) = watch::channel([0.0; 3]);
     let mut play = Play::new(writer, updates, location);
+    play.observe_effects = options.observe_effects;
     play.observe_chunks = options.observe_chunks;
     play.pack_responses = options.pack_responses.into_iter();
     play.lenient = options.lenient;
@@ -218,6 +219,7 @@ struct Play {
     auto_respawn: bool,
     first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
+    observe_effects: bool,
     interactions: HashSet<i32>,
 }
 
@@ -240,6 +242,7 @@ impl Play {
             auto_respawn: true,
             first_batch: watch::Sender::new(None),
             players: HashMap::new(),
+            observe_effects: false,
             interactions: HashSet::new(),
         }
     }
@@ -438,6 +441,11 @@ impl Play {
             && let Some(event) = super::terrain::observe(bytes, self.observe_chunks)?
         {
             self.emit(event);
+        }
+        if self.observe_effects
+            && let Some(effect) = atoll_wire::effects::decode(bytes)?
+        {
+            self.emit(BotEvent::Effect(effect));
         }
         Ok(packet)
     }
