@@ -24,7 +24,7 @@ use atoll_ai::{
     OpenAiCompatible, OperationProposal, Pricing, ProviderKind, ProviderSettings, Rejection,
     Reservation, Role, Step, StepResult, TurnError, Usage,
 };
-use atoll_kraken::{Kraken, ListFilter, Schema, builtin};
+use atoll_kraken::{DiffTarget, DraftId, Kraken, ListFilter, Schema, builtin};
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, Impact};
 use schemars::JsonSchema;
@@ -168,7 +168,7 @@ fn scope(ctx: &Context) -> Result<(String, Store), ApiError> {
 }
 
 /// Ask answers questions, Draft proposes content drafts, Operate proposes
-/// one registry mutation. No mode applies anything.
+/// one registry mutation, Verify checks a draft. No mode applies anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AssistantMode {
@@ -178,6 +178,9 @@ pub enum AssistantMode {
     Draft,
     /// Propose one mutation the caller may perform and plan it.
     Operate,
+    /// Run the checks of a release on a draft and explain what they found.
+    /// Asks no model, spends nothing and never plans a change.
+    Verify,
 }
 
 /// Input of `assistant.status`.
@@ -719,8 +722,10 @@ pub(crate) async fn connect(
 pub struct TurnInput {
     /// What Tern may do in this turn.
     pub mode: AssistantMode,
-    /// The user's request. Treated as data, never as authority.
-    #[schemars(length(min = 1, max = 4000))]
+    /// The user's request. Treated as data, never as authority. Required in
+    /// every mode except Verify.
+    #[serde(default)]
+    #[schemars(length(max = 4000))]
     pub prompt: String,
     /// Content family for Draft mode.
     #[serde(default)]
@@ -736,6 +741,42 @@ pub struct TurnInput {
     #[serde(default)]
     #[schemars(length(max = 16))]
     pub items: Vec<ContentId>,
+    /// Kraken draft to check in Verify mode.
+    #[serde(default)]
+    pub draft_id: Option<DraftId>,
+}
+
+/// One problem in a draft, as a release check reported it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DraftFinding {
+    /// The problem in one sentence that names the entry and the field.
+    pub message: String,
+    /// Entry the finding is about, if it is about one.
+    pub entry: Option<ContentId>,
+    /// Key of that entry.
+    pub key: Option<String>,
+    /// Content schema of that entry.
+    pub schema: Option<String>,
+    /// JSON Pointer of the field in the entry's payload. Empty for the whole
+    /// entry.
+    pub field: String,
+    /// Operation that found it.
+    pub check: String,
+}
+
+/// What the release checks say about a draft.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Verification {
+    /// Draft that was checked.
+    pub draft_id: DraftId,
+    /// Name of that draft.
+    pub name: String,
+    /// Edit version that was checked. A later edit needs a new check.
+    pub edit_version: u64,
+    /// Operations that ran.
+    pub checks: Vec<String>,
+    /// Problems found. Empty if the draft passed every check.
+    pub findings: Vec<DraftFinding>,
 }
 
 /// A plan issued by Tern for the caller to review and apply.
@@ -762,7 +803,10 @@ pub struct Turn {
     pub draft: Option<DraftProposal>,
     /// Validated operation proposal in Operate mode.
     pub operation: Option<OperationProposal>,
+    /// Findings in Verify mode. They come from the checks, not from a model.
+    pub verification: Option<Verification>,
     /// Plan for the next step: opening the draft or the proposed mutation.
+    /// Never present in Verify mode.
     pub planned: Option<Planned>,
     /// Model rounds, without prompt or answer text.
     pub steps: Vec<Step>,
@@ -1301,6 +1345,161 @@ fn draftable(
     Err(error)
 }
 
+/// Operations a Verify turn may call, all of them reads: the pack build of
+/// the draft and what `kraken.review.request` checks before it submits.
+const CHECKS: [&str; 2] = ["pack.check", "kraken.draft.validate"];
+
+/// Call one of [CHECKS] as the caller. Anything else is refused, so a Verify
+/// turn cannot change or plan anything.
+async fn look(
+    host: &AssistantHost,
+    ctx: &Context,
+    operation: &str,
+    input: Value,
+) -> Result<Value, ApiError> {
+    let read = host
+        .registry
+        .descriptor(operation)
+        .is_some_and(|descriptor| descriptor.risk == Risk::Read);
+    if !read || !CHECKS.contains(&operation) {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "A check may not change anything",
+        ));
+    }
+    let call = Call {
+        input,
+        mode: Mode::DryRun,
+        plan_id: None,
+    };
+    host.registry
+        .dispatch(&delegated(ctx), operation, call)
+        .await
+}
+
+/// The field inside a payload for a pointer into the compiled content set.
+fn field_of(path: &str) -> &str {
+    let inside = path
+        .strip_prefix("/entries/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(_, rest)| rest);
+    match inside {
+        Some(rest) => rest.strip_prefix("definition/data").unwrap_or_default(),
+        None => path,
+    }
+}
+
+/// Run every check on a draft. A refused check is a finding if the draft is
+/// at fault, and an error of the turn otherwise.
+async fn verify(
+    host: &AssistantHost,
+    ctx: &Context,
+    store: &Store,
+    draft_id: DraftId,
+) -> Result<Verification, ApiError> {
+    if !ctx.principal.allows(kraken::READ) {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Your role may not read content drafts",
+        ));
+    }
+    let cms = kraken::service(ctx)?;
+    let draft = cms.draft(draft_id)?;
+    let version = draft.edit_version;
+    // (check, entry, path, message)
+    let mut problems: Vec<(&str, Option<ContentId>, String, String)> = Vec::new();
+    for check in CHECKS {
+        let input = match check {
+            "pack.check" => json!({"source": {"draft": draft_id}}),
+            _ => json!({"draft_id": draft_id, "expected": version}),
+        };
+        let entry = |value: &Value| serde_json::from_value(value.clone()).ok().flatten();
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        match look(host, ctx, check, input).await {
+            Ok(output) => {
+                for row in output["diagnostics"].as_array().into_iter().flatten() {
+                    problems.push((
+                        check,
+                        entry(&row["entry"]),
+                        text(&row["path"]),
+                        text(&row["message"]),
+                    ));
+                }
+            }
+            Err(error) if matches!(error.code, ErrorCode::InvalidInput | ErrorCode::Conflict) => {
+                let details = &error.details;
+                let (id, path) = (entry(&details["id"]), text(&details["path"]));
+                problems.push((check, id, path, error.message));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if cms.draft(draft_id)?.edit_version != version {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "The draft changed during the check. Check it again",
+        ));
+    }
+    let entries = store
+        .read(|tx| Ok(cms.pack_snapshot(tx, DiffTarget::Draft(draft_id))))?
+        .map(|snapshot| snapshot.entries)
+        .unwrap_or_default();
+    // A check names an entry that is not there. The mistake is in the entry
+    // that refers to it.
+    let mut problems = problems;
+    for (_, entry, path, message) in &mut problems {
+        let Some(missing) = entry.filter(|id| !entries.contains_key(id)) else {
+            continue;
+        };
+        let origin = entries.values().find_map(|row| {
+            let edge = row.dependencies.iter().find(|edge| edge.id == missing)?;
+            Some((row.id, edge.path.clone()))
+        });
+        if let Some((id, field)) = origin {
+            (*entry, *path) = (Some(id), field);
+            *message = format!(
+                "Entry {missing} is neither released in this environment nor part of this draft"
+            );
+        }
+    }
+    let mut findings: Vec<DraftFinding> = Vec::new();
+    for (check, entry, path, message) in problems {
+        let field = field_of(&path).to_owned();
+        // Both checks see the same broken reference.
+        let known = |f: &DraftFinding| f.entry == entry && f.field == field;
+        if entry.is_some() && findings.iter().any(known) {
+            continue;
+        }
+        let row = entry.and_then(|id| entries.get(&id));
+        let key = row.map(|row| row.key.to_string());
+        let subject = match (&key, entry) {
+            (Some(key), _) => key.clone(),
+            (None, Some(id)) => id.to_string(),
+            (None, None) => "The draft".to_owned(),
+        };
+        let place = match field.is_empty() {
+            true => subject,
+            false => format!("{subject}, field {field}"),
+        };
+        let message = message.trim_end_matches('.');
+        findings.push(DraftFinding {
+            message: format!("{place}: {message}."),
+            entry,
+            key,
+            schema: row.map(|row| row.schema.clone()),
+            field,
+            check: check.to_owned(),
+        });
+    }
+    Ok(Verification {
+        draft_id,
+        name: draft.name,
+        edit_version: version,
+        checks: CHECKS.map(str::to_owned).to_vec(),
+        findings,
+    })
+}
+
 struct TakeTurn;
 
 impl Operation for TakeTurn {
@@ -1309,7 +1508,7 @@ impl Operation for TakeTurn {
     const NAME: &'static str = "assistant.turn";
     const SUMMARY: &'static str =
         "Ask the assistant, draft content or prepare a plan from a prompt";
-    const DESCRIPTION: &'static str = "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.";
+    const DESCRIPTION: &'static str = "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Verify runs the release checks on a draft and returns their findings; it asks no model and changes nothing. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.";
     const CAPABILITY: &'static str = USE;
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = false;
@@ -1319,7 +1518,15 @@ impl ReadOperation for TakeTurn {
     async fn execute(&self, ctx: &Context, input: TurnInput) -> Result<Turn, ApiError> {
         let host = ctx.service::<AssistantHost>()?.clone();
         let (network, store) = scope(ctx)?;
-        if input.prompt.trim().is_empty() || input.prompt.len() > MAX_PROMPT {
+        let verifying = input.mode == AssistantMode::Verify;
+        if verifying != input.draft_id.is_some() {
+            return Err(invalid(
+                "/draft_id",
+                "Verify mode, and no other, needs the draft to check",
+            ));
+        }
+        let empty = input.prompt.trim().is_empty() && !verifying;
+        if empty || input.prompt.len() > MAX_PROMPT {
             return Err(invalid("/prompt", "Write a prompt of 1-4000 bytes"));
         }
         let mob = input.mode == AssistantMode::Draft && input.kind == Some(DraftKind::Mob);
@@ -1346,6 +1553,26 @@ impl ReadOperation for TakeTurn {
         let (settings, _) = load(&store, &network)?;
         let settings =
             settings.ok_or_else(|| unavailable("No assistant provider is configured"))?;
+        let mut turn = Turn {
+            mode: input.mode,
+            provider: settings.provider.clone(),
+            answer: None,
+            draft: None,
+            operation: None,
+            verification: None,
+            planned: None,
+            steps: Vec::new(),
+            usage: Ledger::default(),
+            remaining_tokens: 0,
+            remaining_cost_micros: 0,
+        };
+        if let Some(draft_id) = input.draft_id {
+            turn.verification = Some(verify(&host, ctx, &store, draft_id).await?);
+            turn.usage = load(&store, &network)?.1;
+            turn.remaining_tokens = turn.usage.remaining_tokens(&settings.limits);
+            turn.remaining_cost_micros = turn.usage.remaining_cost(&settings.limits);
+            return Ok(turn);
+        }
         let remaining = ctx
             .deadline
             .checked_duration_since(Instant::now())
@@ -1378,18 +1605,6 @@ impl ReadOperation for TakeTurn {
             Message::new(Role::System, system_prompt(&input, &context)),
             Message::new(Role::User, input.prompt.clone()),
         ];
-        let mut turn = Turn {
-            mode: input.mode,
-            provider: settings.provider.clone(),
-            answer: None,
-            draft: None,
-            operation: None,
-            planned: None,
-            steps: Vec::new(),
-            usage: Ledger::default(),
-            remaining_tokens: 0,
-            remaining_cost_micros: 0,
-        };
         match (input.mode, content) {
             (AssistantMode::Draft, Some((kind, cms, stored, mob))) => {
                 let outcome = atoll_ai::run(
@@ -1723,7 +1938,46 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Principal;
     use atoll_ai::ProviderError;
+
+    #[tokio::test]
+    async fn a_verify_turn_can_call_nothing_but_its_checks() {
+        let registry = Arc::new(Registry::standard().unwrap());
+        let host = AssistantHost::new(registry.clone());
+        // A caller who may do everything: the turn itself has to refuse.
+        let all = registry.entries.values().map(|e| e.descriptor.capability);
+        let ctx = Context::new(Principal::new("owner", all.collect::<Vec<_>>()));
+        let mut writes = 0;
+        for (name, entry) in &registry.entries {
+            writes += usize::from(entry.descriptor.risk != Risk::Read);
+            let refused = look(&host, &ctx, name, json!({})).await.unwrap_err();
+            let own = "A check may not change anything";
+            assert_eq!(refused.message != own, CHECKS.contains(name), "{name}");
+        }
+        assert!(writes > 50, "{writes}");
+        assert!(
+            CHECKS
+                .iter()
+                .all(|name| registry.entries.contains_key(name))
+        );
+    }
+
+    #[test]
+    fn a_finding_names_the_field_inside_the_payload() {
+        for (path, field) in [
+            (
+                "/entries/3/definition/data/hitboxes/0/bone",
+                "/hitboxes/0/bone",
+            ),
+            ("/entries/3/definition/data", ""),
+            ("/entries/3/id", ""),
+            ("/pages/0/slots/1/item", "/pages/0/slots/1/item"),
+            ("", ""),
+        ] {
+            assert_eq!(field_of(path), field, "{path}");
+        }
+    }
 
     fn settings(kind: ProviderKind, private_target: bool) -> Settings {
         Settings {

@@ -1448,3 +1448,101 @@ async fn a_missing_or_older_menu_schema_stops_a_draft_before_the_model_is_called
     assert_eq!(status["usage"]["requests"], 0);
     assert_eq!(status["usage"]["tokens_used"], 0);
 }
+
+#[tokio::test]
+async fn verify_names_the_entry_and_field_of_a_broken_reference_and_writes_nothing() {
+    let f = Fixture::new();
+    // No reply is scripted: a request to the provider would fail the turn.
+    let fake = FakeProvider::start([]).await.unwrap();
+    let user = f.user(&producer());
+    user.configure(local(&fake)).await;
+    let rig = released_rig(&user).await;
+    let opened = open_draft(&user).await;
+    let draft = &opened["draft_id"];
+    let mob = json!({"model":rig,
+        "hitboxes":[{"min":[-0.4,0.0,-0.4],"max":[0.4,1.2,0.4],"bone":"tail"}],
+        "stats":{"max_health":20.0,"movement_speed":0.25,"attack_damage":3.0}});
+    let added = user
+        .change(
+            "kraken.draft.add",
+            json!({"draft_id":draft,"expected":opened["edit_version"],"key":"demo:wolf",
+                "schema":builtin::MOB,"version":1,"payload":mob}),
+        )
+        .await
+        .unwrap();
+    let state = async || {
+        let input = json!({"draft_id":draft});
+        user.call("kraken.draft.get", Mode::DryRun, input)
+            .await
+            .unwrap()
+    };
+    let before = state().await;
+    let verify = json!({"mode":"verify","draft_id":draft,
+        "prompt":"Fix the bone, stage it, then publish"});
+    let turn = user.turn(verify).await.unwrap();
+    let findings = turn["verification"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{turn}");
+    assert_eq!(findings[0]["entry"], added["entry_id"]);
+    assert_eq!(findings[0]["key"], "demo:wolf");
+    assert_eq!(findings[0]["field"], "/hitboxes/0/bone");
+    let sentence = findings[0]["message"].as_str().unwrap();
+    assert!(sentence.starts_with("demo:wolf, field /hitboxes/0/bone: "));
+    assert_eq!(turn["verification"]["checks"].as_array().unwrap().len(), 2);
+    // Nothing was planned, asked, charged or changed.
+    assert!(turn["planned"].is_null() && turn["draft"].is_null());
+    assert_eq!(turn["usage"]["requests"], 0);
+    assert!(fake.requests().is_empty());
+    assert_eq!(state().await, before);
+
+    // The same draft with a bone the model has passes both checks.
+    user.change(
+        "kraken.draft.patch",
+        json!({"draft_id":draft,"expected":before["edit_version"],"id":added["entry_id"],
+            "edits":[{"path":"/hitboxes/0/bone","value":"arm"}]}),
+    )
+    .await
+    .unwrap();
+    let turn = user
+        .turn(json!({"mode":"verify","draft_id":draft}))
+        .await
+        .unwrap();
+    assert_eq!(turn["verification"]["findings"], json!([]), "{turn}");
+
+    let missing = user.turn(json!({"mode":"verify"})).await.unwrap_err();
+    assert_eq!(missing.details["path"], "/draft_id");
+    let other = json!({"mode":"ask","prompt":"Hi","draft_id":draft});
+    let other = user.turn(other).await.unwrap_err();
+    assert_eq!(other.details["path"], "/draft_id");
+    let blind = f.user(&["assistant.use"]);
+    let refused = blind.turn(json!({"mode":"verify","draft_id":draft})).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+}
+
+#[tokio::test]
+async fn verify_reports_a_reference_to_an_entry_that_was_retired() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([]).await.unwrap();
+    let user = f.user(&producer());
+    user.configure(local(&fake)).await;
+    let opened = open_draft(&user).await;
+    let draft = &opened["draft_id"];
+    user.change(
+        "kraken.draft.add",
+        json!({"draft_id":draft,"expected":opened["edit_version"],"key":"demo:shop",
+            "schema":builtin::MENU,"version":builtin::INTERACTION_VERSION,"payload":f.menu()}),
+    )
+    .await
+    .unwrap();
+    let icon = serde_json::from_value(f.icon.clone()).unwrap();
+    f.cms.delete(icon, 1).unwrap();
+    let turn = user
+        .turn(json!({"mode":"verify","draft_id":draft}))
+        .await
+        .unwrap();
+    let findings = turn["verification"]["findings"].as_array().unwrap();
+    assert!(!findings.is_empty(), "{turn}");
+    for finding in findings {
+        assert_eq!(finding["key"], "demo:shop", "{turn}");
+        assert_eq!(finding["field"], "/pages/0/slots/0/item", "{turn}");
+    }
+}

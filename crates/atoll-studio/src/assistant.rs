@@ -5,7 +5,8 @@ use atoll_client::Client;
 use atoll_types::PlanId;
 use atoll_ui::{
     ASSISTANT_NAME, AssistantDraft, AssistantExchange, AssistantPanel, AssistantPlan,
-    AssistantReply, AssistantUsage, Checkbox, Choice, Drawer, DrawerKind, Select,
+    AssistantReply, AssistantUsage, Button, ButtonVariant, Checkbox, Choice, Drawer, DrawerKind,
+    Select, TextField,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -150,6 +151,16 @@ pub(crate) fn plan_view(planned: &Value, step: Step, schema: &Value) -> Assistan
 pub(crate) fn reply_view(turn: &Value) -> AssistantReply {
     if let Some(answer) = turn["answer"].as_str() {
         return AssistantReply::Answer(answer.to_owned());
+    }
+    let checked = &turn["verification"];
+    if checked.is_object() {
+        let findings = checked["findings"].as_array().into_iter().flatten();
+        return AssistantReply::Findings {
+            draft: checked["name"].as_str().unwrap_or_default().to_owned(),
+            findings: findings
+                .filter_map(|finding| finding["message"].as_str().map(str::to_owned))
+                .collect(),
+        };
     }
     let draft = &turn["draft"];
     if draft.is_object() {
@@ -301,6 +312,72 @@ fn MobChoices(
     }
 }
 
+/// The open drafts of an environment and the button that checks one.
+#[component]
+fn VerifyChoices(
+    client: Signal<Client>,
+    environment: Signal<String>,
+    draft: Signal<String>,
+    busy: bool,
+    /// Called with the ID and the name of the draft.
+    on_check: EventHandler<(String, String)>,
+) -> Element {
+    let mut drafts = use_resource(move || async move {
+        let input = json!({"environment": environment()});
+        let client = client();
+        let rows = crate::kraken::collect(&client, "kraken.draft.list", input).await?;
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        Ok::<_, atoll_types::ApiError>(
+            rows.iter()
+                // A closed draft is "discarded" or {"published": …}.
+                .filter(|row| row["status"].as_str().is_some_and(|s| s != "discarded"))
+                .map(|row| Choice::new(text(&row["draft_id"]), text(&row["name"])))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let found = drafts.read();
+    let mut options = match &*found {
+        None => Vec::new(),
+        Some(Err(error)) => {
+            return rsx! {
+                VerifyEnvironment { environment, draft }
+                p { class: "ui-field-error", role: "alert", "{error.message}" }
+            };
+        }
+        Some(Ok(options)) => options.clone(),
+    };
+    let name = options.iter().find(|choice| choice.id == draft());
+    let name = name.map(|choice| choice.label.clone());
+    options.insert(0, Choice::new("", "Choose a draft"));
+    rsx! {
+        VerifyEnvironment { environment, draft }
+        Select { id: "tern-draft", label: "Draft", value: draft(), options,
+            on_select: move |id| draft.set(id) }
+        div { class: "ui-row",
+            Button { id: "tern-check", label: "Check draft", variant: ButtonVariant::Primary,
+                disabled: busy || name.is_none(),
+                on_press: move |_| {
+                    if let Some(name) = &name { on_check.call((draft(), name.clone())); }
+                } }
+            Button { id: "tern-drafts", label: "Refresh list", variant: ButtonVariant::Ghost,
+                on_press: move |_| drafts.restart() }
+        }
+        p { class: "ui-caption", role: "note",
+            "Runs the same checks as a release. Asks no model, costs nothing and changes nothing." }
+    }
+}
+
+#[component]
+fn VerifyEnvironment(environment: Signal<String>, draft: Signal<String>) -> Element {
+    rsx! {
+        TextField { id: "tern-verify-environment", label: "Environment", value: environment(), required: true,
+            on_edit: move |name| {
+                environment.set(name);
+                draft.set(String::new());
+            } }
+    }
+}
+
 /// Link a staged entry to its editor: typed for an item, generic for a menu
 /// or a mob.
 fn staged_editor(
@@ -425,6 +502,13 @@ fn can_draft(catalog: &[atoll_types::OperationDescriptor]) -> bool {
         .all(|name| catalog.iter().any(|op| op.name == *name))
 }
 
+/// Verify lists drafts and runs these checks as the caller.
+fn can_verify(catalog: &[atoll_types::OperationDescriptor]) -> bool {
+    ["pack.check", "kraken.draft.validate", "kraken.draft.list"]
+        .iter()
+        .all(|name| catalog.iter().any(|op| op.name == *name))
+}
+
 /// The Tern drawer opened from the header button.
 #[component]
 pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<()>) -> Element {
@@ -433,6 +517,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
     let mut environment = use_signal(|| "dev".to_owned());
     let model = use_signal(String::new);
     let items = use_signal(Vec::<String>::new);
+    let draft = use_signal(String::new);
     let mut prompt = use_signal(String::new);
     let mut exchanges = use_signal(Vec::<AssistantExchange>::new);
     let mut flow = use_signal(Flow::default);
@@ -445,9 +530,11 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
     let catalog = session.map(|s| s.catalog);
     let manage = catalog.is_some_and(|c| settings::can_manage(&c.read()));
     let drafts = catalog.is_none_or(|c| can_draft(&c.read()));
+    let checks = catalog.is_some_and(|c| can_verify(&c.read()));
     // Draft is the first choice, but only where it can succeed.
     let selected = move || match mode() {
         mode if mode == "draft" && !drafts => "ask".to_owned(),
+        mode if mode == "verify" && !checks => "ask".to_owned(),
         mode => mode,
     };
     let mut status = use_resource(move || async move {
@@ -464,9 +551,40 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         .read()
         .as_ref()
         .and_then(|status| status.as_ref().ok().and_then(usage_view));
-    let send = move |text: String| {
+    let mut run = move |text: String, input: Value| {
         // The answer to a turn and the result of an apply both move the flow.
         // Running them at once would mix two proposals.
+        if pending() || applying() {
+            return;
+        }
+        exchanges.write().push(AssistantExchange {
+            prompt: text,
+            mode: input["mode"].as_str().unwrap_or_default().to_owned(),
+            reply: AssistantReply::Pending,
+        });
+        pending.set(true);
+        error.set(None);
+        spawn(async move {
+            let result = client().read::<Value>("assistant.turn", &input).await;
+            let reply = match result {
+                Ok(response) => {
+                    let turn = response.output;
+                    // A check leaves the plan under review alone.
+                    if input["mode"] != "verify" {
+                        flow.write().turn(&turn);
+                    }
+                    reply_view(&turn)
+                }
+                Err(e) => failure(&e),
+            };
+            if let Some(last) = exchanges.write().last_mut() {
+                last.reply = reply;
+            }
+            pending.set(false);
+            status.restart();
+        });
+    };
+    let send = move |text: String| {
         if pending() || applying() || text.trim().is_empty() {
             return;
         }
@@ -482,30 +600,14 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                 }
             }
         }
-        exchanges.write().push(AssistantExchange {
-            prompt: text,
-            mode: turn_mode,
-            reply: AssistantReply::Pending,
-        });
         prompt.set(String::new());
-        pending.set(true);
-        error.set(None);
-        spawn(async move {
-            let result = client().read::<Value>("assistant.turn", &input).await;
-            let reply = match result {
-                Ok(response) => {
-                    let turn = response.output;
-                    flow.write().turn(&turn);
-                    reply_view(&turn)
-                }
-                Err(e) => failure(&e),
-            };
-            if let Some(last) = exchanges.write().last_mut() {
-                last.reply = reply;
-            }
-            pending.set(false);
-            status.restart();
-        });
+        run(text, input);
+    };
+    let check = move |(id, name): (String, String)| {
+        run(
+            format!("Check {name}"),
+            json!({"mode": "verify", "draft_id": id}),
+        );
     };
     let apply = move |()| {
         let Some(current) = flow.read().planned.clone() else {
@@ -589,14 +691,20 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
             planned.and_then(|p| serde_json::to_string_pretty(&p["input"]).ok()),
         )
     };
+    let choices = match selected().as_str() {
+        "draft" if kind() == "mob" => Some(rsx! { MobChoices { client, model, items } }),
+        "verify" if usage.is_some() => Some(rsx! {
+            VerifyChoices { client, environment, draft, busy: pending() || applying(), on_check: check }
+        }),
+        _ => None,
+    };
     rsx! {
         Drawer { id: "studio-assistant", title: ASSISTANT_NAME, kind: DrawerKind::Assistant, on_dismiss,
             AssistantPanel { id: "tern", usage,
                 mode: selected(), can_draft: drafts, on_mode: move |m| mode.set(m),
                 kind: kind(), on_kind: move |k| kind.set(k),
                 environment: environment(), on_environment: move |e| environment.set(e),
-                choices: (selected() == "draft" && kind() == "mob")
-                    .then(|| rsx! { MobChoices { client, model, items } }),
+                choices, can_verify: checks,
                 prompt: prompt(), on_edit: move |text| prompt.set(text), on_send: send,
                 exchanges: exchanges(), plan, plan_input, on_apply: apply,
                 on_discard: move |_| flow.write().discard(),

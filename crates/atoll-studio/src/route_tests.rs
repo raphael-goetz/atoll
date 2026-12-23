@@ -88,7 +88,7 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
         .unwrap_or_else(|| panic!("missing control {id}"));
     let (name, data): (&str, Box<dyn Any>) = match value {
         Some(value) => (
-            if ["-type", "-kind", "tern-model"]
+            if ["-type", "-kind", "tern-model", "tern-draft"]
                 .iter()
                 .any(|end| id.ends_with(end))
             {
@@ -1390,5 +1390,71 @@ async fn tern_drafts_an_item_that_validates_and_publishes() {
     let published = change(&scoped, "kraken.release.publish", candidate).await;
     assert!(published["release_id"].is_string(), "{published}");
     assert_eq!(fake.requests().len(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_drawer_checks_a_draft_and_leaves_it_alone() {
+    use atoll_ai::fake::FakeProvider;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    change(&scoped, "kraken.schema.install_packs", json!({})).await;
+    let fake = FakeProvider::start([]).await.unwrap();
+    change(
+        &scoped,
+        "assistant.configure",
+        json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}}),
+    )
+    .await;
+    let opened = change(
+        &scoped,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Blades"}),
+    )
+    .await;
+    // The file of this model was never uploaded.
+    let mut payload = draft_reply()["payload"].clone();
+    payload["model"] = json!({"path":"demo:blade.json","hash":"a".repeat(64)});
+    change(
+        &scoped,
+        "kraken.draft.add",
+        json!({"draft_id":opened["draft_id"],"expected":opened["edit_version"],
+            "key":"demo:blade","schema":"atoll.item","version":1,"payload":payload}),
+    )
+    .await;
+    let read = json!({"draft_id":opened["draft_id"]});
+    let state = async || {
+        let read = scoped.read::<Value>("kraken.draft.get", &read).await;
+        read.unwrap().output
+    };
+    let before = state().await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/overview?network={id}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the Tern button", |html| {
+        html.contains("studio-assistant-open")
+    })
+    .await;
+    interact(&mut dom, "studio-assistant-open", None);
+    settle(&mut dom, "the provider", |html| html.contains("fake-local")).await;
+    interact(&mut dom, "tern-mode-option-verify", None);
+    settle(&mut dom, "the open drafts", |html| html.contains("Blades")).await;
+    interact(&mut dom, "tern-draft", opened["draft_id"].as_str());
+    interact(&mut dom, "tern-check", None);
+    let html = settle(&mut dom, "the findings", |html| {
+        html.contains("problem in Blades") || html.contains("problems in Blades")
+    })
+    .await;
+    assert!(html.contains("demo:blade, field /model"), "{html}");
+    assert!(!html.contains("Review plan"));
+    assert!(fake.requests().is_empty());
+    assert_eq!(state().await, before);
     server.abort();
 }

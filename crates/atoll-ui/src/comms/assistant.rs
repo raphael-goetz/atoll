@@ -12,8 +12,12 @@ use crate::{
 };
 
 /// What the assistant may do in the next turn.
-pub const ASSISTANT_MODES: [(&str, &str); 3] =
-    [("ask", "Ask"), ("draft", "Draft"), ("operate", "Operate")];
+pub const ASSISTANT_MODES: [(&str, &str); 4] = [
+    ("ask", "Ask"),
+    ("draft", "Draft"),
+    ("operate", "Operate"),
+    ("verify", "Verify"),
+];
 
 /// Content families the assistant can draft to completion on a host today.
 ///
@@ -55,6 +59,13 @@ pub enum AssistantReply {
         operation: String,
         /// The model's one-line reason.
         summary: String,
+    },
+    /// What the release checks say about a draft. No model wrote this.
+    Findings {
+        /// Name of the checked draft.
+        draft: String,
+        /// One sentence for each problem, with its entry and field.
+        findings: Vec<String>,
     },
     /// The turn ended without a result.
     Failed {
@@ -153,6 +164,10 @@ pub fn AssistantPanel(
     /// Offer Draft mode. Off for a role that may not create content drafts.
     #[props(default = true)]
     can_draft: bool,
+    /// Offer Verify mode. The owner shows the draft to check, and the button
+    /// that starts it, in `choices`. That mode has no prompt.
+    #[props(default)]
+    can_verify: bool,
     /// The exact input of the plan under review, pretty-printed. Shown
     /// behind a "Show raw input" disclosure under the plan's fields.
     #[props(default)]
@@ -174,7 +189,11 @@ pub fn AssistantPanel(
     let modes: Vec<Choice> = labelled(&ASSISTANT_MODES)
         .into_iter()
         .zip(ASSISTANT_MODES)
-        .filter(|(_, (id, _))| can_draft || *id != "draft")
+        .filter(|(_, (id, _))| match *id {
+            "draft" => can_draft,
+            "verify" => can_verify,
+            _ => true,
+        })
         .map(|(choice, _)| choice)
         .collect();
     let disabled_reason = usage
@@ -270,8 +289,10 @@ pub fn AssistantPanel(
             if let Some(error) = error {
                 Banner { tone: AlertTone::Danger, title: "{ASSISTANT_NAME} could not finish", body: error }
             }
-            Composer { id: "{id}-prompt", value: prompt, on_edit, on_send, limit: 4000, pending,
-                disabled_reason }
+            if mode != "verify" {
+                Composer { id: "{id}-prompt", value: prompt, on_edit, on_send, limit: 4000, pending,
+                    disabled_reason }
+            }
         }
     }
 }
@@ -285,6 +306,18 @@ fn Reply(reply: AssistantReply) -> Element {
         AssistantReply::Answer(text) => rsx! { p { class: "ui-assistant-answer", "{text}" } },
         AssistantReply::Operation { operation, summary } => rsx! {
             p { class: "ui-assistant-answer", "Proposed {operation}. {summary}" }
+        },
+        AssistantReply::Findings { draft, findings } => rsx! {
+            div { class: "ui-assistant-answer",
+                match findings.len() {
+                    0 => rsx! { p { "The checks found no problem in {draft}. A reviewer still decides about its release." } },
+                    1 => rsx! { p { "The checks found 1 problem in {draft}." } },
+                    count => rsx! { p { "The checks found {count} problems in {draft}." } },
+                }
+                if !findings.is_empty() {
+                    ul { for finding in findings.iter() { li { "{finding}" } } }
+                }
+            }
         },
         AssistantReply::Failed { message, reason } => rsx! {
             div { class: "ui-assistant-answer", role: "alert",
@@ -453,6 +486,39 @@ mod tests {
         assert!(!html.contains("tern-mode-option-draft"));
         assert!(html.contains("tern-mode-option-ask") && html.contains("tern-mode-option-operate"));
         assert!(panel(None, Some(usage()), "draft").contains("tern-mode-option-draft"));
+    }
+
+    #[test]
+    fn verify_has_no_prompt_and_lists_each_finding() {
+        let page = |findings: Vec<String>, mode: &str| {
+            let mut dom = VirtualDom::new_with_props(
+                |(findings, mode): (Vec<String>, String)| {
+                    let reply = AssistantReply::Findings {
+                        draft: "Wolves".into(),
+                        findings,
+                    };
+                    rsx! {
+                        AssistantPanel { id: "tern", usage: Some(usage()), mode, on_mode: |_| {}, kind: "item",
+                            on_kind: |_| {}, environment: "dev", on_environment: |_| {}, prompt: "",
+                            on_edit: |_| {}, on_send: |_| {}, plan: None, on_apply: |_| {},
+                            on_discard: |_| {}, can_verify: true,
+                            exchanges: vec![AssistantExchange { prompt: "Check Wolves".into(),
+                                mode: "verify".into(), reply }] }
+                    }
+                },
+                (findings, mode.to_owned()),
+            );
+            dom.rebuild_in_place();
+            dioxus::ssr::render(&dom)
+        };
+        let html = page(vec!["demo:wolf, field /model: Unknown.".into()], "verify");
+        assert!(html.contains("found 1 problem in Wolves"));
+        assert!(html.contains("demo:wolf, field /model: Unknown."));
+        assert!(html.contains("tern-mode-option-verify") && !html.contains("textarea"));
+        let html = page(vec![], "ask");
+        assert!(html.contains("found no problem in Wolves") && html.contains("textarea"));
+        // Only a page that can run the checks offers them.
+        assert!(!panel(None, Some(usage()), "ask").contains("tern-mode-option-verify"));
     }
 
     #[test]
