@@ -1,0 +1,80 @@
+# Menus that reach the whole network
+
+A menu can show how many players are online, move a player to another group,
+start an operation and hand out a kit. An account with the role
+`admin` can do all of the following. The role `developer` can write the
+entries and approve operations, but not install schemas or publish. How it
+works inside is described in [HUD and menu runtime](../architecture/hud-menu-runtime.md#actions).
+
+## Set it up
+
+1. In Studio, open the content explorer of Kraken CMS and install the pack
+   schemas, the menu and NPC schemas, and the game, kit and network schemas.
+2. Create a network settings entry. Its `routes` give each destination a
+   name: `{"routes": {"arcade": "grp_…"}}`. The group ID is in the group
+   list.
+3. Create an item for the icons and, if you want one, a kit that contains it.
+   Set `cooldown_seconds` in the kit, up to one hour, to make players wait
+   between two kits. The time starts again when the server restarts and does
+   not follow a player to another server. Do not use it for something a player
+   may get only once. That will be the action `give_reward`, which is refused
+   today.
+4. Create the menu. These are typical slots:
+
+   | Slot | Setting |
+   | --- | --- |
+   | Players online | Label `<online:int> online`, no action |
+   | Go to the arcade | Action `transfer` with the network settings entry and the route `arcade` |
+   | Start a server | Action `run_operation` with `group.scale` and `{"replicas": 1}` |
+   | Starter kit | Action `give_kit` with the kit |
+
+5. Publish the draft. The lobby restarts with the new release. The plan names
+   the kind and environment of the group behind each route.
+
+Moving players works with `atoll up`. A proxy in its own process does not move
+players yet. Players can be sent to groups of the same environment only, never
+to a `build` or `dev` group, and not past a waiting room.
+
+The values `rank` and `queue_position` show a dash. Ranks have no source yet,
+and players cannot queue from a server yet.
+
+## Approve an operation
+
+An operation in a menu does nothing until it is approved. The built-in roles
+`developer` and `admin` can approve, if they also hold the operation's own
+grant. A person has to confirm it.
+
+**The approval holds for every player who can open the menu.** You cannot
+limit it to some players until Atoll has ranks that can set permission nodes.
+
+Run `menu.actions.approve` and confirm it, for example with the input shown
+under [Operations](../architecture/hud-menu-runtime.md#operations). Fix every value
+that players must not choose. `player_wait_seconds` is how long one player
+waits between two runs (normally 5), and `runs_per_minute` is how often all
+players together may run it (normally 30). `menu.actions.list` shows what is
+approved, `menu.actions.revoke` takes it back at once.
+
+For operations with the grant `instance.console`, such as `menu.open`,
+`runs_per_minute` is normally 10. A server accepts 30 console commands a
+minute from everybody together, so staff keep two thirds of them. You can set
+another number. Each approval counts on its own: three such approvals on one
+server can use up the whole allowance.
+
+Every run is in the audit log under the actor `menu-actions:<network ID>`,
+with the menu slot, its action and the release. It does not say which player
+clicked, because audit rows stay when a player's data is erased.
+
+## If something does not work
+
+| You see | Reason |
+| --- | --- |
+| A dash instead of a number | The server has no current values. They come a few seconds after it starts. |
+| This action is not enabled on this network. | The operation is not approved, the menu asks for a value outside the approved limits, or the change needs a confirmation by staff. |
+| This destination is not available right now. | The group has no ready server, does not exist, is a `build` or `dev` group, or belongs to another environment. |
+| There is no free place right now. | All servers of the group are full. |
+| This game has a queue. Join it through its own server address. | The group has a waiting room. Players enter it only when they join the network. |
+| Please wait a moment before you do that again. | The player's own waiting time for this operation has not ended. |
+| Too many players are doing this right now. | All players together reached the approval's runs per minute. |
+| That did not work. | The operation failed or took longer than three seconds. The log of the control plane names it. |
+| You are not allowed to do that. | A server module denied the player the action's permission node. Atoll has no operation for this yet. |
+| This kit needs the server resource pack. | An item of the kit has its own model and the player declined the pack. |

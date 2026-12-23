@@ -71,7 +71,9 @@ impl Pages {
             let (mac, value) = cursor.as_str().split_once('.').ok_or_else(malformed)?;
             let mac = blake3::Hash::from_hex(mac).map_err(|_| malformed())?;
             if mac != blake3::keyed_hash(&key, value.as_bytes()) {
-                return Err(crate::access::denied());
+                return Err(crate::access::denied(
+                    "A cursor belongs to one credential, scope and query. Repeat the query without a cursor.",
+                ));
             }
             let bytes = hex::decode(value).map_err(|_| malformed())?;
             let saved: Continuation = serde_json::from_slice(&bytes).map_err(|_| malformed())?;

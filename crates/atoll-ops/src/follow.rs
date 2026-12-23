@@ -502,10 +502,14 @@ mod tests {
             .unwrap();
         let component = map.payload["component"].clone();
         let mut rows = vec![map.clone()];
+        let version = |schema: &str| match schema {
+            MENU | NPC => atoll_kraken::builtin::INTERACTION_VERSION,
+            _ => 1,
+        };
         let mut add = |schema: &str, payload: Value| {
             let key = format!("demo:{}", schema.trim_start_matches("atoll."));
             let row = cms
-                .create(key.parse().unwrap(), schema, 1, payload)
+                .create(key.parse().unwrap(), schema, version(schema), payload)
                 .unwrap_or_else(|error| panic!("{schema}: {error:?}"));
             let id = row.id;
             rows.push(row);

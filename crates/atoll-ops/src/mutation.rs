@@ -339,6 +339,9 @@ fn token_denied() -> ApiError {
         ErrorCode::Forbidden,
         "Apply requires the approval token issued with this plan to this caller",
     )
+    .with_guidance(
+        "Pass the approval_token that mode=plan returned with this plan_id (REST: the header X-Atoll-Approval-Token), with unchanged input and the same credential. If it is lost, create a new plan.",
+    )
 }
 
 // A plan issued with a token can only be applied with it, through any
@@ -438,6 +441,16 @@ fn fingerprint(data: impl Serialize, sensitive: bool) -> Result<String, ApiError
     Ok(hash.to_hex().to_string())
 }
 
+/// Whether every plan of this operation needs a member of staff to confirm it.
+pub(crate) fn always_confirmed<O: Mutation>() -> bool {
+    matches!(O::RISK, Risk::Destructive | Risk::Production)
+        || O::HUMAN_CONFIRMATION
+        || matches!(
+            O::CAPABILITY,
+            "moderation.sanction" | "moderation.permanent" | "support.respond" | "auth.admin"
+        )
+}
+
 pub(crate) fn inspect<O: Mutation>(
     op: &O,
     ctx: &Context,
@@ -447,12 +460,7 @@ pub(crate) fn inspect<O: Mutation>(
     let mut preview = op.preview(ctx, input, state)?;
     if matches!(O::RISK, Risk::Destructive | Risk::Production) {
         preview.impact.approvals.push("ops.production".into());
-    } else if O::HUMAN_CONFIRMATION
-        || matches!(
-            O::CAPABILITY,
-            "moderation.sanction" | "moderation.permanent" | "support.respond" | "auth.admin"
-        )
-    {
+    } else if always_confirmed::<O>() {
         preview.impact.approvals.push("Human confirmation".into());
     }
     Ok(preview)
@@ -644,6 +652,7 @@ impl WriteServices {
                             ErrorCode::Forbidden,
                             "Independent reviewer required: you took part in the original decision. Another staff member with the same grant in this scope must plan and apply this change, or confirm your plan with plan.approve",
                         )
+                        .with_guidance(atoll_moderation::decisions::INDEPENDENT_ADVICE)
                         .into());
                     }
                     committing = committing.with_service(VerifiedReview {
@@ -727,7 +736,11 @@ fn check_approval<'a, O: Mutation>(
     if impact.approvals.is_empty() {
         return Ok(None);
     }
-    let denied = || ApiError::new(ErrorCode::Forbidden, "Staff approval required");
+    let denied = || {
+        ApiError::new(ErrorCode::Forbidden, "Staff approval required").with_guidance(
+            "The confirmation does not match this plan. Confirm the digest that belongs to this plan_id, in the scope where it was planned, from a staff session.",
+        )
+    };
     let approval = ctx.approval.as_ref().ok_or_else(denied)?;
     let reviewer = &approval.reviewer;
     if reviewer.kind() != PrincipalKind::Staff
@@ -743,7 +756,13 @@ fn check_approval<'a, O: Mutation>(
     }
     for requirement in &impact.approvals {
         match requirement.as_str() {
-            "ops.production" => reviewer.authorize("ops.production", Some(tx))?,
+            "ops.production" => reviewer
+                .authorize("ops.production", Some(tx))
+                .map_err(|error| {
+                    error.with_guidance(
+                        "Production and destructive changes need a reviewer with ops.production. Ask one to confirm this plan with plan.approve in the same scope, then apply it again without a confirmation of your own.",
+                    )
+                })?,
             "Human confirmation" => (),
             _ => return Err(denied()),
         }

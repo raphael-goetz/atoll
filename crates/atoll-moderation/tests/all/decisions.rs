@@ -5,7 +5,8 @@ use std::{net::Ipv4Addr, time::Duration};
 
 use atoll_moderation::{
     decisions::{
-        Change, Confirmation, NetworkPolicy, RoleLimits, commit, configure, explain, list, preview,
+        Change, Confirmation, INDEPENDENT_ADVICE, NetworkPolicy, RoleLimits, commit, configure,
+        explain, list, preview,
     },
     feed::Feed,
     policy::{address_range, address_tokens},
@@ -208,10 +209,9 @@ fn independent_review_preserves_overlapping_terms_and_original_history() -> atol
         expires_at: after(now, 15),
         reason: "Shorten after review".into(),
     };
-    rejected(
-        decide(issuer, Change::Reduce(&reduction)),
-        ErrorCode::Forbidden,
-    );
+    let conflicted = decide(issuer, Change::Reduce(&reduction)).err().unwrap();
+    assert_eq!(conflicted.code, ErrorCode::Forbidden);
+    assert_eq!(conflicted.guidance(), Some(INDEPENDENT_ADVICE));
     for seconds in [0, 60, 61] {
         reduction.expires_at = after(now, seconds);
         rejected(

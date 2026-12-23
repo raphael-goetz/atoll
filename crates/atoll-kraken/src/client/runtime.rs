@@ -280,7 +280,8 @@ impl Compiler {
             // dependencies whose selected revision changed independently.
             crate::builtin::validation::check_graph(&snapshot.entries, |row| {
                 if let Some(schema) = self.gameplay_schemas.get(&row.schema)
-                    && row.schema_version == schema.version
+                    // Every earlier version of these families has the same fields.
+                    && row.schema_version <= schema.version
                     && schema.validate(row.id, &row.payload)? != row.dependencies
                 {
                     return Err(field_error(

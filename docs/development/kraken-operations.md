@@ -24,7 +24,7 @@ publication credentials in a trusted staff session.
 | `environment.get`, `draft.list` | None | Inspect an environment’s settings and head or list its draft states and changed entry metadata. |
 | `consumer.list` | `cms.review` | Inspect assignments, download, staging, activation and the last public rejection reason. |
 | `entry.search`, `entry.get`, `entry.history` | None | Inspect authored saves, including exact historical revisions. |
-| `draft.create`, `draft.add`, `draft.patch`, `draft.rename`, `draft.tombstone`, `draft.discard`, `entry.restore` | `cms.write` | Open or edit your own proposal. |
+| `draft.create`, `draft.add`, `draft.patch`, `draft.rename`, `draft.tombstone`, `draft.discard`, `entry.restore` | `cms.write` | Open or edit your own proposal. `version` in `draft.patch` moves an entry to a later version of its schema. |
 | `draft.get`, `draft.entry`, `draft.diff`, `draft.preview`, `draft.validate`, `review.list` | None | Inspect authorship, changes, bindings, resolved dependencies, votes and discussion. |
 | `review.request` | `cms.write` | Submit your exact draft for review. |
 | `review.comment` | `cms.review` | Discuss a candidate without casting a vote. |

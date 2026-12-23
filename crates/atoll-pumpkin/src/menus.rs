@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_types::PlayerId;
+use atoll_types::{PlayerId, ReleaseId};
 use pumpkin_core::{entity::player::Player, server::Server};
 use pumpkin_data::{
     data_component_impl::{CustomNameImpl, ItemModelImpl},
@@ -122,6 +122,18 @@ pub const OPEN_PERMISSION: &str = "atoll:menu.open";
 /// Permission node to send a game event with a menu click. Granted by default,
 /// deniable per player like [`OPEN_PERMISSION`].
 pub const EMIT_PERMISSION: &str = "atoll:menu.emit";
+
+/// Permission node to be moved to another group with a menu click. Granted by
+/// default, deniable per player like [`OPEN_PERMISSION`].
+pub const TRANSFER_PERMISSION: &str = "atoll:menu.transfer";
+
+/// Permission node to start an approved operation with a menu click. Granted
+/// by default, deniable per player like [`OPEN_PERMISSION`].
+pub const OPERATION_PERMISSION: &str = "atoll:menu.operation";
+
+/// Permission node to receive a kit with a menu click. Granted by default,
+/// deniable per player like [`OPEN_PERMISSION`].
+pub const KIT_PERMISSION: &str = "atoll:menu.kit";
 
 /// What this server knows about a viewer, for text bound in a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -474,6 +486,26 @@ impl Menus {
             .has_permission(&viewer.0, node, level)
     }
 
+    /// Send one line of system chat to a player who is still here.
+    pub fn tell(&self, player: PlayerId, text: &str) {
+        if let Ok(player) = self.player(player) {
+            player.send_system_message(&TextComponent::text(text.to_owned()));
+        }
+    }
+
+    /// Whether the player's client has this release's base pack. The proxy
+    /// reports it per connection. A server without a proxy that delivers
+    /// packs cannot know and assumes that players have the pack.
+    pub fn sees_pack(&self, player: PlayerId, release: Option<ReleaseId>) -> bool {
+        self.server().is_ok_and(|server| {
+            server.pack_channel.get().is_none()
+                || release.is_some_and(|release| {
+                    crate::packs::current(&server, player)
+                        .is_some_and(|gate| gate.base_usable(release))
+                })
+        })
+    }
+
     fn next_revision(&self) -> u64 {
         self.revisions.fetch_add(1, Ordering::Relaxed) + 1
     }
@@ -602,6 +634,15 @@ impl RunningEngine {
                 "Open a menu with an item or from another menu",
             ),
             (EMIT_PERMISSION, "Send a game event with a menu click"),
+            (
+                TRANSFER_PERMISSION,
+                "Move to another group with a menu click",
+            ),
+            (
+                OPERATION_PERMISSION,
+                "Start an approved operation with a menu click",
+            ),
+            (KIT_PERMISSION, "Receive a kit with a menu click"),
         ] {
             // A second installation finds the node registered already.
             let _ = self

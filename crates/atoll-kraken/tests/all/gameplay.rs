@@ -58,15 +58,15 @@ fn upgrade_preserves_all_existing_definitions_and_rolls_back_a_late_conflict() -
     cms.register_builtins(&catalog)?;
     assert_eq!(store.read(ReadTransaction::outbox_tail)?, before + 11);
     for id in expected {
-        let saved = cms.schema(id, 1)?.unwrap();
-        assert_eq!(Some(&saved), schemas.iter().find(|schema| schema.id == id));
+        let schema = schemas.iter().find(|schema| schema.id == id).unwrap();
+        assert_eq!(cms.schema(id, schema.version)?.as_ref(), Some(schema));
     }
 
     let other = Kraken::new(store.clone(), NetworkId::generate());
     for schema in catalog.presentation_schemas() {
         other.register_schema(schema)?;
     }
-    let conflict = Schema::new(NPC, 1, json!({"type":"string"}));
+    let conflict = Schema::new(NPC, 2, json!({"type":"string"}));
     other.register_schema(conflict.clone())?;
     let before = store.read(ReadTransaction::outbox_tail)?;
     assert_eq!(
@@ -74,12 +74,12 @@ fn upgrade_preserves_all_existing_definitions_and_rolls_back_a_late_conflict() -
         ErrorCode::Conflict
     );
     assert_eq!(store.read(ReadTransaction::outbox_tail)?, before);
-    assert_eq!(other.schema(NPC, 1)?, Some(conflict));
+    assert_eq!(other.schema(NPC, 2)?, Some(conflict));
     for schema in catalog.presentation_schemas() {
         assert_eq!(other.schema(&schema.id, 1)?, Some(schema));
     }
     for id in &expected[5..expected.len() - 1] {
-        assert!(other.schema(id, 1)?.is_none());
+        assert!(other.schema(id, 1)?.is_none() && other.schema(id, 2)?.is_none());
     }
     Ok(())
 }

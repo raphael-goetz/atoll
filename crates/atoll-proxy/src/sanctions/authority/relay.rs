@@ -159,6 +159,21 @@ impl Relay {
         }
     }
 
+    /// Drop what erased players wrote or would receive. A mailbox of a proxy
+    /// that is away keeps its messages until the proxy returns.
+    pub(crate) fn forget(&mut self, erased: &BTreeSet<PlayerRef>) {
+        if erased.is_empty() {
+            return;
+        }
+        for mailbox in self.mailboxes.values_mut() {
+            mailbox.entries.retain_mut(|(_, envelope)| {
+                envelope.allowed.retain(|player| !erased.contains(player));
+                !erased.contains(&envelope.message.sender)
+                    && !matches!(envelope.message.route, Route::Direct(to) if erased.contains(&to))
+            });
+        }
+    }
+
     pub(crate) fn pending(&self, proxy: InstanceId, after: Option<u64>) -> bool {
         after.is_none()
             || self
@@ -359,6 +374,29 @@ mod tests {
             party: None,
             emote: false,
         }
+    }
+
+    #[test]
+    fn an_erased_player_leaves_the_mailbox_of_an_absent_proxy() {
+        let mut relay = Relay::default();
+        let proxy = InstanceId::generate();
+        let start = relay.poll(proxy, None, 1).cursor;
+        let erased = PlayerRef::generate();
+        let mut theirs = envelope();
+        theirs.message.sender = erased;
+        let mut to_them = envelope();
+        to_them.message.route = Route::Direct(erased);
+        let mut kept = envelope();
+        kept.allowed = BTreeSet::from([erased, PlayerRef::generate()]);
+        let id = kept.message.id;
+        for envelope in [theirs, to_them, kept] {
+            assert!(relay.push(proxy, envelope));
+        }
+        relay.forget(&BTreeSet::from([erased]));
+        let page = relay.poll(proxy, Some(start), 1);
+        assert_eq!(page.envelopes.len(), 1);
+        assert_eq!(page.envelopes[0].1.message.id, id);
+        assert_eq!(page.envelopes[0].1.allowed.len(), 1);
     }
 
     #[test]

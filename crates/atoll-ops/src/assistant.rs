@@ -724,7 +724,7 @@ pub fn draft_schema(kind: DraftKind) -> (&'static str, u32) {
     match kind {
         DraftKind::Item => (builtin::ITEM, builtin::VERSION),
         DraftKind::Mob => (builtin::MOB, builtin::VERSION),
-        DraftKind::Menu => (builtin::MENU, builtin::VERSION),
+        DraftKind::Menu => (builtin::MENU, builtin::INTERACTION_VERSION),
     }
 }
 

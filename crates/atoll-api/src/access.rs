@@ -27,8 +27,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{Api, Failure, internal, invalid};
 
-pub(super) fn denied() -> ApiError {
-    ApiError::new(ErrorCode::Forbidden, "Access denied")
+pub(super) fn denied(next_step: &str) -> ApiError {
+    ApiError::new(ErrorCode::Forbidden, "Access denied").with_guidance(next_step)
 }
 
 pub(super) fn unauthorized() -> ApiError {
@@ -123,7 +123,9 @@ pub(super) fn origin(api: &Api, headers: &HeaderMap, required: bool) -> Result<(
     match header(headers, ORIGIN.as_str())? {
         None if !required => Ok(()),
         Some(value) if value != "null" && api.origin.as_deref() == Some(value) => Ok(()),
-        _ => Err(denied()),
+        _ => Err(denied(
+            "Send this host's own origin in the Origin header. In a browser, open Studio on the address the host was started with (--origin).",
+        )),
     }
 }
 
@@ -138,6 +140,7 @@ pub(super) fn node_operation(name: &str) -> bool {
             | atoll_ops::control::NODE_MAP
             | atoll_ops::follow::NODE_CONTENT
             | atoll_ops::control::NODE_RESULTS
+            | atoll_ops::control::NODE_LIVE
             | atoll_ops::instances::NODE_ACCESS
     )
 }
@@ -178,9 +181,21 @@ async fn authenticate(api: &Api, request: &mut Request) -> Result<Context, ApiEr
         (None, Some(value)) => {
             origin(api, headers, post)?;
             if post {
-                let proof = header(headers, "x-atoll-csrf")?.ok_or_else(denied)?;
-                if !bool::from(proof.as_bytes().ct_eq(csrf(headers)?.as_bytes())) {
-                    return Err(denied());
+                let expected = csrf(headers)?;
+                let proven = header(headers, "x-atoll-csrf")?
+                    .is_some_and(|proof| bool::from(proof.as_bytes().ct_eq(expected.as_bytes())));
+                if !proven {
+                    // A client whose session ended cannot obtain a proof any
+                    // more. Tell it to sign in instead of asking for one.
+                    let (auth, secret) = (api.auth.clone(), value.to_owned());
+                    tokio::task::spawn_blocking(move || {
+                        auth.authenticate_snapshot(&secret, PrincipalKind::Staff, None)
+                    })
+                    .await
+                    .map_err(|_| internal())??;
+                    return Err(denied(
+                        "Read a proof from GET /v1/session/csrf with the same session cookie and send it in the X-Atoll-CSRF header.",
+                    ));
                 }
             }
             (value, PrincipalKind::Staff)

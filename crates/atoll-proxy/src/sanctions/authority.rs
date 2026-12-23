@@ -64,6 +64,8 @@ pub(super) enum Request {
         revision: u64,
         wait: bool,
     },
+    /// Erased players that no evidence buffer may hold.
+    ChatErasures,
     Migrate {
         player: PlayerId,
         name: String,
@@ -133,6 +135,13 @@ pub(super) enum Request {
         started: Timestamp,
         report: atoll_moderation::observe::Signal,
     },
+    Moves {
+        wait: bool,
+    },
+    Moved {
+        done: atoll_auth::players::menus::MenuMove,
+        outcome: atoll_types::social::MoveOutcome,
+    },
     Appeal {
         player: PlayerId,
         epoch: SessionEpoch,
@@ -187,8 +196,22 @@ pub fn authority(
 /// The returned bearer is private to this router's lifetime, including
 /// first startup before any staff account exists.
 pub fn local_authority(store: Store, network: NetworkId, proxy: InstanceId) -> (Router, String) {
+    let auth = Authenticator::new(store.clone());
+    local_authority_with(auth, store, network, proxy)
+}
+
+/// [`local_authority`] with the authenticator of the management API in the
+/// same process. Only then do clicks that servers hand to the API reach this
+/// proxy, because the two share the clicks in progress.
+pub fn local_authority_with(
+    auth: Authenticator,
+    store: Store,
+    network: NetworkId,
+    proxy: InstanceId,
+) -> (Router, String) {
     let token = hex::encode(rand::random::<[u8; 32]>());
     let mut host = Host::new(store, network, BTreeMap::new());
+    host.auth = auth;
     host.local = Some((proxy, Sha256::digest(token.as_bytes()).into()));
     (router(host), token)
 }
@@ -260,6 +283,9 @@ async fn handle(
     }
     if let Request::Observe { wait: true } = request {
         wait_for_observation(&host).await?;
+    }
+    if let Request::Moves { wait: true } = request {
+        host.auth.wait_for_clicks().await;
     }
     let mut page = None;
     if let Request::Read { after, wait_ms } = &request
@@ -427,6 +453,14 @@ impl Host {
                 }
                 encode((config.revision > revision).then_some(config))?
             }
+            Request::ChatErasures => {
+                let erased = self
+                    .store
+                    .read(|tx| Ok(atoll_chat::privacy::erased(tx, self.network)?))
+                    .map_err(|_| UNAVAILABLE)?;
+                self.relay.lock().map_err(|_| UNAVAILABLE)?.forget(&erased);
+                encode(erased)?
+            }
             Request::Cluster(op) => self
                 .cluster
                 .as_ref()
@@ -561,6 +595,13 @@ impl Host {
                     .observation_reported(self.network, proxy, staff, started, report)
                     .map_err(status)?,
             )?,
+            Request::Moves { .. } => {
+                encode(self.auth.menu_moves(self.network, proxy).map_err(status)?)?
+            }
+            Request::Moved { done, outcome } => {
+                self.auth.menu_moved(&done, outcome);
+                encode(())?
+            }
             Request::Appeal {
                 player,
                 epoch,

@@ -49,7 +49,8 @@ pub struct Client {
 }
 
 impl Client {
-    /// Connect to an HTTPS origin. Plain HTTP is restricted to loopback.
+    /// Connect to an HTTPS origin. Plain HTTP is restricted to loopback and
+    /// never uses a configured proxy.
     pub fn new(base: &str) -> Result<Self, ApiError> {
         let invalid = || invalid("Use an HTTPS server origin or a loopback HTTP origin");
         let base = Url::parse(base).map_err(|_| invalid())?;
@@ -71,6 +72,14 @@ impl Client {
         let builder = reqwest::Client::builder();
         #[cfg(not(target_arch = "wasm32"))]
         let builder = builder.redirect(reqwest::redirect::Policy::none());
+        // Plain HTTP is always this machine. A configured proxy would receive
+        // the password and the session in clear text.
+        #[cfg(not(target_arch = "wasm32"))]
+        let builder = if base.scheme() == "http" {
+            builder.no_proxy()
+        } else {
+            builder
+        };
         Ok(Self {
             base,
             http: builder.build().map_err(|_| unavailable())?,

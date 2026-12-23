@@ -55,7 +55,18 @@ Replace the archive name with the one for your platform from
    Minecraft Java 26.4.1 client to `localhost:25565`. **Overview** shows the
    lobby and its player count.
 
-6. Press Ctrl-C in the first terminal. Atoll drains the lobby, saves it and
+6. To use the command line, sign in once. The password prompt stays hidden and
+   the session is saved for your user only. Later commands use this host until
+   `./atoll auth logout`, or until the session ends after 30 minutes without
+   use or 12 hours in total.
+
+   ```sh
+   ./atoll auth login
+   ./atoll system info
+   ./atoll ops list
+   ```
+
+7. Press Ctrl-C in the first terminal. Atoll drains the lobby, saves it and
    stops; `./atoll status` then reports `unavailable: Atoll is not running in
    this data directory`. Starting it again reuses the network, its keys and
    the saved lobby target.

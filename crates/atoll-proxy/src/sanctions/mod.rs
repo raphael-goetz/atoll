@@ -4,11 +4,18 @@
 
 mod authority;
 mod gate;
+pub(crate) mod menus;
 pub(crate) mod observe;
 mod replica;
 pub(crate) mod social;
 
-use std::{collections::BTreeMap, net::IpAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use atoll_moderation::edge::Status;
 use atoll_types::{NetworkId, Timestamp};
@@ -22,7 +29,7 @@ pub(crate) use authority::cluster::{BATCH, Inventory, Offer, Operation, Survey};
 pub use authority::{
     authority,
     cluster::{ClusterHandle, Counts, Endpoint, cluster_authority},
-    local_authority,
+    local_authority, local_authority_with,
 };
 mod network;
 mod relay;
@@ -117,6 +124,16 @@ impl Edge {
         self.shared
             .remote
             .request(Request::ChatConfig { revision, wait })
+            .await
+            .map_err(|_| ProxyError::Cache)
+    }
+
+    pub(crate) async fn chat_erasures(
+        &self,
+    ) -> Result<BTreeSet<atoll_types::players::PlayerRef>, ProxyError> {
+        self.shared
+            .remote
+            .request(Request::ChatErasures)
             .await
             .map_err(|_| ProxyError::Cache)
     }

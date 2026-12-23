@@ -396,7 +396,9 @@ mod tests {
             let output = cms.store.write(|tx| Ok((prepared.apply)(tx))).unwrap()?;
             Ok(serde_json::to_value(output).unwrap())
         }
-        use super::super::search::{InstallInteractionSchemas, InstallPackSchemas};
+        use super::super::search::{
+            InstallGameplaySchemas, InstallInteractionSchemas, InstallPackSchemas,
+        };
         let staff = Actor {
             account: AccountId::generate(),
             agent: None,
@@ -414,6 +416,21 @@ mod tests {
         );
         // A repeat installs nothing new and succeeds.
         assert_eq!(install(staff).unwrap()["added"], json!([]));
+        for added in [
+            json!([
+                builtin::GAME,
+                builtin::MAP,
+                builtin::KIT,
+                builtin::REWARD,
+                builtin::NETWORK_SETTINGS
+            ]),
+            json!([]),
+        ] {
+            assert_eq!(
+                run(&cms, InstallGameplaySchemas {}, staff).unwrap()["added"],
+                added
+            );
+        }
         run(&cms, InstallPackSchemas {}, staff).unwrap();
         let icon = cms
             .create(
@@ -429,7 +446,7 @@ mod tests {
         cms.create(
             "hub:shop".parse().unwrap(),
             builtin::MENU,
-            1,
+            builtin::INTERACTION_VERSION,
             json!({
                 "locales": {"network_default": "en", "required": []},
                 "pages": [{

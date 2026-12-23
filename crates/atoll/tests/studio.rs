@@ -151,6 +151,27 @@ async fn check_host(dir: Option<&Path>) {
     server.abort();
 }
 
+/// One loadable address for every page the Studio router declares. A page the
+/// host does not serve works from a link and fails on reload.
+fn declared_pages() -> Vec<String> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../atoll-studio/src/main.rs");
+    let source = fs::read_to_string(source).unwrap();
+    source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("#[route(\""))
+        .map(|line| {
+            let path = line.split(['"', '?']).next().unwrap();
+            let parts = path.split('/').map(|part| match part {
+                // Operation names are the one parameter with a stricter form.
+                ":name" => "system.info",
+                part if part.starts_with(':') => "example",
+                part => part,
+            });
+            parts.collect::<Vec<_>>().join("/")
+        })
+        .collect()
+}
+
 async fn check_assets(http: &Client, base: &str) {
     let response = http.get(base).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -200,6 +221,19 @@ async fn check_assets(http: &Client, base: &str) {
             assert_eq!(response.text().await.unwrap(), html);
         }
     }
+    let pages = declared_pages();
+    assert!(pages.len() > 10, "no routes found in the Studio source");
+    let mut missing = Vec::new();
+    for page in pages {
+        let response = http.get(format!("{base}{page}")).send().await.unwrap();
+        if response.status() != StatusCode::OK || response.text().await.unwrap() != html {
+            missing.push(page);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "add these Studio pages to the host list in crates/atoll/src/studio.rs: {missing:?}"
+    );
     for (cookies, choice) in [
         ("other=1; atoll_theme=light", Some("light")),
         ("atoll_theme=dark; other=1", Some("dark")),

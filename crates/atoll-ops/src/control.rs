@@ -29,6 +29,14 @@ pub const NODE_ARTIFACT: &str = "node.artifact";
 /// Submit sealed game round records of an assignment, protected by the reporting grant.
 pub const NODE_RESULTS: &str = "node.results";
 
+/// Approve an operation for menu clicks. The registry hands it the facts about
+/// every registered change.
+pub const MENU_ACTIONS_APPROVE: &str = "menu.actions.approve";
+
+/// Hand over menu clicks and read the values that menus show, protected by
+/// the polling grant.
+pub const NODE_LIVE: &str = "node.live";
+
 /// Only the native world graph assigned to the requesting arena generation.
 pub const NODE_MAP: &str = "node.map";
 
@@ -148,7 +156,11 @@ impl ReadOperation for Artifact {
 
 pub(crate) fn boundary(ctx: &Context) -> Result<Boundary, ApiError> {
     let principal = &ctx.principal;
-    let denied = || ApiError::new(ErrorCode::Forbidden, "Unsupported control-plane scope");
+    let denied = || {
+        ApiError::new(ErrorCode::Forbidden, "Unsupported control-plane scope").with_guidance(
+            "Select a network or a group, or no scope for the whole installation. Namespaces do not hold servers.",
+        )
+    };
     let scope = principal.scope.as_str();
     if principal.kind() == PrincipalKind::Node {
         let id = scope.strip_prefix("network:").ok_or_else(denied)?;

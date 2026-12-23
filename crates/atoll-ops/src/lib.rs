@@ -18,6 +18,7 @@ mod cases;
 pub mod chat;
 mod context;
 pub mod control;
+mod decode;
 pub mod discord;
 pub mod follow;
 mod hooks;
@@ -54,7 +55,7 @@ use serde_json::{Value, json};
 
 pub use context::{Authority, Context, Principal, PrincipalKind};
 pub use mutation::{Applied, AuditEvent, AuditSink, Mutation, Preview, ReviewRules, WriteServices};
-pub use plans::ReviewerAuthority;
+pub use plans::{ReviewerAuthority, discard_plan};
 pub use previews::{RenderService, mark_render_roots};
 pub use system::{SystemInfoInput, SystemInfoOutput};
 
@@ -173,10 +174,28 @@ type HandlerFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
 type Handler =
     Box<dyn Fn(&Descriptor, Context, Call) -> Result<HandlerFuture, ApiError> + Send + Sync>;
 
+/// What decides who may start a registered change.
+#[derive(Clone, Copy, Debug)]
+pub struct Change {
+    /// Exact grant it requires.
+    pub capability: &'static str,
+    /// The strongest effect it can have.
+    pub risk: Risk,
+    /// Every plan needs a member of staff to confirm it.
+    pub confirmed: bool,
+}
+
+/// Every registered change by name. The registry hands it to the operation
+/// that approves changes for menu clicks.
+#[derive(Clone, Debug)]
+pub struct Changes(pub BTreeMap<&'static str, Change>);
+
 struct Entry {
     descriptor: Descriptor,
     handler: Handler,
     mcp_allowed: bool,
+    /// Every plan needs a member of staff to confirm it.
+    confirmed: bool,
     /// Longer time budget than the caller's default deadline, if any.
     budget: Option<std::time::Duration>,
 }
@@ -279,7 +298,11 @@ impl Registry {
                     .await
                     .map_err(|_| ApiError::new(ErrorCode::Internal, "Write worker stopped"))?
             })
-        })
+        })?;
+        if let Some(entry) = self.entries.get_mut(O::NAME) {
+            entry.confirmed = mutation::always_confirmed::<O>();
+        }
+        Ok(())
     }
 
     /// Extend the request deadline of an already registered operation whose
@@ -316,7 +339,7 @@ impl Registry {
         }
         let operation = Arc::new(operation);
         let handler: Handler = Box::new(move |descriptor, ctx, call| {
-            let input = decode(&descriptor.input_schema, &call.input)?;
+            let input = decode::decode(&descriptor.input_schema, &call.input)?;
             Ok(run(operation.clone(), ctx, call, input))
         });
         self.tools.insert(tool, name);
@@ -326,6 +349,7 @@ impl Registry {
                 descriptor,
                 handler,
                 mcp_allowed,
+                confirmed: false,
                 budget: None,
             },
         );
@@ -336,6 +360,23 @@ impl Registry {
     /// for discovery on any authenticated surface.
     pub fn all_descriptors(&self) -> impl Iterator<Item = &Descriptor> {
         self.entries.values().map(|e| &e.descriptor)
+    }
+
+    /// The facts about each change that decide who may start it.
+    fn changes(&self) -> Changes {
+        let changes = self.entries.values().filter(|e| e.descriptor.supports_plan);
+        Changes(
+            changes
+                .map(|e| {
+                    let fact = Change {
+                        capability: e.descriptor.capability,
+                        risk: e.descriptor.risk,
+                        confirmed: e.confirmed,
+                    };
+                    (e.descriptor.name, fact)
+                })
+                .collect(),
+        )
     }
 
     /// Look up the contract for dispatch or subscription authorization.
@@ -430,7 +471,9 @@ impl Registry {
                 .entries
                 .get(name)
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown operation"))?;
-            ctx.principal.authorize(entry.descriptor.capability, None)?;
+            ctx.principal
+                .authorize(entry.descriptor.capability, None)
+                .map_err(|error| scope_advice(error, &ctx.principal, &entry.descriptor))?;
             ctx.check_deadline()?;
             resolve(&entry.descriptor, &mut call.input)?;
             let mut request = ctx.clone();
@@ -439,6 +482,9 @@ impl Registry {
             }
             if name == "system.info" {
                 request.operation_count = self.descriptors(&ctx.principal).count();
+            }
+            if name == control::MENU_ACTIONS_APPROVE {
+                request = request.with_service(self.changes());
             }
             let deadline = request.deadline;
             let handler = (entry.handler)(&entry.descriptor, request, call)?;
@@ -460,7 +506,11 @@ impl Registry {
         }
         // A node polls for relayed work every tick. Only exchanges that carry
         // a response, a request or a console line belong in the audit trail.
-        if idle_exchange && result.as_ref().is_ok_and(instances::idle_work) {
+        // Current values and handed-over clicks are no access to protected
+        // data either. What a click runs has an audit row of its own.
+        if (idle_exchange && result.as_ref().is_ok_and(instances::idle_work))
+            || (name == control::NODE_LIVE && result.is_ok())
+        {
             return result.map_err(|error| ctx.annotate(error));
         }
         // Successful changes are audited inside apply. Denials and privileged
@@ -504,42 +554,25 @@ fn valid_name(name: &str) -> bool {
         })
 }
 
-fn decode<T: DeserializeOwned>(schema: &Value, input: &Value) -> Result<T, ApiError> {
-    let invalid = |path: String| {
-        let mut error = ApiError::new(
-            ErrorCode::InvalidInput,
-            "Check input against the operation schema",
-        );
-        error.details = json!({ "path": path });
+/// Some grants only exist without a selected scope, others only inside a
+/// network. Say so, instead of leaving the caller to look for a missing role.
+fn scope_advice(error: ApiError, principal: &Principal, op: &Descriptor) -> ApiError {
+    if error.code != ErrorCode::Forbidden || principal.kind() != PrincipalKind::Staff {
+        return error;
+    }
+    let grant = |prefixes: &[&str]| prefixes.iter().any(|p| op.capability.starts_with(p));
+    // Content history reads the audit trail of one network, so leaving the
+    // scope would not help there.
+    if principal.scope != "local" && grant(&["auth.", "audit."]) && !op.name.starts_with("kraken.")
+    {
+        error.with_guidance(
+            "This operation covers the whole installation and is refused while a scope is selected. Repeat it without X-Atoll-Scope (CLI: without --scope). Your role also needs its capability.",
+        )
+    } else if !principal.scope.starts_with("network:") && grant(&["players.", "privacy."]) {
+        error.with_guidance(context::NETWORK_ADVICE)
+    } else {
         error
-    };
-    // Serde accepts positional arrays for structs, even when the advertised
-    // schema is an object. Enforce the wire shape before deserializing.
-    if schema["type"] == "object" && !input.is_object() {
-        return Err(invalid(".".into()));
     }
-    serde_path_to_error::deserialize(input).map_err(|e| invalid(field_path(schema, e.path())))
-}
-
-// Unknown keys and free-form map entries are caller data. Only echo paths
-// made of published property names and array offsets.
-fn field_path(root: &Value, path: &serde_path_to_error::Path) -> String {
-    use serde_path_to_error::Segment;
-
-    let mut schema = root;
-    for segment in path {
-        if let Some(reference) = schema["$ref"].as_str().and_then(|s| s.strip_prefix('#')) {
-            schema = root.pointer(reference).unwrap_or(&Value::Null);
-        }
-        schema = match segment {
-            Segment::Map { key } if schema["properties"].get(key).is_some() => {
-                &schema["properties"][key]
-            }
-            Segment::Seq { .. } => &schema["items"],
-            _ => return ".".into(),
-        };
-    }
-    path.to_string()
 }
 
 fn encode(value: impl Serialize) -> Response {

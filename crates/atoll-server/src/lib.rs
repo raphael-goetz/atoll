@@ -9,6 +9,7 @@ mod hud;
 mod items;
 mod menus;
 mod mobs;
+mod network;
 mod observe;
 pub mod packs;
 mod runtime;

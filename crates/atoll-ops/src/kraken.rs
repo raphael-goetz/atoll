@@ -30,6 +30,7 @@ fn denied() -> ApiError {
         ErrorCode::Forbidden,
         "Kraken requires an authorized network scope",
     )
+    .with_guidance(crate::context::NETWORK_ADVICE)
 }
 
 pub(super) fn network(ctx: &Context) -> Result<atoll_types::NetworkId, ApiError> {
@@ -101,6 +102,44 @@ fn in_use(
     Ok(cms.with_releases_in_use(releases))
 }
 
+// A route is only an ID to its author. Name the group behind it, and warn when
+// menus move nobody there, before a player finds out.
+fn describe_routes(
+    tx: &impl ReadTransaction,
+    network: atoll_types::NetworkId,
+    routes: &std::collections::BTreeMap<String, atoll_types::GroupId>,
+    impact: &mut atoll_types::Impact,
+) -> Result<(), ApiError> {
+    if routes.is_empty() {
+        return Ok(());
+    }
+    let groups = atoll_control::route_targets(tx, network)?;
+    let mut rows = Vec::new();
+    for (route, id) in routes {
+        let target = groups.get(id);
+        rows.push(serde_json::json!({"route": route, "group_id": id, "group": target}));
+        match target {
+            None => impact.warnings.push(format!(
+                "Route {route} names a group that does not exist. Menus move nobody there."
+            )),
+            Some(group) if !atoll_control::takes_menu_transfers(group.kind) => {
+                impact.warnings.push(format!(
+                    "Route {route} leads to {}, a {:?} group. Menus move nobody there.",
+                    group.name, group.kind
+                ));
+            }
+            Some(group) => impact.warnings.push(format!(
+                "Route {route} leads to {}, a {:?} group. Only servers in the environment {} can send players there.",
+                group.name, group.kind, group.environment
+            )),
+        }
+    }
+    if let Some(changes) = impact.changes.as_object_mut() {
+        changes.insert("routes".into(), rows.into());
+    }
+    Ok(())
+}
+
 struct Read<I>(PhantomData<fn() -> I>);
 struct Write<I>(PhantomData<fn() -> I>);
 
@@ -157,7 +196,8 @@ where
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let cms = in_use(ctx, service(ctx)?, tx, Self::NAME)?;
-        let prepared = input.preview(tx, &cms, actor(ctx)?)?;
+        let mut prepared = input.preview(tx, &cms, actor(ctx)?)?;
+        describe_routes(tx, network(ctx)?, &prepared.routes, &mut prepared.impact)?;
         let preview = Preview {
             observed: prepared.observed.clone(),
             impact: prepared.impact.clone(),
@@ -256,10 +296,11 @@ contracts! {
         InstallBuiltins => "schema.install_builtins", REVIEW, "Install the five default presentation schemas as staff";
         InstallPackSchemas => "schema.install_packs", REVIEW, "Install item, block, font, HUD, rig, mob and sound schemas as staff";
         InstallInteractionSchemas => "schema.install_interactions", REVIEW, "Install menu and NPC schemas with the default action catalog as staff";
+        InstallGameplaySchemas => "schema.install_gameplay", REVIEW, "Install game, map, kit, reward and network settings schemas as staff";
         RegisterSchema => "schema.register", REVIEW, "Register an immutable custom schema version as staff after checking all live entries";
         CreateDraft => "draft.create", EDIT, "Open an attributed draft with optional source, assumptions and questions";
         AddEntry => "draft.add", EDIT, "Stage a new entry against a registered schema and return its ID";
-        PatchDraft => "draft.patch", EDIT, "Set or remove fields by JSON Pointer and validate the resulting draft";
+        PatchDraft => "draft.patch", EDIT, "Set or remove fields by JSON Pointer, or move an entry to a later schema version, and validate the resulting draft";
         RenameEntry => "draft.rename", EDIT, "Stage a key change while preserving the content ID";
         Tombstone => "draft.tombstone", EDIT, "Propose permanent retirement for confirmed publication";
         DiscardDraft => "draft.discard", EDIT, "Close your draft and retain the audit history";

@@ -167,6 +167,32 @@ settings** in each network concerned, checks the address and saves it again.
 Until then Tern says so and AI moderation assist is off; it resumes by itself
 after the save. A provider at a public address keeps working.
 
+### After the upgrade: add the second menu schema
+
+This concerns networks that installed the menu and NPC schemas with an earlier
+version. In Studio, choose **Install menu and NPC schemas** in the content
+explorer of Kraken CMS again, or run `kraken.schema.install_interactions`. It
+adds version 2 next to version 1. Nothing else changes: menus and NPCs of
+version 1 stay valid and keep working, and Tern can draft menus again.
+
+New menus use version 2. A menu of version 1 cannot name an operation, move a
+player to another group or give a kit with the built-in roles. To bring one to
+version 2, call `kraken.draft.patch` in a draft with `"version": 2`, with your
+edits or with `"edits": []`, then submit and publish the draft. The fields stay
+the same.
+
+Bringing a menu or NPC to version 2 has two consequences, because a release that is brought
+back must keep every entry's schema version:
+
+- `kraken.release.restore` refuses a whole earlier release that holds the
+  entry in version 1 ("restore would change the deployed schema version").
+  Restore the other entries by naming their IDs in `entries`, or correct the
+  menu in a draft and publish that. If one of the two releases carries its own
+  build, only the draft is left.
+- `kraken.rollout.schedule` refuses the release that moves the entry, because
+  it could not go back by itself. Publish that release directly, and use
+  guarded rollouts again for the ones after it.
+
 ### Store versions and migrations
 
 | Check | What happens |
@@ -189,3 +215,28 @@ irreversibly needs the checkpoint recorded before the upgrade to go back.
 
 To roll back, stop Atoll, restore the generation taken in step 2 into a new
 directory and start the previous executable with that directory.
+
+### Changes for scripts
+
+These versions add `atoll auth login`, which keeps a session for later
+commands. Scripts on a machine or account where somebody signed in see this:
+
+| Command | Before | Now |
+| --- | --- | --- |
+| `atoll system info`, `atoll ops list`, `atoll ops describe` after a sign-in | Answered from this machine with exit code 0 | Ask the host of the sign-in. Exit code 3 if the session has ended, 6 if the host does not answer. The message names the host. |
+| The same commands if `~/.atoll/sessions.json` is damaged or other users can read it | Did not read a file | Exit code 7 until you sign in again or remove the file. If the file is damaged, or other users can change it or its directory, `atoll auth login` needs `--server` or `ATOLL_SERVER` |
+| `atoll system info` with `ATOLL_SERVER` set | Answered from this machine | Asks that server |
+| `atoll ops call plan.list` | Did not exist | Returns an object with `plans` and `more` |
+| A plan without `--json` | Printed the plan | Prints one more line on standard output with the next step. `--json` output is unchanged. |
+| `atoll ops list` against a host, without `--json` and without `--scope` | Printed the operations | Prints one more line on standard output if operations are missing because they need a network |
+
+A second `atoll auth login` to the same host ends the session it replaces. Its
+confirmations no longer count, and commands that still run with it fail, for
+example a long `atoll ops upload`. Scripts that run in parallel each use their
+own `HOME` or `ATOLL_SESSION`. [Review from a
+script](../architecture/ai.md#review-from-a-script) says how long the session
+of a reviewer must last.
+
+A script that must not depend on a sign-in sets `HOME` to its own directory or
+names `--server` and its own `ATOLL_TOKEN`. `atoll auth logout` restores the
+local answers.

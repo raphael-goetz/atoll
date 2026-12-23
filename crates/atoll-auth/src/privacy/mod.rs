@@ -8,6 +8,7 @@
 
 mod appeals;
 mod cases;
+mod chat;
 mod edits;
 mod files;
 mod handlers;
@@ -80,6 +81,7 @@ impl Default for Registry {
             atoll_moderation::privacy::TABLES.as_slice(),
             atoll_moderation::cases::privacy::TABLES,
             atoll_moderation::appeals::privacy::TABLES,
+            atoll_chat::privacy::TABLES,
             atoll_social::privacy::TABLES,
             atoll_control::privacy::TABLES,
             atoll_kraken::privacy::TABLES,

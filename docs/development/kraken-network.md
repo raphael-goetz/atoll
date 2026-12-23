@@ -7,8 +7,11 @@ and every serving process use the same
 
 ## Author a weekend event
 
-Before installing the [built-ins](kraken-presentations.md), call
-`catalog.register_group(group_id)?` for each trusted group in this network.
+On a running host, `kraken.schema.install_gameplay` installs this schema. A
+route may then name any group ID, and the proxy refuses a group that does not
+exist. To check the groups when an entry is saved, call
+`catalog.register_group(group_id)?` for each trusted group in this network
+before installing the [built-ins](kraken-presentations.md).
 The generated schema records those IDs in `x-atoll-groups`. A payload cannot
 declare its own trusted groups. Supply that catalog to the consumer compiler
 too. Change the group catalog through a versioned schema migration. Player
