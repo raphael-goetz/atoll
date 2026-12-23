@@ -131,14 +131,10 @@ impl Fixture {
             "lore":[[{"text":"Warm to the touch"}]]})
     }
 
-    /// Atoll creates no rigged model entry yet, so register the family here.
     fn mob(&self) -> Value {
-        let body = json!({"type":"object"});
-        self.cms
-            .register_schema(atoll_kraken::Schema::new("atoll.rig", 1, body))
-            .unwrap();
         let key = "demo:wolf_rig".parse().unwrap();
-        let rig = self.cms.create(key, "atoll.rig", 1, json!({})).unwrap();
+        let model = json!({"model":{"path":"demo:wolf.bbmodel","hash":"a".repeat(64)}});
+        let rig = self.cms.create(key, builtin::RIG, 1, model).unwrap();
         json!({"model":rig.id,
             "stats":{"max_health":20.0,"movement_speed":0.25,"attack_damage":3.0},
             "hitboxes":[{"min":[-0.4,0.0,-0.4],"max":[0.4,1.8,0.4]}],

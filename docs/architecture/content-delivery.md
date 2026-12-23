@@ -107,15 +107,14 @@ leaves them out of its removals whatever `keep_releases` says.
 Each instance is its own consumer, named by its instance ID. The grant
 allows exactly the definitions that the server's compiler registers
 (`Compiler::server`, the one profile that control, node and server share),
-every release output and the item allocation. Items, blocks, fonts, HUDs
-and sounds are part of it, so menus, kits, rewards, games and NPCs that refer to them
+every release output and the item allocation. Items, blocks, fonts, HUDs,
+rigs, mobs and sounds are part of it, so menus, kits, rewards, games and NPCs
+that refer to them
 stay in the server's view and resolve against the staged Java build. The
 proxy delivers the pack itself.
 
-Two kinds of entries never reach a server: mobs, whose schema the server
-does not compile yet, and definitions of a network's own schemas. A release
-may contain them. If an entry that a server does read refers to one of
-them, the release is not pinned and `content.blocked` names that entry.
+Definitions of a network's own schemas never reach a server. A release may
+contain them. If an entry that a server does read refers to one of them, the release is not pinned and `content.blocked` names that entry.
 Control compiles the projection before it hands it out, so an entry that a
 server would reject is found there too.
 

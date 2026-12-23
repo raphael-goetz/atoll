@@ -19,7 +19,7 @@ pub(crate) struct Pin {
     pub(crate) release: ReleaseId,
 }
 
-pub(super) async fn provision(
+pub(crate) async fn provision(
     store: Store,
     network: NetworkId,
     data: &Path,
