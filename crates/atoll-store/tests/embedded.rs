@@ -50,6 +50,45 @@ fn typed_visits_observe_one_transaction_and_private_blobs_collect_separately() -
 }
 
 #[test]
+fn a_group_visit_reads_only_the_keys_of_its_group() -> Result<()> {
+    const PAIRS: Table<(String, u32), u32> = Table::new("pairs", 1);
+    const RAW: Table<(String, u32), String> = Table::new("pairs", 1);
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let group = |name: &str| {
+        let name = name.to_owned();
+        store.read(|tx| {
+            let mut seen = Vec::new();
+            tx.visit_group(PAIRS, &name, |key, row| {
+                seen.push((key, row.value));
+                Ok(())
+            })?;
+            Ok(seen)
+        })
+    };
+    assert_eq!(group("a")?, [], "an uncreated table is empty");
+    store.write(|tx| {
+        for (name, key, value) in [("a", 1, 10), ("a", 2, 20), ("ab", 1, 30), ("a\",", 1, 40)] {
+            tx.put(PAIRS, &(name.to_owned(), key), &value, Some(0))?;
+        }
+        // Not a number: a visit that decoded this row would fail.
+        tx.put(RAW, &("b".to_owned(), 1), &"text".to_owned(), Some(0))?;
+        let mut inside = 0;
+        tx.visit_group(PAIRS, &"a".to_owned(), |_, _| {
+            inside += 1;
+            Ok(())
+        })?;
+        assert_eq!(inside, 2);
+        Ok(())
+    })?;
+    assert_eq!(group("a")?, [(1, 10), (2, 20)]);
+    assert_eq!(group("ab")?, [(1, 30)]);
+    assert_eq!(group("c")?, []);
+    assert!(group("b").is_err());
+    Ok(())
+}
+
+#[test]
 fn optimistic_concurrency() -> Result<()> {
     let data = tempfile::tempdir()?;
     conformance::conflicts(Store::open(data.path())?)
