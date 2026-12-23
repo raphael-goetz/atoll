@@ -30,6 +30,7 @@ fn denied() -> ApiError {
         ErrorCode::Forbidden,
         "Kraken requires an authorized network scope",
     )
+    .with_guidance(crate::context::NETWORK_ADVICE)
 }
 
 pub(super) fn network(ctx: &Context) -> Result<atoll_types::NetworkId, ApiError> {

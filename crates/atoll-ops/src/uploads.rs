@@ -356,7 +356,8 @@ pub fn authorize(principal: &Principal, kind: UploadKind) -> Result<(), ApiError
         return Err(ApiError::new(
             ErrorCode::Forbidden,
             "Select a network before uploading assets",
-        ));
+        )
+        .with_guidance(crate::context::NETWORK_ADVICE));
     }
     Ok(())
 }

@@ -234,6 +234,7 @@ struct Issued {
 
 fn denied() -> ApiError {
     ApiError::new(ErrorCode::Forbidden, "Webhook authority required")
+        .with_guidance("Use a staff session or an API token with the webhook capability and, for private events, the owner role.")
 }
 
 fn credential(ctx: &Context) -> Result<(), ApiError> {

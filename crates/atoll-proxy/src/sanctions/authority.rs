@@ -64,6 +64,8 @@ pub(super) enum Request {
         revision: u64,
         wait: bool,
     },
+    /// Erased players that no evidence buffer may hold.
+    ChatErasures,
     Migrate {
         player: PlayerId,
         name: String,
@@ -426,6 +428,14 @@ impl Host {
                     return Err(StatusCode::CONFLICT);
                 }
                 encode((config.revision > revision).then_some(config))?
+            }
+            Request::ChatErasures => {
+                let erased = self
+                    .store
+                    .read(|tx| Ok(atoll_chat::privacy::erased(tx, self.network)?))
+                    .map_err(|_| UNAVAILABLE)?;
+                self.relay.lock().map_err(|_| UNAVAILABLE)?.forget(&erased);
+                encode(erased)?
             }
             Request::Cluster(op) => self
                 .cluster

@@ -155,6 +155,8 @@ Only `POST /v1/operations/auth.login` accepts an anonymous management invocation
 Plan with the handle, password and optional second factor in `input`, then
 apply with the identical input and the returned plan ID. For native callers
 without Origin, the applied result contains a one-time session secret.
+`atoll auth login` does this for the command line, `atoll auth status` shows
+the active host and account, and `atoll auth logout` ends the session.
 Read credential inputs from a protected pipe or file, and keep the result
 out of logs, shell history and shared output. In a browser, the configured
 Origin must match. The server removes the session secret from JSON and sets
@@ -164,7 +166,8 @@ Applying `auth.logout` revokes the session and expires the browser cookie.
 For cookie-authenticated POSTs, send the configured Origin and the `csrf`
 value from `GET /v1/session/csrf` in `X-Atoll-CSRF`. This proof changes with
 the session secret. The client handles it automatically. Responses use
-`Cache-Control: no-store`. See [staff authentication](../../crates/atoll-auth/README.md)
+`Cache-Control: no-store`. A session that has ended, or whose account was
+disabled, answers 401, with or without a proof. Sign in again. See [staff authentication](../../crates/atoll-auth/README.md)
 and [request policy](../../crates/atoll-api/src/access.rs).
 
 ## Discover and invoke
@@ -194,7 +197,12 @@ returns the same receipt. Changed input conflicts. Credentials are issued
 once and cannot be recovered by retry. For protected changes, show the
 entire plan to a staff reviewer before sending its exact digest in
 `X-Atoll-Confirm-Plan`. The authenticated staff session supplies the
-reviewer's identity. API and agent credentials cannot approve a plan.
+reviewer's identity. An apply without this header answers 403 `Staff approval
+required` and names the next step for the credential in `details.guidance`.
+`plan.list` returns the newest 100 plans a staff member may confirm in `plans`,
+with `more` set if older ones wait too. `approval` is `stale` for a plan whose
+confirmation is no longer valid; it needs a new one. `plan.get` for a plan
+of another reachable scope names the scope to select. API and agent credentials cannot approve a plan.
 For delegated proposals, use a separate staff session to review and confirm
 the original digest. See [MCP profiles and plan review](../architecture/ai.md).
 

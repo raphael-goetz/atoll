@@ -12,6 +12,7 @@ use atoll_auth::{
     players::{PlayerSession, Subject},
     registry,
 };
+use atoll_chat::{Audience, Enforcement, Pipeline, Preference};
 use atoll_control::{GamePlacement, GameRecord, GameStat, RoundEnd, StoredResult};
 use atoll_kraken::{DraftId, Kraken, ReviewDecision};
 use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configure};
@@ -22,6 +23,7 @@ use atoll_ops::{
 use atoll_store::{BlobId, EventStream, ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{
     ApiError, CaseId, ErrorCode, GroupId, InstanceId, NetworkId, OperationId, Timestamp,
+    chat::{Configuration, Message, MessageId, Origin, Route},
     moderation::{Check, CheckContext, Explanation},
     players::{Destination, PlayerRef, Profile},
 };
@@ -898,6 +900,97 @@ async fn linked_player_cannot_approve_erasure_and_staff_consent_survives_restart
         json!(f.owner.account_id)
     );
     assert!(!receipt.to_string().contains(&f.reference.to_string()));
+}
+
+/// Everyone hears everyone.
+struct Room([PlayerRef; 2]);
+
+impl Audience for Room {
+    fn candidates(&self, _: &Route) -> &[PlayerRef] {
+        &self.0
+    }
+    fn reply_target(&self, _: PlayerRef) -> Option<PlayerRef> {
+        None
+    }
+    fn member(&self, _: PlayerRef, _: &Route) -> bool {
+        true
+    }
+    fn muted(&self, _: PlayerRef, _: &Route) -> bool {
+        false
+    }
+    fn blocked(&self, _: PlayerRef, _: PlayerRef) -> bool {
+        false
+    }
+    fn visible(&self, _: PlayerRef, _: PlayerRef) -> bool {
+        true
+    }
+    fn preference(&self, _: PlayerRef, _: &Route) -> Preference {
+        Preference::Receive
+    }
+}
+
+#[tokio::test]
+async fn an_erasure_reaches_the_chat_buffer() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let mut pipeline = Pipeline::new(network, Configuration::default()).unwrap();
+    let room = Room([f.reference, f.other]);
+    let mut send = |sender: PlayerRef, raw: &str| -> MessageId {
+        let message = Message {
+            sender,
+            route: Route::Public,
+            raw: raw.into(),
+            origin: Origin::Unsigned,
+            client_timestamp: None,
+        };
+        let check = Check::Chat {
+            channel: message.route.channel().into(),
+        };
+        let sent = pipeline.dispatch(
+            &message,
+            &CheckContext::new(sender, check),
+            Enforcement::Snapshot(&[]),
+            &room,
+            Timestamp::now(),
+            |_| true,
+        );
+        assert!(sent.record.delivered > 0);
+        sent.record.id
+    };
+    let theirs = send(f.reference, "synthetic one");
+    let kept = send(f.other, "synthetic two");
+    let staff = host
+        .staff(&f.owner, Some(network))
+        .with_service(pipeline.history());
+    let lookup = async |id: MessageId| {
+        host.read(&staff, "chat.evidence.public", json!({"id":id}))
+            .await
+    };
+    let found = lookup(theirs).await.unwrap().to_string();
+    assert!(found.contains("synthetic one"));
+    let shown = lookup(kept).await.unwrap().to_string();
+    assert!(shown.contains(&f.reference.to_string()));
+    let page = json!({"limit":10});
+    let stream = host.read(&staff, "chat.stream", page.clone()).await;
+    assert!(stream.unwrap().to_string().contains("synthetic one"));
+
+    let request = json!({"reference":f.reference, "reason":"subject_request"});
+    let erase: JobRef =
+        serde_json::from_value(host.change(&staff, "privacy.erase", request).await).unwrap();
+    host.finish(&staff, erase).await;
+
+    // The first read after the erasure, so no other operation helped.
+    let stream = host.read(&staff, "chat.stream", page).await.unwrap();
+    let messages = stream["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], json!(kept));
+    assert_eq!(lookup(theirs).await.unwrap_err().code, ErrorCode::NotFound);
+    let shown = lookup(kept).await.unwrap().to_string();
+    assert!(shown.contains("synthetic two"));
+    assert!(shown.contains(&f.other.to_string()));
+    assert!(!shown.contains(&f.reference.to_string()));
 }
 
 /// The result store as control declares it.

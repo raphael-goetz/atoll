@@ -301,7 +301,10 @@ impl Mutation for DecideAppeal {
     fn apply(&self, ctx: &Context, input: Decide, tx: &mut WriteTx) -> Result<Decision, ApiError> {
         let (network, requester) = staff(ctx)?;
         let verified = ctx.service::<VerifiedReview>()?;
-        let denied = || ApiError::new(ErrorCode::Forbidden, "Independent reviewer required");
+        let denied = || {
+            ApiError::new(ErrorCode::Forbidden, "Independent reviewer required")
+                .with_guidance(atoll_moderation::decisions::INDEPENDENT_ADVICE)
+        };
         let confirmation = Confirmation {
             requester,
             reviewer: verified.reviewer.parse().map_err(|_| denied())?,

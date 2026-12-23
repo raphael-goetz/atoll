@@ -356,7 +356,9 @@ async fn invoke(
 ) -> Result<Response, ApiError> {
     if let Some(digest) = access::header(headers, "x-atoll-confirm-plan")? {
         if ctx.principal.kind() != PrincipalKind::Staff || request.mode != Mode::Apply {
-            return Err(access::denied());
+            return Err(access::denied(
+                "Only a staff session can confirm a plan with X-Atoll-Confirm-Plan, and only with mode apply. With another credential, ask a staff member to confirm the plan with plan.approve.",
+            ));
         }
         let plan = request
             .plan_id
