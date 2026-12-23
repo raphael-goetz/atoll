@@ -2295,7 +2295,7 @@ async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Resu
         &staff,
         "group.create",
         json!({
-            "network_id": ready.network_id, "name": "arcade", "environment": "dev", "kind": "dev",
+            "network_id": ready.network_id, "name": "arcade", "environment": "dev", "kind": "lobby",
             "template_id": template["id"], "revision": 1, "policy": {"fixed": {"replicas": 0}},
         }),
     )

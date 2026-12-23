@@ -880,6 +880,15 @@ mod tests {
                 .unwrap();
             host.network = serde_json::from_value(network["id"].clone()).unwrap();
             host.owner = staff(Some(Scope::Network(host.network)));
+            host.change(
+                "node.register",
+                json!({"network_id":host.network,"name":"local",
+                    "credential_id":atoll_types::TokenId::generate(),
+                    "capacity":{"cpu_millis":1000,"memory_mib":1024},
+                    "ports":[{"first":27000,"last":27001}]}),
+            )
+            .await
+            .unwrap();
             host
         }
 
@@ -1089,7 +1098,7 @@ mod tests {
     #[tokio::test]
     async fn only_an_approved_operation_runs_with_bound_values_and_leaves_an_audit_row() {
         let host = Host::new().await;
-        let (dev, live) = (host.group("dev").await, host.group("production").await);
+        let (dev, live) = (host.group("staging").await, host.group("production").await);
         let server = InstanceId::generate();
         let (player, _) = host.login(1, server);
         let scale = |replicas| Task::Run {
@@ -1110,10 +1119,9 @@ mod tests {
                 input: json!({"network_id":host.network,"group_id":group}),
                 ..Call::default()
             };
-            let state = host
-                .registry
-                .dispatch(&host.owner.fresh(), "group.get", call);
-            state.await.unwrap()["group"]["policy"]["fixed"]["replicas"].clone()
+            let ctx = host.owner.fresh();
+            let state = host.registry.dispatch(&ctx, "group.get", call).await;
+            state.unwrap()["policy"]["fixed"]["replicas"].clone()
         };
 
         // The release alone gives no right to run anything.
