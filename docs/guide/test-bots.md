@@ -99,42 +99,46 @@ Text is plain, without colors.
 ## Check published content
 
 These lines show what a content author looks for after
-[publishing](publish-content.md). Names and numbers are examples, and `…`
-shortens IDs and digests.
+[publishing](publish-content.md). They were recorded on a local test host on
+23 December 2026; `…` shortens IDs and digests.
 
 The proxy offers the pack of the new release. `in_play` is false while the
 bot joins or changes servers:
 
 ```text
-21:10:02.114 Player1 pack {"id":"…","url":"http://127.0.0.1:8080/packs/….zip","required":true,"prompt":null,"in_play":false,"answer":"accept"}
+01:53:19.751 Player1 pack {"id":"06f388a4-…","url":"http://127.0.0.1:28180/packs/9438855e….zip","required":true,"prompt":null,"in_play":false,"answer":"accept"}
 ```
 
 The bot moved to the replaced lobby. A `window` line with `id` 0 follows for
 the inventory there, which starts empty:
 
 ```text
-21:10:02.391 Player1 switched {"entity":12,"dimension":"minecraft:overworld","gamemode":"adventure","position":[0.5,64.0,0.5]}
+01:53:19.788 Player1 switched {"entity":1,"dimension":"minecraft:overworld","gamemode":"adventure","position":[0.5,64.0,0.5]}
 ```
 
 A delivered item arrived. `window` 0 is the inventory, and slots 36 to 44 are
 the hotbar. `item` is the vanilla material, `name` the item's own name:
 
 ```text
-21:10:20.870 Player1 slot {"slot":36,"item":"paper","count":1,"name":"Lantern","window":0}
+01:53:32.510 Player1 slot {"slot":36,"item":"paper","count":1,"name":"Pass","window":0}
 ```
 
-A menu opened, with its title and filled slots:
+A menu opened, with its title and filled slots. The slots after the menu's
+own rows are the player's inventory, here the two items in the hotbar:
 
 ```text
-21:10:31.025 Player1 window {"id":3,"kind":"generic_9x3","title":"Shop","slots":[{"slot":1,"item":"paper","count":1,"name":"Info"}]}
+01:53:37.555 Player1 window {"id":1,"kind":"generic_9x1","title":"Hook works","slots":[{"slot":0,"item":"paper","count":1,"name":"Yes"},{"slot":36,"item":"paper","count":1,"name":"Pass"},{"slot":37,"item":"paper","count":1,"name":"VIP pass"}]}
 ```
 
 A sound started. Servers play the sounds of a release only to players whose
 client reported the pack as loaded, so this check needs `--packs accept`:
 
 ```text
-21:10:33.450 Player1 sound {"name":"harbor:waves","channel":"ambient","volume":1.0,"pitch":1.0,"position":[1.0,2.0,3.0]}
+01:53:19.813 Player1 sound {"name":"demo:waves","channel":"ambient","volume":1.0,"pitch":1.0,"entity":1}
 ```
+
+This sound follows the player, so the line names the bot's own `entity`. A
+sound at a fixed place has a `position` instead.
 
 The tool does not print item cooldowns, what the server did with a use or a
 click, block changes, sidebars, or entities other than players. It never
