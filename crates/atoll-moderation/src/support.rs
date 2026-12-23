@@ -62,11 +62,18 @@ pub const SPACING: Duration = Duration::from_secs(3);
 pub const BURST: usize = 20;
 /// Window of [BURST].
 pub const WINDOW: Duration = Duration::from_secs(600);
+/// Most player messages in a row without a staff reply.
+pub const UNANSWERED: u32 = 30;
 /// How long a new player message reopens an ended conversation.
 pub const REOPEN: Duration = Duration::from_secs(14 * 24 * 3600);
-/// How long an ended conversation is kept.
+/// How long a conversation is kept after it ended, or without any change.
 pub const KEEP: Duration = Duration::from_secs(180 * 24 * 3600);
 const MAX_HISTORY: usize = 100;
+// Text that one page for a player holds at most, in bytes. The game sends it
+// as one string, which must stay below 65,535 bytes.
+const PAGE_BYTES: usize = 24_000;
+// Messages in a page that starts at an unread reply.
+const PAGE: u64 = 20;
 
 /// Announces a change without saying whose conversation it was.
 #[derive(Serialize, Deserialize)]
@@ -171,7 +178,8 @@ impl Action {
         Self::Message,
     ];
 
-    /// The only table of transitions. `None` is an illegal one.
+    /// The only table of transitions. `None` is an illegal one. A state that
+    /// needs an owner becomes unassigned when the owner is gone.
     pub fn next(self, from: State) -> Option<State> {
         use State::{
             Assigned, Closed, Escalated, Resolved, Unassigned, WaitingPlayer, WaitingStaff,
@@ -258,6 +266,8 @@ pub struct Ticket {
     pub waiting_since: Option<Timestamp>,
     /// Sequence number of the newest message.
     pub last: u64,
+    /// Player messages since the last staff reply.
+    pub unanswered: u32,
     /// Everything up to here has reached the player.
     pub player_delivered: u64,
     /// Everything up to here was read by the player.
@@ -408,8 +418,11 @@ pub struct PlayerTicket {
     pub id: TicketId,
     /// Where it stands.
     pub state: PlayerState,
-    /// The newest messages in order.
+    /// The newest messages in order. If older staff replies are unread, the
+    /// page starts at the oldest of them instead.
     pub messages: Vec<PlayerMessage>,
+    /// Whether newer messages follow. Read again to get them.
+    pub more: bool,
 }
 
 /// What a player's message did to the conversation.
@@ -567,11 +580,19 @@ fn conflict(message: impl Into<String>) -> ApiError {
 
 /// Trimmed plain text of 1 to `max` characters, without line breaks.
 pub fn text(value: &str, max: usize) -> Result<String, ApiError> {
+    // `§` starts formatting in the game. The others break a line or change
+    // the direction of the text around them.
+    let refused = |c: char| {
+        c.is_control()
+            || matches!(c, '§' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
     let value = value.trim();
-    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
+    if value.is_empty() || value.chars().count() > max || value.chars().any(refused) {
         return Err(ApiError::new(
             ErrorCode::InvalidInput,
-            format!("Write plain text of 1 to {max} characters without line breaks"),
+            format!(
+                "Write plain text of 1 to {max} characters without line breaks, formatting or text direction characters"
+            ),
         ));
     }
     Ok(value.into())
@@ -675,7 +696,10 @@ fn advance(
     now: Timestamp,
 ) -> Result<(), ApiError> {
     let from = ticket.state;
-    let to = allowed(from, action)?;
+    let to = match allowed(from, action)? {
+        to if to.owned() && assignee.is_none() => State::Unassigned,
+        to => to,
+    };
     ticket.updated_at = now;
     if (from, ticket.assignee) == (to, assignee) {
         return Ok(());
@@ -796,12 +820,16 @@ pub fn send(
             start: Start::Continued,
         });
     }
+    if let Some(row) = &found
+        && row.value.unanswered >= UNANSWERED
+        && !expired(&row.value, now)
+    {
+        return Err(conflict(format!(
+            "You sent {UNANSWERED} messages without an answer. Wait until staff reply"
+        )));
+    }
     quota(tx, network, player, now)?;
-    let before = found.filter(|row| {
-        row.value
-            .ended_at
-            .is_none_or(|at| now.duration_since(at).is_none_or(|age| age < REOPEN))
-    });
+    let before = found.filter(|row| !expired(&row.value, now));
     let mut start = Start::Continued;
     let mut ticket = match &before {
         Some(row) => {
@@ -828,6 +856,7 @@ pub fn send(
                 ended_at: None,
                 waiting_since: None,
                 last: 0,
+                unanswered: 0,
                 player_delivered: 0,
                 player_read: 0,
                 staff_delivered: 0,
@@ -838,6 +867,7 @@ pub fn send(
         }
     };
     ticket.waiting_since = ticket.waiting_since.or(Some(now));
+    ticket.unanswered += 1;
     // Someone who answers has read what was shown to them.
     ticket.player_read = ticket.player_delivered;
     let message = Message {
@@ -855,6 +885,13 @@ pub fn send(
     })
 }
 
+// Whether the player's next message starts a new conversation.
+fn expired(ticket: &Ticket, now: Timestamp) -> bool {
+    ticket
+        .ended_at
+        .is_some_and(|at| now.duration_since(at).is_some_and(|age| age >= REOPEN))
+}
+
 fn others() -> ApiError {
     ApiError::new(
         ErrorCode::Forbidden,
@@ -869,7 +906,8 @@ fn permitted(ticket: &Ticket, actor: Actor, action: Action) -> bool {
         // Nobody answers in the place of the owner. They take it over first.
         Action::Reply => own,
         _ if actor.assigns => true,
-        Action::Assign | Action::Escalate => false,
+        Action::Assign => false,
+        Action::Escalate => own,
         Action::Reopen => true,
         _ if ticket.state.owned() => own,
         _ => ticket.state != State::Escalated,
@@ -1004,10 +1042,14 @@ fn check_reply(
     let sent = tx.get(KEYS, &((network, id), key))?.map(|row| row.value);
     if sent.is_none() {
         allowed(row.value.state, Action::Reply)?;
-        if row.value.assignee != Some(account) {
+        if let Some(owner) = row.value.assignee
+            && owner != account
+        {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,
-                "Only the owner of a conversation replies. Claim it first",
+                format!(
+                    "{owner} owns this conversation, and only the owner replies. Someone with support.assign can give it to you"
+                ),
             ));
         }
     }
@@ -1044,6 +1086,7 @@ pub fn reply(
     )?;
     ticket.waiting_since = None;
     ticket.first_reply_at = ticket.first_reply_at.or(Some(now));
+    ticket.unanswered = 0;
     // Someone who answers has fetched the question.
     ticket.staff_delivered = ticket.last;
     let message = Message {
@@ -1080,7 +1123,7 @@ pub fn note(
     now: Timestamp,
 ) -> Result<Note, ApiError> {
     let body = text(body, MAX_NOTE)?;
-    load(tx, (network, id))?;
+    let before = load(tx, (network, id))?;
     let place = ((network, id), key);
     if let Some(row) = tx.get(NOTES, &place)? {
         return Ok(row.value);
@@ -1092,7 +1135,9 @@ pub fn note(
         body,
     };
     tx.put(NOTES, &place, &note, Some(0))?;
-    announce(tx, network)?;
+    let mut ticket = before.value.clone();
+    ticket.updated_at = now;
+    save(tx, network, Some(&before), &ticket)?;
     Ok(note)
 }
 
@@ -1238,8 +1283,37 @@ fn shown(found: Vec<(u64, Message)>) -> Vec<PlayerMessage> {
         .collect()
 }
 
-/// The player's own conversation with its newest `limit` messages, and every
-/// earlier one that has not reached them yet.
+// The first staff message after `after`, if any.
+fn staff_message(
+    tx: &impl ReadTransaction,
+    key: Key,
+    after: u64,
+    until: u64,
+) -> Result<Option<u64>, ApiError> {
+    for seq in after + 1..=until {
+        for (_, message) in range(tx, key, seq - 1, seq)? {
+            if message.from != Author::Player {
+                return Ok(Some(seq));
+            }
+        }
+    }
+    Ok(None)
+}
+
+// How many of these messages fit into one page.
+fn fitting<'a>(messages: impl Iterator<Item = &'a PlayerMessage>) -> usize {
+    messages
+        .scan(0, |size, message| {
+            *size += message.body.len();
+            Some(*size)
+        })
+        .take_while(|size| *size <= PAGE_BYTES)
+        .count()
+}
+
+/// A page of the player's own conversation: the newest `limit` messages, or
+/// from the oldest unread staff reply on if that lies further back. Always
+/// without a gap, so acknowledging the last message of the page is honest.
 pub fn mine(
     tx: &impl ReadTransaction,
     network: NetworkId,
@@ -1249,15 +1323,43 @@ pub fn mine(
     let Some(ticket) = current(tx, network, player)?.map(|row| row.value) else {
         return Ok(None);
     };
-    let after = ticket
-        .last
-        .saturating_sub(limit)
-        .min(ticket.player_delivered);
+    let key = (network, ticket.id);
+    let mut messages = shown(range(
+        tx,
+        key,
+        ticket.last.saturating_sub(limit),
+        ticket.last,
+    )?);
+    let kept = fitting(messages.iter().rev());
+    messages.drain(..messages.len() - kept);
+    let first = messages.first().map_or(ticket.last, |m| m.seq);
+    if let Some(unread) = staff_message(tx, key, ticket.player_read, ticket.last)?
+        && unread < first
+    {
+        let until = ticket.last.min(unread - 1 + PAGE.max(limit));
+        messages = shown(range(tx, key, unread - 1, until)?);
+        messages.truncate(fitting(messages.iter()));
+    }
     Ok(Some(PlayerTicket {
         id: ticket.id,
         state: ticket.state.into(),
-        messages: shown(range(tx, (network, ticket.id), after, ticket.last)?),
+        more: messages.last().is_some_and(|m| m.seq < ticket.last),
+        messages,
     }))
+}
+
+/// Whether a staff reply counts as delivered but nothing shows that the
+/// player saw it. Its line may have gone to a connection that was breaking.
+pub fn unread(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerRef,
+) -> Result<bool, ApiError> {
+    let Some(ticket) = current(tx, network, player)?.map(|row| row.value) else {
+        return Ok(false);
+    };
+    let key = (network, ticket.id);
+    Ok(staff_message(tx, key, ticket.player_read, ticket.player_delivered)?.is_some())
 }
 
 /// Read the conversation for its player and record that they read it.
@@ -1338,10 +1440,7 @@ pub fn acknowledge(
     if marks(&ticket) != marks(&before.value) {
         save(tx, network, Some(&before), &ticket)?;
     }
-    if range(tx, (network, id), ticket.player_delivered, ticket.last)?
-        .iter()
-        .all(|(_, message)| message.from == Author::Player)
-    {
+    if staff_message(tx, (network, id), ticket.player_delivered, ticket.last)?.is_none() {
         tx.delete(PENDING, &(network, (player, id)), None)?;
     }
     Ok(())

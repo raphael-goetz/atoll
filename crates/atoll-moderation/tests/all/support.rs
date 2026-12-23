@@ -311,7 +311,7 @@ fn only_the_owner_or_a_lead_acts() {
         ErrorCode::Forbidden
     );
     assert_eq!(
-        code(net.step(id, owner, Step::Escalate, 1)),
+        code(net.step(id, other, Step::Escalate, 1)),
         ErrorCode::Forbidden
     );
     net.step(id, lead, Step::Assign(other.account), 1).unwrap();
@@ -322,6 +322,104 @@ fn only_the_owner_or_a_lead_acts() {
         ErrorCode::Forbidden
     );
     net.step(id, lead, Step::Claim, 3).unwrap();
+    // A refused colleague learns who owns it and what helps.
+    let refused = net.reply(id, other, key(), "Hi", 3).unwrap_err().message;
+    assert!(refused.contains(&lead.account.to_string()), "{refused}");
+    assert!(refused.contains("support.assign") && !refused.contains("Claim"));
+    // An owner who cannot solve it escalates without help.
+    net.step(id, lead, Step::Assign(owner.account), 4).unwrap();
+    let escalated = net.step(id, owner, Step::Escalate, 5).unwrap();
+    assert_eq!(
+        (escalated.state, escalated.assignee),
+        (State::Escalated, None)
+    );
+}
+
+#[test]
+fn a_long_absence_is_read_in_pages_and_only_what_was_shown_counts() {
+    let net = Net::new();
+    let owner = staff();
+    let id = net.send(key(), "Help", 0).unwrap().ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    // Three bytes each, the longest a reply can be.
+    let long = "€".repeat(support::MAX_REPLY);
+    for n in 0..200 {
+        net.reply(id, owner, key(), &long, 2 + n).unwrap();
+    }
+    let page = |limit| {
+        net.store
+            .read(|tx| Ok(support::mine(tx, net.network, net.player, limit)?))
+            .unwrap()
+            .unwrap()
+    };
+    let (mut next, mut pages) = (2, 0);
+    while next <= 201 {
+        let shown = page(5);
+        let size: usize = shown.messages.iter().map(|m| m.body.len()).sum();
+        assert!(size <= 24_000, "{size}");
+        assert_eq!(shown.messages[0].seq, next, "no reply is skipped");
+        let last = shown.messages.last().unwrap().seq;
+        assert_eq!(shown.more, last < 201);
+        net.acknowledge(id, last, true);
+        assert_eq!(net.ticket(id).player_read, last);
+        next = last + 1;
+        pages += 1;
+        if shown.more {
+            assert_eq!(net.queued(id)[0].0, next);
+        }
+    }
+    assert!(pages > 20, "{pages}");
+    assert!(net.queued(id).is_empty());
+    // With nothing left to read it is the newest ones.
+    let shown = page(5);
+    assert_eq!(shown.messages.last().unwrap().seq, 201);
+    assert_eq!((shown.messages.len(), shown.more), (5, false));
+}
+
+#[test]
+fn a_player_without_an_answer_stops_after_thirty_messages() {
+    let net = Net::new();
+    let owner = staff();
+    let first = key();
+    let id = net.send(first, "0", 0).unwrap().ticket;
+    for n in 1..30 {
+        net.send(key(), "x", n * 60).unwrap();
+    }
+    let refused = net.send(key(), "x", 3_000).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert_eq!(net.ticket(id).last, 30);
+    // Ending the conversation does not reset it, a repeated key still works.
+    net.step(id, owner, Step::Close, 3_001).unwrap();
+    assert_eq!(code(net.send(key(), "x", 3_010)), ErrorCode::Conflict);
+    assert_eq!(net.send(first, "0", 3_020).unwrap().seq, 1);
+    net.step(id, owner, Step::Reopen, 3_030).unwrap();
+    net.step(id, owner, Step::Claim, 3_031).unwrap();
+    net.reply(id, owner, key(), "Hi", 3_032).unwrap();
+    net.send(key(), "x", 3_040).unwrap();
+}
+
+#[test]
+fn a_reply_nobody_confirmed_seeing_is_unread() {
+    let net = Net::new();
+    let owner = staff();
+    let unread = || {
+        net.store
+            .read(|tx| Ok(support::unread(tx, net.network, net.player)?))
+            .unwrap()
+    };
+    assert!(!unread());
+    let id = net.send(key(), "Help", 0).unwrap().ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    net.reply(id, owner, key(), "Hi", 2).unwrap();
+    assert!(!unread(), "still queued, so it will be shown");
+    net.acknowledge(id, 2, false);
+    assert!(unread());
+    net.acknowledge(id, 2, true);
+    assert!(!unread());
+    net.reply(id, owner, key(), "More", 3).unwrap();
+    net.acknowledge(id, 3, false);
+    net.send(key(), "Thanks", 10).unwrap();
+    assert!(!unread(), "an answer shows that it was seen");
 }
 
 #[test]
@@ -483,7 +581,16 @@ fn a_player_is_limited_and_sees_plain_states() {
         ErrorCode::RateLimited
     );
     net.send(key(), "x", 600 + gap).unwrap();
-    for bad in ["", "  ", "a\nb", &"x".repeat(513)] {
+    for bad in [
+        "",
+        "  ",
+        "a\nb",
+        "a§kb",
+        "a\u{202e}b",
+        "a\u{2066}b",
+        "a\u{2028}b",
+        &"x".repeat(513),
+    ] {
         assert_eq!(code(net.send(key(), bad, 2000)), ErrorCode::InvalidInput);
     }
     net.step(id, lead(), Step::Escalate, 2000).unwrap();
@@ -545,6 +652,17 @@ fn erasure_and_retention_remove_the_bodies() {
             .unwrap()
     );
 
+    // A solved conversation of an erased account goes back to everyone.
+    net.step(id, owner, Step::Claim, 3).unwrap();
+    net.step(id, owner, Step::Resolve, 3).unwrap();
+    net.store
+        .write(|tx| Ok(privacy::erase(tx, other, net.at(3), ordinary)?))
+        .unwrap();
+    assert_eq!(net.ticket(id).assignee, None);
+    net.send(key(), "Still broken", 4).unwrap();
+    assert_eq!(net.ticket(id).state, State::Unassigned);
+    net.step(id, staff(), Step::Claim, 4).unwrap();
+
     // A hold keeps it, the player's erasure removes it in any state.
     let who = net.subject(None);
     let erase = |protection| {
@@ -554,7 +672,7 @@ fn erasure_and_retention_remove_the_bodies() {
             .len()
     };
     assert_eq!(erase(privacy::Protection::Held), 0);
-    assert_eq!(net.bodies(id).len(), 2);
+    assert_eq!(net.bodies(id).len(), 3);
     assert_eq!(erase(privacy::Protection::Ordinary), 1);
     let gone = net
         .store
@@ -573,6 +691,11 @@ fn erasure_and_retention_remove_the_bodies() {
     };
     assert_eq!(retain(199 + KEEP.as_secs()), 0);
     assert_eq!(retain(200 + KEEP.as_secs()), 1);
+    // One that never ended goes too, counted from its last change.
+    let id = net.send(key(), "Open", 300).unwrap().ticket;
+    net.step(id, owner, Step::Claim, 400).unwrap();
+    assert_eq!(retain(399 + KEEP.as_secs()), 0);
+    assert_eq!(retain(400 + KEEP.as_secs()), 1);
     let left = net
         .store
         .read(|tx| Ok(support::list(tx, net.network, Filter::Ended, 10)?))

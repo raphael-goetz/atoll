@@ -1,7 +1,8 @@
 //! Retention and erasure for support conversations (ADR 0013).
 //!
-//! An ended conversation goes [KEEP] after it ended, with its messages and
-//! notes. The player's erasure removes it in any state. Notes follow the rule
+//! A conversation goes [KEEP] after it ended, or after its last change if it
+//! never ended, with its messages and notes. The player's erasure removes it
+//! in any state. Notes follow the rule
 //! of case notes: they go with the record, and an export never contains them.
 //! A staff member's erasure replaces their account and releases what they
 //! own. A privacy hold defers all of this.
@@ -106,7 +107,8 @@ fn replace(
         if ticket.state.owned() {
             advance(&mut ticket, Action::Release, None, None, now)?;
         } else {
-            ticket.assignee = Some(replacement);
+            // The player's next message makes it unassigned.
+            ticket.assignee = None;
         }
     }
     for change in &mut ticket.history {
@@ -169,9 +171,9 @@ fn due(ticket: &Ticket, now: Timestamp, protection: Protection) -> bool {
     match protection {
         Protection::Held => false,
         Protection::Pending => true,
-        Protection::Ordinary => ticket
-            .ended_at
-            .is_some_and(|at| now.duration_since(at).is_some_and(|age| age >= KEEP)),
+        Protection::Ordinary => now
+            .duration_since(ticket.ended_at.unwrap_or(ticket.updated_at))
+            .is_some_and(|age| age >= KEEP),
     }
 }
 
@@ -189,7 +191,8 @@ pub fn preview(
     Ok(count)
 }
 
-/// Delete conversations that ended [KEEP] ago, or whose hold was released,
+/// Delete conversations that ended or last changed [KEEP] ago, or whose hold
+/// was released,
 /// and message times that no longer limit anyone.
 pub fn retain(
     tx: &mut impl WriteTransaction,
