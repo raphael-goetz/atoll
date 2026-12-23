@@ -294,8 +294,9 @@ until it is revoked and holds for every menu of the network.
   slow one does not delay another network. One operation may take three
   seconds. After that the click fails.
 - The audit row of each run has the actor `menu-actions:<network ID>` and, under
-  `metadata.request`, the player's reference, the menu, page and slot, the
-  server and the release.
+  `metadata.request`, the network, the approval, the menu, page and slot, the
+  slot's action, the server and the release. It says `player` and not which
+  one: audit rows stay when a player's data is erased.
 
 ### Bound text
 

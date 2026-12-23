@@ -55,7 +55,8 @@ players together may run it (normally 30). `menu.actions.list` shows what is
 approved, `menu.actions.revoke` takes it back at once.
 
 Every run is in the audit log under the actor `menu-actions:<network ID>`,
-with the player, the menu slot and the release.
+with the menu slot, its action and the release. It does not say which player
+clicked, because audit rows stay when a player's data is erased.
 
 ## If something does not work
 

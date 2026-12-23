@@ -683,9 +683,9 @@ impl Job {
         })
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Menu worker stopped"))??;
-        let Some((player, _)) = present else {
+        if present.is_none() {
             return Ok(ClickOutcome::Expired);
-        };
+        }
         let Some(approved) = approved else {
             return Ok(ClickOutcome::NotApproved);
         };
@@ -713,9 +713,14 @@ impl Job {
                 surface: "menu".into(),
                 tool: "menu.click".into(),
                 mode: Mode::Apply,
+                // An audit row outlives the erasure of a player, so it says
+                // that a player clicked and not who.
                 params: json!({
-                    "player": player, "release": self.release, "menu": self.click.menu,
-                    "page": self.click.page, "slot": self.click.slot,
+                    "player": crate::audit::PLAYER, "network": network,
+                    "approval": self.operation, "release": self.release,
+                    "menu": self.click.menu, "page": self.click.page, "slot": self.click.slot,
+                    "action": {"kind": "run_operation", "operation": self.operation,
+                        "parameters": self.values},
                     "instance": self.click.instance_id,
                 }),
             });
@@ -1471,7 +1476,7 @@ mod tests {
         assert_eq!(host.run(key).await, NotApproved);
         assert_eq!(replicas(dev).await, json!(1));
 
-        // The audit row names the player, the menu entry and the release.
+        // The audit row names the menu entry, the approval and the network.
         let call = Call {
             input: json!({"operation":"group.scale","actor":format!("{ACTOR}:{}", host.network)}),
             ..Call::default()
@@ -1487,9 +1492,14 @@ mod tests {
         let request = &rows[0]["metadata"]["request"];
         assert_eq!(request["surface"], "menu");
         assert_eq!(request["params"]["slot"], 4);
-        for field in ["player", "menu", "release"] {
+        for field in ["menu", "release"] {
             assert!(request["params"][field].is_string(), "{request}");
         }
+        assert_eq!(request["params"]["network"], json!(host.network));
+        assert_eq!(request["params"]["approval"], "group.scale");
+        let action = json!({"kind":"run_operation","operation":"group.scale",
+            "parameters":{"replicas":1}});
+        assert_eq!(request["params"]["action"], action);
 
         // A change that a person has to confirm is not started by a click.
         host.change("menu.actions.approve", approve(live))
@@ -1689,6 +1699,58 @@ mod tests {
                 .change("menu.actions.approve", approval(group, wait, runs))
                 .await;
             assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidInput);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_audit_rows_of_clicks_identify_nobody_before_and_after_an_erasure() {
+        use crate::players::privacy::PrivacyRegistry;
+
+        let host = Host::new().await;
+        let group = host.group_of("arcade", "hub", "lobby").await;
+        let server = InstanceId::generate();
+        let (player, _) = host.login(1, server);
+        let subject = Subject {
+            network: host.network,
+            player,
+        };
+        let profile = host.store.read(|tx| tx.get(PROFILES, &subject)).unwrap();
+        let reference = profile.unwrap().value.reference.to_string();
+        // One run and one failure, so both ways into the log are covered.
+        for (group, expected) in [(group, Done), (GroupId::generate(), ClickOutcome::Failed)] {
+            host.approve(approval(group, 1, 30)).await;
+            let job = host.job(player, server, scale(1));
+            let outcome = job.finish(&host.registry, &host.auth).await;
+            assert_eq!(outcome, expected);
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+        }
+        let rows = async || {
+            let call = Call {
+                input: json!({"actor":format!("{ACTOR}:{}", host.network)}),
+                ..Call::default()
+            };
+            let ctx = host.admin.fresh();
+            let page = host.registry.dispatch(&ctx, "audit.query", call).await;
+            page.unwrap()["items"].clone()
+        };
+        let before = rows().await;
+        host.store
+            .write(|tx| Ok(PrivacyRegistry::default().erase(tx, subject)?))
+            .unwrap();
+        let gone = host.store.read(|tx| tx.get(PROFILES, &subject)).unwrap();
+        assert!(gone.is_none());
+        let after = rows().await;
+        assert_eq!(after, before);
+        assert_eq!(after.as_array().unwrap().len(), 2, "{after}");
+        for row in after.as_array().unwrap() {
+            let params = &row["metadata"]["request"]["params"];
+            assert_eq!(params["player"], "player", "{row}");
+            assert!(params["menu"].is_string());
+            assert!(params["approval"].is_string());
+        }
+        let text = after.to_string();
+        for person in [reference, player.to_string(), "Player1".into()] {
+            assert!(!text.contains(&person), "{person}");
         }
     }
 
