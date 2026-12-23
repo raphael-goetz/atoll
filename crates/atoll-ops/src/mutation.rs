@@ -647,9 +647,7 @@ impl WriteServices {
                             ErrorCode::Forbidden,
                             "Independent reviewer required: you took part in the original decision. Another staff member with the same grant in this scope must plan and apply this change, or confirm your plan with plan.approve",
                         )
-                        .with_guidance(
-                            "Ask a staff member who took no part in the original decision.",
-                        )
+                        .with_guidance(atoll_moderation::decisions::INDEPENDENT_ADVICE)
                         .into());
                     }
                     committing = committing.with_service(VerifiedReview {

@@ -216,12 +216,17 @@ fn directory(
     }))
 }
 
+/// Next step for a reviewer who is not independent.
+pub const INDEPENDENT_ADVICE: &str =
+    "Ask a staff member who took no part in the original decision.";
+
 /// Refusal for a reviewer who took part in the original decision.
 pub fn independent() -> ApiError {
     ApiError::new(
         ErrorCode::Forbidden,
         "Independent reviewer required: you took part in the original decision. Another staff member with moderation.sanction in this network must plan and apply this change, or confirm your plan with plan.approve",
     )
+    .with_guidance(INDEPENDENT_ADVICE)
 }
 
 fn invalid(message: &'static str) -> ApiError {

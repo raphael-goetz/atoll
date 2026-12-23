@@ -126,7 +126,7 @@ pub(super) async fn ticket(
             (op.supports_plan && op.name != "job.cancel")
                 || [JobEvent::SUBSCRIPTION, DIRECTORY, chat::STREAM].contains(&op.name)
         })
-        .ok_or_else(|| Failure::new(trace, denied("Subscribe to an operation that changes state, or to job.get for the progress of jobs.")))?;
+        .ok_or_else(|| Failure::new(trace, denied("Subscribe to an operation that changes state, to job.get for the progress of jobs, to player.directory for the players online, or to chat.stream for the public chat.")))?;
     let grant = Ticket {
         principal: ctx.principal,
         subscription,
