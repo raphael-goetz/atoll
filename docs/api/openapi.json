@@ -100344,7 +100344,7 @@
           }
         ],
         "summary": "Let players start one operation with a menu click",
-        "x-capability": "auth.admin",
+        "x-capability": "network.write",
         "x-idempotent": true,
         "x-risk": "write",
         "x-supports-plan": true,
@@ -100560,7 +100560,7 @@
           }
         ],
         "summary": "Stop players from starting an operation with a menu click",
-        "x-capability": "auth.admin",
+        "x-capability": "network.write",
         "x-idempotent": true,
         "x-risk": "write",
         "x-supports-plan": true,
