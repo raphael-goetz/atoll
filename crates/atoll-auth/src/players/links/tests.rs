@@ -644,6 +644,7 @@ async fn a_linked_character_gets_the_accounts_grants_without_a_staff_session() {
         "privacy.erase",
         "auth.admin",
         "audit.read",
+        atoll_ops::build::MAPS_AUDIT,
         "discord.link",
         atoll_ops::control::NODE_REPORT,
         atoll_ops::control::NODE_ASSIGNMENTS,

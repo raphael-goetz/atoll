@@ -169,6 +169,6 @@ The same edits are operations for Studio, the command line and agents:
 `build.edit`, `build.undo`, `build.redo`, `build.cancel`, `build.history`,
 `build.run` for the progress and `build.export`, which saves an area as a
 schematic in the asset library. Your history is the same in both places.
-`build.edits` lists the edits of all builders for those who may read the audit
-log. See
-the [API reference](../api/README.md#build-projects).
+`build.edits` lists the edits of all builders for signed-in staff with the role
+`admin`, `owner` or `duty.audit` in this network.
+See the [API reference](../api/README.md#build-projects).
