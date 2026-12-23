@@ -61,18 +61,18 @@ fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Res
     Ok(json!({"added":added,"updated":updated,"removed":removed}))
 }
 
-impl Query for Submission {
-    type Output = Validation;
-    fn query(
-        &self,
-        tx: &impl ReadTransaction,
-        cms: &Kraken,
-        grant: Option<&Grant>,
-    ) -> Result<Validation> {
-        authoring(grant)?;
+impl Submission {
+    /// Name a draft at the edit version its reader saw.
+    pub fn new(draft_id: DraftId, expected: u64) -> Self {
+        Self { draft_id, expected }
+    }
+
+    /// The release this draft proposes: the frozen candidate once it was
+    /// submitted, and what a submission would freeze before that.
+    pub fn candidate(&self, tx: &impl ReadTransaction, cms: &Kraken) -> Result<Candidate> {
         let item = draft::draft(tx, cms.network, self.draft_id)?;
         item.check_version(self.expected)?;
-        let candidate = if let Some(digest) = item.candidate {
+        Ok(if let Some(digest) = item.candidate {
             // Validate what the reviewer will see, including the exact pinned
             // dependencies, even after a new authoring revision is available.
             let frozen = publish::candidate(tx, cms.network, digest)?;
@@ -89,8 +89,20 @@ impl Query for Submission {
                 cap == "content.read" || cms.binding_permissions.contains(cap)
             })?;
             proposal
-        };
-        Ok(Validation::from(&candidate))
+        })
+    }
+}
+
+impl Query for Submission {
+    type Output = Validation;
+    fn query(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        grant: Option<&Grant>,
+    ) -> Result<Validation> {
+        authoring(grant)?;
+        Ok(Validation::from(&self.candidate(tx, cms)?))
     }
 }
 

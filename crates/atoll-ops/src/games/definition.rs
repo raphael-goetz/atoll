@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use atoll_kraken::{
-    ContentKey, Kraken, RevisionMetadata,
+    ContentKey, Kraken, ReleaseManifest, RevisionMetadata,
     builtin::{
         GAME, Game, GameMap, GameResource, ITEM, KIT, Kit, KitEntry, KitEntryId, KitSlot, MAP, Map,
         PlayerBounds, REWARD, RequiredSpawn, Reward, RewardGrant, Setting, SettingInput,
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::{
-    MAX_BUILDS, Published, Pushed, Record, Runtime, conflict, hash, records, save,
+    MAX_BUILDS, Published, Pushed, Record, Runtime, SuiteBy, conflict, hash, records, save,
     scenario::{GuestManifest, SUITE_VERSION, Scenario},
     template::{Issue, Template, Values, kit_spec, refuse, seats},
 };
@@ -85,6 +85,8 @@ pub struct Candidate {
     /// Server executable.
     #[schemars(with = "String")]
     pub runtime: BlobId,
+    /// Version of Atoll that ran the test.
+    pub runtime_version: String,
     /// Version of the checks.
     pub suite: String,
     /// Seed of the match.
@@ -132,6 +134,12 @@ fn asset(id: BlobId) -> Result<atoll_content::AssetHash, ApiError> {
     id.to_string()
         .parse()
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode a digest"))
+}
+
+fn blob(hash: &atoll_content::AssetHash) -> Result<BlobId, ApiError> {
+    hash.to_string()
+        .parse()
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Unreadable digest"))
 }
 
 pub(super) fn version_label(component: BlobId) -> String {
@@ -422,6 +430,7 @@ pub(super) fn collect(
 pub(super) struct Definition {
     pub(super) guest: GuestManifest,
     pub(super) scenario: Scenario,
+    pub(super) suite: SuiteBy,
     pub(super) candidate: Candidate,
     pub(super) digest: BlobId,
     pub(super) players: PlayerBounds,
@@ -533,29 +542,23 @@ fn derive(
         Ok(parts) => parts,
         Err(issue) => return Ok(Err(issue)),
     };
-    let parse = |hash: &atoll_content::AssetHash| {
-        hash.to_string()
-            .parse::<BlobId>()
-            .map_err(|_| ApiError::new(ErrorCode::Internal, "Unreadable digest"))
-    };
-    let (component, world) = (parse(&game.component)?, parse(&map.manifest)?);
+    let (component, world) = (blob(&game.component)?, blob(&map.manifest)?);
     let metadata = MapStore::new(store.clone()).metadata(world)?;
     let settings = match record.template.guest_settings(&game, &kits, &metadata) {
         Ok(settings) => settings,
         Err(issue) => return Ok(Err(at_game(issue))),
     };
+    let pushed = record.author(component);
     let guest = GuestManifest {
         game: key.into(),
         version: version_label(component),
-        capabilities: record.pushed.as_ref().map_or_else(
+        capabilities: pushed.map_or_else(
             || record.template.capabilities(),
             |pushed| pushed.capabilities.clone(),
         ),
         settings,
     };
-    let scenario = record
-        .pushed
-        .as_ref()
+    let scenario = pushed
         .and_then(|pushed| pushed.scenario.clone())
         .unwrap_or_else(|| record.template.scenario(&guest.settings));
     if let Err(issues) = scenario.check(&guest.settings) {
@@ -570,12 +573,14 @@ fn derive(
         manifest: hash(&guest)?,
         scenario: hash(&scenario)?,
         runtime: runtime.pin,
+        runtime_version: runtime.version,
         suite: SUITE_VERSION.into(),
         seed: record.seed,
     };
     Ok(Ok(Definition {
         digest: hash(&candidate)?,
         guest,
+        suite: SuiteBy::of(pushed.and_then(|pushed| pushed.scenario.as_ref())),
         scenario,
         candidate,
         players: game.players,
@@ -584,25 +589,27 @@ fn derive(
     }))
 }
 
-/// Refuse to publish a game without evidence for exactly this candidate. The
-/// entries of an earlier publication may be published again.
+/// Refuse to publish a game without evidence for exactly this candidate.
 pub(super) fn evidence(record: &Record, now: &Definition) -> Result<(), ApiError> {
-    if record
-        .published
-        .iter()
-        .any(|p| p.definition == now.candidate.definition)
-    {
-        return Ok(());
-    }
-    let error = match record.reports.first() {
-        None => conflict("This game has not been tested"),
-        Some(report) if report.digest != now.digest => {
-            conflict("The game changed after its last test")
+    let error = match (record.report(now.digest), record.reports.first()) {
+        (Some(report), _) if report.releasable() => return Ok(()),
+        (Some(_), _) => conflict("The last test of this game failed"),
+        (None, None) => conflict("This game has not been tested"),
+        (None, Some(last))
+            if last.candidate.as_ref().is_some_and(|tested| {
+                *tested
+                    == Candidate {
+                        runtime: tested.runtime,
+                        runtime_version: tested.runtime_version.clone(),
+                        ..now.candidate.clone()
+                    }
+            }) =>
+        {
+            conflict("Another version of Atoll ran the last test of this game")
         }
-        Some(report) if !report.releasable() => conflict("The last test of this game failed"),
-        Some(_) => return Ok(()),
+        (None, Some(_)) => conflict("The game changed after its last test"),
     };
-    Err(error.with_guidance("Run game.test for the game as it is now, then publish again."))
+    Err(error.with_guidance("Run game.test for the game as it is now, then publish again. For a change in another draft, give it that draft_id."))
 }
 
 fn definition_digest(rows: &Rows) -> Result<BlobId, ApiError> {
@@ -628,48 +635,65 @@ fn released(
     Ok(games)
 }
 
-/// The evidence rule for `kraken.release.publish`, where a game may be part of
-/// a larger release. Entries that no scaffold made are not games to it.
+/// The evidence rule of every release, where a game may be one part of many.
+/// Entries that no scaffold made are not games to it. A game that the release
+/// now active in the same environment has with the same entries needs no test.
 pub(crate) fn gate(
     ctx: &crate::Context,
     tx: &impl ReadTransaction,
     cms: &Kraken,
-    content: &Content,
+    release: &ReleaseManifest,
 ) -> Result<(), ApiError> {
     let store = &ctx.service::<crate::WriteServices>()?.store;
-    for (key, id, record) in released(tx, crate::kraken::network(ctx)?, content)? {
-        let rows = collect(store, cms, id, content)?;
+    let active = cms
+        .active_release(&release.environment)?
+        .map(|active| active.content)
+        .unwrap_or_default();
+    for (key, id, record) in released(tx, crate::kraken::network(ctx)?, &release.content)? {
+        let rows = collect(store, cms, id, &release.content)?;
+        if active.get(&id).is_some_and(|row| !row.tombstone)
+            && definition_digest(&collect(store, cms, id, &active)?)? == definition_digest(&rows)?
+        {
+            continue;
+        }
         let runtime = super::lab(ctx)?.runtime();
-        let now = resolve(tx, store, cms, &record, &key, &rows, runtime)?
-            .map_err(|issues| refuse(&issues))?;
-        evidence(&record, &now).map_err(|mut error| {
+        let named = |mut error: ApiError| {
             error.message = format!("{key}: {}", error.message);
             error
-        })?;
+        };
+        let now = resolve(tx, store, cms, &record, &key, &rows, runtime)?
+            .map_err(|issues| named(refuse(&issues)))?;
+        evidence(&record, &now).map_err(named)?;
     }
     Ok(())
 }
 
-/// Remember what a release published, so that a later release may carry the
-/// same entries without another test.
+/// Remember in which release a game was published last, and with which build.
 pub(crate) fn note_publication(
     ctx: &crate::Context,
     tx: &mut WriteTx,
     cms: &Kraken,
-    release: &atoll_kraken::ReleaseManifest,
+    release: &ReleaseManifest,
 ) -> Result<(), ApiError> {
     let network = crate::kraken::network(ctx)?;
     let store = &ctx.service::<crate::WriteServices>()?.store;
     for (key, id, mut record) in released(tx, network, &release.content)? {
-        let definition = definition_digest(&collect(store, cms, id, &release.content)?)?;
+        let rows = collect(store, cms, id, &release.content)?;
+        let definition = definition_digest(&rows)?;
         if record.published.first().map(|p| p.definition) == Some(definition) {
             continue;
         }
+        let Some(Ok(game)) = rows.get(&id).map(decode::<Game>) else {
+            continue;
+        };
+        let component = blob(&game.component)?;
         record.published.insert(
             0,
             Published {
                 definition,
                 release_id: release.release,
+                component,
+                pushed: record.author(component).cloned(),
             },
         );
         record.published.truncate(MAX_BUILDS);

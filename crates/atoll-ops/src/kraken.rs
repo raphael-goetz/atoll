@@ -197,7 +197,7 @@ where
     ) -> Result<Preview, ApiError> {
         let cms = in_use(ctx, service(ctx)?, tx, Self::NAME)?;
         if let Some(candidate) = game_release::<I>(Self::NAME, input, &cms)? {
-            crate::games::gate(ctx, tx, &cms, &candidate.manifest.content)?;
+            crate::games::gate(ctx, tx, &cms, &candidate.manifest)?;
         }
         let mut prepared = input.preview(tx, &cms, actor(ctx)?)?;
         describe_routes(tx, network(ctx)?, &prepared.routes, &mut prepared.impact)?;

@@ -17,7 +17,7 @@ use std::{
 };
 
 use atoll_kraken::DraftId;
-use atoll_store::{BlobId, ReadTransaction, Table, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, TemplateId, Timestamp};
 use atoll_world::{MapId, MapReleaseId};
 use schemars::JsonSchema;
@@ -33,10 +33,10 @@ pub use scenario::{
 pub use template::{Issue, KitItem, Marker, Number, NumberGroup, Template, TemplateInfo, Values};
 pub use trial::{Level, LevelResult, Report};
 
-use crate::{Context, RegistrationError, Registry};
+use crate::{Context, PrincipalKind, RegistrationError, Registry};
 
-/// Largest component, the same as one uploaded file.
-pub const COMPONENT_BYTES: usize = 32 * 1024 * 1024;
+/// Largest component. Compiling foreign code costs memory with its size.
+pub const COMPONENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_GAMES: usize = 64;
 const MAX_REPORTS: usize = 5;
 const MAX_BUILDS: usize = 20;
@@ -44,12 +44,12 @@ const MAX_BUILDS: usize = 20;
 const GAMES: Table<NetworkId, BTreeMap<String, Record>> = Table::new("ops.games", 1);
 
 /// The server build that games are tested with and deployed on.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Runtime {
     /// Executable pin of the installation's servers.
     pub pin: BlobId,
-    /// Atoll version.
-    pub version: &'static str,
+    /// Atoll version, different for every build of this executable.
+    pub version: String,
 }
 
 /// Everything one run needs. The world is a map revision, exported for the run
@@ -93,8 +93,12 @@ pub trait GameLab: Send + Sync {
     /// Begin a run in the background. Repeating an ID changes nothing.
     fn start(&self, id: atoll_types::OperationId, trial: Trial) -> Result<(), ApiError>;
 
-    /// Ask for a run. `None` if this process does not know it.
+    /// Ask for a run. `None` if this process does not know it. A run that
+    /// nobody asks for any more is ended.
     fn poll(&self, id: atoll_types::OperationId) -> Option<Progress>;
+
+    /// End a run and forget it. An unknown one changes nothing.
+    fn cancel(&self, id: atoll_types::OperationId);
 }
 
 /// Context service that provides the host's [GameLab].
@@ -131,12 +135,14 @@ struct Servers {
 }
 
 /// A published definition.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Published {
     /// Digest of the published entries.
-    #[schemars(with = "String")]
     definition: BlobId,
     release_id: ReleaseId,
+    component: BlobId,
+    /// What the author of that component stated, for a later restore.
+    pushed: Option<Pushed>,
 }
 
 /// What an author states about a pushed component.
@@ -144,6 +150,28 @@ struct Published {
 struct Pushed {
     capabilities: BTreeSet<String>,
     scenario: Option<Scenario>,
+}
+
+/// Who wrote the suite of a build.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SuiteBy {
+    /// The template. An author's component has to pass it as well.
+    Template,
+    /// The author of the component, who can ask for as little as they like.
+    Author,
+}
+
+impl SuiteBy {
+    fn of(scenario: Option<&Scenario>) -> Self {
+        scenario.map_or(Self::Template, |_| Self::Author)
+    }
+}
+
+/// Name of the game on a development server. Its results stay apart from the
+/// results of the released game.
+fn dev_name(key: &str) -> String {
+    format!("dev.{key}")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -168,6 +196,42 @@ struct Record {
     servers: Option<Servers>,
     /// Newest first.
     published: Vec<Published>,
+}
+
+impl Record {
+    /// What the author of a component stated, for the development build or an
+    /// earlier published one. `None` for a component of the template.
+    fn author(&self, component: BlobId) -> Option<&Pushed> {
+        if component == self.component {
+            return self.pushed.as_ref();
+        }
+        self.published
+            .iter()
+            .find(|published| published.component == component)?
+            .pushed
+            .as_ref()
+    }
+
+    /// Whether this game had the component as its build.
+    fn knows(&self, component: BlobId) -> bool {
+        component == self.component || self.published.iter().any(|p| p.component == component)
+    }
+
+    /// The newest report for exactly this candidate.
+    fn report(&self, candidate: BlobId) -> Option<&Report> {
+        self.reports
+            .iter()
+            .find(|report| report.digest == candidate)
+    }
+}
+
+/// What only a person may decide. A plan of a token waits for a staff session.
+fn consent(ctx: &Context) -> Vec<String> {
+    if ctx.principal.kind() == PrincipalKind::Staff {
+        Vec::new()
+    } else {
+        vec!["Human confirmation".into()]
+    }
 }
 
 fn records(
@@ -201,6 +265,16 @@ fn hash(value: &impl Serialize) -> Result<BlobId, ApiError> {
 
 fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::new(ErrorCode::Conflict, message)
+}
+
+/// End the process of a cancelled `game.test`. If its cancellation is not
+/// stored after all, the next step of the job begins the run again.
+pub(crate) fn cancelled(ctx: &Context, operation: &str, checkpoint: &serde_json::Value) {
+    if let Some(id) = trial::running(operation, checkpoint)
+        && let Ok(lab) = lab(ctx)
+    {
+        lab.cancel(id);
+    }
 }
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {

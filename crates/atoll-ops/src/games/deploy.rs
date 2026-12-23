@@ -1,9 +1,9 @@
 //! From a tested build to a development server, to a release, and back.
 
 use atoll_control::{
-    BeginRollout, CanaryLimits, Capacity, Change as _, CreateGroup, CreateTemplate, GroupKind,
-    GroupRef, Manifest, Policy, PublishMapTemplate, PublishTemplate, Query as _, ResourceProfile,
-    Resources, RolloutSettings, WorldPolicy,
+    BeginRollout, CanaryLimits, Capacity, Change as _, CreateGroup, CreateTemplate, Group,
+    GroupKind, GroupRef, ListEnvironments, Manifest, Policy, PublishMapTemplate, PublishTemplate,
+    Query as _, ResourceProfile, Resources, RolloutSettings, WorldPolicy,
 };
 use atoll_kraken::{
     DraftId, DraftStatus,
@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::{
-    Build, Level, MAX_BUILDS, Published, Record, Servers, conflict,
-    definition::{Definition, evidence, resolve},
-    hash, lab,
+    Build, GuestManifest, Level, MAX_BUILDS, Record, Servers, conflict, consent,
+    definition::{Definition, gate, note_publication, resolve},
+    dev_name, hash, lab,
     operations::{GameRef, attribution, current, open_draft},
     record, save,
     template::refuse,
@@ -83,9 +83,8 @@ fn now(
 
 fn started(known: &Record, now: &Definition) -> Result<(), ApiError> {
     if known
-        .reports
-        .first()
-        .is_some_and(|report| report.digest == now.digest && report.reached(Level::Startup))
+        .report(now.digest)
+        .is_some_and(|report| report.reached(Level::Startup))
     {
         return Ok(());
     }
@@ -100,7 +99,7 @@ impl Operation for Deploy {
     type Output = Build;
     const NAME: &'static str = "game.deploy";
     const SUMMARY: &'static str = "Run the development build of a game on a development server";
-    const DESCRIPTION: &'static str = "Create the group game-<key> in the dev environment, or replace its server through a rollout. Needs a test in which exactly this build started. game.get shows which build each server runs. Results on such a server are stored under the game's key, and no reward is paid out.";
+    const DESCRIPTION: &'static str = "Create the group game-<key> in the dev environment, or replace its server through a rollout. Needs a test in which exactly this build started. game.get shows which build each server runs. Results of such a server are stored under dev.<key>, apart from those of the released game, and no reward is paid out.";
     const CAPABILITY: &'static str = "network.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -125,16 +124,7 @@ impl Mutation for Deploy {
         let known = record(tx, network, &input.key)?;
         let now = now(ctx, tx, &input.key, &known)?;
         started(&known, &now)?;
-        let group = known
-            .servers
-            .map(|servers| {
-                GroupRef {
-                    network_id: network,
-                    group_id: servers.group_id,
-                }
-                .query(tx, boundary(ctx)?)
-            })
-            .transpose()?;
+        let group = dev_group(ctx, tx, &known)?;
         let mut warnings = Vec::new();
         if group.is_some() {
             warnings.push(
@@ -142,8 +132,7 @@ impl Mutation for Deploy {
             );
         }
         if known
-            .reports
-            .first()
+            .report(now.digest)
             .is_some_and(|r| !r.reached(Level::Playability))
         {
             warnings.push("The bots did not finish this game.".into());
@@ -162,12 +151,13 @@ impl Mutation for Deploy {
                     "group": format!("game-{}", input.key),
                     "environment": ENVIRONMENT,
                     "component": {
-                        "before": known.builds.first().map(|b| b.component),
+                        "before": group.as_ref().and_then(|g| serving(&known, g)),
                         "after": now.candidate.component,
                     },
                     "world": now.candidate.world,
                 }),
                 affected_players: None,
+                approvals: consent(ctx),
                 warnings,
                 recovery: vec!["game.rollback returns to the build before.".into()],
                 ..Impact::default()
@@ -186,7 +176,11 @@ impl Mutation for Deploy {
         let pin = |bytes: &[u8]| -> Result<BlobId, ApiError> {
             Ok(store.blobs().put(bytes).map_err(atoll_store::Error::from)?)
         };
-        let guest = serde_json::to_vec(&now.guest)
+        let guest = GuestManifest {
+            game: dev_name(&input.key),
+            ..now.guest.clone()
+        };
+        let guest = serde_json::to_vec(&guest)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode a game manifest"))?;
         let name = format!("game-{}", input.key);
         let template_id = match known.servers {
@@ -331,21 +325,58 @@ struct RollbackInput {
     revision: Option<u64>,
 }
 
-fn target(known: &Record, revision: Option<u64>) -> Result<(GroupId, Build), ApiError> {
-    let servers = known
-        .servers
-        .ok_or_else(|| conflict("This game runs on no server"))?;
-    let current = known.builds.first().map(|build| build.revision);
-    let build = known
+/// The build to return to. The build before is the one below the build that
+/// the group serves: a rollout that failed its checks left a newer one behind.
+fn target(builds: &[Build], serving: u64, revision: Option<u64>) -> Result<Build, ApiError> {
+    let build = match revision {
+        Some(revision) => builds.iter().find(|b| b.revision == revision),
+        None => {
+            let current = builds.iter().position(|b| b.revision == serving);
+            builds.get(current.map_or(0, |at| at + 1))
+        }
+    };
+    build
+        .filter(|build| build.revision != serving)
+        .cloned()
+        .ok_or_else(|| conflict("There is no earlier build to return to"))
+}
+
+/// The component that the group serves, if that build is still known.
+fn serving(known: &Record, group: &Group) -> Option<BlobId> {
+    known
         .builds
         .iter()
-        .find(|build| match revision {
-            Some(revision) => build.revision == revision,
-            None => Some(build.revision) != current,
+        .find(|build| build.revision == group.revision)
+        .map(|build| build.component)
+}
+
+/// The game's group, as long as it is a development group.
+fn dev_group(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    known: &Record,
+) -> Result<Option<Group>, ApiError> {
+    let network_id = kraken::network(ctx)?;
+    let scope = boundary(ctx)?;
+    let group = known
+        .servers
+        .map(|servers| {
+            GroupRef {
+                network_id,
+                group_id: servers.group_id,
+            }
+            .query(tx, scope)
         })
-        .filter(|build| Some(build.revision) != current)
-        .ok_or_else(|| conflict("There is no earlier build to return to"))?;
-    Ok((servers.group_id, build.clone()))
+        .transpose()?;
+    let name = group.as_ref().map_or(ENVIRONMENT, |g| &g.environment);
+    let environments = ListEnvironments { network_id }.query(tx, scope)?;
+    if environments.iter().any(|e| e.production && e.name == name) {
+        return Err(conflict(format!(
+            "The environment {name} is marked as production, and the scaffolder only deploys to development servers"
+        ))
+        .with_guidance("Publish the game with game.publish and roll the release out."));
+    }
+    Ok(group)
 }
 
 struct Rollback;
@@ -380,19 +411,22 @@ impl Mutation for Rollback {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let known = record(tx, kraken::network(ctx)?, &input.key)?;
-        let (_, build) = target(&known, input.revision)?;
+        let group =
+            dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
+        let build = target(&known.builds, group.revision, input.revision)?;
         Ok(Preview {
-            observed: json!(hash(&known)?),
+            observed: json!({"known": hash(&known)?, "revision": group.revision}),
             impact: Impact {
                 resources: vec![format!("game:{}", input.key)],
                 changes: json!({
                     "game": input.key,
                     "component": {
-                        "before": known.builds.first().map(|b| b.component),
+                        "before": serving(&known, &group),
                         "after": build.component,
                     },
                     "revision": build.revision,
                 }),
+                approvals: consent(ctx),
                 warnings: vec![
                     "The earlier server starts beside the current one and needs a free port and memory.".into(),
                 ],
@@ -410,8 +444,10 @@ impl Mutation for Rollback {
     ) -> Result<Build, ApiError> {
         let network = kraken::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
-        let (group, mut build) = target(&known, input.revision)?;
-        roll(ctx, tx, group, build.revision)?;
+        let group =
+            dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
+        let mut build = target(&known.builds, group.revision, input.revision)?;
+        roll(ctx, tx, group.id, build.revision)?;
         build.deployed_at = Timestamp::now();
         known.builds.retain(|b| b.revision != build.revision);
         known.builds.insert(0, build.clone());
@@ -473,18 +509,19 @@ impl Mutation for Publish {
     ) -> Result<Preview, ApiError> {
         let known = record(tx, kraken::network(ctx)?, &input.key)?;
         let now = now(ctx, tx, &input.key, &known)?;
-        evidence(&known, &now)?;
         let draft = Self::draft(ctx, &known)?;
+        let cms = kraken::service(ctx)?;
+        let submission = Submission::new(draft.id, draft.edit_version);
+        gate(ctx, tx, &cms, &submission.candidate(tx, &cms)?.manifest)?;
         let mut changes = json!({
             "game": input.key,
             "draft_id": draft.id,
             "candidate": now.candidate,
-            "report": known.reports.first().map(|report| report.id),
+            "suite": known.report(now.digest).map(|report| report.suite),
+            "report": known.report(now.digest).map(|report| report.id),
         });
         if draft.status == DraftStatus::Editing {
-            let submission: Submission =
-                self::input(json!({"draft_id": draft.id, "expected": draft.edit_version}))?;
-            let prepared = submission.preview(tx, &kraken::service(ctx)?, kraken::actor(ctx)?)?;
+            let prepared = submission.preview(tx, &cms, kraken::actor(ctx)?)?;
             changes["release"] = prepared.impact.changes;
         }
         Ok(Preview {
@@ -512,33 +549,26 @@ impl Mutation for Publish {
         tx: &mut WriteTx,
     ) -> Result<PublishOutput, ApiError> {
         let network = kraken::network(ctx)?;
-        let mut known = record(tx, network, &input.key)?;
-        let now = now(ctx, tx, &input.key, &known)?;
-        evidence(&known, &now)?;
+        let known = record(tx, network, &input.key)?;
         let cms = kraken::service(ctx)?;
         let actor = kraken::actor(ctx)?;
         let who = attribution(ctx)?;
         let draft = Self::draft(ctx, &known)?;
-        let (approved, candidate) = if draft.status == DraftStatus::Editing {
-            let submission: Submission =
-                self::input(json!({"draft_id": draft.id, "expected": draft.edit_version}))?;
+        let submission = Submission::new(draft.id, draft.edit_version);
+        let approved = if draft.status == DraftStatus::Editing {
             let summary = submission.preview(tx, &cms, actor)?.commit_audited(
                 tx,
                 &cms,
                 Self::NAME,
                 who.clone(),
             )?;
-            let summary = crate::encode(&summary)?;
-            (
-                summary["status"] == json!(DraftStatus::Approved),
-                summary["candidate"].clone(),
-            )
+            crate::encode(&summary)?["status"] == json!(DraftStatus::Approved)
         } else {
-            (
-                draft.status == DraftStatus::Approved,
-                json!(draft.candidate),
-            )
+            draft.status == DraftStatus::Approved
         };
+        // The gate judges what was submitted, with every other game in it.
+        let candidate = submission.candidate(tx, &cms)?;
+        gate(ctx, tx, &cms, &candidate.manifest)?;
         if !approved {
             return Ok(PublishOutput {
                 release_id: None,
@@ -546,7 +576,7 @@ impl Mutation for Publish {
             });
         }
         let publish: PublishDraft =
-            self::input(json!({"draft_id": draft.id, "candidate": candidate}))?;
+            self::input(json!({"draft_id": draft.id, "candidate": candidate.digest}))?;
         let prepared = publish.preview(tx, &cms, actor)?;
         if !prepared.impact.approvals.is_empty() {
             return Err(conflict("This release needs a second person")
@@ -554,15 +584,7 @@ impl Mutation for Publish {
         }
         let receipt = crate::encode(&prepared.commit_audited(tx, &cms, Self::NAME, who)?)?;
         let release_id: ReleaseId = self::input(receipt["release_id"].clone())?;
-        known.published.insert(
-            0,
-            Published {
-                definition: now.candidate.definition,
-                release_id,
-            },
-        );
-        known.published.truncate(MAX_BUILDS);
-        save(tx, network, &input.key, known)?;
+        note_publication(ctx, tx, &cms, &candidate.manifest)?;
         Ok(PublishOutput {
             release_id: Some(release_id),
             draft_id: draft.id,
@@ -574,4 +596,30 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(Deploy)?;
     registry.register_mutation(Rollback)?;
     registry.register_mutation(Publish)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_build_before_follows_what_the_group_serves() {
+        let builds: Vec<Build> = [3, 2, 1]
+            .into_iter()
+            .map(|revision| Build {
+                component: BlobId::digest(&[1]),
+                candidate: BlobId::digest(&[2]),
+                revision,
+                deployed_at: Timestamp::now(),
+            })
+            .collect();
+        let to = |serving, revision| target(&builds, serving, revision).map(|b| b.revision);
+        assert_eq!(to(3, None).unwrap(), 2);
+        // The rollout to 3 failed its checks, and the group stayed at 2.
+        assert_eq!(to(2, None).unwrap(), 1);
+        assert_eq!(to(2, Some(3)).unwrap(), 3);
+        for (serving, revision) in [(1, None), (2, Some(2)), (2, Some(9))] {
+            assert_eq!(to(serving, revision).unwrap_err().code, ErrorCode::Conflict);
+        }
+    }
 }

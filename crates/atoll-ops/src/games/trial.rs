@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use atoll_kraken::operations::{Query as _, Submission};
+use atoll_kraken::{
+    DraftId,
+    operations::{Query as _, Submission},
+};
 use atoll_store::{BlobId, ReadTransaction, Storage, WriteTx};
 use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
 use schemars::JsonSchema;
@@ -10,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Candidate, Check, Finding, Issue, MAX_REPORTS, Moment, Progress, Trial, conflict,
+    Candidate, Check, Finding, Issue, MAX_REPORTS, Moment, Progress, SuiteBy, Trial, conflict,
     definition::{Definition, resolve},
     lab,
-    operations::{GameRef, current, open_draft},
+    operations::{current, drafted, open_draft},
     record, save,
 };
 use crate::{
@@ -56,6 +59,9 @@ pub struct LevelResult {
 pub struct Report {
     /// Identity of the run.
     pub id: OperationId,
+    /// Who wrote the suite. One by the author of the component proves only
+    /// what they chose to ask.
+    pub suite: SuiteBy,
     /// What was tested. Absent if the definition was not valid.
     pub candidate: Option<Candidate>,
     /// Digest of the candidate. A report is evidence for this digest only.
@@ -95,6 +101,7 @@ impl Report {
 #[derive(Serialize, Deserialize)]
 struct Run {
     id: OperationId,
+    suite: SuiteBy,
     candidate: Candidate,
     digest: BlobId,
     build: Check,
@@ -125,27 +132,55 @@ fn load<T: serde::de::DeserializeOwned>(ctx: &Context, id: BlobId) -> Result<T, 
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Unreadable test"))
 }
 
+/// Select what to test.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TestInput {
+    /// Key given to `game.scaffold`.
+    key: String,
+    /// Test the game as this Kraken draft would release it: a restore, or a
+    /// change to an entry that the game uses. The game's own draft if absent.
+    #[serde(default)]
+    draft_id: Option<DraftId>,
+}
+
+/// Run of an unfinished job of `game.test`.
+pub(super) fn running(operation: &str, checkpoint: &Value) -> Option<OperationId> {
+    if operation != Test::NAME {
+        return None;
+    }
+    let run: Option<Run> = serde_json::from_value(checkpoint.clone()).ok()?;
+    run.map(|run| run.id)
+}
+
 /// Resolve the game as it is saved now.
 fn definition(
     ctx: &Context,
     tx: &impl ReadTransaction,
-    key: &str,
+    TestInput { key, draft_id }: &TestInput,
 ) -> Result<Result<(Definition, bool), Vec<Issue>>, ApiError> {
     let network = kraken::network(ctx)?;
     let cms = kraken::service(ctx)?;
     let known = record(tx, network, key)?;
-    let rows = current(ctx, tx, &cms, key, &known)?;
+    let rows = match draft_id {
+        Some(draft) => drafted(ctx, tx, &cms, key, *draft)?,
+        None => current(ctx, tx, &cms, key, &known)?,
+    };
     let runtime = lab(ctx)?.runtime();
     Ok(
         resolve(tx, store(ctx)?, &cms, &known, key, &rows, runtime)?.map(|now| {
-            let pinned = now.candidate.component == known.component;
+            let pinned = match draft_id {
+                // A restore may name an earlier build.
+                Some(_) => known.knows(now.candidate.component),
+                None => now.candidate.component == known.component,
+            };
             (now, pinned)
         }),
     )
 }
 
 /// Whether the entries of a passing game can go into a release.
-fn release_check(ctx: &Context, key: &str, below: bool) -> Result<Check, ApiError> {
+fn release_check(ctx: &Context, input: &TestInput, below: bool) -> Result<Check, ApiError> {
     if !below {
         return Ok(Check::fail("an earlier level did not pass"));
     }
@@ -153,17 +188,18 @@ fn release_check(ctx: &Context, key: &str, below: bool) -> Result<Check, ApiErro
     let cms = kraken::service(ctx)?;
     store(ctx)?
         .read(|tx| {
-            let known = record(tx, network, key)?;
-            let Some(id) = open_draft(&cms, Some(&known))? else {
+            let known = record(tx, network, &input.key)?;
+            let own = open_draft(&cms, Some(&known))?;
+            let Some(id) = input.draft_id.or(own) else {
                 return Ok(Check::pass("the published entries are unchanged"));
             };
             let draft = cms.draft(id)?;
-            let submission: Submission =
-                serde_json::from_value(json!({"draft_id": id, "expected": draft.edit_version}))?;
-            Ok(match submission.query(tx, &cms, None) {
-                Ok(_) => Check::pass("the draft can be submitted"),
-                Err(error) => Check::fail(format!("the draft cannot be submitted: {error}")),
-            })
+            Ok(
+                match Submission::new(id, draft.edit_version).query(tx, &cms, None) {
+                    Ok(_) => Check::pass("the draft can be submitted"),
+                    Err(error) => Check::fail(format!("the draft cannot be submitted: {error}")),
+                },
+            )
         })
         .map_err(Into::into)
 }
@@ -175,7 +211,7 @@ fn level(level: Level, check: Check) -> LevelResult {
 struct Test;
 
 impl Operation for Test {
-    type Input = GameRef;
+    type Input = TestInput;
     type Output = JobRef;
     const NAME: &'static str = "game.test";
     const SUMMARY: &'static str = "Let bots play a game in a throwaway world and write a report";
@@ -191,14 +227,19 @@ impl JobOperation for Test {
     fn preview(
         &self,
         ctx: &Context,
-        input: &GameRef,
+        input: &TestInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let state = definition(ctx, tx, &input.key)?;
+        let state = definition(ctx, tx, input)?;
         let (observed, changes) = match &state {
             Ok((now, _)) => (
                 json!(now.digest),
-                json!({"game": input.key, "candidate": now.candidate, "bots": now.scenario.players}),
+                json!({
+                    "game": input.key,
+                    "candidate": now.candidate,
+                    "suite": now.suite,
+                    "bots": now.scenario.players,
+                }),
             ),
             Err(issues) => (
                 json!(issues),
@@ -222,7 +263,7 @@ impl JobOperation for Test {
         })
     }
 
-    fn step(&self, ctx: &Context, input: &GameRef, checkpoint: Value) -> Result<Step, ApiError> {
+    fn step(&self, ctx: &Context, input: &TestInput, checkpoint: Value) -> Result<Step, ApiError> {
         let run: Option<Run> = serde_json::from_value(checkpoint)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid test checkpoint"))?;
         let Some(mut run) = run else {
@@ -254,9 +295,10 @@ impl JobOperation for Test {
             timeline,
         } = finding;
         let below = run.build.passed && startup.passed && playability.passed && limit.is_none();
-        let release = release_check(ctx, &input.key, below)?;
+        let release = release_check(ctx, input, below)?;
         let report = Report {
             id: run.id,
+            suite: run.suite,
             candidate: Some(run.candidate),
             digest: run.digest,
             levels: vec![
@@ -277,7 +319,7 @@ impl JobOperation for Test {
     fn publish(
         &self,
         ctx: &Context,
-        input: &GameRef,
+        input: &TestInput,
         ready: Value,
         tx: &mut WriteTx,
     ) -> Result<Option<BlobId>, ApiError> {
@@ -299,15 +341,18 @@ fn wait(run: &Run) -> Result<Step, ApiError> {
     })
 }
 
-fn begin(ctx: &Context, input: &GameRef) -> Result<Step, ApiError> {
+fn begin(ctx: &Context, input: &TestInput) -> Result<Step, ApiError> {
     let id = OperationId::generate();
-    let state = store(ctx)?.read(|tx| Ok(definition(ctx, tx, &input.key)?))?;
+    let state = store(ctx)?.read(|tx| Ok(definition(ctx, tx, input)?))?;
     let (now, pinned) = match state {
         Ok(now) => now,
         Err(problems) => {
+            let network = kraken::network(ctx)?;
+            let known = store(ctx)?.read(|tx| Ok(record(tx, network, &input.key)?))?;
             let skipped = |name| level(name, Check::fail("did not run"));
             let report = Report {
                 id,
+                suite: SuiteBy::of(known.pushed.as_ref().and_then(|p| p.scenario.as_ref())),
                 candidate: None,
                 digest: super::hash(&problems)?,
                 levels: vec![
@@ -345,6 +390,7 @@ fn begin(ctx: &Context, input: &GameRef) -> Result<Step, ApiError> {
     };
     let run = Run {
         id,
+        suite: now.suite,
         candidate: now.candidate,
         digest: now.digest,
         build,

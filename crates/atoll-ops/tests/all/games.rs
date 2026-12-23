@@ -17,7 +17,7 @@ use atoll_ops::{
     jobs::State,
 };
 use atoll_store::{BlobId, Storage, Store, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, OperationId, TokenId};
+use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, TokenId};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -38,7 +38,11 @@ impl AuditSink for TestHost {
 /// Finishes every run at once with the finding that the test set.
 struct FakeLab {
     runtime: BlobId,
+    version: Mutex<String>,
     finding: Mutex<Finding>,
+    /// Runs that go on until they are cancelled.
+    endless: Mutex<bool>,
+    cancelled: Mutex<Vec<OperationId>>,
     runs: Mutex<HashMap<OperationId, Finding>>,
     trials: Mutex<Vec<Trial>>,
 }
@@ -56,7 +60,7 @@ impl GameLab for FakeLab {
     fn runtime(&self) -> Runtime {
         Runtime {
             pin: self.runtime,
-            version: "test",
+            version: self.version.lock().unwrap().clone(),
         }
     }
 
@@ -79,8 +83,16 @@ impl GameLab for FakeLab {
         Ok(())
     }
 
+    fn cancel(&self, id: OperationId) {
+        self.runs.lock().unwrap().remove(&id);
+        self.cancelled.lock().unwrap().push(id);
+    }
+
     fn poll(&self, id: OperationId) -> Option<Progress> {
         let runs = self.runs.lock().unwrap();
+        if *self.endless.lock().unwrap() {
+            return runs.get(&id).map(|_| Progress::Running(10));
+        }
         runs.get(&id).cloned().map(|f| Progress::Done(Box::new(f)))
     }
 }
@@ -94,13 +106,16 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let runtime = store.blobs().put(b"runtime").unwrap();
         let lab = Arc::new(FakeLab {
             runtime,
+            version: Mutex::new("one".into()),
             finding: Mutex::new(won()),
+            endless: Mutex::default(),
+            cancelled: Mutex::default(),
             runs: Mutex::default(),
             trials: Mutex::default(),
         });
@@ -118,21 +133,113 @@ impl Fixture {
                 "network.read",
                 "network.write",
                 "jobs.read",
+                "jobs.cancel",
                 "ops.production",
             ],
         )
         .authenticated(PrincipalKind::Staff, TokenId::generate(), TestHost);
-        principal.scope = format!("network:{}", NetworkId::generate());
+        principal.scope = "local".into();
         let ctx = Context::new(principal)
             .with_service(WriteServices::new(store.clone(), TestHost))
             .with_service(Lab(lab.clone()));
-        Self {
+        let mut fixture = Self {
             ops: Registry::standard().unwrap(),
             store,
             ctx,
             lab,
             _dir: dir,
+        };
+        let network = fixture
+            .change(
+                "network.create",
+                json!({"name": "test", "budget": {"cpu_millis": 8000, "memory_mib": 8192}}),
+            )
+            .await;
+        fixture.ctx.principal.scope = format!("network:{}", network["id"].as_str().unwrap());
+        fixture
+    }
+
+    fn network(&self) -> Value {
+        json!(self.ctx.principal.scope.strip_prefix("network:").unwrap())
+    }
+
+    /// A token with the same grants that another account issued.
+    fn agent(&self) -> Self {
+        let mut principal = Principal::new(
+            AccountId::generate().to_string(),
+            [
+                "content.read",
+                "content.write",
+                "cms.write",
+                "maps.read",
+                "maps.write",
+                "maps.release",
+                "network.read",
+                "network.write",
+                "jobs.read",
+            ],
+        )
+        .authenticated(PrincipalKind::Agent, TokenId::generate(), TestHost);
+        principal.scope = self.ctx.principal.scope.clone();
+        Self {
+            ops: Registry::standard().unwrap(),
+            store: self.store.clone(),
+            ctx: Context::new(principal)
+                .with_service(WriteServices::new(self.store.clone(), TestHost))
+                .with_service(Lab(self.lab.clone())),
+            lab: self.lab.clone(),
+            _dir: tempfile::tempdir().unwrap(),
         }
+    }
+
+    /// Plan as `self`, see it refused, and apply it once `reviewer` confirms.
+    async fn confirmed(&self, reviewer: &Self, name: &str, input: Value) -> Value {
+        let plan: Plan =
+            serde_json::from_value(self.call(name, Mode::Plan, &input).await.unwrap()).unwrap();
+        assert_eq!(plan.impact.approvals, ["Human confirmation"], "{name}");
+        let apply = Call {
+            mode: Mode::Apply,
+            input,
+            plan_id: Some(plan.plan_id),
+        };
+        for ctx in [
+            self.ctx.fresh(),
+            self.ctx.fresh().with_approval(&plan, &self.ctx.principal),
+        ] {
+            let error = self.ops.dispatch(&ctx, name, apply.clone()).await;
+            assert_eq!(error.unwrap_err().code, ErrorCode::Forbidden, "{name}");
+        }
+        let ctx = self
+            .ctx
+            .fresh()
+            .with_approval(&plan, &reviewer.ctx.principal);
+        self.ops
+            .dispatch(&ctx, name, apply)
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+    }
+
+    /// An environment and a node with room for two servers.
+    async fn servers(&self, production: bool) {
+        let network = self.network();
+        self.change(
+            "environment.create",
+            json!({"network_id": network, "name": "dev", "production": production}),
+        )
+        .await;
+        self.change(
+            "node.register",
+            json!({
+                "network_id": network, "name": "local", "credential_id": TokenId::generate(),
+                "capacity": {"cpu_millis": 4000, "memory_mib": 4096},
+                "ports": [{"first": 27000, "last": 27009}],
+            }),
+        )
+        .await;
+    }
+
+    async fn refused(&self, name: &str, input: Value) -> ApiError {
+        self.try_change(name, input).await.expect_err(name)
     }
 
     async fn call(&self, name: &str, mode: Mode, input: &Value) -> Result<Value, ApiError> {
@@ -167,7 +274,14 @@ impl Fixture {
 
     /// Run `game.test` to its end and return the report.
     async fn test(&self, key: &str) -> Value {
-        let job = self.change("game.test", json!({"key": key})).await;
+        self.test_draft(key, &Value::Null).await
+    }
+
+    /// Test the game as a draft would release it.
+    async fn test_draft(&self, key: &str, draft: &Value) -> Value {
+        let job = self
+            .change("game.test", json!({"key": key, "draft_id": draft}))
+            .await;
         for _ in 0..40 {
             // A waiting run releases its slot for a moment.
             if !self
@@ -209,7 +323,7 @@ fn id_of(written: &Value, key: &str) -> Value {
 
 #[tokio::test]
 async fn every_template_makes_a_definition_without_problems() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     for template in ["capture", "ring", "parkour"] {
         let input = json!({"template": template, "key": template, "name": "A game"});
         // The plan names the entries before anything is written.
@@ -245,7 +359,7 @@ async fn every_template_makes_a_definition_without_problems() {
 
 #[tokio::test]
 async fn equal_input_gives_equal_manifests_and_changes_nothing_twice() {
-    let (first, second) = (Fixture::new(), Fixture::new());
+    let (first, second) = (Fixture::new().await, Fixture::new().await);
     let one = first.change("game.scaffold", capture(json!({}))).await;
     let other = second.change("game.scaffold", capture(json!({}))).await;
     assert_eq!(
@@ -264,7 +378,7 @@ async fn equal_input_gives_equal_manifests_and_changes_nothing_twice() {
 
 #[tokio::test]
 async fn every_wrong_value_is_reported_at_its_field() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let error = f
         .call(
             "game.scaffold",
@@ -301,7 +415,7 @@ async fn every_wrong_value_is_reported_at_its_field() {
 
 #[tokio::test]
 async fn a_broken_spawn_reference_is_found_at_its_field_and_a_repair_passes() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let written = f.change("game.scaffold", capture(json!({}))).await;
     let draft = &written["draft_id"];
     let id = id_of(&written, "games:hill/game");
@@ -335,7 +449,7 @@ async fn a_broken_spawn_reference_is_found_at_its_field_and_a_repair_passes() {
 
 #[tokio::test]
 async fn a_report_counts_only_for_exactly_what_it_tested() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     f.change("game.scaffold", capture(json!({}))).await;
     let refused = f
         .try_change("game.publish", json!({"key": "hill"}))
@@ -366,7 +480,7 @@ async fn a_report_counts_only_for_exactly_what_it_tested() {
 
 #[tokio::test]
 async fn a_game_that_cannot_be_won_is_started_but_not_released() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     f.change("game.scaffold", capture(json!({}))).await;
     *f.lab.finding.lock().unwrap() = Finding {
         playability: Check::fail("nobody won"),
@@ -386,7 +500,7 @@ async fn a_game_that_cannot_be_won_is_started_but_not_released() {
 
 #[tokio::test]
 async fn a_tested_game_is_published_and_the_kraken_operation_keeps_the_rule() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let written = f.change("game.scaffold", capture(json!({}))).await;
     let draft = &written["draft_id"];
 
@@ -447,7 +561,7 @@ impl Fixture {
 
 #[tokio::test]
 async fn a_pushed_component_is_checked_pinned_and_needs_a_new_test() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     f.change("game.scaffold", capture(json!({}))).await;
     f.test("hill").await;
     let bytes = b"component of an author";
@@ -482,4 +596,325 @@ async fn a_pushed_component_is_checked_pinned_and_needs_a_new_test() {
         .change("game.scaffold", capture(json!({"numbers": {"target": 5}})))
         .await;
     assert_eq!(written["manifest"]["component"], json!(digest));
+}
+
+#[tokio::test]
+async fn a_report_belongs_to_the_version_of_atoll_that_wrote_it() {
+    let f = Fixture::new().await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    let report = f.test("hill").await;
+    assert_eq!(report["report"]["candidate"]["runtime_version"], "one");
+    *f.lab.version.lock().unwrap() = "two".into();
+    let game = f.read("game.get", json!({"key": "hill"})).await;
+    assert_eq!(game["releasable"], false);
+    assert_eq!(
+        game["blocked_by"],
+        "Another version of Atoll ran the last test of this game"
+    );
+    f.refused("game.publish", json!({"key": "hill"})).await;
+    f.test("hill").await;
+    f.change("game.publish", json!({"key": "hill"})).await;
+}
+
+#[tokio::test]
+async fn a_token_needs_a_person_to_scaffold_push_deploy_and_roll_back() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    // Staff installs the schemas with the first game of a network.
+    f.change("game.scaffold", ring()).await;
+    let agent = f.agent();
+    let plan = agent
+        .call("game.scaffold", Mode::DryRun, &capture(json!({})))
+        .await
+        .unwrap();
+    assert!(
+        plan["changes"]["map_release"]["world"].is_string(),
+        "{plan}"
+    );
+    let written = agent
+        .confirmed(&f, "game.scaffold", capture(json!({})))
+        .await;
+
+    // The approval of the map is the one of the person, not of the token.
+    let map = f
+        .entry(&written["draft_id"], &id_of(&written, "games:hill/map"))
+        .await;
+    let release = f
+        .read(
+            "map.release.get",
+            json!({"map": map["payload"]["world"], "release": map["payload"]["release"]}),
+        )
+        .await;
+    assert_eq!(
+        release["approvals"][0]["reviewer"],
+        json!(f.ctx.principal.id)
+    );
+
+    agent.test("hill").await;
+    let first = agent
+        .confirmed(&f, "game.deploy", json!({"key": "hill"}))
+        .await;
+    assert_eq!(first["revision"], 1);
+    let bytes = b"component of an agent";
+    let upload = agent.upload(bytes).await;
+    agent
+        .confirmed(
+            &f,
+            "game.build.push",
+            json!({"key": "hill", "upload": upload, "digest": BlobId::digest(bytes)}),
+        )
+        .await;
+    // Nothing returns to a build before the first one, for anybody.
+    let error = agent.refused("game.rollback", json!({"key": "hill"})).await;
+    assert!(error.message.contains("no earlier build"), "{error}");
+}
+
+fn ring() -> Value {
+    json!({"template": "ring", "key": "arena", "name": "Arena"})
+}
+
+impl Fixture {
+    async fn version(&self, draft: &Value) -> Value {
+        self.read("kraken.draft.get", json!({"draft_id": draft}))
+            .await["edit_version"]
+            .clone()
+    }
+
+    /// Change one field of an entry in a draft.
+    async fn patch(&self, draft: &Value, id: &Value, path: &str, value: Value) {
+        self.change(
+            "kraken.draft.patch",
+            json!({
+                "draft_id": draft, "expected": self.version(draft).await, "id": id,
+                "edits": [{"path": path, "value": value}],
+            }),
+        )
+        .await;
+    }
+
+    async fn submit(&self, draft: &Value) -> Value {
+        let input = json!({"draft_id": draft, "expected": self.version(draft).await});
+        let submitted = self.change("kraken.review.request", input).await;
+        json!({"draft_id": draft, "candidate": submitted["candidate"]})
+    }
+}
+
+#[tokio::test]
+async fn a_release_asks_for_every_changed_game_and_for_no_other() {
+    let f = Fixture::new().await;
+    let arena = f.change("game.scaffold", ring()).await;
+    f.test("arena").await;
+    let first = f.change("game.publish", json!({"key": "arena"})).await;
+    let hill = f.change("game.scaffold", capture(json!({}))).await;
+
+    // Atoll was updated. The arena is carried along as it is, without a test.
+    *f.lab.version.lock().unwrap() = "two".into();
+    f.test("hill").await;
+
+    // A change to the arena in the hill's draft is a change to the arena.
+    let id = id_of(&arena, "games:arena/kit/red");
+    f.patch(&hill["draft_id"], &id, "/inventory_slots", json!(20))
+        .await;
+    let refused = f.refused("game.publish", json!({"key": "hill"})).await;
+    assert!(refused.message.starts_with("arena: "), "{refused}");
+    let report = f.test_draft("arena", &hill["draft_id"]).await;
+    assert_eq!(report["passed"], true, "{report}");
+    f.change("game.publish", json!({"key": "hill"})).await;
+    let arena = f.read("game.get", json!({"key": "arena"})).await;
+    assert_ne!(arena["release_id"], first["release_id"]);
+
+    // A change to the hill alone does not ask for the arena again.
+    *f.lab.version.lock().unwrap() = "three".into();
+    f.change("game.scaffold", capture(json!({"numbers": {"target": 5}})))
+        .await;
+    f.test("hill").await;
+    f.change("game.publish", json!({"key": "hill"})).await;
+}
+
+#[tokio::test]
+async fn an_older_release_and_another_draft_need_their_own_evidence() {
+    let f = Fixture::new().await;
+    let written = f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let first = f.change("game.publish", json!({"key": "hill"})).await;
+    f.change("game.scaffold", capture(json!({"numbers": {"target": 5}})))
+        .await;
+    f.test("hill").await;
+    f.change("game.publish", json!({"key": "hill"})).await;
+
+    // Published once is not tested for ever.
+    *f.lab.version.lock().unwrap() = "two".into();
+    let restored = f
+        .change(
+            "kraken.release.restore",
+            json!({"release_id": first["release_id"]}),
+        )
+        .await;
+    let draft = &restored["draft_id"];
+    let publish = json!({"draft_id": draft, "candidate": restored["candidate"]});
+    let refused = f.refused("kraken.release.publish", publish.clone()).await;
+    assert!(refused.message.starts_with("hill: "), "{refused}");
+    assert_eq!(f.test_draft("hill", draft).await["passed"], true);
+    f.change("kraken.release.publish", publish).await;
+
+    // A kit of the game changes in a draft that is not the game's.
+    let other = f
+        .change(
+            "kraken.draft.create",
+            json!({"environment": "dev", "name": "Kits"}),
+        )
+        .await;
+    let kit = id_of(&written, "games:hill/kit/red");
+    f.patch(&other["draft_id"], &kit, "/inventory_slots", json!(20))
+        .await;
+    let publish = f.submit(&other["draft_id"]).await;
+    let refused = f.refused("kraken.release.publish", publish.clone()).await;
+    assert!(refused.message.starts_with("hill: "), "{refused}");
+    f.test_draft("hill", &other["draft_id"]).await;
+    f.change("kraken.release.publish", publish).await;
+}
+
+#[tokio::test]
+async fn an_unpublished_build_does_not_block_other_releases() {
+    let f = Fixture::new().await;
+    f.change("game.scaffold", ring()).await;
+    f.test("arena").await;
+    f.change("game.publish", json!({"key": "arena"})).await;
+
+    // The new build is not released yet, and Atoll was updated. Neither says
+    // anything about the entries that players already have.
+    *f.lab.version.lock().unwrap() = "two".into();
+    let bytes = b"component with its own suite";
+    let upload = f.upload(bytes).await;
+    f.change(
+        "game.build.push",
+        json!({"key": "arena", "upload": upload, "digest": BlobId::digest(bytes)}),
+    )
+    .await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.change("game.publish", json!({"key": "hill"})).await;
+}
+
+#[tokio::test]
+async fn a_plan_stores_nothing_and_an_apply_does() {
+    let f = Fixture::new().await;
+    let plan = f
+        .call("game.scaffold", Mode::Plan, &capture(json!({})))
+        .await
+        .unwrap();
+    let manifest = &plan["impact"]["changes"]["manifest"];
+    let stored = |id: &Value| {
+        let id: BlobId = id.as_str().unwrap().parse().unwrap();
+        f.store.blobs().verify(id).is_ok()
+    };
+    assert!(!stored(&manifest["component"]) && !stored(&manifest["world"]));
+    f.change("game.scaffold", capture(json!({}))).await;
+    assert!(stored(&manifest["component"]) && stored(&manifest["world"]));
+}
+
+#[tokio::test]
+async fn an_author_suite_is_named_in_the_plan_the_report_and_the_release() {
+    let f = Fixture::new().await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    assert_eq!(f.test("hill").await["report"]["suite"], "template");
+    let bytes = b"component of an author";
+    let upload = f.upload(bytes).await;
+    let input = json!({
+        "key": "hill", "upload": upload, "digest": BlobId::digest(bytes),
+        "capabilities": ["messages"],
+        "scenario": {
+            "players": 1,
+            "steps": [{"act": {"do": "wait", "ticks": 5}}],
+            "expect": {"end": "winner"},
+        },
+    });
+    let plan = f.call("game.build.push", Mode::Plan, &input).await.unwrap();
+    let changes = &plan["impact"]["changes"];
+    assert_eq!(changes["before"]["suite"], "template");
+    assert_eq!(changes["after"]["suite"], "author");
+    assert_eq!(changes["after"]["capabilities"], json!(["messages"]));
+    assert_eq!(changes["after"]["scenario"]["players"], 1);
+    f.change("game.build.push", input).await;
+    assert_eq!(f.test("hill").await["report"]["suite"], "author");
+    let plan = f
+        .call("game.publish", Mode::DryRun, &json!({"key": "hill"}))
+        .await
+        .unwrap();
+    assert_eq!(plan["changes"]["suite"], "author");
+}
+
+#[tokio::test]
+async fn a_cancelled_test_ends_its_run() {
+    let f = Fixture::new().await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    *f.lab.endless.lock().unwrap() = true;
+    let job = f.change("game.test", json!({"key": "hill"})).await;
+    while f.lab.runs.lock().unwrap().is_empty() {
+        f.ops.run_job_step(&f.store, |_| Ok(f.ctx.fresh())).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    f.change("job.cancel", job).await;
+    assert!(f.lab.runs.lock().unwrap().is_empty());
+    assert_eq!(f.lab.cancelled.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_development_server_keeps_its_results_apart() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.change("game.deploy", json!({"key": "hill"})).await;
+    let templates = f
+        .read("template.list", json!({"network_id": f.network()}))
+        .await;
+    let pin = &templates[0]["revisions"]["1"]["game_manifest"];
+    let manifest = f
+        .store
+        .blobs()
+        .get(pin.as_str().unwrap().parse().unwrap())
+        .unwrap();
+    let manifest: Value = serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(manifest["game"], "dev.hill");
+
+    // A game that somebody deployed by hand keeps its name for itself.
+    let mut by_hand = templates[0]["revisions"]["1"].clone();
+    by_hand["map"] = Value::Null;
+    by_hand["game_manifest"] = json!(
+        f.store
+            .blobs()
+            .put(br#"{"game":"skirmish","version":"1"}"#)
+            .unwrap()
+    );
+    let template = f
+        .change(
+            "template.create",
+            json!({"network_id": f.network(), "name": "skirmish"}),
+        )
+        .await;
+    f.change(
+        "template.publish",
+        json!({"network_id": f.network(), "template_id": template["id"], "manifest": by_hand}),
+    )
+    .await;
+    let mut input = capture(json!({}));
+    input["key"] = json!("skirmish");
+    let error = f.refused("game.scaffold", input).await;
+    assert_eq!(error.details["problems"][0]["path"], "/key");
+}
+
+#[tokio::test]
+async fn a_production_environment_is_not_a_development_server() {
+    let f = Fixture::new().await;
+    f.servers(true).await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let error = f.refused("game.deploy", json!({"key": "hill"})).await;
+    assert!(
+        error
+            .message
+            .contains("only deploys to development servers"),
+        "{error}"
+    );
 }

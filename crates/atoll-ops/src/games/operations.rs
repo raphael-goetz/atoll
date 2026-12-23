@@ -7,9 +7,9 @@ use atoll_kraken::{
     DraftId, DraftStatus, Kraken, RevisionMetadata,
     builtin::{GAME, ITEM, KIT, MAP, REWARD, VERSION},
     history::{Attribution, Reason},
-    operations::{Change as _, DraftBatch, InstallGameplaySchemas, InstallPackSchemas},
+    operations::{Change as _, DraftBatch, InstallGameplaySchemas, InstallPackSchemas, Submission},
 };
-use atoll_store::{BlobId, ReadTransaction, Storage, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
 use atoll_world::{Decision, MapRelease, MapStore, Prepared, ValidationProfile};
 use schemars::JsonSchema;
@@ -17,12 +17,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Build, COMPONENT_BYTES, MAX_GAMES, Pushed, Record, Scenario, conflict,
+    Build, COMPONENT_BYTES, MAX_GAMES, Pushed, Record, Scenario, SuiteBy, conflict, consent,
     definition::{
         self, BuildManifest, Candidate, Generated, Source, content_id, content_key, generate,
         resolve,
     },
-    hash, lab, record, records, save,
+    dev_name, hash, lab, record, records, save,
     template::{Issue, Template, TemplateInfo, Values, refuse},
     trial::Report,
 };
@@ -30,6 +30,7 @@ use crate::{
     Context, Impact, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry,
     Risk, WriteServices,
     kraken::{self, EDIT, READ},
+    mutation::VerifiedReview,
     uploads::{self, FileUploadId},
 };
 
@@ -116,7 +117,7 @@ struct Written {
     manifest_digest: BlobId,
 }
 
-/// Blobs a scaffold needs before its transaction starts.
+/// The world and the entries of a scaffold.
 struct Staged {
     values: Values,
     world: Prepared,
@@ -147,7 +148,14 @@ fn check_names(input: &ScaffoldInput) -> Vec<Issue> {
     issues
 }
 
-fn stage(ctx: &Context, input: &ScaffoldInput, known: Option<&Record>) -> Result<Staged, ApiError> {
+/// Generate the game. A plan writes its world to a directory that goes away
+/// again; only an apply keeps world and component in the installation.
+fn stage(
+    ctx: &Context,
+    input: &ScaffoldInput,
+    known: Option<&Record>,
+    keep: bool,
+) -> Result<Staged, ApiError> {
     let mut issues = check_names(input);
     let values = match input.template.resolve(&input.values) {
         Ok(values) => values,
@@ -164,7 +172,13 @@ fn stage(ctx: &Context, input: &ScaffoldInput, known: Option<&Record>) -> Result
             "This key belongs to a game from another template. Choose another key.",
         ));
     }
-    let store = &ctx.service::<WriteServices>()?.store;
+    let failed = |_| ApiError::new(ErrorCode::Unavailable, "Cannot prepare the world");
+    let scratch = tempfile::tempdir().map_err(failed)?;
+    let store = if keep {
+        ctx.service::<WriteServices>()?.store.clone()
+    } else {
+        Store::open(scratch.path())?
+    };
     // A pushed build stays pinned. The form does not undo an author's work.
     let (component, pushed) = match known {
         Some(record) if record.pushed.is_some() => (record.component, record.pushed.clone()),
@@ -177,7 +191,7 @@ fn stage(ctx: &Context, input: &ScaffoldInput, known: Option<&Record>) -> Result
         ),
     };
     let platform = input.template.world(&values);
-    let world = MapStore::new(store.clone()).stage_platform(&platform)?;
+    let world = MapStore::new(store).stage_platform(&platform)?;
     let generated = generate(&Source {
         template: input.template,
         key: &input.key,
@@ -207,7 +221,7 @@ fn stage(ctx: &Context, input: &ScaffoldInput, known: Option<&Record>) -> Result
 
 /// The template with its own values: its world in `store`, and the settings
 /// and the suite that belong to it. For a project on an author's disk.
-pub fn starter(store: &atoll_store::Store, template: Template) -> Result<BuildManifest, ApiError> {
+pub fn starter(store: &Store, template: Template) -> Result<BuildManifest, ApiError> {
     let values = template
         .resolve(&Values::default())
         .map_err(|issues| refuse(&issues))?;
@@ -237,7 +251,7 @@ fn staged(
     }
     let network = kraken::network(ctx)?;
     let known = records(tx, network)?.remove(&input.key);
-    Ok(Arc::new(stage(ctx, input, known.as_ref())?))
+    Ok(Arc::new(stage(ctx, input, known.as_ref(), false)?))
 }
 
 /// Who writes the entries, tied to the plan.
@@ -297,6 +311,45 @@ fn at_field(entry: &definition::Entry, values: &Values, error: ApiError) -> ApiE
     }])
 }
 
+/// Profile of the game's map as long as it has this world.
+fn profile_before(
+    tx: &impl ReadTransaction,
+    maps: &MapStore,
+    ctx: &Context,
+    known: Option<&Record>,
+    world: BlobId,
+) -> Result<Option<(BlobId, ValidationProfile)>, ApiError> {
+    let Some(record) = known.filter(|record| record.world == world) else {
+        return Ok(None);
+    };
+    Ok(maps
+        .release_index(tx, &ctx.principal.scope, &ctx.principal.id, record.map)?
+        .profile
+        .map(|profile| (profile.digest, profile.profile)))
+}
+
+/// The map release that a plan approves, if its apply will write one.
+fn planned_release(
+    tx: &impl ReadTransaction,
+    ctx: &Context,
+    known: Option<&Record>,
+    world: BlobId,
+    component: BlobId,
+    seed: u64,
+) -> Result<Value, ApiError> {
+    let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
+    let before = profile_before(tx, &maps, ctx, known, world)?;
+    if before.is_some_and(|(_, before)| profile(ctx, component, seed).is_ok_and(|p| p == before)) {
+        return Ok(Value::Null);
+    }
+    Ok(json!({
+        "map": known.filter(|record| record.world == world).map(|record| record.map),
+        "world": world,
+        "component": component,
+        "effect": "Approves this world and publishes it as a map release",
+    }))
+}
+
 /// Write a map release for this world and component, reusing the game's map
 /// when the world is the same.
 fn publish_world(
@@ -310,17 +363,10 @@ fn publish_world(
 ) -> Result<Option<MapRelease>, ApiError> {
     let scope = &ctx.principal.scope;
     let who = &ctx.principal.id;
-    let same = known.filter(|record| record.world == world.id());
-    let map = match same {
+    let before = profile_before(tx, maps, ctx, known, world.id())?;
+    let map = match known.filter(|record| record.world == world.id()) {
         Some(record) => record.map,
         None => maps.create(tx, scope, name, Some("Games"), world)?.id,
-    };
-    let before = match same {
-        Some(_) => maps
-            .release_index(tx, scope, who, map)?
-            .profile
-            .map(|profile| (profile.digest, profile.profile)),
-        None => None,
     };
     if before.as_ref().is_some_and(|(_, before)| before == profile) {
         return Ok(None);
@@ -333,12 +379,18 @@ fn publish_world(
         .key();
     let evidence = maps.validate_candidate(tx, scope, who, key)?.commit(tx)?;
     // The plan of this operation is the review of a world made by a template.
-    maps.review(tx, scope, who, key, Decision::Approve)?
+    // A staff session gives it by applying the plan. The plan of a token was
+    // confirmed by someone else, and the approval is theirs.
+    let reviewer = ctx
+        .service::<VerifiedReview>()
+        .map_or(who.as_str(), |review| review.reviewer.as_str());
+    maps.review(tx, scope, reviewer, key, Decision::Approve)?
         .commit(tx)?;
-    Ok(Some(
-        maps.publish(tx, scope, who, key, evidence.digest)?
-            .commit(tx)?,
-    ))
+    let release = maps
+        .publish(tx, scope, who, key, evidence.digest)?
+        .commit(tx)?;
+    crate::hooks::events::map_published(tx, scope, map, release.id)?;
+    Ok(Some(release))
 }
 
 fn profile(ctx: &Context, component: BlobId, seed: u64) -> Result<ValidationProfile, ApiError> {
@@ -378,6 +430,39 @@ fn propose(
     Ok(revision)
 }
 
+/// Results of matches are stored by the game a server names. A second game
+/// with the name of an existing one would write into its results.
+fn refuse_taken(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    key: &str,
+) -> Result<(), ApiError> {
+    let store = &ctx.service::<WriteServices>()?.store;
+    let templates = atoll_control::ListTemplates {
+        network_id: network,
+    }
+    .query(tx, crate::control::boundary(ctx)?)?;
+    let pins = templates
+        .iter()
+        .flat_map(|template| template.revisions.values())
+        .filter_map(|manifest| manifest.game_manifest)
+        .collect::<std::collections::HashSet<_>>();
+    for pin in pins {
+        let bytes = store.blobs().get(pin).map_err(atoll_store::Error::from)?;
+        let game = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|manifest| manifest["game"].as_str().map(str::to_owned));
+        if game.is_some_and(|game| game == key || game == dev_name(key)) {
+            return Err(refuse(&[Issue::new(
+                "/key",
+                "a server template of this network already runs a game with this name",
+            )]));
+        }
+    }
+    Ok(())
+}
+
 struct Scaffold;
 
 impl Operation for Scaffold {
@@ -409,7 +494,7 @@ impl Mutation for Scaffold {
             .service::<WriteServices>()?
             .store
             .read(|tx| Ok(records(tx, network)?.remove(&input.key)))?;
-        let staged = Arc::new(stage(ctx, input, known.as_ref())?);
+        let staged = Arc::new(stage(ctx, input, known.as_ref(), true)?);
         Ok(ctx.clone().with_service(staged))
     }
 
@@ -426,6 +511,9 @@ impl Mutation for Scaffold {
         let known = games.get(&input.key);
         if known.is_none() && games.len() >= MAX_GAMES {
             return Err(conflict("This network has the most games it can hold"));
+        }
+        if known.is_none() {
+            refuse_taken(ctx, tx, network, &input.key)?;
         }
         let staged = staged(ctx, input, tx)?;
         let install = missing_schemas(tx, &cms)?;
@@ -479,7 +567,16 @@ impl Mutation for Scaffold {
                         .collect::<std::collections::BTreeSet<_>>(),
                     "manifest_digest": hash(manifest)?,
                     "manifest": manifest,
+                    "map_release": planned_release(
+                        tx,
+                        ctx,
+                        known,
+                        manifest.world,
+                        manifest.component,
+                        input.seed,
+                    )?,
                 }),
+                approvals: consent(ctx),
                 affected_players: Some(0),
                 warnings: if known.is_some_and(|k| k.pushed.is_some()) {
                     vec!["The game keeps the build its author pushed.".into()]
@@ -499,7 +596,8 @@ impl Mutation for Scaffold {
         tx: &mut WriteTx,
     ) -> Result<Written, ApiError> {
         let network = kraken::network(ctx)?;
-        let staged = staged(ctx, &input, tx)?;
+        // Only a preparation keeps the blobs that the entries name.
+        let staged = ctx.service::<Arc<Staged>>()?.clone();
         let cms = kraken::service(ctx)?;
         let who = attribution(ctx)?;
         if missing_schemas(tx, &cms)? {
@@ -638,7 +736,7 @@ fn save_rows(
     let entries = rows
         .values()
         .map(|(row, _)| WrittenEntry {
-            key: row.key.clone(),
+            key: row.key.to_string(),
             id: row.id,
             schema: row.schema.clone(),
             revision: row.revision,
@@ -679,14 +777,26 @@ struct PushOutput {
     component: BlobId,
 }
 
-/// Marks an apply whose component passed its checks.
-struct Checked;
+/// The suite of a build.
+#[derive(Clone, Serialize)]
+struct Exam {
+    #[serde(rename = "suite")]
+    by: SuiteBy,
+    capabilities: std::collections::BTreeSet<String>,
+    scenario: Scenario,
+}
+
+/// A component that passed its checks, with what its author states about it.
+struct Checked {
+    before: Exam,
+    after: Exam,
+}
 
 struct Push;
 
 impl Push {
-    /// Read the upload, check it and start it once.
-    fn check(ctx: &Context, input: &PushInput) -> Result<(), ApiError> {
+    /// Read the upload, check it and start it once. Nothing is stored.
+    fn check(ctx: &Context, input: &PushInput) -> Result<(Checked, Vec<u8>), ApiError> {
         let store = &ctx.service::<WriteServices>()?.store;
         let network = kraken::network(ctx)?;
         let known = store.read(|tx| Ok(record(tx, network, &input.key)?))?;
@@ -694,7 +804,7 @@ impl Push {
         if bytes.len() > COMPONENT_BYTES {
             return Err(refuse(&[Issue::new(
                 "/upload",
-                "a component has at most 32 MiB",
+                "a component has at most 8 MiB",
             )]));
         }
         if BlobId::digest(&bytes) != input.digest {
@@ -705,14 +815,14 @@ impl Push {
         }
         let cms = kraken::service(ctx)?;
         let runtime = lab(ctx)?.runtime();
-        let guest = store.read(|tx| {
+        let now = store.read(|tx| {
             let rows = current(ctx, tx, &cms, &input.key, &known)?;
             Ok(
                 resolve(tx, store, &cms, &known, &input.key, &rows, runtime)?
-                    .map_err(|issues| refuse(&issues))?
-                    .guest,
+                    .map_err(|issues| refuse(&issues))?,
             )
         })?;
+        let guest = now.guest;
         if let Some(scenario) = &input.scenario {
             scenario
                 .check(&guest.settings)
@@ -724,14 +834,26 @@ impl Push {
                 .capabilities
                 .clone()
                 .unwrap_or_else(|| known.template.capabilities()),
-            ..guest
+            settings: guest.settings,
+            game: guest.game,
+        };
+        let checked = Checked {
+            before: Exam {
+                by: now.suite,
+                capabilities: guest.capabilities,
+                scenario: now.scenario,
+            },
+            after: Exam {
+                by: SuiteBy::of(input.scenario.as_ref()),
+                capabilities: manifest.capabilities.clone(),
+                scenario: input
+                    .scenario
+                    .clone()
+                    .unwrap_or_else(|| known.template.scenario(&manifest.settings)),
+            },
         };
         lab(ctx)?.check(&manifest, bytes.clone())?;
-        store
-            .blobs()
-            .put(&bytes)
-            .map_err(atoll_store::Error::from)?;
-        Ok(())
+        Ok((checked, bytes))
     }
 }
 
@@ -760,8 +882,13 @@ impl Mutation for Push {
     }
 
     fn prepare(&self, ctx: &Context, input: &PushInput) -> Result<Context, ApiError> {
-        Self::check(ctx, input)?;
-        Ok(ctx.clone().with_service(Checked))
+        let (checked, bytes) = Self::check(ctx, input)?;
+        ctx.service::<WriteServices>()?
+            .store
+            .blobs()
+            .put(&bytes)
+            .map_err(atoll_store::Error::from)?;
+        Ok(ctx.clone().with_service(Arc::new(checked)))
     }
 
     fn preview(
@@ -770,9 +897,10 @@ impl Mutation for Push {
         input: &PushInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        if ctx.service::<Checked>().is_err() {
-            Self::check(ctx, input)?;
-        }
+        let checked = match ctx.service::<Arc<Checked>>() {
+            Ok(checked) => checked.clone(),
+            Err(_) => Arc::new(Self::check(ctx, input)?.0),
+        };
         let network = kraken::network(ctx)?;
         let known = record(tx, network, &input.key)?;
         let cms = kraken::service(ctx)?;
@@ -788,7 +916,18 @@ impl Mutation for Push {
                 changes: json!({
                     "game": input.key,
                     "component": {"before": known.component, "after": input.digest},
+                    "before": checked.before,
+                    "after": checked.after,
+                    "map_release": planned_release(
+                        tx,
+                        ctx,
+                        Some(&known),
+                        known.world,
+                        input.digest,
+                        known.seed,
+                    )?,
                 }),
+                approvals: consent(ctx),
                 affected_players: Some(0),
                 warnings: vec!["Earlier test reports do not count for the new build.".into()],
                 recovery: vec!["Push the earlier component again.".into()],
@@ -879,6 +1018,29 @@ pub(super) fn current(
         cms,
         content_id(&content_key(key, "game")?),
         batch.pending(),
+    )
+}
+
+/// The entries of a game as another draft would release them, for example a
+/// restore or a change to a kit that the game uses.
+pub(super) fn drafted(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    key: &str,
+    draft: DraftId,
+) -> Result<definition::Rows, ApiError> {
+    let version = cms.draft(draft)?.edit_version;
+    let release = Submission::new(draft, version).candidate(tx, cms)?.manifest;
+    let id = content_id(&content_key(key, "game")?);
+    if !release.content.contains_key(&id) {
+        return Err(conflict("This draft releases no such game"));
+    }
+    definition::collect(
+        &ctx.service::<WriteServices>()?.store,
+        cms,
+        id,
+        &release.content,
     )
 }
 
