@@ -153,6 +153,7 @@ pub(super) async fn connect(
     let mut play = Play::new(writer, updates, location);
     play.observe_effects = options.observe_effects;
     play.observe_chunks = options.observe_chunks;
+    play.observe_sounds = options.observe_sounds;
     play.pack_responses = options.pack_responses.into_iter();
     play.lenient = options.lenient;
     play.auto_respawn = options.auto_respawn;
@@ -214,6 +215,7 @@ struct Play {
     pitch: f32,
     loaded: bool,
     observe_chunks: bool,
+    observe_sounds: bool,
     pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
     lenient: bool,
     auto_respawn: bool,
@@ -237,6 +239,7 @@ impl Play {
             pitch: 0.0,
             loaded: false,
             observe_chunks: false,
+            observe_sounds: false,
             pack_responses: Default::default(),
             lenient: false,
             auto_respawn: true,
@@ -422,6 +425,13 @@ impl Play {
             Ok(Some(hud)) => self.emit(BotEvent::Hud(hud)),
             Err(error) if !self.lenient => return Err(error),
             _ => {}
+        }
+        if self.observe_sounds {
+            match atoll_wire::sounds::decode(bytes) {
+                Ok(Some(sound)) => self.emit(BotEvent::Heard(sound)),
+                Err(error) if !self.lenient => return Err(error),
+                _ => {}
+            }
         }
         match atoll_wire::player::decode(bytes) {
             Ok(Some(player)) => self.emit(BotEvent::Player(player)),

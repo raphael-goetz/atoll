@@ -421,12 +421,12 @@ mod tests {
         DraftEdit,
         builtin::{
             BLOCK, FONT, GAME, HUD, ITEM, KIT, MENU, MESSAGE, MOB, MOTD, MapImport,
-            NETWORK_SETTINGS, NPC, REWARD, SERVER_LIST, SIDEBAR, TAB_LIST,
+            NETWORK_SETTINGS, NPC, REWARD, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, TAB_LIST,
         },
         client::{Cache, Client},
         distribution::ServerMessage,
     };
-    use atoll_types::AccountId;
+    use atoll_types::{AccountId, TemplateId};
 
     use super::*;
 
@@ -531,6 +531,16 @@ mod tests {
         let hud = add(
             HUD,
             json!({"layers": [{"glyph": {"font": font, "glyph": "spacer"}, "x": 0, "y": 0}]}),
+        );
+        let sound = add(
+            SOUND,
+            json!({"variants": [{"source": {"kind": "file",
+                "asset": {"path": "demo:waves.ogg", "hash": hash}}}]}),
+        );
+        add(
+            SOUND_EMITTER,
+            json!({"sound": sound, "area": {"kind": "everywhere"},
+                "place": {"kind": "template", "template": TemplateId::generate()}}),
         );
         add(
             MOB,
@@ -652,6 +662,23 @@ mod tests {
         for id in snapshot.entries.keys() {
             assert!(view.revision(*id).is_some());
         }
+    }
+
+    // Players must have the recordings before they join, and the server reads
+    // the lengths and places from the same build.
+    #[test]
+    fn a_release_of_sounds_alone_needs_a_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let cms = author(&store, network);
+        cms.register_builtins(&BindingCatalog::default()).unwrap();
+        let asset = json!({"path": "demo:waves.ogg", "hash": "a".repeat(64)});
+        let payload = json!({"variants": [{"source": {"kind": "file", "asset": asset}}]});
+        let key = "demo:waves".parse().unwrap();
+        let row = cms.create(key, SOUND, 1, payload).unwrap();
+        let release = publish(&cms, &[row]);
+        assert!(needs_pack(&store, network, release.release).unwrap());
     }
 
     #[test]

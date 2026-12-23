@@ -9,7 +9,7 @@ immutable set of inputs.
    seconds whether the environment's current release differs from the
    serving revision's `content_release`. If it does, the controller
    builds and publishes the release's Java pack when it has fonts, HUDs,
-   blocks or items, publishes a template revision with that pin through `template.publish`
+   blocks, items or sounds, publishes a template revision with that pin through `template.publish`
    and starts a rolling deploy with `group.rollout.begin`, both with the
    normal review and audit path. An automatic build writes a `pack.build`
    and a `pack.publish` audit entry for the release. Both name the account
@@ -37,7 +37,7 @@ in `group.get` and `group.list`. The template revision still holds the
 exact pin. Without a policy, a template revision's own `content_release`
 applies, so a fixed pin, or none, stays possible.
 
-A followed release that contains fonts, HUDs, blocks or items is pinned
+A followed release that contains fonts, HUDs, blocks, items or sounds is pinned
 only after its Java pack is published, so a server never starts without its
 registries and a player can always join. The proxy offers the pack of the
 release the instance runs. A release without such content is joinable
@@ -107,8 +107,8 @@ leaves them out of its removals whatever `keep_releases` says.
 Each instance is its own consumer, named by its instance ID. The grant
 allows exactly the definitions that the server's compiler registers
 (`Compiler::server`, the one profile that control, node and server share),
-every release output and the item allocation. Items, blocks, fonts and HUDs
-are part of it, so menus, kits, rewards, games and NPCs that refer to them
+every release output and the item allocation. Items, blocks, fonts, HUDs
+and sounds are part of it, so menus, kits, rewards, games and NPCs that refer to them
 stay in the server's view and resolve against the staged Java build. The
 proxy delivers the pack itself.
 

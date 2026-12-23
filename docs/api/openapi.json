@@ -61556,6 +61556,10 @@
             ],
             "type": "object"
           },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "Node": {
             "description": "A registered host. No machine addresses or credential material are stored.",
             "properties": {
@@ -61816,6 +61820,17 @@
               "manifest": {
                 "$ref": "#/components/schemas/node.assignments.Output/$defs/Manifest",
                 "description": "Exact inputs to verify before launch."
+              },
+              "map_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.assignments.Output/$defs/MapId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Permanent identity of the map whose revision the manifest pins. Absent\nwithout a published map."
               },
               "node_id": {
                 "$ref": "#/components/schemas/node.assignments.Output/$defs/NodeId",
@@ -95398,7 +95413,7 @@
     },
     "/v1/operations/kraken.schema.install_packs": {
       "post": {
-        "description": "Install item, block, font, HUD and mob schemas as staff",
+        "description": "Install item, block, font, HUD, mob and sound schemas as staff",
         "operationId": "kraken.schema.install_packs",
         "parameters": [
           {
@@ -95518,7 +95533,7 @@
             "session": []
           }
         ],
-        "summary": "Install item, block, font, HUD and mob schemas as staff",
+        "summary": "Install item, block, font, HUD, mob and sound schemas as staff",
         "x-capability": "cms.review",
         "x-idempotent": false,
         "x-risk": "write",

@@ -195,6 +195,7 @@ async fn serve(
         ),
     )
     .await?;
+    let map_id = link.map();
     let map = if let Some(revision) = revision {
         ensure!(
             server.arena.is_some() && !writable,
@@ -202,7 +203,7 @@ async fn serve(
         );
         Some(
             preparing(link, report, async move {
-                tokio::task::spawn_blocking(move || ArenaMap::restore(revision))
+                tokio::task::spawn_blocking(move || ArenaMap::restore(revision, map_id))
                     .await?
                     .context("restoring assigned arena")
             })
@@ -267,6 +268,14 @@ async fn serve(
     actors.hud = crate::hud::install(&engine, pinned.as_ref(), staged.as_deref())?;
     actors.menu =
         crate::menus::install(&engine, pinned.as_ref(), staged.as_deref(), games.clone())?;
+    // Placed sounds play while this handle lives, which includes the drain.
+    let sounds = crate::sounds::install(
+        &engine,
+        pinned.as_ref(),
+        staged.as_deref(),
+        link.template(),
+        map.as_ref(),
+    )?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));
@@ -288,6 +297,14 @@ async fn serve(
         driver.abort();
     }
     engine.close_admission();
+    if let Some(sounds) = &sounds {
+        let work = sounds.work();
+        info!(
+            started = work.started,
+            stopped = work.stopped,
+            "sounds played until the drain"
+        );
+    }
     if let Err(error) = serving {
         // A broken link leaves only the monitor's health timeout. Start the
         // final flush immediately and preserve the original engine diagnosis.
@@ -433,6 +450,9 @@ fn match_template(map: Option<&ArenaMap>, revision: u64) -> MatchTemplate {
             || "empty".to_owned(),
             |snapshot| snapshot.revision.to_string(),
         ),
+        map_id: map
+            .and_then(|snapshot| snapshot.id)
+            .map(|id| id.to_string()),
         revision,
         snapshot: map.map(ArenaMap::snapshot),
     }
@@ -557,6 +577,7 @@ mod tests {
         let created = engine
             .create_match(atoll_pumpkin::MatchTemplate {
                 map: "duel".into(),
+                map_id: None,
                 revision: 2,
                 snapshot: None,
             })
@@ -591,6 +612,60 @@ mod tests {
         let engine = Engine::start(lobby).await?;
         assert_eq!(arena_report(&engine), None);
         engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_match_carries_the_id_and_revision_of_the_assigned_map() -> Result<()> {
+        use atoll_store::{Storage, Store};
+        use atoll_world::{Generator, MapId, MapStore, Position, Spawn};
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path().join("store"))?;
+        let maps = MapStore::new(store.clone());
+        let mut manifest = maps.manifest(maps.stage_new(Generator::Void)?.id())?;
+        let mut metadata = maps.metadata(maps.stage_new(Generator::Void)?.id())?;
+        metadata.spawns.insert(
+            "start".into(),
+            Spawn {
+                position: Position {
+                    dimension: "minecraft:overworld".into(),
+                    xyz: [3.5, 64.0, 3.5],
+                },
+                yaw: 0.0,
+                pitch: 0.0,
+                purpose: "player".into(),
+                team: None,
+            },
+        );
+        let metadata = serde_json::to_vec(&metadata)?;
+        // Restoring copies this file without reading it.
+        let level = b"level".to_vec();
+        manifest.metadata = store.blobs().put(&metadata)?;
+        manifest
+            .files
+            .insert("level.dat".into(), store.blobs().put(&level)?);
+        let manifest = serde_json::to_vec(&manifest)?;
+        let revision = store.blobs().put(&manifest)?;
+        // The format that the node stages beside the launch record.
+        let objects = [manifest, metadata, level].map(|bytes| STANDARD.encode(bytes));
+        std::fs::write(
+            root.path().join("arena-map.json"),
+            serde_json::to_vec(&objects)?,
+        )?;
+
+        let id = MapId::generate();
+        for id in [Some(id), None] {
+            let map = ArenaMap::load(root.path(), revision, id)?;
+            let template = match_template(Some(&map), 3);
+            assert_eq!(template.map_id, id.map(|id| id.to_string()));
+            assert_eq!(template.map, revision.to_string());
+            assert_eq!(template.revision, 3);
+            assert_eq!(template.snapshot, Some(map.snapshot()));
+        }
+        let empty = match_template(None, 3);
+        assert_eq!((empty.map.as_str(), empty.map_id), ("empty", None));
         Ok(())
     }
 

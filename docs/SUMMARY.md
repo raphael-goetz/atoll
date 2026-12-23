@@ -80,6 +80,7 @@
 - [Custom items](development/custom-items.md)
 - [Custom blocks](development/custom-blocks.md)
 - [Fonts and HUD](development/fonts-and-hud.md)
+- [Sounds](development/sounds.md)
 - [Rich text](development/rich-text.md)
 - [Rig playback](development/rig-runtime.md)
 - [Animation playback](development/animation-runtime.md)

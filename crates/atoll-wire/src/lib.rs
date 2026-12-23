@@ -28,6 +28,7 @@ pub mod packs;
 mod play;
 pub mod player;
 pub mod serverbound;
+pub mod sounds;
 pub mod stats;
 mod status;
 pub mod switch;

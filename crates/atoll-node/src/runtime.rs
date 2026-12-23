@@ -19,9 +19,10 @@ use atoll_control::{
     ARENA_CAPABILITY, ArenaCommand, RuntimePhase, RuntimeReport, RuntimeRequirements,
 };
 use atoll_types::{
-    InstanceId,
+    InstanceId, TemplateId,
     instances::{MAX_COMMAND, console_command},
 };
+use atoll_world::MapId;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -89,11 +90,22 @@ fn refused() -> io::Error {
     )
 }
 
+// A node from before a variable does not set it.
+fn optional<T: std::str::FromStr>(name: &str) -> io::Result<Option<T>> {
+    match env::var(name) {
+        Ok(value) => value.parse().map(Some).map_err(|_| refused()),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err(refused()),
+    }
+}
+
 /// Process-local channel to the owning node monitor. A registration is consumed
 /// once, before world loading. Subsequent reports use the same ordered stream.
 pub struct RuntimeLink {
     stream: Option<tokio::net::TcpStream>,
     assignment: (InstanceId, u64),
+    template: Option<TemplateId>,
+    map: Option<MapId>,
     requirements: RuntimeRequirements,
     draining: bool,
     console: VecDeque<String>,
@@ -122,6 +134,8 @@ impl RuntimeLink {
             port,
             key: bootstrap.key,
         };
+        let template = optional("ATOLL_TEMPLATE_ID")?;
+        let map = optional("ATOLL_MAP_ID")?;
         let stream = timeout(
             TIMEOUT,
             tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, bootstrap.endpoint)),
@@ -130,6 +144,8 @@ impl RuntimeLink {
         let mut link = Self {
             stream: Some(stream),
             assignment: (registration.instance, registration.generation),
+            template,
+            map,
             requirements: bootstrap.requirements,
             draining: false,
             console: VecDeque::new(),
@@ -142,6 +158,17 @@ impl RuntimeLink {
     /// Validated replica identity and generation for matching arrival grants.
     pub fn assignment(&self) -> (InstanceId, u64) {
         self.assignment
+    }
+
+    /// Server template of this replica, unless the node is too old to name it.
+    pub fn template(&self) -> Option<TemplateId> {
+        self.template
+    }
+
+    /// Permanent identity of the assigned map. Absent without a published map
+    /// and when the node is too old to name it.
+    pub fn map(&self) -> Option<MapId> {
+        self.map
     }
 
     /// The immutable requirements of this exact generation.
@@ -507,18 +534,26 @@ mod tests {
             },
         ] {
             let mut peer = send(endpoint, &invalid)?;
-            for _ in 0..100 {
+            peer.set_nonblocking(true)?;
+            // The listener may see the connection only after a few polls, so
+            // wait for the refusal itself: the closed stream.
+            let start = Instant::now();
+            loop {
                 assert!(
                     link.poll(&launch, None, false, Instant::now(), &mut Vec::new())?
                         .is_none()
                 );
-                if link.peer.is_none() {
-                    break;
+                match peer.read(&mut [0]) {
+                    Ok(count) => {
+                        assert_eq!(count, 0);
+                        break;
+                    }
+                    Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
                 }
+                assert!(start.elapsed() < TIMEOUT);
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert!(link.pending.is_some() && link.peer.is_none());
-            assert_eq!(peer.read(&mut [0])?, 0);
         }
         let mut peer = send(endpoint, &hello)?;
         let preparing = loop {
@@ -642,6 +677,8 @@ mod tests {
         peer.read_exact(&mut ack)?;
         peer.set_nonblocking(true)?;
         let runtime = RuntimeLink {
+            map: None,
+            template: None,
             stream: Some(tokio::net::TcpStream::from_std(peer)?),
             assignment: (launch.instance, launch.generation),
             requirements: launch.requirements.clone().ok_or_else(refused)?,

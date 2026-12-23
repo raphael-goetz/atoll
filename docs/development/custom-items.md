@@ -60,8 +60,9 @@ Pointers relative to the payload. A frozen set prefixes them with
 `de_at` becomes `de-AT`. The registry selects an exact translation, then
 the language, then the packaged name and lore together. It resolves font IDs
 to pack resource keys and preserves client translation components.
-Custom font and equip sound references require registered `atoll.font` and
-`atoll.sound` families with the matching content payloads. Tags remain on
+Custom font and equip sound references require the built-in `atoll.font` and
+`atoll.sound` schemas. Install them with `register_huds()` and
+`register_sounds()`, or all at once with `register_builtins()`. Tags remain on
 the server. Omit `permission` for unrestricted interactions. Otherwise use a
 lowercase namespace and one or more dot-separated segments, up to 128 bytes.
 Wildcards and empty segments are invalid.

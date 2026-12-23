@@ -27,6 +27,10 @@ entries yet. A release can contain a mob, but the servers run without it,
 and a game that refers to a mob keeps the whole release off your servers.
 `group.get` then names the entry under `content.blocked`.
 
+A sound works the same way: publish an `atoll.sound` with its recording and an
+`atoll.sound_emitter` that places it, in one draft. The new lobby plays it by
+itself. See [Sounds](../development/sounds.md).
+
 To give the item to a player, call `item.deliver` with the instance, its
 generation, the release, the player and the item.
 
