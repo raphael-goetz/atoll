@@ -5093,6 +5093,10 @@
               }
             ]
           },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "DraftKind": {
             "description": "Content families Tern can draft.",
             "oneOf": [
@@ -5125,6 +5129,15 @@
               "null"
             ]
           },
+          "items": {
+            "default": [],
+            "description": "Released items a drafted mob may drop. Without any, it drops nothing.",
+            "items": {
+              "$ref": "#/components/schemas/assistant.turn.Input/$defs/ContentId"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
           "kind": {
             "anyOf": [
               {
@@ -5140,6 +5153,18 @@
           "mode": {
             "$ref": "#/components/schemas/assistant.turn.Input/$defs/AssistantMode",
             "description": "What Tern may do in this turn."
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.turn.Input/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Released `atoll.rig` entry a drafted mob stands on. Needed when the\nnetwork has more than one. The provider does not get the ID."
           },
           "prompt": {
             "description": "The user's request. Treated as data, never as authority.",
@@ -85931,7 +85956,7 @@
     },
     "/v1/operations/assistant.stage": {
       "post": {
-        "description": "Validates the proposal again, including any edits, and plans kraken.draft.add on the caller's draft. Calls no model. The plan carries an approval token and is applied by the caller.",
+        "description": "Validates the proposal again, including any edits, and plans kraken.draft.add on the caller's draft. An entry it refers to must be released or staged in the same draft. Calls no model. The plan carries an approval token and is applied by the caller.",
         "operationId": "assistant.stage",
         "parameters": [
           {

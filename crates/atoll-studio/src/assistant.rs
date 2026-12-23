@@ -5,7 +5,7 @@ use atoll_client::Client;
 use atoll_types::PlanId;
 use atoll_ui::{
     ASSISTANT_NAME, AssistantDraft, AssistantExchange, AssistantPanel, AssistantPlan,
-    AssistantReply, AssistantUsage, Drawer, DrawerKind,
+    AssistantReply, AssistantUsage, Checkbox, Choice, Drawer, DrawerKind, Select,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -222,7 +222,87 @@ fn failure(error: &atoll_types::ApiError) -> AssistantReply {
     }
 }
 
-/// Link a staged entry to its editor: typed for an item, generic for a menu.
+/// One line for a refused step, with the field it is about.
+fn explained(error: &atoll_types::ApiError) -> String {
+    match failure(error) {
+        AssistantReply::Failed {
+            reason: Some(reason),
+            ..
+        } => reason,
+        _ => error.message.clone(),
+    }
+}
+
+/// Most items offered as drops. A longer list is for `assistant.turn`.
+const DROPS_SHOWN: usize = 50;
+
+/// The released model a drafted mob stands on and the items it may drop.
+#[component]
+fn MobChoices(
+    client: Signal<Client>,
+    model: Signal<String>,
+    items: Signal<Vec<String>>,
+) -> Element {
+    let released = use_resource(move || async move {
+        let client = client();
+        let find = async |schema: &str| {
+            let rows =
+                crate::kraken::collect(&client, "kraken.entry.search", json!({"schema": schema}))
+                    .await?;
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            Ok::<_, atoll_types::ApiError>(
+                rows.iter()
+                    .map(|row| Choice::new(text(&row["id"]), text(&row["key"])))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        Ok::<_, atoll_types::ApiError>((find("atoll.rig").await?, find("atoll.item").await?))
+    });
+    let released = released.read();
+    let (mut rigs, drops) = match &*released {
+        None => {
+            return rsx! { p { class: "ui-caption", role: "status", "Loading models and items" } };
+        }
+        Some(Err(error)) => {
+            return rsx! { p { class: "ui-field-error", role: "alert", "{error.message}" } };
+        }
+        Some(Ok(found)) => found.clone(),
+    };
+    if rigs.is_empty() {
+        return rsx! {
+            p { class: "ui-caption", role: "note",
+                "A mob needs a rigged model. Upload a .bbmodel file, add an atoll.rig entry for it and have it released." }
+        };
+    }
+    if rigs.len() > 1 {
+        rigs.insert(0, Choice::new("", "Choose a model"));
+    }
+    let chosen = items.read().len();
+    rsx! {
+        Select { id: "tern-model", label: "Model", value: model(), options: rigs,
+            on_select: move |id| model.set(id) }
+        if !drops.is_empty() {
+            details { class: "ui-disclosure",
+                summary { "Drops · {chosen} chosen" }
+                for item in drops.iter().take(DROPS_SHOWN).cloned() {
+                    Checkbox { key: "{item.id}", id: "tern-drop-{item.id}", label: item.label.clone(),
+                        checked: items.read().contains(&item.id),
+                        on_toggle: move |on| {
+                            let mut items = items.write();
+                            items.retain(|id| *id != item.id);
+                            if on { items.push(item.id.clone()); }
+                        } }
+                }
+                if drops.len() > DROPS_SHOWN {
+                    p { class: "ui-caption", "Only the first {DROPS_SHOWN} items are listed." }
+                }
+            }
+        }
+    }
+}
+
+/// Link a staged entry to its editor: typed for an item, generic for a menu
+/// or a mob.
 fn staged_editor(
     network: Option<atoll_types::NetworkId>,
     environment: &str,
@@ -235,6 +315,7 @@ fn staged_editor(
     let label = match staged["kind"].as_str()? {
         "item" => "Open the staged item in the item editor",
         "menu" => "Open the staged menu in the entry editor",
+        "mob" => "Open the staged mob in the entry editor",
         _ => return None,
     };
     let route = crate::Route::Kraken {
@@ -350,6 +431,8 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
     let mut mode = use_signal(|| "draft".to_owned());
     let mut kind = use_signal(|| "item".to_owned());
     let mut environment = use_signal(|| "dev".to_owned());
+    let model = use_signal(String::new);
+    let items = use_signal(Vec::<String>::new);
     let mut prompt = use_signal(String::new);
     let mut exchanges = use_signal(Vec::<AssistantExchange>::new);
     let mut flow = use_signal(Flow::default);
@@ -392,6 +475,12 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         if turn_mode == "draft" {
             input["kind"] = json!(kind());
             input["environment"] = json!(environment());
+            if kind() == "mob" {
+                input["items"] = json!(items());
+                if !model().is_empty() {
+                    input["model"] = json!(model());
+                }
+            }
         }
         exchanges.write().push(AssistantExchange {
             prompt: text,
@@ -462,7 +551,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                         Ok(next) => flow.write().stage_planned(next.output),
                         Err(e) => {
                             flow.write().discard();
-                            error.set(Some(e.message));
+                            error.set(Some(explained(&e)));
                         }
                     }
                 }
@@ -506,6 +595,8 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                 mode: selected(), can_draft: drafts, on_mode: move |m| mode.set(m),
                 kind: kind(), on_kind: move |k| kind.set(k),
                 environment: environment(), on_environment: move |e| environment.set(e),
+                choices: (selected() == "draft" && kind() == "mob")
+                    .then(|| rsx! { MobChoices { client, model, items } }),
                 prompt: prompt(), on_edit: move |text| prompt.set(text), on_send: send,
                 exchanges: exchanges(), plan, plan_input, on_apply: apply,
                 on_discard: move |_| flow.write().discard(),
@@ -555,7 +646,11 @@ mod tests {
         assert_eq!(same.to_string(), route.to_string());
         assert_eq!(label, "Open the staged menu in the entry editor");
         let mob = json!({"kind":"mob"});
-        assert!(staged_editor(None, "dev", &input, &mob, &output).is_none());
+        let (same, label) = staged_editor(None, "staging", &input, &mob, &output).unwrap();
+        assert_eq!(same.to_string(), route.to_string());
+        assert_eq!(label, "Open the staged mob in the entry editor");
+        let other = json!({"kind":"npc"});
+        assert!(staged_editor(None, "dev", &input, &other, &output).is_none());
     }
 
     fn planned(operation: &str) -> Value {

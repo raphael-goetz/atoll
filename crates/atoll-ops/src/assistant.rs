@@ -24,7 +24,7 @@ use atoll_ai::{
     OpenAiCompatible, OperationProposal, Pricing, ProviderKind, ProviderSettings, Rejection,
     Reservation, Role, Step, StepResult, TurnError, Usage,
 };
-use atoll_kraken::{Dependency, Kraken, ListFilter, Schema, builtin};
+use atoll_kraken::{Kraken, ListFilter, Schema, builtin};
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, Impact};
 use schemars::JsonSchema;
@@ -475,7 +475,7 @@ impl Mutation for Configure {
                     .unwrap_or_default()
             ));
             warnings.push(if input.share_library {
-                format!("Item drafts also send the names, hashes and kinds of up to {ASSET_ROWS} files of the asset library")
+                format!("Item drafts also send the names, hashes and kinds of up to {ASSET_ROWS} files of the asset library, and mob drafts the name of the chosen model")
             } else {
                 "File names of the asset library are not sent".into()
             });
@@ -728,6 +728,14 @@ pub struct TurnInput {
     /// Kraken environment for Draft mode, such as `dev`.
     #[serde(default)]
     pub environment: Option<String>,
+    /// Released `atoll.rig` entry a drafted mob stands on. Needed when the
+    /// network has more than one. The provider does not get the ID.
+    #[serde(default)]
+    pub model: Option<ContentId>,
+    /// Released items a drafted mob may drop. Without any, it drops nothing.
+    #[serde(default)]
+    #[schemars(length(max = 16))]
+    pub items: Vec<ContentId>,
 }
 
 /// A plan issued by Tern for the caller to review and apply.
@@ -775,38 +783,38 @@ pub fn draft_schema(kind: DraftKind) -> (&'static str, u32) {
     }
 }
 
+/// The schema a model answers with. [MobBrief::complete] adds a mob's model.
 fn payload_schema(kind: DraftKind) -> Value {
     let schema = match kind {
         DraftKind::Item => schemars::schema_for!(atoll_content::Item),
         DraftKind::Mob => schemars::schema_for!(atoll_content::Mob),
         DraftKind::Menu => schemars::schema_for!(builtin::Menu),
     };
-    schema.into()
+    let mut schema = Value::from(schema);
+    if kind == DraftKind::Mob {
+        if let Some(fields) = schema["properties"].as_object_mut() {
+            fields.remove("model");
+        }
+        if let Some(required) = schema["required"].as_array_mut() {
+            required.retain(|field| field != "model");
+        }
+    }
+    schema
 }
 
-fn decode<T: serde::de::DeserializeOwned>(payload: &Value) -> Result<(), Rejection> {
-    serde_path_to_error::deserialize::<_, T>(payload)
-        .map(|_| ())
-        .map_err(|error| {
-            let path = error.path().to_string();
-            let path = if path == "." {
-                "/payload".to_owned()
-            } else {
-                format!("/payload/{}", path.replace('.', "/"))
-            };
-            Rejection::new(path, error.into_inner().to_string())
-        })
-}
-
-/// Parse a model answer and check its payload against the content type.
-pub fn validate_draft(
-    kind: DraftKind,
-    answer: &str,
-    models: &LibraryModels,
-) -> Result<DraftProposal, Rejection> {
-    let draft = DraftProposal::parse(kind, answer)?;
-    check_payload(&draft, models)?;
-    Ok(draft)
+fn decode<T: serde::de::DeserializeOwned>(payload: &Value) -> Result<T, Rejection> {
+    use serde_path_to_error::Segment;
+    serde_path_to_error::deserialize(payload).map_err(|error| {
+        let mut path = "/payload".to_owned();
+        for segment in error.path() {
+            match segment {
+                Segment::Seq { index } => path.push_str(&format!("/{index}")),
+                Segment::Map { key } => path.push_str(&format!("/{key}")),
+                Segment::Enum { .. } | Segment::Unknown => {}
+            }
+        }
+        Rejection::new(path, error.into_inner().to_string())
+    })
 }
 
 fn check_payload(draft: &DraftProposal, models: &LibraryModels) -> Result<(), Rejection> {
@@ -817,9 +825,19 @@ fn check_payload(draft: &DraftProposal, models: &LibraryModels) -> Result<(), Re
             "/payload/model",
             "Leave out model, or use the exact path and hash of a model in the network's asset library",
         )),
-        DraftKind::Item => decode::<atoll_content::Item>(&draft.payload),
-        DraftKind::Mob => decode::<atoll_content::Mob>(&draft.payload),
-        DraftKind::Menu => decode::<builtin::Menu>(&draft.payload),
+        DraftKind::Item => decode::<atoll_content::Item>(&draft.payload).map(drop),
+        DraftKind::Mob => {
+            let mob: atoll_content::Mob = decode(&draft.payload)?;
+            let mut problems = mob.analyze().1.into_iter();
+            match problems.find(|p| p.severity == atoll_content::Severity::Error) {
+                Some(problem) => Err(Rejection::new(
+                    format!("/payload{}", problem.path),
+                    problem.message,
+                )),
+                None => Ok(()),
+            }
+        }
+        DraftKind::Menu => decode::<builtin::Menu>(&draft.payload).map(drop),
     }
 }
 
@@ -866,29 +884,18 @@ fn is_live(cms: &Kraken, id: ContentId, family: &str) -> bool {
         .is_ok_and(|row| row.is_some_and(|row| !row.tombstone && row.schema == family))
 }
 
-/// Check what only this network can answer: the actions in its stored schema
-/// and the entries a draft refers to. Staging refuses the same mistakes, but
-/// by then the model has been paid and can no longer repair them.
+/// A problem that Kraken found in a payload, as a rejection of the proposal.
+fn rejection(error: &ApiError) -> Rejection {
+    let path = error.details["path"].as_str().unwrap_or_default();
+    Rejection::new(format!("/payload{path}"), error.message.as_str())
+}
+
+/// Check a proposal with the rules of `kraken.draft.add` and that every entry
+/// it names is released, while the model can still repair it.
 fn check_stored(cms: &Kraken, stored: &Schema, draft: &DraftProposal) -> Result<(), Rejection> {
-    let edges = match draft.kind {
-        DraftKind::Item => Vec::new(),
-        DraftKind::Mob => {
-            let mob: atoll_content::Mob = serde_json::from_value(draft.payload.clone())
-                .map_err(|error| Rejection::new("/payload", error.to_string()))?;
-            vec![Dependency {
-                id: mob.model,
-                schema: RIG.into(),
-                path: "/model".into(),
-            }]
-        }
-        // [draftable] and the plan for kraken.draft.add prove both grants.
-        DraftKind::Menu => {
-            let allows = |grant: &str| matches!(grant, kraken::EDIT | kraken::READ);
-            builtin::validation::check_unpinned(stored, &draft.payload, &allows).map_err(
-                |problem| Rejection::new(format!("/payload{}", problem.path), problem.message),
-            )?
-        }
-    };
+    let edges = cms
+        .check_entry(stored, &draft.payload)
+        .map_err(|error| rejection(&error))?;
     match edges.iter().find(|e| !is_live(cms, e.id, &e.schema)) {
         Some(edge) => Err(Rejection::new(
             format!("/payload{}", edge.path),
@@ -901,18 +908,134 @@ fn check_stored(cms: &Kraken, stored: &Schema, draft: &DraftProposal) -> Result<
     }
 }
 
-/// Tell the model which entries it may refer to. A local provider gets a list.
+/// What the person chose for a mob. Tern never picks a model on its own.
+struct MobBrief {
+    model: ContentId,
+    name: String,
+    items: Vec<(ContentId, String)>,
+}
+
+impl MobBrief {
+    fn new(cms: &Kraken, input: &TurnInput) -> Result<Self, ApiError> {
+        let name = |id: ContentId, family: &str| {
+            let row = cms.get(id, None)?;
+            Ok::<_, ApiError>(
+                row.filter(|row| !row.tombstone && row.schema == family)
+                    .map(|row| row.key.to_string()),
+            )
+        };
+        let model = match input.model {
+            Some(id) => id,
+            None => {
+                let rigs = cms.list(&ListFilter::Schema(RIG.into()), 2, None)?;
+                match rigs.items.as_slice() {
+                    [only] => only.id,
+                    _ => {
+                        return Err(invalid(
+                            "/model",
+                            "This network has several rigged models. Choose the one this mob stands on",
+                        ));
+                    }
+                }
+            }
+        };
+        let model_name = name(model, RIG)?.ok_or_else(|| {
+            invalid(
+                "/model",
+                "Choose a released rigged model entry (atoll.rig) of this network",
+            )
+        })?;
+        if input.items.len() > atoll_content::MAX_DROPS {
+            return Err(invalid("/items", "Choose at most 16 items"));
+        }
+        let mut items = Vec::new();
+        for (index, id) in input.items.iter().enumerate() {
+            let key = name(*id, builtin::ITEM)?.ok_or_else(|| {
+                invalid(
+                    &format!("/items/{index}"),
+                    "Choose a released item of this network",
+                )
+            })?;
+            items.push((*id, key));
+        }
+        Ok(Self {
+            model,
+            name: model_name,
+            items,
+        })
+    }
+
+    /// `named` allows the name of the model, `local` the names of the items.
+    fn context(&self, named: bool, local: bool) -> String {
+        let mut text = String::from(" The person chose the rigged model");
+        if named {
+            text.push_str(&format!(" {}", self.name));
+        }
+        text.push_str(". Leave out the field model, Atoll fills it in. Leave out bone in hitboxes and leave out animations, unless the brief names the bone or clip exactly. Add spawn_rules only if the brief asks for natural spawning.");
+        if self.items.is_empty() {
+            text.push_str(" Leave out drops, because no items were chosen.");
+            return text;
+        }
+        text.push_str(" Drops may use only these item IDs:");
+        for (id, key) in &self.items {
+            text.push_str(&format!("\n- {id}"));
+            if local {
+                text.push_str(&format!(" {key}"));
+            }
+        }
+        text
+    }
+
+    /// Fill in the chosen model and refuse what the person did not provide.
+    fn complete(&self, draft: &mut DraftProposal, prompt: &str) -> Result<(), Rejection> {
+        let chosen = json!(self.model);
+        if let Some(payload) = draft.payload.as_object_mut()
+            && *payload.entry("model").or_insert_with(|| chosen.clone()) != chosen
+        {
+            return Err(Rejection::new(
+                "/payload/model",
+                "Leave out model. The person has chosen it",
+            ));
+        }
+        let mob: atoll_content::Mob = decode(&draft.payload)?;
+        let bones = mob.hitboxes.iter().enumerate().filter_map(|(i, hitbox)| {
+            Some((format!("hitboxes/{i}/bone"), hitbox.bone.as_deref()?))
+        });
+        let clips = mob
+            .animations
+            .named()
+            .map(|(field, clip)| (format!("animations/{field}"), clip));
+        if let Some((path, _)) = bones.chain(clips).find(|(_, name)| !mentions(prompt, name)) {
+            return Err(Rejection::new(
+                format!("/payload/{path}"),
+                "Leave this out. The brief does not give this name, and only the pack build would find a wrong one",
+            ));
+        }
+        let chosen = |id: ContentId| self.items.iter().any(|(item, _)| *item == id);
+        match mob.drops.iter().position(|drop| !chosen(drop.item)) {
+            Some(index) => Err(Rejection::new(
+                format!("/payload/drops/{index}/item"),
+                "Use the ID of an item the person chose, or leave out this drop",
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Does the brief contain exactly this name, not as a part of a longer word?
+fn mentions(prompt: &str, name: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    !name.trim().is_empty()
+        && prompt.match_indices(name).any(|(at, _)| {
+            !prompt[..at].ends_with(part) && !prompt[at + name.len()..].starts_with(part)
+        })
+}
+
+/// Tell the model which items a menu may show. A local provider gets a list.
 /// A remote one learns only the IDs the author wrote, so a prompt without one
 /// is refused before anything is sent.
-fn entry_context(
-    cms: &Kraken,
-    kind: DraftKind,
-    prompt: &str,
-    local: bool,
-) -> Result<String, ApiError> {
-    let Some(family) = needed_family(kind) else {
-        return Ok(String::new());
-    };
+fn menu_context(cms: &Kraken, prompt: &str, local: bool) -> Result<String, ApiError> {
+    let family = builtin::ITEM;
     if !local {
         let named = prompt
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -925,14 +1048,7 @@ fn entry_context(
         } else {
             Err(invalid(
                 "/prompt",
-                match kind {
-                    DraftKind::Mob => {
-                        "A remote provider is not told which models this network has. Write the ID of the rigged model entry in your prompt"
-                    }
-                    _ => {
-                        "A remote provider is not told which items this network has. Write the ID of every item the menu shows in your prompt. It starts with cnt_ and is in the address of the item's editor page"
-                    }
-                },
+                "A remote provider is not told which items this network has. Write the ID of every item the menu shows in your prompt. It starts with cnt_ and is in the address of the item's editor page",
             ))
         };
     }
@@ -1170,7 +1286,7 @@ fn draftable(
             }
             let mut error = unavailable(match kind {
                 DraftKind::Mob => {
-                    "A mob needs a rigged model entry (atoll.rig), and this network has none. Upload the .bbmodel file to the asset library, add an atoll.rig entry that names it with kraken.draft.add, then ask for the mob again. The file in the library alone is not enough"
+                    "A mob needs a rigged model entry (atoll.rig), and this network has none. Upload the .bbmodel file to the asset library, add an atoll.rig entry that names it to a draft, have it released, then ask for the mob again. The file in the library alone is not enough"
                 }
                 _ => {
                     "A menu shows items as icons, and this network has no released item yet. Draft an item, have it released, then ask for the menu again"
@@ -1206,10 +1322,18 @@ impl ReadOperation for TakeTurn {
         if input.prompt.trim().is_empty() || input.prompt.len() > MAX_PROMPT {
             return Err(invalid("/prompt", "Write a prompt of 1-4000 bytes"));
         }
+        let mob = input.mode == AssistantMode::Draft && input.kind == Some(DraftKind::Mob);
+        if !mob && (input.model.is_some() || !input.items.is_empty()) {
+            return Err(invalid(
+                "/model",
+                "Only a mob draft takes a model and items",
+            ));
+        }
         let content = match (input.mode, input.kind, &input.environment) {
             (AssistantMode::Draft, Some(kind), Some(env)) if !env.is_empty() => {
                 let (cms, stored) = draftable(&host, ctx, kind, env)?;
-                Some((kind, cms, stored))
+                let mob = mob.then(|| MobBrief::new(&cms, &input)).transpose()?;
+                Some((kind, cms, stored, mob))
             }
             (AssistantMode::Draft, ..) => {
                 return Err(invalid(
@@ -1230,9 +1354,13 @@ impl ReadOperation for TakeTurn {
         // A draft can only reference a model that exists in the library.
         let models = LibraryModels::load(&store, &ctx.principal.scope)?;
         let context = match &content {
-            Some((kind, cms, _)) => {
+            Some((kind, cms, _, mob)) => {
                 let local = settings.provider.kind == ProviderKind::Local;
-                let entries = entry_context(cms, *kind, &input.prompt, local)?;
+                let entries = match (kind, mob) {
+                    (_, Some(mob)) => mob.context(settings.lists_library(), local),
+                    (DraftKind::Menu, _) => menu_context(cms, &input.prompt, local)?,
+                    _ => String::new(),
+                };
                 if settings.lists_library() {
                     asset_context(&store, &ctx.principal.scope, *kind) + &entries
                 } else {
@@ -1263,7 +1391,7 @@ impl ReadOperation for TakeTurn {
             remaining_cost_micros: 0,
         };
         match (input.mode, content) {
-            (AssistantMode::Draft, Some((kind, cms, stored))) => {
+            (AssistantMode::Draft, Some((kind, cms, stored, mob))) => {
                 let outcome = atoll_ai::run(
                     &provider,
                     &meter,
@@ -1271,7 +1399,11 @@ impl ReadOperation for TakeTurn {
                     messages,
                     deadline,
                     |answer| {
-                        let draft = validate_draft(kind, answer, &models)?;
+                        let mut draft = DraftProposal::parse(kind, answer)?;
+                        if let Some(mob) = &mob {
+                            mob.complete(&mut draft, &input.prompt)?;
+                        }
+                        check_payload(&draft, &models)?;
                         check_stored(&cms, &stored, &draft)?;
                         Ok(draft)
                     },
@@ -1521,7 +1653,7 @@ impl Operation for Stage {
     type Output = Planned;
     const NAME: &'static str = "assistant.stage";
     const SUMMARY: &'static str = "Plan staging an assistant proposal in an open Kraken draft";
-    const DESCRIPTION: &'static str = "Validates the proposal again, including any edits, and plans kraken.draft.add on the caller's draft. Calls no model. The plan carries an approval token and is applied by the caller.";
+    const DESCRIPTION: &'static str = "Validates the proposal again, including any edits, and plans kraken.draft.add on the caller's draft. An entry it refers to must be released or staged in the same draft. Calls no model. The plan carries an approval token and is applied by the caller.";
     const CAPABILITY: &'static str = USE;
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -1546,15 +1678,16 @@ impl ReadOperation for Stage {
         } else {
             None
         };
-        let checked = check_payload(&draft, &models).and_then(|()| match &stored {
-            Some(stored) => check_stored(&cms, stored, &draft),
-            None => Ok(()),
-        });
-        checked.map_err(|rejection| {
+        let refused = |rejection: Rejection| {
             let mut error = invalid(&format!("/draft{}", rejection.path), &rejection.reason);
             error.details["rejection"] = json!(rejection);
             error
-        })?;
+        };
+        check_payload(&draft, &models).map_err(refused)?;
+        if let Some(stored) = &stored {
+            cms.check_entry(stored, &draft.payload)
+                .map_err(|error| refused(rejection(&error)))?;
+        }
         let add = json!({
             "draft_id": input.draft_id,
             "expected": input.expected,
@@ -1563,7 +1696,18 @@ impl ReadOperation for Stage {
             "version": version,
             "payload": draft.payload,
         });
-        plan(&host, ctx, "kraken.draft.add", add).await
+        // The plan checks the references: a released entry or one that is
+        // staged in the same draft.
+        plan(&host, ctx, "kraken.draft.add", add)
+            .await
+            .map_err(|error| {
+                let field = error.details["path"].as_str();
+                if error.code == ErrorCode::InvalidInput && field.is_some_and(|p| p != "/key") {
+                    refused(rejection(&error))
+                } else {
+                    error
+                }
+            })
     }
 }
 

@@ -19,9 +19,9 @@ pub const ASSISTANT_MODES: [(&str, &str); 3] =
 ///
 /// A kind in this list must be able to end in a staged, valid draft with what
 /// a staff member can do in the product. A menu may first need its schema or
-/// a released item; the host then says so before the model is called. Mobs
-/// are not offered until a drafted mob was seen on a running network.
-pub const ASSISTANT_KINDS: &[(&str, &str)] = &[("item", "Item"), ("menu", "Menu")];
+/// a released item, and a mob a released rigged model; the host then says so
+/// before the model is called.
+pub const ASSISTANT_KINDS: &[(&str, &str)] = &[("item", "Item"), ("menu", "Menu"), ("mob", "Mob")];
 
 /// A validated content proposal, shown before it is staged.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +110,7 @@ pub struct AssistantUsage {
     pub uncertain: bool,
 }
 
-fn choices(list: &[(&str, &str)]) -> Vec<Choice> {
+fn labelled(list: &[(&str, &str)]) -> Vec<Choice> {
     list.iter()
         .map(|(id, label)| Choice::new(*id, *label))
         .collect()
@@ -146,6 +146,10 @@ pub fn AssistantPanel(
     /// The signed-in role lacks `assistant.use`: say so instead of the controls.
     #[props(default)]
     denied: bool,
+    /// Further choices for the next turn, shown below the mode, such as the
+    /// model of a mob.
+    #[props(default)]
+    choices: Option<Element>,
     /// Offer Draft mode. Off for a role that may not create content drafts.
     #[props(default = true)]
     can_draft: bool,
@@ -167,7 +171,7 @@ pub fn AssistantPanel(
         };
     }
     let drafting = mode == "draft" && can_draft;
-    let modes: Vec<Choice> = choices(&ASSISTANT_MODES)
+    let modes: Vec<Choice> = labelled(&ASSISTANT_MODES)
         .into_iter()
         .zip(ASSISTANT_MODES)
         .filter(|(_, (id, _))| can_draft || *id != "draft")
@@ -202,12 +206,13 @@ pub fn AssistantPanel(
                 selected: mode.clone(), on_select: move |m| on_mode.call(m) }
             if drafting {
                 div { class: "ui-assistant-context ui-row",
-                    Select { id: "{id}-kind", label: "Kind", value: kind.clone(), options: choices(ASSISTANT_KINDS),
+                    Select { id: "{id}-kind", label: "Kind", value: kind.clone(), options: labelled(ASSISTANT_KINDS),
                         on_select: move |k| on_kind.call(k) }
                     TextField { id: "{id}-environment", label: "Environment", value: environment.clone(),
                         on_edit: move |e| on_environment.call(e), required: true }
                 }
             }
+            {choices}
             if usage.is_none() {
                 div { class: "ui-assistant-setup", role: "note",
                     if let Some(setup) = setup {
@@ -397,8 +402,10 @@ mod tests {
 
     #[test]
     fn only_kinds_that_can_finish_are_offered() {
-        // A mob needs a rigged model entry, which has no editor yet.
-        assert_eq!(ASSISTANT_KINDS, [("item", "Item"), ("menu", "Menu")]);
+        assert_eq!(
+            ASSISTANT_KINDS,
+            [("item", "Item"), ("menu", "Menu"), ("mob", "Mob")]
+        );
     }
 
     #[test]

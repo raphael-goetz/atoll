@@ -74,28 +74,6 @@ pub fn check(
     targets: &Targets,
     allows: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Dependency>, Problem> {
-    let (payload, edges) = authored(schema, payload, allows)?;
-    resolved(&schema.id, &payload, &edges, targets)?;
-    Ok(edges)
-}
-
-/// Like [check] for a gameplay or network definition whose references are not
-/// pinned yet. Returns them, and the caller checks that each names a live
-/// entry of its family. Uses the action and binding catalogs in `schema`, so
-/// pass the definition a network has stored.
-pub fn check_unpinned(
-    schema: &Schema,
-    payload: &Json,
-    allows: &dyn Fn(&str) -> bool,
-) -> Result<Vec<Dependency>, Problem> {
-    authored(schema, payload, allows).map(|(_, edges)| edges)
-}
-
-fn authored(
-    schema: &Schema,
-    payload: &Json,
-    allows: &dyn Fn(&str) -> bool,
-) -> Result<(Json, Vec<Dependency>), Problem> {
     let bytes = canonical_json(payload).map_err(|_| Problem::new("", "cannot encode payload"))?;
     let payload =
         serde_json::from_slice(&bytes).map_err(|_| Problem::new("", "cannot decode payload"))?;
@@ -106,7 +84,8 @@ fn authored(
         )
     })?;
     let edges = local(schema, &payload, allows)?;
-    Ok((payload, edges))
+    resolved(&schema.id, &payload, &edges, targets)?;
+    Ok(edges)
 }
 
 fn catalog<T: DeserializeOwned>(schema: &Schema, key: &str) -> Result<T, Problem> {

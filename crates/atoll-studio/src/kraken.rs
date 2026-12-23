@@ -19,6 +19,7 @@ use dioxus::{prelude::*, router::Navigator};
 use serde_json::json;
 
 use crate::{Route, workspace::Session};
+pub(super) use api::collect;
 pub(super) use editor::use_guard;
 
 const ENVIRONMENTS: [&str; 3] = ["dev", "staging", "production"];

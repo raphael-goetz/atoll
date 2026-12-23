@@ -479,7 +479,7 @@ fn ProviderForm(
                         }
                     }
                     Checkbox { id: "tern-settings-library", label: "Send names of library files", checked: f.share_library,
-                        hint: "Lets drafts use your models. Sends names, hashes and kinds of up to 40 files of the asset library to this provider, never their contents.".to_string(),
+                        hint: "Lets drafts use your models. Sends names, hashes and kinds of up to 40 files of the asset library to this provider, never their contents, and the name of the model entry of a mob draft.".to_string(),
                         on_toggle: move |on| form.write().share_library = on }
                     TextField { id: "tern-settings-cost", label: "Cost budget", kind: TextKind::Number,
                         value: f.cost_budget.clone(),
