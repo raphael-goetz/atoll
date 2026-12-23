@@ -174,6 +174,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         }
         (None, Some(data)) if data.is_absolute() && data.is_dir() => {
             let store = Store::open(data)?;
+            atoll_ops::assistant::charge_lost_requests(&store)?;
             let auth = Authenticator::new(store.clone());
             let principal = auth.authenticate_mcp(&token, profile.audience, profile.scope)?;
             drop(token);

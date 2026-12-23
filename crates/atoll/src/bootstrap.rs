@@ -40,6 +40,7 @@ pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
     let store = Store::open(data)?;
     // Resume or run store migrations before anything reads the data.
     store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;
+    atoll_ops::assistant::charge_lost_requests(&store)?;
     Ok(store)
 }
 
@@ -90,4 +91,37 @@ pub(super) fn secret(label: &str) -> Result<String, ApiError> {
         }
     }
     Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction};
+
+    use super::*;
+
+    #[test]
+    fn opening_the_store_charges_requests_of_a_stopped_process() {
+        const LEDGER: Table<str, Value> = Table::new("assistant.ledger", 1);
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().canonicalize().unwrap();
+        let left = json!({"tokens_used": 5, "cost_used_micros": 0, "tokens_reserved": 700,
+            "cost_reserved_micros": 0, "uncertain_micros": 0, "requests": 2});
+        Store::open(&data)
+            .unwrap()
+            .write(|tx| tx.put(LEDGER, "network", &left, None))
+            .unwrap();
+        let args = command()
+            .try_get_matches_from([
+                OsStr::new("bootstrap"),
+                OsStr::new("--data-dir"),
+                data.as_os_str(),
+            ])
+            .unwrap();
+        let store = open_store(&args).unwrap();
+        let row = store.read(|tx| tx.get(LEDGER, "network")).unwrap().unwrap();
+        assert_eq!(row.value["tokens_used"], 705);
+        assert_eq!(row.value["tokens_reserved"], 0);
+    }
 }

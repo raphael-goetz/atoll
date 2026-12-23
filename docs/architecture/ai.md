@@ -376,7 +376,8 @@ write, so concurrent turns cannot overspend the network budget together.
 The reported usage then replaces the reservation. Without a usage report,
 or when a request fails after it may have been accepted, the reservation
 stays charged, is counted under `uncertain_micros` and is never retried
-automatically.
+automatically. Reservations that a stopped control process left behind are
+charged the same way when it starts again, before it serves any request.
 
 A turn sends this to the provider, and nothing else:
 

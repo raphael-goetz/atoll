@@ -579,6 +579,34 @@ impl Mutation for Configure {
     }
 }
 
+/// Charge what a stopped control process had reserved for requests in flight.
+/// Nobody settles those reservations any more, and the provider may have
+/// charged for the requests. Call this once after opening the store of the
+/// control process and before anything can reach a provider: later it would
+/// charge running requests twice.
+pub fn charge_lost_requests(store: &Store) -> Result<(), ApiError> {
+    Ok(store.write(|tx| {
+        let mut lost = Vec::new();
+        tx.visit(LEDGER, |network, row| {
+            if row.value.tokens_reserved > 0 || row.value.cost_reserved_micros > 0 {
+                lost.push((network, row));
+            }
+            Ok(())
+        })?;
+        for (network, row) in lost {
+            let mut ledger = row.value;
+            let tokens = std::mem::take(&mut ledger.tokens_reserved);
+            let cost = std::mem::take(&mut ledger.cost_reserved_micros);
+            ledger.tokens_used = ledger.tokens_used.saturating_add(tokens);
+            ledger.cost_used_micros = ledger.cost_used_micros.saturating_add(cost);
+            ledger.uncertain_micros = ledger.uncertain_micros.saturating_add(cost);
+            tx.put(LEDGER, network.as_str(), &ledger, Some(row.version))?;
+            tracing::info!(tokens, "charged model requests of a stopped process");
+        }
+        Ok(())
+    })?)
+}
+
 /// Reserves and settles in serialized store writes, so concurrent turns
 /// never reserve more than the remaining budget together.
 pub(crate) struct StoreMeter {
