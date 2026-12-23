@@ -34,8 +34,8 @@ use tokio::task::JoinHandle;
 
 use super::{
     ANNOTATIONS, ATTEMPTS, Annotation, CaseInput, EVIDENCE, Failure, FailureReason, Loaded,
-    MAX_HISTORY, MAX_OPEN, OffReason, Paused, RUN, Request, SETTINGS, SourceRef, TRIAGE_BUDGET,
-    history, names::Names, status_of,
+    MAX_HISTORY, MAX_OPEN, OffReason, Paused, READ, RUN, Request, SETTINGS, SourceRef,
+    TRIAGE_BUDGET, history, names::Names, status_of,
 };
 use crate::{
     Context, Impact, Operation, Preview, Principal, Risk,
@@ -136,6 +136,7 @@ fn permit(
     chat: bool,
 ) -> Result<Loaded, ApiError> {
     principal.authorize(RUN, None)?;
+    principal.authorize(READ, None)?;
     if chat {
         principal.authorize(EVIDENCE, None)?;
     }
@@ -194,7 +195,8 @@ struct Ask {
     network: NetworkId,
     case: CaseId,
     job: JobId,
-    principal: Principal,
+    /// The requester, and the directories that know the people of the case.
+    ctx: Context,
     settings: assistant::Settings,
     /// Kind and origin of the provider the excerpts were released for.
     destination: Option<(ProviderKind, String)>,
@@ -270,7 +272,7 @@ fn prepare(ctx: &Context, id: CaseId, job: JobId) -> Result<Option<Ask>, ApiErro
             network,
             case: id,
             job,
-            principal: ctx.principal.clone(),
+            ctx: ctx.clone(),
             settings,
             destination: destination(tx, network)?,
             revision: loaded.revision,
@@ -299,13 +301,15 @@ fn smallest(max_tokens: u32) -> Estimate {
 }
 
 /// Asks again right before each request of the turn, the repair included,
-/// whether the job still runs and may send, and then reserves budget as
-/// usual. A reservation that is still open when the turn is dropped is
-/// charged, because the provider may already work on the request.
+/// whether the job still runs and may send and whether everybody in the case
+/// is still known, and then reserves budget as usual. A reservation that is
+/// still open when the turn is dropped is charged, because the provider may
+/// already work on the request.
 struct Gate<'a> {
     ask: &'a Ask,
     meter: &'a StoreMeter,
-    refused: OnceLock<ErrorCode>,
+    /// Why nothing more may be sent.
+    refused: OnceLock<Finding>,
     /// Not even the smallest request fits the budget any more.
     spent: AtomicBool,
     open: Mutex<Option<Reservation>>,
@@ -316,18 +320,22 @@ impl Gate<'_> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn allowed(&self) -> Result<(), ApiError> {
+    /// Is everybody in the case still known? An error when the request may not
+    /// be sent for any other reason.
+    fn allowed(&self) -> Result<bool, ApiError> {
         let ask = self.ask;
         Ok(ask.store.read(|tx| {
             if !ask.live(tx)? {
                 return Err(removed().into());
             }
-            permit(tx, &ask.principal, ask.network, ask.chat)?;
+            permit(tx, &ask.ctx.principal, ask.network, ask.chat)?;
             if destination(tx, ask.network)? != ask.destination {
                 let message = "The model provider was replaced";
                 return Err(ApiError::new(ErrorCode::Conflict, message).into());
             }
-            Ok(())
+            // An unresolved case keeps the text of somebody erased meanwhile.
+            let case = case_store::get(tx, ask.network, ask.case)?;
+            Ok(Names::of(&ask.ctx, ask.network, &case)?.is_some())
         })?)
     }
 }
@@ -344,8 +352,16 @@ impl Drop for Gate<'_> {
 
 impl Meter for Gate<'_> {
     fn reserve(&self, estimate: Estimate) -> Result<Reservation, MeterError> {
-        if let Err(error) = self.allowed() {
-            let _ = self.refused.set(error.code);
+        let refused = match self.allowed() {
+            Ok(true) => None,
+            Ok(false) => Some(Finding::Failed {
+                reason: FailureReason::PersonUnknown,
+                revision: self.ask.revision,
+            }),
+            Err(error) => Some(Finding::Refused(error.code)),
+        };
+        if let Some(finding) = refused {
+            let _ = self.refused.set(finding);
             return Err(MeterError::Unavailable);
         }
         let reserved = self.meter.reserve(estimate);
@@ -435,8 +451,8 @@ async fn ask(ask: Ask) -> Finding {
         outcome = turn => outcome,
         () = ask.ended() => return Finding::Refused(ErrorCode::Conflict),
     };
-    if let Some(code) = gate.refused.get() {
-        return Finding::Refused(*code);
+    if let Some(finding) = gate.refused.get() {
+        return finding.clone();
     }
     let outcome = match outcome {
         Ok(outcome) => outcome,
@@ -461,7 +477,7 @@ async fn ask(ask: Ask) -> Finding {
             .map(|s| s.model.clone())
             .unwrap_or_default(),
         case_revision: ask.case_revision,
-        requested_by: ask.principal.id,
+        requested_by: ask.ctx.principal.id,
         at: Timestamp::now(),
         review: None,
     }))
@@ -572,20 +588,22 @@ impl Operation for Triage {
     type Output = JobRef;
     const NAME: &'static str = "moderation.assist.triage";
     const SUMMARY: &'static str = "Ask for an advisory toxicity score and case summary";
-    const DESCRIPTION: &'static str = "Queues a job that sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Read moderation.assist.get for its state and result, an advisory annotation that never sanctions, replies or changes the case. Refused while triage is off, while another request for the same case or two of your own run, and when somebody in the case is no longer known, because their name could not be masked. Spends the shared assistant budget.";
+    const DESCRIPTION: &'static str = "Queues a job that sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Read moderation.assist.get for its state and result, an advisory annotation that never sanctions, replies or changes the case. Refused while triage is off, while another request for the same case or two of your own run, and when somebody in the case is no longer known, because their name could not be masked. Also needs moderation.read. Spends the shared assistant budget.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = RUN;
     const IDEMPOTENT: bool = false;
 }
 
 impl JobOperation for Triage {
+    const RELATED_GRANTS: &'static [&'static str] = &[READ];
+
     fn preview(
         &self,
         ctx: &Context,
         input: &CaseInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let (network, _) = cases::staff(ctx)?;
+        let network = super::reader(ctx)?;
         let key = (network, input.id);
         let case = case_store::get(tx, network, input.id)?;
         // The worker repeats this preview before it publishes. The settings
@@ -826,11 +844,15 @@ mod tests {
         (&mut done).await.unwrap();
         let (ended, open) = (JobId::generate(), JobId::generate());
         let waiting = tokio::spawn(std::future::pending());
-        triage.calls.lock().insert(ended, call(done));
-        triage.calls.lock().insert(open, call(waiting));
-        // The store knows neither job, as after their end.
-        triage.maintenance()(&store, Timestamp::now()).unwrap();
-        let left: Vec<_> = triage.calls.lock().keys().copied().collect();
+        let calls = triage.calls.clone();
+        calls.lock().insert(ended, call(done));
+        calls.lock().insert(open, call(waiting));
+        // As the control process runs it. The store knows neither job, as
+        // after their end.
+        let mut registry = crate::Registry::default();
+        super::super::offer(&mut registry, triage).unwrap();
+        registry.run_maintenance(&store, Timestamp::now()).unwrap();
+        let left: Vec<_> = calls.lock().keys().copied().collect();
         assert_eq!(left, [open], "an open request stays until its task ends");
     }
 

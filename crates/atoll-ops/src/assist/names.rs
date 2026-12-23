@@ -8,7 +8,9 @@
 //! Nothing is mapped back: an answer keeps the placeholders.
 //!
 //! Erasure removes a person's names, but an unresolved case keeps its text.
-//! A case with a person nobody knows any more is therefore never sent.
+//! A case with a person nobody knows any more is therefore never sent. Nor is
+//! one with a player who came back after an erasure under a reference that a
+//! restriction had held, because their earlier names are gone.
 
 use std::sync::Arc;
 

@@ -40,8 +40,10 @@ pub use triage::AssistDeadline;
 /// Grant to turn AI moderation assist on or off. The provider itself is
 /// configured with `assistant.configure`.
 pub const MANAGE: &str = "moderation.assist.manage";
-/// Grant to run triage and read or review annotations.
+/// Grant to run triage and read or review annotations. Each of them also needs
+/// the right to read cases, because an assessment retells one.
 pub const RUN: &str = "moderation.assist";
+const READ: &str = "moderation.read";
 /// Most annotations kept per case. Older ones are never overwritten; a full
 /// history refuses further triage of that case.
 pub const MAX_HISTORY: usize = 64;
@@ -131,7 +133,8 @@ pub enum FailureReason {
     /// still fit.
     BudgetTooSmall,
     /// Somebody in the case is unknown, for example because their data was
-    /// erased, so their name could not be masked. Nothing was sent.
+    /// erased, so their name could not be masked. Nothing was sent, or nothing
+    /// more if it happened during the attempt.
     PersonUnknown,
     /// The provider would not process this request.
     RequestRejected,
@@ -316,6 +319,20 @@ pub(crate) fn withdraw_remote(tx: &mut WriteTx, network: NetworkId) -> Result<()
     Ok(())
 }
 
+/// The network of a staff member who may read its cases.
+fn reader(ctx: &Context) -> Result<NetworkId, ApiError> {
+    ctx.principal.authorize(READ, None).map_err(|error| {
+        if error.code == ErrorCode::Forbidden {
+            error.with_guidance(
+                "An assessment retells its case, so this also needs moderation.read. Ask for a role that may read cases, such as moderator.",
+            )
+        } else {
+            error
+        }
+    })?;
+    Ok(cases::staff(ctx)?.0)
+}
+
 fn store(ctx: &Context) -> Result<Store, ApiError> {
     Ok(ctx.service::<WriteServices>()?.store.clone())
 }
@@ -334,7 +351,7 @@ impl Operation for Status {
     const SUMMARY: &'static str = "Show whether AI moderation assist runs and why not";
     const DESCRIPTION: &'static str = "Returns the setting, whether triage would run now, the reason it is off (disabled, no provider, remote disclosure not approved, budget exhausted or provider failed), the shared provider and how many annotations of the last 30 days staff accepted and overrode. Results are always advisory.";
     const RISK: Risk = Risk::Read;
-    const CAPABILITY: &'static str = "moderation.read";
+    const CAPABILITY: &'static str = READ;
     const IDEMPOTENT: bool = true;
 }
 
@@ -534,7 +551,7 @@ impl Operation for Get {
     type Output = CaseAssist;
     const NAME: &'static str = "moderation.assist.get";
     const SUMMARY: &'static str = "Read the advisory annotations of a case";
-    const DESCRIPTION: &'static str = "Returns the newest triage request with its state, every advisory model assessment, oldest first, with its sources, requester, model, time and staff review, and recent attempts without a usable answer. The assessment and sources of an annotation made from preserved chat need moderation.evidence and are withheld without it.";
+    const DESCRIPTION: &'static str = "Returns the newest triage request with its state, every advisory model assessment, oldest first, with its sources, requester, model, time and staff review, and recent attempts without a usable answer. Also needs moderation.read. The assessment and sources of an annotation made from preserved chat need moderation.evidence and are withheld without it.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = RUN;
     const IDEMPOTENT: bool = true;
@@ -542,7 +559,7 @@ impl Operation for Get {
 
 impl ReadOperation for Get {
     async fn execute(&self, ctx: &Context, input: CaseInput) -> Result<CaseAssist, ApiError> {
-        let (network, _) = cases::staff(ctx)?;
+        let network = reader(ctx)?;
         let key = (network, input.id);
         let (annotations, attempts, outcome) = store(ctx)?.read(|tx| {
             let annotations = tx.get(ANNOTATIONS, &key)?.map(|row| row.value);
@@ -623,7 +640,7 @@ impl Operation for ReviewOp {
     type Output = Reviewed;
     const NAME: &'static str = "moderation.assist.review";
     const SUMMARY: &'static str = "Record whether you agree with an advisory suggestion";
-    const DESCRIPTION: &'static str = "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. An annotation made from preserved chat also needs moderation.evidence. Changes neither the case nor any sanction.";
+    const DESCRIPTION: &'static str = "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. Also needs moderation.read, and moderation.evidence for an annotation made from preserved chat. Changes neither the case nor any sanction.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = RUN;
     const IDEMPOTENT: bool = true;
@@ -632,13 +649,17 @@ impl Operation for ReviewOp {
 impl Mutation for ReviewOp {
     const PRIVATE_EVENTS: bool = true;
 
+    fn related_grants(_: &ReviewInput, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(vec![READ.into()])
+    }
+
     fn preview(
         &self,
         ctx: &Context,
         input: &ReviewInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let (network, _) = cases::staff(ctx)?;
+        let network = reader(ctx)?;
         let row = tx
             .get(ANNOTATIONS, &(network, input.id))?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No annotation for this case"))?;
@@ -660,7 +681,7 @@ impl Mutation for ReviewOp {
         input: ReviewInput,
         tx: &mut WriteTx,
     ) -> Result<Reviewed, ApiError> {
-        let (network, _) = cases::staff(ctx)?;
+        let network = reader(ctx)?;
         let row = tx
             .get(ANNOTATIONS, &(network, input.id))?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No annotation for this case"))?;
@@ -687,11 +708,15 @@ impl Mutation for ReviewOp {
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(Status)?;
     registry.register_read(Get)?;
-    // Triage spends budget and sends case material to a model. Keep it off MCP.
-    let triage = triage::Triage::default();
+    offer(registry, triage::Triage::default())?;
+    registry.register_mutation(Configure)?;
+    registry.register_mutation(ReviewOp)
+}
+
+/// Triage spends budget and sends case material to a model. Keep it off MCP.
+fn offer(registry: &mut Registry, triage: triage::Triage) -> Result<(), RegistrationError> {
     registry.maintenance.push(triage.maintenance());
     registry.register_job(triage)?;
     registry.hide_from_models(triage::Triage::NAME);
-    registry.register_mutation(Configure)?;
-    registry.register_mutation(ReviewOp)
+    Ok(())
 }

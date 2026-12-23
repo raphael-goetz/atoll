@@ -12,13 +12,14 @@ use std::{
 
 use atoll_ai::fake::{FakeProvider, Reply};
 use atoll_moderation::{
-    cases::{self, Filing, Reporter},
+    cases::{self, Edit, Filing, Reporter},
     decisions,
 };
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
     Registry, WriteServices,
     assist::{self, AssistDeadline},
+    assistant,
     audit::AuditRow,
     jobs::{self, JobRef},
     moderation_staff::StaffAccounts,
@@ -859,9 +860,9 @@ async fn a_job_that_outlives_a_grant_or_an_approval_sends_nothing() {
     f.enable(false).await;
     refused(&job).await;
 
-    // So is the evidence grant, and the grant for triage itself.
+    // So is the evidence grant, the grant for triage and the one for cases.
     f.enable(true).await;
-    for grant in [EVIDENCE, "moderation.assist"] {
+    for grant in [EVIDENCE, "moderation.assist", "moderation.read"] {
         let job = f.submit(f.case).await;
         f.withdrawn.0.lock().unwrap().insert(grant.into());
         // Without the grant the job is not even visible to its owner.
@@ -1094,9 +1095,45 @@ async fn a_case_with_an_erased_person_is_never_sent() {
     let case = f.file(first, subject, "He hit me", &[]);
     assert_eq!(f.file(second, subject, "Lena_X was hit", &[]), case);
 
-    // The reported player, a reporter: their names cannot be looked for.
-    for (case, erased) in [(f.case, f.subject), (case, first)] {
-        f.people.forget(erased);
+    // Chat of somebody who is neither, and staff who only moved the case.
+    let (author, reporter) = (PlayerRef::generate(), PlayerRef::generate());
+    let staff = [(); 3].map(|()| AccountId::generate());
+    let [claimed, moved, assigned] = staff;
+    let handled = f
+        .store
+        .write(|tx| {
+            let (at, statement) = (Timestamp::now(), CaseId::generate());
+            let filed = cases::report(
+                tx,
+                f.network,
+                Filing {
+                    statement,
+                    reporter: Reporter::Player(reporter),
+                    subject: PlayerRef::generate(),
+                    reason: "spam".into(),
+                    evidence: vec![snapshot(statement, author, reporter, "me too")],
+                    at,
+                },
+            )?;
+            let id = filed.case_id;
+            let revision = cases::get(tx, f.network, id)?.revision;
+            let case = cases::edit(tx, f.network, id, revision, claimed, Edit::Claim, at)?;
+            let to = Some(assigned);
+            cases::reassign(tx, f.network, id, case.revision, moved, to, at)?;
+            Ok(id)
+        })
+        .unwrap();
+
+    // The names of any of them cannot be looked for.
+    for (case, erased) in [
+        (f.case, f.subject.to_string()),
+        (case, first.to_string()),
+        (handled, author.to_string()),
+        (handled, claimed.to_string()),
+        (handled, moved.to_string()),
+        (handled, assigned.to_string()),
+    ] {
+        f.people.forget(&erased);
         let refused = f
             .change_as(&f.ctx, TRIAGE, json!({"id": case}))
             .await
@@ -1104,7 +1141,7 @@ async fn a_case_with_an_erased_person_is_never_sent() {
         assert_eq!(refused.code, ErrorCode::Conflict);
         assert!(refused.message.contains("no longer known"), "{refused:?}");
         assert_eq!(f.get(case).await["request"], Value::Null);
-        f.people.name(erased, &[]);
+        f.people.name(&erased, &[]);
     }
 
     // Erased after the request was accepted, before it was sent.
@@ -1154,6 +1191,80 @@ async fn a_cancelled_or_erased_job_sends_no_repair() {
         assert_eq!(lengths(&fake), [2, 2], "erased: {erase}");
         assert_eq!(f.tokens().1, 0, "nothing stays reserved");
     }
+}
+
+#[tokio::test]
+async fn a_reporter_erased_during_a_request_stops_the_repair() {
+    let f = Fixture::new();
+    let release = Arc::new(Notify::new());
+    let fake = FakeProvider::start([
+        Reply::Held(release.clone(), "not an assessment".into()),
+        assessment(),
+    ])
+    .await
+    .unwrap();
+    f.provider(&fake, 100_000).await;
+    f.enable(false).await;
+    let job = f.submit(f.case).await;
+    f.drive(&f.ops, || fake.requests().len() == 1).await;
+    // The case is unresolved, so it and the request stay.
+    f.people.forget(f.reporter);
+    release.notify_one();
+    assert_eq!(f.settle(&job).await["state"], "committed");
+    let seen = f.get(f.case).await;
+    assert_eq!(seen["failures"][0]["reason"], "person_unknown", "{seen}");
+    assert_eq!(seen["annotations"], json!([]));
+    assert_eq!(lengths(&fake), [2], "no repair was sent");
+    assert_eq!(f.tokens().1, 0, "nothing stays reserved");
+    assert_eq!(f.status().await["active"], true, "only this case");
+}
+
+#[tokio::test]
+async fn assessments_need_the_right_to_read_cases() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([assessment()]).await.unwrap();
+    f.provider(&fake, 100_000).await;
+    f.enable(false).await;
+    f.triage().await;
+    let id = json!({"id": f.case});
+    let review = json!({"id": f.case, "accepted": true});
+    let get = "moderation.assist.get";
+    let blind = f.colleague(&["moderation.assist", EVIDENCE]);
+    let mut refused = vec![f.read_as(&blind, get, id.clone()).await.unwrap_err()];
+    for (name, input) in [(TRIAGE, &id), ("moderation.assist.review", &review)] {
+        let result = f.change_as(&blind, name, input.clone()).await;
+        refused.push(result.unwrap_err());
+    }
+    for error in refused {
+        assert_eq!(error.code, ErrorCode::Forbidden);
+        let next = error.details["guidance"].as_str().unwrap();
+        assert!(next.contains("moderation.read"), "{next}");
+    }
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[test]
+fn requests_of_a_stopped_process_are_charged_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let ledger = |used: u64, cost: u64, held: (u64, u64), uncertain: u64| {
+        json!({"tokens_used": used, "cost_used_micros": cost, "tokens_reserved": held.0,
+            "cost_reserved_micros": held.1, "uncertain_micros": uncertain, "requests": 3})
+    };
+    store
+        .write(|tx| {
+            tx.put(LEDGER, "lost", &ledger(100, 10, (700, 40), 1), None)?;
+            tx.put(LEDGER, "settled", &ledger(100, 10, (0, 0), 1), None)
+        })
+        .unwrap();
+    let row = |network: &str| store.read(|tx| tx.get(LEDGER, network)).unwrap().unwrap();
+    let settled = row("settled").version;
+    for _ in 0..2 {
+        assistant::charge_lost_requests(&store).unwrap();
+        assert_eq!(row("lost").value, ledger(800, 50, (0, 0), 41));
+    }
+    assert_eq!(row("settled").value, ledger(100, 10, (0, 0), 1));
+    assert_eq!(row("settled").version, settled, "left alone");
 }
 
 #[tokio::test]
@@ -1270,7 +1381,7 @@ async fn one_person_has_at_most_two_open_assessments() {
     assert_eq!(refused.code, ErrorCode::RateLimited);
     assert!(refused.message.contains("two assessments"), "{refused:?}");
     // It counts per person, and an ended one no longer counts.
-    let colleague = f.colleague(&["moderation.assist"]);
+    let colleague = f.colleague(&["moderation.assist", "moderation.read"]);
     f.change_as(&colleague, TRIAGE, input).await.unwrap();
     f.change("job.cancel", first).await;
     f.submit(f.case).await;
@@ -1408,7 +1519,7 @@ async fn a_multilingual_set_is_traceable_and_records_overrides() {
     let fake = FakeProvider::start([]).await.unwrap();
     f.provider(&fake, 100_000).await;
     f.enable(false).await;
-    let reviewer = f.colleague(&["moderation.assist", EVIDENCE]);
+    let reviewer = f.colleague(&["moderation.assist", "moderation.read", EVIDENCE]);
     for sample in SAMPLES {
         let what = format!("{}: {}", sample.language, sample.reason);
         let case = f.report(PlayerRef::generate(), sample.reason, sample.chat);

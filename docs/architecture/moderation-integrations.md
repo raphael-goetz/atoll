@@ -131,9 +131,9 @@ provider configuration.
 | --- | --- | --- |
 | `moderation.assist.status` | `moderation.read` | Whether triage would run now and, if not, why. Also how many annotations of the last 30 days staff accepted and overrode. |
 | `moderation.assist.configure` | `moderation.assist.manage` | Turn it on or off; `allow_remote_evidence` approves sending material to a remote provider. Turning it on clears an automatic pause. |
-| `moderation.assist.triage` | `moderation.assist` | Start a job that scores and summarizes one case. Returns the job receipt. Hidden from MCP. |
-| `moderation.assist.get` | `moderation.assist` | The newest request with its state, the annotation history and recent failed attempts of the case. |
-| `moderation.assist.review` | `moderation.assist` | Record that staff accepted or overrode one annotation. |
+| `moderation.assist.triage` | `moderation.assist` and `moderation.read` | Start a job that scores and summarizes one case. Returns the job receipt. Hidden from MCP. |
+| `moderation.assist.get` | `moderation.assist` and `moderation.read` | The newest request with its state, the annotation history and recent failed attempts of the case. |
+| `moderation.assist.review` | `moderation.assist` and `moderation.read` | Record that staff accepted or overrode one annotation. |
 
 ### Advisory only
 
@@ -153,17 +153,22 @@ Otherwise it answers at once and the
 - The job checks again before every request, a repair included: it is still
   active, no erasure removed it, triage is on and not paused, the provider is the
   one the text was prepared for, a remote provider is still approved, and the
-  requester still holds `moderation.assist`, and `moderation.evidence` if chat is
-  to be sent. If a check fails, nothing more is sent, nothing is stored, and the
-  job ends as `failed`. The code is `forbidden` for a withdrawn grant or approval,
-  `unauthorized` for an ended session or a disabled account, and `conflict` for
-  the rest.
+  requester still holds `moderation.assist` and `moderation.read`, and
+  `moderation.evidence` if chat is to be sent. If a check fails, nothing more is
+  sent, nothing is stored, and the job ends as `failed`. The code is `forbidden`
+  for a withdrawn grant or approval, `unauthorized` for an ended session or a
+  disabled account, and `conflict` for the rest.
+- Before every request it also looks up the people of the case again. If one of
+  them was erased meanwhile, nothing more is sent and the attempt ends as
+  `person_unknown`.
 - The provider has two minutes. After that the attempt counts as `timed_out`.
   Other jobs, other moderation work and the shutdown of the control process do
   not wait for it.
 - A request is sent at most once. If the control process stops during a request,
   the attempt is recorded as `interrupted` and not repeated, because the
-  provider may have charged for it.
+  provider may have charged for it. Whatever a stopped control process, Tern
+  included, had reserved for open requests is charged when it starts again,
+  before it serves anything.
 - `job.cancel` ends the job at once, and no repair follows. A request that is
   already on its way cannot be taken back: within half a second the connection
   is closed and the request is charged in full, because the provider may have
@@ -174,6 +179,9 @@ Otherwise it answers at once and the
   the meantime, every five seconds.
 
 ### Who may read an annotation
+
+An assessment retells its case, so reading, requesting and reviewing one needs
+`moderation.read` besides `moderation.assist`.
 
 An annotation made from preserved chat is marked `evidence: true`. Its score,
 labels, summary and sources need `moderation.evidence`. Without that grant a
@@ -193,9 +201,10 @@ before the mark existed count as made from chat.
   and network addresses, UUIDs and mentions.
 - Then every name the case knows becomes a placeholder: the current and earlier
   names of the reported player, of the reporters and of the authors of the chat,
-  and the login and display names of staff who filed a statement, are assigned,
-  or claimed, commented on or resolved the case. Letter case does not matter, and
-  color codes (`&c`, `&#ff0000`) and underscores around a name do not hide it.
+  and the login and display names of staff who filed a statement, are or were
+  assigned, or claimed, reassigned, commented on or resolved the case. Letter case
+  does not matter, and color codes (`&c`, `&#ff0000`) and underscores around a
+  name do not hide it.
   `Player A` is always the reported player. Nothing is mapped back: a summary
   keeps the placeholders.
 - If the identity service no longer knows one of these people, for example after
@@ -203,6 +212,10 @@ before the mark existed count as made from chat.
   is refused, or the attempt ends as `person_unknown` if the erasure came later.
   A resolved case that was redacted for an erased person holds a random
   reference in their place, so it cannot be assessed any more either.
+- A player who was erased while a ban or another restriction holds their
+  reference gets that reference back at the next login, but not their earlier
+  names. They count as unknown from then on, and none of their cases can be
+  assessed, new ones included.
 - These names stay in the text:
   - names of people who have no part in the case;
   - names joined to other letters or digits, such as `xSteve` or `Steve123`;
@@ -282,9 +295,9 @@ All three return numbers only.
 | Grant | Roles | Why |
 | --- | --- | --- |
 | `discord.link` | integration.discord | Never a staff role: see [who may confirm a link](#who-may-confirm-a-link). |
-| `moderation.assist` | moderator, duty.evidence | Triage reads case material and, with the evidence duty, preserved chat. Supporters have no case access. |
+| `moderation.assist` | moderator, duty.evidence | Triage reads case material and, with the evidence duty, preserved chat. It works only together with `moderation.read`, which `duty.evidence` does not carry: the base role has to. |
 | `moderation.assist.manage` | admin | Turning the assist on decides what leaves the network, like other integration settings. |
-| `moderation.read` | moderator | Reads status and the support summary. |
+| `moderation.read` | moderator | Reads cases, the assist status and the support summary, and is needed for every assessment. No other built-in role except the owner carries it, so `supporter` with `duty.evidence` can use no assessment. |
 | `players.read` | supporter, moderator and every duty | Reads the player summary. |
 
 The owner holds every grant.
