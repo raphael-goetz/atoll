@@ -390,6 +390,140 @@ async fn the_game_rule_and_the_border_stop_mobs() -> Result {
     Ok(())
 }
 
+/// A player on the ground near the world spawn, with loaded chunks around.
+/// The height of the world spawn is not the ground of a flat world.
+async fn join_on_ground(engine: &RunningEngine, name: &str) -> Result<Arc<SimulatedPlayer>> {
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    let spawn = world.get_spawn_location().0.0;
+    let (x, z) = (f64::from(spawn.x) + 0.5, f64::from(spawn.z) + 0.5);
+    keep_loaded(engine, Vector3::new(x, 0., z)).await?;
+    let feet = (-60..=100)
+        .rev()
+        .step_by(16)
+        .find_map(|y| ground(&world, x, f64::from(y), z))
+        .ok_or("no ground at the spawn")?;
+    let at = Vector3::new(x, f64::from(feet.0.y), z);
+    Ok(engine
+        .server
+        .spawn_simulated_player_with_persistence(&world, name, at, GameMode::Survival, false)
+        .await?)
+}
+
+/// Run the server until the first spawn rule has this reason.
+async fn refused(engine: &RunningEngine, mobs: &Mobs, expected: &SpawnRefusal) -> Result {
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        ticks(engine, 20).await?;
+        let last = mobs.spawn_rules()[0].last.clone();
+        if last.as_ref() == Some(expected) {
+            return Ok(());
+        }
+        seen.push(last);
+    }
+    Err(format!("expected {expected:?}, saw {seen:?}").into())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mobs_neither_appear_nor_walk_outside_the_border() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Dev).await?;
+    let walker = json!({"goals": [{"kind": "wander", "radius": 8}]});
+    let far = kind(1, rule("minecraft:plains", 0, 15));
+    let mobs = install(&engine, vec![far, kind(2, walker)])?;
+    let player = join_on_ground(&engine, "Hunter").await?;
+    let at = player.player().get_entity().pos.load();
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+
+    // It walks while its surroundings are inside.
+    let home = [at.x + 14., at.y, at.z];
+    let walker = mobs.spawn(id(2), home, 0.)?;
+    let position = || {
+        let all = mobs.list();
+        all.iter()
+            .find(|mob| mob.id == walker)
+            .map(|mob| mob.position)
+    };
+    let moved = |from: [f64; 3]| position().is_some_and(|now| distance(now, from) > 0.5);
+    for _ in 0..60 {
+        ticks(&engine, 20).await?;
+        if moved(home) {
+            break;
+        }
+    }
+    assert!(moved(home), "{:?}", position());
+
+    // Every place around it and around the player is outside now.
+    {
+        let mut border = world.worldborder.lock().unwrap();
+        border.set_center(&world, at.x, at.z);
+        border.set_diameter(&world, 2., None);
+    }
+    ticks(&engine, 5).await?;
+    let stopped = position().ok_or("no walker")?;
+    refused(&engine, &mobs, &SpawnRefusal::Border).await?;
+    ticks(&engine, 200).await?;
+    assert!(!moved(stopped), "{stopped:?} {:?}", position());
+    player.disconnect().await?;
+    drop((player, world));
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_server_is_the_reason_of_a_rule_that_fits() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Dev).await?;
+    let ruled = kind(1, rule("minecraft:plains", 0, 15));
+    let mobs = install(&engine, vec![ruled, kind(2, json!({}))])?;
+    let player = join_on_ground(&engine, "Hunter").await?;
+    let at = player.player().get_entity().pos.load();
+    // The rule can place some of them, so fill up until the server refuses.
+    while !matches!(
+        mobs.spawn(id(2), [at.x, at.y + 200., at.z], 0.),
+        Err(MobError::Full)
+    ) {}
+    assert_eq!(mobs.list().len(), MAX_MOBS);
+    let full = SpawnRefusal::Rejected(MobError::Full.to_string());
+    refused(&engine, &mobs, &full).await?;
+    assert_eq!(mobs.list().len(), MAX_MOBS);
+    player.disconnect().await?;
+    drop(player);
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_world_keeps_a_limited_number_of_mobs_without_a_kind() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Build).await?;
+    let row = store::Row {
+        id: Uuid::nil(),
+        kind: id(1),
+        position: [0., 80., 0.],
+        yaw: 0.,
+        home: [0., 80., 0.],
+        health: 5.,
+        natural: false,
+    };
+    let rows = (0..=MAX_ABSENT).map(|n| store::Row {
+        id: Uuid::from_u128(n as u128),
+        ..row.clone()
+    });
+    let path = {
+        let worlds = engine.server.worlds.load();
+        engine.mob_file(&worlds[0])?.ok_or("no mob file")?
+    };
+    store::save(&path, rows.collect())?;
+    let mobs = install(&engine, Vec::new())?;
+    let saved = MobCount {
+        live: 0,
+        saved: count(MAX_ABSENT),
+    };
+    assert_eq!(mobs.counts(), BTreeMap::from([(id(1), saved)]));
+    engine.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clearing_takes_saved_mobs_of_missing_kinds_too() -> Result {
     let dir = tempfile::tempdir()?;
