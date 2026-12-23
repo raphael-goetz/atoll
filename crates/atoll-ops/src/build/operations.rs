@@ -125,7 +125,7 @@ trait Request: DeserializeOwned + Serialize + JsonSchema + Clone + Send + Sync +
 impl Request for EditInput {
     const NAME: &'static str = "build.edit";
     const SUMMARY: &'static str = "Change many blocks of a build project in one edit";
-    const DESCRIPTION: &'static str = "Fill, outline, hollow, clear or copy an area, or paste a schematic of the asset library. The plan names the area, the number of changes and the chunks. Apply starts the edit and returns a run for build.run. A world that changed since the plan refuses it. The caller can take the edit back with build.undo.";
+    const DESCRIPTION: &'static str = "Fill, outline, hollow, clear or copy an area, or paste a schematic of the asset library. The plan names the area, the number of changes and the chunks. Apply starts the edit and returns a run for build.run. A world that changed since the plan refuses it. The caller can take the edit back with build.undo. A schematic requires content.read as well.";
 
     fn project(&self) -> ProjectRef {
         ProjectRef {
@@ -609,7 +609,7 @@ impl Operation for Abandon {
     type Output = Abandoned;
     const NAME: &'static str = "build.abandon";
     const SUMMARY: &'static str = "Give up a build session whose last save failed";
-    const DESCRIPTION: &'static str = "A project whose last save failed stays closed, so that nobody builds on without the lost work. This opens it again from its last saved revision. The files of the lost session stay in the folder that the plan names.";
+    const DESCRIPTION: &'static str = "A project whose last save failed stays closed, so that nobody builds on without the lost work. This opens it again from its last saved revision. The files of the lost session stay in the folder that the plan names. The confirmation requires ops.production.";
     const CAPABILITY: &'static str = "maps.write";
     const RISK: Risk = Risk::Destructive;
     const IDEMPOTENT: bool = false;
