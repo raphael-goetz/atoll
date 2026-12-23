@@ -11,7 +11,7 @@
 //! Atoll stores the application's public key, which an admin sets with
 //! `discord.configure`, and no Discord token. Without a key nothing is
 //! accepted and no code is issued. The link itself is an ordinary external
-//! link ([super::links]): the same uniqueness, audit, privacy and unlinking
+//! link (`links.rs`): the same uniqueness, audit, privacy and unlinking
 //! rules apply.
 
 use std::time::Duration;
@@ -162,7 +162,7 @@ pub enum Interaction {
     /// Discord tests the endpoint.
     Ping,
     /// A Discord user typed the slash command.
-    Link(LinkCommand),
+    Link(Box<LinkCommand>),
     /// Signed, but not the command this endpoint serves.
     Unknown,
 }
@@ -320,10 +320,10 @@ impl Authenticator {
             provider: PROVIDER.into(),
             subject: user.id,
         };
-        Ok(Interaction::Link(LinkCommand {
+        Ok(Interaction::Link(Box::new(LinkCommand {
             external: self.assertion(network, account, None)?,
             code,
-        }))
+        })))
     }
 
     /// Consume the code of a verified command and link both accounts.

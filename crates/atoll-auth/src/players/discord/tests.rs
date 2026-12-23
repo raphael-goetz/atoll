@@ -149,7 +149,7 @@ impl Fixture {
     /// The slash command as the network's own application delivers it.
     fn command(&self, user: &str, code: &str) -> LinkCommand {
         match self.receive(self.network, &self.key, &clock(0), &command(user, code)) {
-            Ok(Interaction::Link(command)) => command,
+            Ok(Interaction::Link(command)) => *command,
             _ => panic!("a signed command was not accepted"),
         }
     }
