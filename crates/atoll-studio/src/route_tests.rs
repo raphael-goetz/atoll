@@ -1458,3 +1458,66 @@ async fn the_drawer_checks_a_draft_and_leaves_it_alone() {
     assert_eq!(state().await, before);
     server.abort();
 }
+
+#[tokio::test]
+async fn a_running_turn_shows_its_step_and_can_be_cancelled() {
+    use atoll_ai::fake::{FakeProvider, Reply};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    change(&scoped, "kraken.schema.install_packs", json!({})).await;
+    let fake = FakeProvider::start([Reply::Stall]).await.unwrap();
+    change(
+        &scoped,
+        "assistant.configure",
+        json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}}),
+    )
+    .await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/overview?network={id}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the Tern button", |html| {
+        html.contains("studio-assistant-open")
+    })
+    .await;
+    interact(&mut dom, "studio-assistant-open", None);
+    settle(&mut dom, "the provider", |html| html.contains("fake-local")).await;
+    interact(&mut dom, "tern-mode-option-draft", None);
+    interact(&mut dom, "tern-prompt", Some("draft a sword"));
+    interact(&mut dom, "tern-prompt-send", None);
+    let html = settle(&mut dom, "the running step", |html| {
+        html.contains("Asking the provider")
+    })
+    .await;
+    assert!(html.contains("tern-cancel") && html.contains("Draft · Item · dev"));
+    // The form may change. The running request keeps its scope.
+    interact(&mut dom, "tern-environment", Some("production"));
+    let html = settle(&mut dom, "the edited form", |html| {
+        html.contains("production")
+    })
+    .await;
+    assert!(html.contains("Draft · Item · dev"));
+    interact(&mut dom, "tern-cancel", None);
+    let html = settle(&mut dom, "the end of the turn", |html| {
+        html.contains("You cancelled this request")
+    })
+    .await;
+    assert!(!html.contains("tern-cancel") && !html.contains("Review plan"));
+    let drafts = scoped
+        .read::<Value>("kraken.draft.list", &json!({"environment":"dev"}))
+        .await
+        .unwrap();
+    assert_eq!(drafts.output["items"], json!([]));
+    let status = scoped
+        .read::<Value>("assistant.status", &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status.output["usage"]["tokens_reserved"], 0);
+    server.abort();
+}

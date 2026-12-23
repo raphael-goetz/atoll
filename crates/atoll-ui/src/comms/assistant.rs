@@ -27,6 +27,18 @@ pub const ASSISTANT_MODES: [(&str, &str); 4] = [
 /// before the model is called.
 pub const ASSISTANT_KINDS: &[(&str, &str)] = &[("item", "Item"), ("menu", "Menu"), ("mob", "Mob")];
 
+/// The request that runs now, with the scope it was sent with. Later changes
+/// to the form do not change it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantRun {
+    /// What was asked for and where, such as `Draft · Mob · dev`.
+    pub scope: String,
+    /// The current step in plain words.
+    pub step: String,
+    /// Cancelled, and waiting for the host to end it.
+    pub cancelling: bool,
+}
+
 /// A validated content proposal, shown before it is staged.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssistantDraft {
@@ -168,6 +180,10 @@ pub fn AssistantPanel(
     /// that starts it, in `choices`. That mode has no prompt.
     #[props(default)]
     can_verify: bool,
+    /// The request that runs now. Shows its step and a Cancel button.
+    #[props(default)]
+    run: Option<AssistantRun>,
+    #[props(default)] on_cancel: EventHandler<()>,
     /// The exact input of the plan under review, pretty-printed. Shown
     /// behind a "Show raw input" disclosure under the plan's fields.
     #[props(default)]
@@ -247,6 +263,17 @@ pub fn AssistantPanel(
                         p { class: "ui-assistant-prompt", span { class: "ui-caption", "You · {exchange.mode}" } "{exchange.prompt}" }
                         Reply { reply: exchange.reply.clone() }
                     }
+                }
+            }
+            if let Some(run) = run {
+                div { class: "ui-assistant-run ui-row", role: "group", aria_label: "Running request",
+                    div {
+                        p { class: "ui-caption", "{run.scope}" }
+                        p { id: "{id}-step", role: "status", "{run.step}" }
+                    }
+                    Button { id: "{id}-cancel", label: "Cancel", variant: ButtonVariant::Ghost,
+                        on_press: move |_| on_cancel.call(()),
+                        pending: run.cancelling.then(|| "Cancelling".to_string()) }
                 }
             }
             if let Some(plan) = plan {
@@ -349,6 +376,8 @@ pub(super) const CSS: &str = r#"
 .ui-assistant-log { display:grid; gap:var(--space-3); margin:0; padding:0; list-style:none }
 .ui-assistant-exchange { display:grid; gap:var(--space-2) }
 .ui-assistant-prompt { display:grid; gap:var(--space-1); margin:0; padding:var(--space-2) var(--space-3); background:var(--surface); border-inline-start:var(--stroke-strong) solid var(--accent) }
+.ui-assistant-run { justify-content:space-between; padding:var(--space-2) var(--space-3); background:var(--card); border:var(--stroke-hairline) solid var(--card-edge) }
+.ui-assistant-run p { margin:0 }
 .ui-assistant-setup { display:grid; gap:var(--space-2) }
 .ui-assistant-raw { display:grid; gap:var(--space-2) }
 .ui-assistant-answer { margin:0; white-space:pre-wrap; overflow-wrap:anywhere }
@@ -486,6 +515,41 @@ mod tests {
         assert!(!html.contains("tern-mode-option-draft"));
         assert!(html.contains("tern-mode-option-ask") && html.contains("tern-mode-option-operate"));
         assert!(panel(None, Some(usage()), "draft").contains("tern-mode-option-draft"));
+    }
+
+    #[test]
+    fn a_running_request_shows_its_scope_its_step_and_cancel() {
+        let page = |cancelling: bool| {
+            let mut dom = VirtualDom::new_with_props(
+                |cancelling: bool| {
+                    let run = AssistantRun {
+                        scope: "Draft · Mob · dev".into(),
+                        step: "Asking the provider".into(),
+                        cancelling,
+                    };
+                    rsx! {
+                        AssistantPanel { id: "tern", usage: Some(usage()), mode: "ask", on_mode: |_| {},
+                            kind: "item", on_kind: |_| {}, environment: "production",
+                            on_environment: |_| {}, prompt: "", on_edit: |_| {}, on_send: |_| {},
+                            plan: None, on_apply: |_| {}, on_discard: |_| {}, pending: true, run }
+                    }
+                },
+                cancelling,
+            );
+            dom.rebuild_in_place();
+            dioxus::ssr::render(&dom)
+        };
+        let html = page(false);
+        for text in [
+            "Draft · Mob · dev",
+            "Asking the provider",
+            "tern-cancel",
+            ">Cancel<",
+        ] {
+            assert!(html.contains(text), "{text} missing in {html}");
+        }
+        assert!(page(true).contains("Cancelling"));
+        assert!(!panel(None, Some(usage()), "ask").contains("tern-cancel"));
     }
 
     #[test]

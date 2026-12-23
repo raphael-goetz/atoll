@@ -211,12 +211,18 @@ pub struct Registry {
     maintenance: Vec<jobs::Maintenance>,
     webhook_audit: Option<Arc<dyn AuditSink>>,
     uploads: uploads::Uploads,
+    turns: assistant::Turns,
 }
 
 impl Registry {
     /// Create an empty catalog.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Assistant turns in flight, shared by every transport.
+    pub(crate) fn turns(&self) -> &assistant::Turns {
+        &self.turns
     }
 
     /// Upload policy and in-flight accounting shared by every transport and

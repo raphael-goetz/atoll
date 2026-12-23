@@ -1546,3 +1546,114 @@ async fn verify_reports_a_reference_to_an_entry_that_was_retired() {
         assert_eq!(finding["field"], "/pages/0/slots/0/item", "{turn}");
     }
 }
+
+/// A provider that takes a request and answers when told.
+async fn held(content: &str) -> (Arc<tokio::sync::Notify>, FakeProvider) {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let fake = FakeProvider::start([Reply::Held(release.clone(), content.into())])
+        .await
+        .unwrap();
+    (release, fake)
+}
+
+async fn until_asking(user: &User<'_>, id: &Value) {
+    for _ in 0..500 {
+        let input = json!({"turn_id":id});
+        let now = user
+            .call("assistant.progress", Mode::DryRun, input)
+            .await
+            .unwrap();
+        if now["step"] == "asking" {
+            assert_eq!(now["round"], 1);
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the turn never asked the provider");
+}
+
+#[tokio::test]
+async fn a_cancelled_turn_stages_nothing_and_leaves_no_reservation() {
+    let f = Fixture::new();
+    let (_release, fake) = held("never read").await;
+    let user = f.user(&ALL);
+    user.configure(json!({
+        "provider":{"kind":"remote","endpoint":fake.endpoint(),"model":"fake-remote"},
+        "api_key":MARKER,"pricing":{"prompt_micros_per_1k":1000,
+            "completion_micros_per_1k":1000},
+        "limits":{"max_completion_tokens":200,"max_prompt_bytes":65536,"token_budget":1000000,
+            "cost_budget_micros":1000000,"max_rounds":2,"max_repairs":1}
+    }))
+    .await;
+    let id = json!(OperationId::generate());
+    let turn = json!({"mode":"draft","kind":"item","environment":"dev","prompt":"A sword",
+        "turn_id":id});
+    let stranger = f.user(&ALL);
+    let (outcome, ()) = tokio::join!(user.turn(turn.clone()), async {
+        until_asking(&user, &id).await;
+        let twice = user.turn(turn.clone()).await.unwrap_err();
+        assert_eq!(twice.code, ErrorCode::Conflict);
+        // Somebody else sees nothing of it and cannot end it.
+        let cancel = json!({"turn_id":id});
+        for name in ["assistant.progress", "assistant.cancel"] {
+            let other = stranger.call(name, Mode::DryRun, cancel.clone()).await;
+            let other = other.unwrap();
+            assert!(other["step"].is_null() && other["cancelled"] != true);
+        }
+        let ended = user
+            .call("assistant.cancel", Mode::DryRun, cancel)
+            .await
+            .unwrap();
+        assert_eq!(ended["cancelled"], true);
+    });
+    let error = outcome.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
+    assert!(error.message.contains("cancelled"));
+    let drafts = user
+        .call(
+            "kraken.draft.list",
+            Mode::DryRun,
+            json!({"environment":"dev"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(drafts["items"], json!([]));
+    // The provider took the request, so it is charged and not kept reserved.
+    let usage = user
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap()["usage"]
+        .clone();
+    assert_eq!(usage["tokens_reserved"], 0);
+    assert_eq!(usage["cost_reserved_micros"], 0);
+    assert!(usage["uncertain_micros"].as_u64().unwrap() > 0, "{usage}");
+    let gone = json!({"turn_id":id});
+    let gone = user
+        .call("assistant.cancel", Mode::DryRun, gone)
+        .await
+        .unwrap();
+    assert_eq!(gone["cancelled"], false);
+}
+
+#[tokio::test]
+async fn a_turn_nobody_waits_for_any_more_leaves_no_reservation() {
+    let f = Fixture::new();
+    let (_release, fake) = held("never read").await;
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let id = json!(OperationId::generate());
+    let turn = user.turn(json!({"mode":"ask","prompt":"Hello","turn_id":id}));
+    tokio::select! {
+        outcome = turn => panic!("{outcome:?}"),
+        () = until_asking(&user, &id) => {}
+    }
+    let status = user
+        .call("assistant.status", Mode::DryRun, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["usage"]["tokens_reserved"], 0);
+    assert!(status["usage"]["tokens_used"].as_u64().unwrap() > 0);
+    let input = json!({"turn_id":id});
+    let now = user.call("assistant.progress", Mode::DryRun, input).await;
+    assert!(now.unwrap()["step"].is_null());
+}

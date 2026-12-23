@@ -13,9 +13,9 @@
 //! the database. No operation returns it.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     net::IpAddr,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -26,7 +26,7 @@ use atoll_ai::{
 };
 use atoll_kraken::{DiffTarget, DraftId, Kraken, ListFilter, Schema, builtin};
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, ContentId, ErrorCode, Impact};
+use atoll_types::{ApiError, ContentId, ErrorCode, Impact, OperationId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -672,6 +672,183 @@ impl Meter for StoreMeter {
     }
 }
 
+/// Charges the open request of a turn that ends early, because it was
+/// cancelled, ran out of time or its caller went away: the provider may have
+/// accepted it and reports no usage, so the reservation stays charged as
+/// uncertain. Tern and moderation assist share this rule.
+pub(crate) struct Held<'a> {
+    meter: &'a StoreMeter,
+    open: Mutex<Option<Reservation>>,
+}
+
+impl<'a> Held<'a> {
+    pub(crate) fn new(meter: &'a StoreMeter) -> Self {
+        Self {
+            meter,
+            open: Mutex::new(None),
+        }
+    }
+
+    fn open(&self) -> MutexGuard<'_, Option<Reservation>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn spent(&self, estimate: Estimate) -> bool {
+        self.meter.spent(estimate)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Some(reservation) = self.open().take()
+            && self.meter.settle(reservation, None).is_err()
+        {
+            tracing::warn!("the reservation of an ended model request could not be settled");
+        }
+    }
+}
+
+impl Meter for Held<'_> {
+    fn reserve(&self, estimate: Estimate) -> Result<Reservation, MeterError> {
+        let reservation = self.meter.reserve(estimate)?;
+        *self.open() = Some(reservation);
+        Ok(reservation)
+    }
+    fn settle(&self, reservation: Reservation, usage: Option<Usage>) -> Result<(), MeterError> {
+        self.open().take();
+        self.meter.settle(reservation, usage)
+    }
+    fn release(&self, reservation: Reservation) -> Result<(), MeterError> {
+        self.open().take();
+        self.meter.release(reservation)
+    }
+}
+
+/// What a running turn does right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStep {
+    /// Reading what the request needs. Nothing was sent yet.
+    Preparing,
+    /// Waiting for the model provider.
+    Asking,
+    /// Checking the answer, or in Verify mode the draft.
+    Checking,
+    /// Preparing the plan a person will review.
+    Planning,
+}
+
+/// One running turn, while its caller waits for the answer.
+struct Running {
+    /// The step and the number of requests sent so far.
+    state: Mutex<(TurnStep, u32)>,
+    cancelled: tokio::sync::watch::Sender<bool>,
+}
+
+impl Running {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new((TurnStep::Preparing, 0)),
+            cancelled: tokio::sync::watch::Sender::new(false),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, (TurnStep, u32)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn enter(&self, step: TurnStep) {
+        self.state().0 = step;
+    }
+
+    /// Returns once somebody cancelled this turn.
+    async fn cancelled(&self) {
+        let mut seen = self.cancelled.subscribe();
+        // The sender lives as long as this turn.
+        if seen.wait_for(|cancelled| *cancelled).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Network, principal and the ID the caller chose for the turn.
+type TurnKey = (String, String, OperationId);
+
+/// Turns that run in this process. Only the principal that started a turn can
+/// see or cancel it. Nothing here outlives the request of the turn.
+#[derive(Default)]
+pub(crate) struct Turns(Mutex<HashMap<TurnKey, Arc<Running>>>);
+
+impl Turns {
+    fn all(&self) -> MutexGuard<'_, HashMap<TurnKey, Arc<Running>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn find(&self, ctx: &Context, id: OperationId) -> Result<Option<Arc<Running>>, ApiError> {
+        Ok(self.all().get(&turn_key(ctx, id)?).cloned())
+    }
+
+    fn start(&self, ctx: &Context, id: OperationId) -> Result<Listed<'_>, ApiError> {
+        let key = turn_key(ctx, id)?;
+        let running = Arc::new(Running::new());
+        match self.all().entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(_) => Err(ApiError::new(
+                ErrorCode::Conflict,
+                "A turn with this ID is already running",
+            )),
+            std::collections::hash_map::Entry::Vacant(free) => {
+                free.insert(running.clone());
+                Ok(Listed {
+                    turns: self,
+                    key,
+                    running,
+                })
+            }
+        }
+    }
+}
+
+fn turn_key(ctx: &Context, id: OperationId) -> Result<TurnKey, ApiError> {
+    let network = kraken::network(ctx)?.to_string();
+    Ok((network, ctx.principal.subject.clone(), id))
+}
+
+/// Takes a turn off the list when it ends, however it ends.
+struct Listed<'a> {
+    turns: &'a Turns,
+    key: TurnKey,
+    running: Arc<Running>,
+}
+
+impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+        self.turns.all().remove(&self.key);
+    }
+}
+
+/// Follows the requests of one turn: a reservation comes before each request
+/// and its settlement after each answer.
+struct Followed<'a> {
+    held: Held<'a>,
+    running: &'a Running,
+}
+
+impl Meter for Followed<'_> {
+    fn reserve(&self, estimate: Estimate) -> Result<Reservation, MeterError> {
+        let reservation = self.held.reserve(estimate)?;
+        let mut state = self.running.state();
+        *state = (TurnStep::Asking, state.1 + 1);
+        Ok(reservation)
+    }
+    fn settle(&self, reservation: Reservation, usage: Option<Usage>) -> Result<(), MeterError> {
+        self.running.enter(TurnStep::Checking);
+        self.held.settle(reservation, usage)
+    }
+    fn release(&self, reservation: Reservation) -> Result<(), MeterError> {
+        self.held.release(reservation)
+    }
+}
+
 /// Longest wait for the address of a provider.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -744,6 +921,11 @@ pub struct TurnInput {
     /// Kraken draft to check in Verify mode.
     #[serde(default)]
     pub draft_id: Option<DraftId>,
+    /// ID the caller chooses for this turn, a new one each time. With it
+    /// `assistant.progress` tells the running step and `assistant.cancel`
+    /// ends the turn.
+    #[serde(default)]
+    pub turn_id: Option<OperationId>,
 }
 
 /// One problem in a draft, as a release check reported it.
@@ -1517,6 +1699,116 @@ impl Operation for TakeTurn {
 impl ReadOperation for TakeTurn {
     async fn execute(&self, ctx: &Context, input: TurnInput) -> Result<Turn, ApiError> {
         let host = ctx.service::<AssistantHost>()?.clone();
+        let Some(id) = input.turn_id else {
+            return self.take(&host, ctx, input, &Running::new()).await;
+        };
+        let turns = host.registry.turns();
+        let listed = turns.start(ctx, id)?;
+        let running = &listed.running;
+        let outcome = tokio::select! {
+            // An answer that is there is settled with its real usage, even if
+            // the turn was cancelled meanwhile.
+            biased;
+            outcome = self.take(&host, ctx, input, running) => Some(outcome),
+            () = running.cancelled() => None,
+        };
+        // Whatever the turn still produced is thrown away.
+        outcome
+            .filter(|_| !*running.cancelled.borrow())
+            .unwrap_or_else(|| {
+                Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "You cancelled this request. Nothing was staged",
+                ))
+            })
+    }
+}
+
+/// Input of `assistant.progress` and `assistant.cancel`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TurnRef {
+    /// The `turn_id` given to `assistant.turn`.
+    pub turn_id: OperationId,
+}
+
+/// Where a turn of the caller stands.
+#[derive(Serialize, JsonSchema)]
+pub struct Progress {
+    /// The running step. Absent if no such turn runs, or not yet.
+    pub step: Option<TurnStep>,
+    /// Requests sent to the provider so far. More than one means that an
+    /// earlier answer was refused by the checks.
+    pub round: u32,
+}
+
+struct GetProgress;
+
+impl Operation for GetProgress {
+    type Input = TurnRef;
+    type Output = Progress;
+    const NAME: &'static str = "assistant.progress";
+    const SUMMARY: &'static str = "Tell which step a running assistant turn is in";
+    const DESCRIPTION: &'static str =
+        "Only the caller's own turns, by the turn_id given to assistant.turn.";
+    const CAPABILITY: &'static str = USE;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for GetProgress {
+    async fn execute(&self, ctx: &Context, input: TurnRef) -> Result<Progress, ApiError> {
+        let host = ctx.service::<AssistantHost>()?;
+        let running = host.registry.turns().find(ctx, input.turn_id)?;
+        let state = running.map(|running| *running.state());
+        Ok(Progress {
+            step: state.map(|(step, _)| step),
+            round: state.map_or(0, |(_, round)| round),
+        })
+    }
+}
+
+/// Result of `assistant.cancel`.
+#[derive(Serialize, JsonSchema)]
+pub struct Cancelled {
+    /// Whether such a turn was running. It then ends without a result.
+    pub cancelled: bool,
+}
+
+struct Cancel;
+
+impl Operation for Cancel {
+    type Input = TurnRef;
+    type Output = Cancelled;
+    const NAME: &'static str = "assistant.cancel";
+    const SUMMARY: &'static str = "End a running assistant turn without a result";
+    const DESCRIPTION: &'static str = "Only the caller's own turns, by the turn_id given to assistant.turn. The turn returns no draft and no plan. A request that the provider may have accepted stays charged. Stored content does not change.";
+    const CAPABILITY: &'static str = USE;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Cancel {
+    async fn execute(&self, ctx: &Context, input: TurnRef) -> Result<Cancelled, ApiError> {
+        let host = ctx.service::<AssistantHost>()?;
+        let running = host.registry.turns().find(ctx, input.turn_id)?;
+        if let Some(running) = &running {
+            running.cancelled.send_replace(true);
+        }
+        Ok(Cancelled {
+            cancelled: running.is_some(),
+        })
+    }
+}
+
+impl TakeTurn {
+    async fn take(
+        &self,
+        host: &AssistantHost,
+        ctx: &Context,
+        input: TurnInput,
+        running: &Running,
+    ) -> Result<Turn, ApiError> {
         let (network, store) = scope(ctx)?;
         let verifying = input.mode == AssistantMode::Verify;
         if verifying != input.draft_id.is_some() {
@@ -1538,7 +1830,7 @@ impl ReadOperation for TakeTurn {
         }
         let content = match (input.mode, input.kind, &input.environment) {
             (AssistantMode::Draft, Some(kind), Some(env)) if !env.is_empty() => {
-                let (cms, stored) = draftable(&host, ctx, kind, env)?;
+                let (cms, stored) = draftable(host, ctx, kind, env)?;
                 let mob = mob.then(|| MobBrief::new(&cms, &input)).transpose()?;
                 Some((kind, cms, stored, mob))
             }
@@ -1567,7 +1859,8 @@ impl ReadOperation for TakeTurn {
             remaining_cost_micros: 0,
         };
         if let Some(draft_id) = input.draft_id {
-            turn.verification = Some(verify(&host, ctx, &store, draft_id).await?);
+            running.enter(TurnStep::Checking);
+            turn.verification = Some(verify(host, ctx, &store, draft_id).await?);
             turn.usage = load(&store, &network)?.1;
             turn.remaining_tokens = turn.usage.remaining_tokens(&settings.limits);
             turn.remaining_cost_micros = turn.usage.remaining_cost(&settings.limits);
@@ -1601,6 +1894,10 @@ impl ReadOperation for TakeTurn {
         let (provider, meter) = connect(&store, &network, &settings, remaining.min(host.timeout))
             .await?
             .ok_or_else(|| unavailable(unusable(&settings)))?;
+        let requests = Followed {
+            held: Held::new(&meter),
+            running,
+        };
         let messages = vec![
             Message::new(Role::System, system_prompt(&input, &context)),
             Message::new(Role::User, input.prompt.clone()),
@@ -1609,7 +1906,7 @@ impl ReadOperation for TakeTurn {
             (AssistantMode::Draft, Some((kind, cms, stored, mob))) => {
                 let outcome = atoll_ai::run(
                     &provider,
-                    &meter,
+                    &requests,
                     &settings.limits,
                     messages,
                     deadline,
@@ -1625,6 +1922,7 @@ impl ReadOperation for TakeTurn {
                 )
                 .await
                 .map_err(|error| turn_error(error, private))?;
+                running.enter(TurnStep::Planning);
                 turn.steps = outcome.steps;
                 let draft = outcome.value;
                 let model = turn
@@ -1642,13 +1940,13 @@ impl ReadOperation for TakeTurn {
                     "name": draft.name,
                     "brief": brief,
                 });
-                turn.planned = Some(plan(&host, ctx, "kraken.draft.create", create).await?);
+                turn.planned = Some(plan(host, ctx, "kraken.draft.create", create).await?);
                 turn.draft = Some(draft);
             }
             (AssistantMode::Operate, _) => {
                 let outcome = atoll_ai::run(
                     &provider,
-                    &meter,
+                    &requests,
                     &settings.limits,
                     messages,
                     deadline,
@@ -1665,18 +1963,19 @@ impl ReadOperation for TakeTurn {
                 )
                 .await
                 .map_err(|error| turn_error(error, private))?;
+                running.enter(TurnStep::Planning);
                 turn.steps = outcome.steps;
                 let proposal = outcome.value;
                 // A denied authorization ends the turn; it is never repaired.
-                proposable(&host, ctx, &proposal.operation)?;
+                proposable(host, ctx, &proposal.operation)?;
                 turn.planned =
-                    Some(plan(&host, ctx, &proposal.operation, proposal.input.clone()).await?);
+                    Some(plan(host, ctx, &proposal.operation, proposal.input.clone()).await?);
                 turn.operation = Some(proposal);
             }
             _ => {
                 let outcome = atoll_ai::run(
                     &provider,
-                    &meter,
+                    &requests,
                     &settings.limits,
                     messages,
                     deadline,
@@ -1930,6 +2229,8 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     // Turns spend budget and nest agent calls. Keep them off MCP.
     registry.register_read_hidden(GetStatus, None)?;
     registry.register_read_hidden(TakeTurn, Some(TURN_BUDGET))?;
+    registry.register_read_hidden(GetProgress, None)?;
+    registry.register_read_hidden(Cancel, None)?;
     registry.register_read_hidden(Stage, None)?;
     registry.register_read_hidden(TestConnection, Some(TEST_TIMEOUT + Duration::from_secs(5)))?;
     registry.register_mutation(Configure)

@@ -2,11 +2,11 @@
 //! registry, shows the plan they produced and applies it only on request.
 
 use atoll_client::Client;
-use atoll_types::PlanId;
+use atoll_types::{OperationId, PlanId};
 use atoll_ui::{
-    ASSISTANT_NAME, AssistantDraft, AssistantExchange, AssistantPanel, AssistantPlan,
-    AssistantReply, AssistantUsage, Button, ButtonVariant, Checkbox, Choice, Drawer, DrawerKind,
-    Select, TextField,
+    ASSISTANT_KINDS, ASSISTANT_MODES, ASSISTANT_NAME, AssistantDraft, AssistantExchange,
+    AssistantPanel, AssistantPlan, AssistantReply, AssistantRun, AssistantUsage, Button,
+    ButtonVariant, Checkbox, Choice, Drawer, DrawerKind, Select, TextField,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -378,6 +378,45 @@ fn VerifyEnvironment(environment: Signal<String>, draft: Signal<String>) -> Elem
     }
 }
 
+/// The running step of `assistant.progress` in plain words.
+fn step_view(progress: &Value) -> String {
+    let round = progress["round"].as_u64().unwrap_or_default();
+    match progress["step"].as_str() {
+        Some("asking") if round > 1 => {
+            format!("Asking the provider to correct its answer, request {round}")
+        }
+        Some("asking") => "Asking the provider".into(),
+        Some("checking") => "Checking the answer".into(),
+        Some("planning") => "Preparing the plan".into(),
+        _ => "Preparing the request".into(),
+    }
+}
+
+/// What a request was sent for: its mode, and the kind and environment of a
+/// draft.
+fn scope_view(input: &Value) -> String {
+    let label = |list: &[(&str, &str)], id: &Value| {
+        let found = list.iter().find(|(value, _)| id == value);
+        found.map(|(_, label)| (*label).to_owned())
+    };
+    let parts = [
+        label(&ASSISTANT_MODES, &input["mode"]),
+        label(ASSISTANT_KINDS, &input["kind"]),
+        input["environment"].as_str().map(str::to_owned),
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// Wait between two looks at a running turn.
+async fn pause(_millis: u32) {
+    #[cfg(target_arch = "wasm32")]
+    gloo_timers::future::TimeoutFuture::new(_millis).await;
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    tokio::time::sleep(std::time::Duration::from_millis(_millis.into())).await;
+    #[cfg(all(not(test), not(target_arch = "wasm32")))]
+    std::future::pending::<()>().await;
+}
+
 /// Link a staged entry to its editor: typed for an item, generic for a menu
 /// or a mob.
 fn staged_editor(
@@ -524,6 +563,11 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
     let mut pending = use_signal(|| false);
     let mut applying = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    // The request that runs now, and the ID and client to follow it with.
+    let mut running = use_signal(|| None::<AssistantRun>);
+    let mut turn = use_signal(|| None::<(OperationId, Client)>);
+    // Where the proposal under review belongs, whatever the form says now.
+    let mut drafted_in = use_signal(String::new);
     let mut editor = use_signal(|| None::<(crate::Route, &'static str)>);
     let session = try_consume_context::<crate::workspace::Session>();
     let network = session.as_ref().and_then(|s| s.network);
@@ -551,7 +595,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         .read()
         .as_ref()
         .and_then(|status| status.as_ref().ok().and_then(usage_view));
-    let mut run = move |text: String, input: Value| {
+    let mut run = move |text: String, mut input: Value| {
         // The answer to a turn and the result of an apply both move the flow.
         // Running them at once would mix two proposals.
         if pending() || applying() {
@@ -564,22 +608,53 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         });
         pending.set(true);
         error.set(None);
+        let id = OperationId::generate();
+        let sender = client();
+        input["turn_id"] = json!(id);
+        turn.set(Some((id, sender.clone())));
+        running.set(Some(AssistantRun {
+            scope: scope_view(&input),
+            step: step_view(&Value::Null),
+            cancelling: false,
+        }));
+        let follower = sender.clone();
         spawn(async move {
-            let result = client().read::<Value>("assistant.turn", &input).await;
+            let this = move || turn.peek().as_ref().is_some_and(|(now, _)| *now == id);
+            while this() {
+                // A failed look changes nothing: the turn itself will tell.
+                let look = json!({"turn_id": id});
+                if let Ok(now) = follower.read::<Value>("assistant.progress", &look).await
+                    && this()
+                    && now.output["step"].is_string()
+                {
+                    let step = step_view(&now.output);
+                    if let Some(run) = running.write().as_mut() {
+                        run.step = step;
+                    }
+                }
+                pause(500).await;
+            }
+        });
+        spawn(async move {
+            let result = sender.read::<Value>("assistant.turn", &input).await;
             let reply = match result {
                 Ok(response) => {
-                    let turn = response.output;
+                    let answer = response.output;
                     // A check leaves the plan under review alone.
                     if input["mode"] != "verify" {
-                        flow.write().turn(&turn);
+                        flow.write().turn(&answer);
+                        let environment = input["environment"].as_str().unwrap_or_default();
+                        drafted_in.set(environment.to_owned());
                     }
-                    reply_view(&turn)
+                    reply_view(&answer)
                 }
                 Err(e) => failure(&e),
             };
             if let Some(last) = exchanges.write().last_mut() {
                 last.reply = reply;
             }
+            turn.set(None);
+            running.set(None);
             pending.set(false);
             status.restart();
         });
@@ -649,7 +724,25 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
             let next = flow.write().applied(&output);
             match next {
                 Next::Stage(stage) => {
-                    match client().read::<Value>("assistant.stage", &stage).await {
+                    let scope = json!({"mode": "draft", "kind": stage["draft"]["kind"],
+                        "environment": drafted_in()});
+                    running.set(Some(AssistantRun {
+                        scope: scope_view(&scope),
+                        step: "Staging the entry".into(),
+                        cancelling: false,
+                    }));
+                    let result = client().read::<Value>("assistant.stage", &stage).await;
+                    let cancelled = running.peek().as_ref().is_some_and(|run| run.cancelling);
+                    running.set(None);
+                    match result {
+                        // The host only planned the entry. Without the plan
+                        // nobody can apply it.
+                        _ if cancelled => {
+                            flow.write().discard();
+                            error.set(Some(
+                                "You cancelled. Nothing was staged. The draft that was opened is still empty.".into(),
+                            ));
+                        }
                         Ok(next) => flow.write().stage_planned(next.output),
                         Err(e) => {
                             flow.write().discard();
@@ -660,7 +753,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                 Next::Done(staged) => {
                     let note = applied_note(staged.is_some());
                     editor.set(staged.and_then(|staged| {
-                        staged_editor(network, &environment(), &current["input"], &staged, &output)
+                        staged_editor(network, &drafted_in(), &current["input"], &staged, &output)
                     }));
                     exchanges.write().push(AssistantExchange {
                         prompt: format!("Apply {operation}"),
@@ -670,6 +763,31 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                 }
             }
             applying.set(false);
+        });
+    };
+    let cancel = move |()| {
+        if let Some(run) = running.write().as_mut() {
+            run.cancelling = true;
+        }
+        let Some((id, sender)) = turn.peek().clone() else {
+            return;
+        };
+        spawn(async move {
+            // The turn may not have reached the host yet.
+            while turn.peek().as_ref().is_some_and(|(now, _)| *now == id) {
+                let input = json!({"turn_id": id});
+                match sender.read::<Value>("assistant.cancel", &input).await {
+                    Ok(response) if response.output["cancelled"] == true => return,
+                    Err(e) => {
+                        error.set(Some(e.message));
+                        if let Some(run) = running.write().as_mut() {
+                            run.cancelling = false;
+                        }
+                        return;
+                    }
+                    Ok(_) => pause(300).await,
+                }
+            }
         });
     };
     let (plan, plan_input) = {
@@ -708,6 +826,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                 prompt: prompt(), on_edit: move |text| prompt.set(text), on_send: send,
                 exchanges: exchanges(), plan, plan_input, on_apply: apply,
                 on_discard: move |_| flow.write().discard(),
+                run: running(), on_cancel: cancel,
                 applying: applying(), pending: pending(), error: error(), denied,
                 setup: manage.then(|| rsx! {
                     p { class: "ui-caption", "{ASSISTANT_NAME} is off for this network. Choose a provider to turn it on." }
@@ -736,6 +855,18 @@ mod tests {
         let (create, list) = (op("kraken.draft.create"), op("kraken.draft.list"));
         assert!(can_draft(&[create.clone(), list.clone()]));
         assert!(!can_draft(&[create]) && !can_draft(&[list]));
+    }
+
+    #[test]
+    fn a_running_step_reads_as_a_sentence_and_keeps_its_scope() {
+        let step = |step: &str, round: u32| step_view(&json!({"step":step,"round":round}));
+        assert_eq!(step("asking", 1), "Asking the provider");
+        assert!(step("asking", 2).ends_with("request 2"));
+        assert_eq!(step("checking", 1), "Checking the answer");
+        assert_eq!(step_view(&Value::Null), "Preparing the request");
+        let input = json!({"mode":"draft","kind":"mob","environment":"dev"});
+        assert_eq!(scope_view(&input), "Draft · Mob · dev");
+        assert_eq!(scope_view(&json!({"mode":"ask"})), "Ask");
     }
 
     #[test]
