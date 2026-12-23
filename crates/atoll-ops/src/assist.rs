@@ -1,25 +1,28 @@
 //! AI moderation assist: optional toxicity triage and case summaries.
 //!
 //! Off by default. When a manager turns it on, `moderation.assist.triage`
-//! sends a case's redacted report reasons and, for staff with the evidence
-//! duty, its preserved chat to the provider configured for the network in
-//! [crate::assistant]: the same settings, sealed key and budgets as Tern.
-//! Remote providers additionally need explicit approval to receive
-//! moderation material (AI-038).
+//! queues a job that sends a case's redacted report reasons and, for staff
+//! with the evidence duty, its preserved chat to the provider configured for
+//! the network in [crate::assistant]: the same settings, sealed key and
+//! budgets as Tern. Remote providers additionally need explicit approval to
+//! receive moderation material (AI-038).
 //!
-//! Results are advisory. They are stored as annotations next to the case,
-//! labeled advisory in every response, audited like every privileged read,
-//! and nothing in this module creates, changes or lifts a sanction or
-//! changes the case. When the budget is spent or the provider fails, triage
-//! turns itself off quietly, records why, and moderation carries on.
+//! Results are advisory. They are stored as annotations next to the case and
+//! labeled advisory in every response, and nothing in this module creates,
+//! changes or lifts a sanction or changes the case. An annotation made from
+//! preserved chat is readable only with the evidence duty.
+//!
+//! When the budget is spent or the provider cannot be used, triage turns
+//! itself off, records why, and moderation carries on. An answer that does
+//! not fit counts as a failed attempt of that case and changes nothing else.
 
-use std::time::{Duration, Instant};
+mod history;
+mod names;
+mod triage;
 
-use atoll_ai::{
-    MeterError, ProviderKind, ProviderSettings, TurnError,
-    triage::{self, Assessment, Excerpt},
-};
-use atoll_moderation::cases::{self as case_store, EventKind, Reporter};
+use std::time::Duration;
+
+use atoll_ai::{ProviderKind, ProviderSettings, triage::Assessment};
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, CaseId, ErrorCode, NetworkId, Timestamp};
 use schemars::JsonSchema;
@@ -28,27 +31,57 @@ use serde_json::json;
 
 use crate::{
     Context, Impact, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry,
-    Risk, WriteServices, assistant, cases, hooks,
+    Risk, WriteServices, assistant, cases,
+    jobs::{self, JobId},
 };
+pub use history::{append, discover, erase, erase_case, expired, export, retain};
+pub use triage::AssistDeadline;
 
 /// Grant to turn AI moderation assist on or off. The provider itself is
 /// configured with `assistant.configure`.
 pub const MANAGE: &str = "moderation.assist.manage";
-/// Grant to run triage and read or review annotations.
+/// Grant to run triage and read or review annotations. Each of them also needs
+/// the right to read cases, because an assessment retells one.
 pub const RUN: &str = "moderation.assist";
+const READ: &str = "moderation.read";
 /// Most annotations kept per case. Older ones are never overwritten; a full
 /// history refuses further triage of that case.
 pub const MAX_HISTORY: usize = 64;
+/// Most assessments one person may have open at a time. Fewer than the jobs
+/// per person, so that a slow provider never keeps them from other jobs.
+pub const MAX_OPEN: usize = 2;
 const EVIDENCE: &str = "moderation.evidence";
-/// Time budget of one triage request.
+/// Longest time one triage job waits for the provider.
 pub const TRIAGE_BUDGET: Duration = Duration::from_secs(120);
+/// Period of the review counts in `moderation.assist.status`.
+const REVIEW_PERIOD: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// Model annotations, a player-data table for the privacy registry.
-pub const TABLES: &[&str] = &["moderation.assist.annotations"];
+/// Annotations and attempts, player-data tables for the privacy registry.
+pub const TABLES: &[&str] = &[
+    "moderation.assist.annotations",
+    "moderation.assist.attempts",
+];
 
 const SETTINGS: Table<NetworkId, AssistSettings> = Table::new("moderation.assist.settings", 1);
 const ANNOTATIONS: Table<(NetworkId, CaseId), Vec<Annotation>> =
     Table::new("moderation.assist.annotations", 1);
+const ATTEMPTS: Table<(NetworkId, CaseId), Attempts> = Table::new("moderation.assist.attempts", 1);
+
+/// The newest request and recent failures of one case. Holds no case text.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Attempts {
+    request: Option<Request>,
+    failures: Vec<Failure>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Request {
+    job_id: JobId,
+    requested_by: String,
+    at: Timestamp,
+    /// The requester held the evidence duty, so preserved chat is included.
+    chat: bool,
+}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct AssistSettings {
@@ -79,8 +112,66 @@ pub enum OffReason {
     RemoteNotApproved,
     /// The token or cost budget is spent. Raise it and turn triage on again.
     BudgetExhausted,
-    /// The provider failed or answered invalidly. Turn triage on again to retry.
+    /// The provider could not be reached, refused the request or reported an
+    /// error of its own. Turn triage on again to retry.
     ProviderFailed,
+}
+
+/// Why an attempt produced no annotation. Only `provider_failed` and
+/// `budget_exhausted` also pause triage for the network. Every other reason
+/// can come from the text of one case and stays with that case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureReason {
+    /// The model did not answer in the closed format.
+    InvalidAnswer,
+    /// No complete answer arrived before the deadline.
+    TimedOut,
+    /// The case text is longer than one request may be.
+    TooLong,
+    /// The case needs more of the budget than is left. A shorter case may
+    /// still fit.
+    BudgetTooSmall,
+    /// Somebody in the case is unknown, for example because their data was
+    /// erased, so their name could not be masked. Nothing was sent, or nothing
+    /// more if it happened during the attempt.
+    PersonUnknown,
+    /// The provider would not process this request.
+    RequestRejected,
+    /// The provider asked to slow down.
+    ProviderBusy,
+    /// The control process stopped or lost its storage during the request.
+    /// It is not repeated, because the provider may have charged for it.
+    Interrupted,
+    /// The provider failed; triage is paused.
+    ProviderFailed,
+    /// The budget is spent; triage is paused.
+    BudgetExhausted,
+}
+
+/// An attempt that produced no annotation. Holds no case or answer text.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Failure {
+    /// The job.
+    pub job_id: JobId,
+    /// What went wrong.
+    pub reason: FailureReason,
+    /// Staff member who asked.
+    pub requested_by: String,
+    /// When the attempt ended.
+    pub at: Timestamp,
+}
+
+/// Staff decisions about recent suggestions, so that a manager can judge the
+/// model. Numbers only.
+#[derive(Clone, Copy, Default, Serialize, JsonSchema)]
+pub struct Decisions {
+    /// Length of the period in days.
+    pub days: u32,
+    /// Annotations of the period that staff accepted.
+    pub accepted: usize,
+    /// Annotations of the period that staff overrode.
+    pub overridden: usize,
 }
 
 /// Whether triage runs, and why not.
@@ -100,15 +191,21 @@ pub struct AssistStatus {
     pub provider: Option<ProviderSettings>,
     /// Tokens left in the shared budget.
     pub remaining_tokens: u64,
+    /// What staff decided about the annotations of the last 30 days.
+    pub decisions: Decisions,
 }
 
-/// One advisory model assessment of a case.
-#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+/// One stored model assessment of a case.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Annotation {
     /// Position in the case's history, starting at zero.
     pub number: u32,
     /// Always true.
     pub advisory: bool,
+    /// Whether the model read preserved chat. Annotations stored before this
+    /// was recorded count as made from it.
+    #[serde(default = "unmarked")]
+    pub evidence: bool,
     /// The validated answer.
     pub assessment: Assessment,
     /// What the indexes in `assessment.sources` refer to, without text.
@@ -147,15 +244,23 @@ pub struct Review {
     pub at: Timestamp,
 }
 
-fn status_of(
-    store: &Store,
-    network: NetworkId,
-) -> Result<(AssistSettings, AssistStatus), ApiError> {
-    let settings = store
-        .read(|tx| tx.get(SETTINGS, &network))?
-        .map(|row| row.value)
-        .unwrap_or_default();
-    let (provider, ledger) = assistant::load(store, &network.to_string())?;
+fn unmarked() -> bool {
+    true
+}
+
+/// The network's settings as one transaction sees them.
+struct Loaded {
+    /// Revision of the assist settings, zero before the first change.
+    revision: u64,
+    provider: Option<assistant::Settings>,
+    status: AssistStatus,
+}
+
+fn status_of(tx: &impl ReadTransaction, network: NetworkId) -> Result<Loaded, ApiError> {
+    let row = tx.get(SETTINGS, &network)?;
+    let revision = row.as_ref().map_or(0, |row| row.version);
+    let settings = row.map(|row| row.value).unwrap_or_default();
+    let (provider, ledger) = assistant::load_in(tx, &network.to_string())?;
     let remaining_tokens = provider
         .as_ref()
         .map_or(0, |p| ledger.remaining_tokens(&p.limits));
@@ -181,10 +286,15 @@ fn status_of(
         active: off_reason.is_none(),
         off_reason,
         paused_at: settings.paused.as_ref().map(|p| p.at),
-        provider: provider.map(|p| p.provider),
+        provider: provider.as_ref().map(|p| p.provider.clone()),
         remaining_tokens,
+        decisions: Decisions::default(),
     };
-    Ok((settings, status))
+    Ok(Loaded {
+        revision,
+        provider,
+        status,
+    })
 }
 
 /// Was sending moderation material to a remote provider approved?
@@ -209,148 +319,22 @@ pub(crate) fn withdraw_remote(tx: &mut WriteTx, network: NetworkId) -> Result<()
     Ok(())
 }
 
+/// The network of a staff member who may read its cases.
+fn reader(ctx: &Context) -> Result<NetworkId, ApiError> {
+    ctx.principal.authorize(READ, None).map_err(|error| {
+        if error.code == ErrorCode::Forbidden {
+            error.with_guidance(
+                "An assessment retells its case, so this also needs moderation.read. Ask for a role that may read cases, such as moderator.",
+            )
+        } else {
+            error
+        }
+    })?;
+    Ok(cases::staff(ctx)?.0)
+}
+
 fn store(ctx: &Context) -> Result<Store, ApiError> {
     Ok(ctx.service::<WriteServices>()?.store.clone())
-}
-
-/// Privacy view of one case's annotations: the subject's own assessments
-/// without staff identities.
-fn own_cases(
-    tx: &impl ReadTransaction,
-    network: NetworkId,
-    player: atoll_types::players::PlayerRef,
-) -> Result<Vec<(CaseId, Vec<Annotation>)>, ApiError> {
-    let mut keys = Vec::new();
-    tx.visit(ANNOTATIONS, |(owner, case), row| {
-        if owner == network {
-            keys.push((case, row.value));
-        }
-        Ok(())
-    })?;
-    let mut found = Vec::new();
-    for (case, history) in keys {
-        if case_store::get(tx, network, case).is_ok_and(|c| c.subject == player) {
-            found.push((case, history));
-        }
-    }
-    Ok(found)
-}
-
-/// Append an annotation to a case's history and return its number. Earlier
-/// entries are never replaced.
-pub fn append(
-    tx: &mut WriteTx,
-    network: NetworkId,
-    case: CaseId,
-    mut annotation: Annotation,
-) -> Result<u32, ApiError> {
-    let key = (network, case);
-    let mut history = tx
-        .get(ANNOTATIONS, &key)?
-        .map(|row| row.value)
-        .unwrap_or_default();
-    if history.len() >= MAX_HISTORY {
-        return Err(ApiError::new(
-            ErrorCode::RateLimited,
-            "This case already holds the maximum number of annotations",
-        ));
-    }
-    annotation.number = history.last().map_or(0, |a| a.number.saturating_add(1));
-    let number = annotation.number;
-    history.push(annotation);
-    tx.put(ANNOTATIONS, &key, &history, None)?;
-    Ok(number)
-}
-
-/// Whether any case of the player carries annotations.
-pub fn discover(
-    tx: &impl ReadTransaction,
-    network: NetworkId,
-    player: atoll_types::players::PlayerRef,
-) -> Result<bool, ApiError> {
-    Ok(!own_cases(tx, network, player)?.is_empty())
-}
-
-/// The player's annotations, without requester or reviewer identities.
-pub fn export(
-    tx: &impl ReadTransaction,
-    network: NetworkId,
-    player: atoll_types::players::PlayerRef,
-) -> Result<Vec<serde_json::Value>, ApiError> {
-    Ok(own_cases(tx, network, player)?
-        .into_iter()
-        .flat_map(|(_, history)| history)
-        .map(|a| {
-            json!({
-                "advisory": true,
-                "at": a.at,
-                "model": a.model,
-                "score": a.assessment.score,
-                "labels": a.assessment.labels,
-                "summary": a.assessment.summary,
-                "uncertainty": a.assessment.uncertainty,
-                "accepted": a.review.map(|r| r.accepted),
-            })
-        })
-        .collect())
-}
-
-/// Delete every annotation of the player's cases. Returns the count.
-pub fn erase(
-    tx: &mut WriteTx,
-    network: NetworkId,
-    player: atoll_types::players::PlayerRef,
-) -> Result<usize, ApiError> {
-    let found = own_cases(tx, network, player)?;
-    for (case, _) in &found {
-        tx.delete(ANNOTATIONS, &(network, *case), None)?;
-    }
-    Ok(found.iter().map(|(_, h)| h.len()).sum())
-}
-
-/// A case key, the annotations to keep and how many were dropped.
-type Pruned = ((NetworkId, CaseId), Vec<Annotation>, usize);
-
-fn stale(tx: &impl ReadTransaction, cutoff: Timestamp) -> Result<Vec<Pruned>, ApiError> {
-    let mut rows = Vec::new();
-    tx.visit(ANNOTATIONS, |key, row| {
-        rows.push((key, row.value));
-        Ok(())
-    })?;
-    let mut out = Vec::new();
-    for ((network, case), history) in rows {
-        let orphan = case_store::get(tx, network, case).is_err();
-        let keep: Vec<Annotation> = if orphan {
-            Vec::new()
-        } else {
-            history.iter().filter(|a| a.at >= cutoff).cloned().collect()
-        };
-        let dropped = history.len() - keep.len();
-        if dropped > 0 {
-            out.push(((network, case), keep, dropped));
-        }
-    }
-    Ok(out)
-}
-
-/// Annotations older than `cutoff` or of deleted cases.
-pub fn expired(tx: &impl ReadTransaction, cutoff: Timestamp) -> Result<usize, ApiError> {
-    Ok(stale(tx, cutoff)?.iter().map(|(_, _, n)| n).sum())
-}
-
-/// Delete annotations older than `cutoff` and those of deleted cases.
-/// Numbers of the remaining entries stay unchanged.
-pub fn retain(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usize, ApiError> {
-    let mut total = 0;
-    for (key, keep, dropped) in stale(tx, cutoff)? {
-        if keep.is_empty() {
-            tx.delete(ANNOTATIONS, &key, None)?;
-        } else {
-            tx.put(ANNOTATIONS, &key, &keep, None)?;
-        }
-        total += dropped;
-    }
-    Ok(total)
 }
 
 /// Input without fields.
@@ -365,16 +349,20 @@ impl Operation for Status {
     type Output = AssistStatus;
     const NAME: &'static str = "moderation.assist.status";
     const SUMMARY: &'static str = "Show whether AI moderation assist runs and why not";
-    const DESCRIPTION: &'static str = "Returns the setting, whether triage would run now, the reason it is off (disabled, no provider, remote disclosure not approved, budget exhausted or provider failed) and the shared provider. Results are always advisory.";
+    const DESCRIPTION: &'static str = "Returns the setting, whether triage would run now, the reason it is off (disabled, no provider, remote disclosure not approved, budget exhausted or provider failed), the shared provider and how many annotations of the last 30 days staff accepted and overrode. Results are always advisory.";
     const RISK: Risk = Risk::Read;
-    const CAPABILITY: &'static str = "moderation.read";
+    const CAPABILITY: &'static str = READ;
     const IDEMPOTENT: bool = true;
 }
 
 impl ReadOperation for Status {
     async fn execute(&self, ctx: &Context, _: Empty) -> Result<AssistStatus, ApiError> {
         let (network, _) = cases::staff(ctx)?;
-        Ok(status_of(&store(ctx)?, network)?.1)
+        Ok(store(ctx)?.read(|tx| {
+            let mut status = status_of(tx, network)?.status;
+            status.decisions = history::decisions(tx, network, Timestamp::now())?;
+            Ok(status)
+        })?)
     }
 }
 
@@ -467,206 +455,92 @@ impl Mutation for Configure {
 }
 
 /// Input naming one case.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CaseInput {
     /// The case.
     pub id: CaseId,
 }
 
-/// Result of a triage request.
+/// What `moderation.assist.get` returns: the newest request, every
+/// annotation and the recent attempts that produced none.
 #[derive(Serialize, JsonSchema)]
-pub struct Triaged {
-    /// Always true: nothing here takes effect.
+pub struct CaseAssist {
+    /// The newest triage request, absent when there was none.
+    pub request: Option<RequestView>,
+    /// Advisory assessments, oldest first.
+    pub annotations: Vec<AnnotationView>,
+    /// Attempts without a usable answer, oldest first, at most 16.
+    pub failures: Vec<Failure>,
+}
+
+/// The newest triage request of a case and the state of its job.
+#[derive(Serialize, JsonSchema)]
+pub struct RequestView {
+    /// The job.
+    pub job_id: JobId,
+    /// Its state. A committed job left an annotation or a failure.
+    pub state: jobs::State,
+    /// Why a failed job was refused: `forbidden` when a grant or an approval
+    /// was withdrawn, `unauthorized` when the requester's session or account
+    /// ended, `conflict` when triage was turned off or paused or the provider
+    /// was replaced.
+    pub refused: Option<ErrorCode>,
+    /// Staff member who asked.
+    pub requested_by: String,
+    /// Time of the request.
+    pub at: Timestamp,
+}
+
+/// One annotation as its reader may see it.
+#[derive(Serialize, JsonSchema)]
+pub struct AnnotationView {
+    /// Position in the case's history, starting at zero.
+    pub number: u32,
+    /// Always true.
     pub advisory: bool,
-    /// State after the request.
-    pub status: AssistStatus,
-    /// The new annotation, absent when triage is off.
-    pub annotation: Option<Annotation>,
+    /// Whether the model read preserved chat.
+    pub evidence: bool,
+    /// True when `assessment` and `sources` are left out because reading them
+    /// needs `moderation.evidence`.
+    pub withheld: bool,
+    /// The validated answer.
+    pub assessment: Option<Assessment>,
+    /// What the indexes in `assessment.sources` refer to, without text.
+    pub sources: Option<Vec<SourceRef>>,
+    /// Provider kind that answered.
+    pub provider: ProviderKind,
+    /// Model that answered, as the provider reported it.
+    pub model: String,
+    /// Case revision the assessment saw.
+    pub case_revision: u64,
+    /// Staff member who asked.
+    pub requested_by: String,
+    /// Time of the answer.
+    pub at: Timestamp,
+    /// Absent until a staff member reviews the suggestion.
+    pub review: Option<Review>,
 }
 
-/// Redacted excerpts and their references. Player identities become roles.
-fn excerpts(case: &case_store::Case, evidence: bool) -> (Vec<Excerpt>, Vec<SourceRef>) {
-    let mut reporters: Vec<Reporter> = Vec::new();
-    let mut excerpts = Vec::new();
-    let mut refs = Vec::new();
-    for event in &case.timeline {
-        if let EventKind::Reported {
-            reporter, reason, ..
-        } = &event.kind
-        {
-            let index = match reporters.iter().position(|r| r == reporter) {
-                Some(index) => index,
-                None => {
-                    reporters.push(*reporter);
-                    reporters.len() - 1
-                }
-            };
-            excerpts.push(Excerpt {
-                speaker: format!("reporter {}", index + 1),
-                kind: "report".into(),
-                text: hooks::scrub(reason),
-            });
-            refs.push(SourceRef {
-                kind: "report".into(),
-                reference: event.revision.to_string(),
-            });
-        }
-    }
-    if evidence {
-        for snapshot in &case.evidence {
-            let record = &snapshot.evidence.dispatch.record;
-            let Some(shown) = snapshot.evidence.dispatch.displayed.first() else {
-                continue;
-            };
-            let speaker = if record.sender == case.subject {
-                "subject"
-            } else {
-                "other player"
-            };
-            excerpts.push(Excerpt {
-                speaker: speaker.into(),
-                kind: "chat".into(),
-                text: hooks::scrub(&shown.display.text),
-            });
-            refs.push(SourceRef {
-                kind: "chat".into(),
-                reference: record.id.to_string(),
-            });
-        }
-    }
-    excerpts.truncate(triage::MAX_SOURCES);
-    refs.truncate(triage::MAX_SOURCES);
-    (excerpts, refs)
+fn withheld(ctx: &Context, annotation: &Annotation) -> bool {
+    annotation.evidence && !ctx.principal.allows(EVIDENCE)
 }
 
-fn pause(store: &Store, network: NetworkId, reason: OffReason) -> Result<(), ApiError> {
-    store.write(|tx| {
-        let row = tx.get(SETTINGS, &network)?;
-        let mut settings = row.map(|row| row.value).unwrap_or_default();
-        settings.paused = Some(Paused {
-            reason,
-            at: Timestamp::now(),
-        });
-        tx.put(SETTINGS, &network, &settings, None)?;
-        Ok(())
-    })?;
-    tracing::info!(reason = ?reason, "AI moderation assist paused");
-    Ok(())
-}
-
-struct Triage;
-
-impl Operation for Triage {
-    type Input = CaseInput;
-    type Output = Triaged;
-    const NAME: &'static str = "moderation.assist.triage";
-    const SUMMARY: &'static str = "Ask for an advisory toxicity score and case summary";
-    const DESCRIPTION: &'static str = "Sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Returns an advisory annotation that never sanctions, replies or changes the case. When triage is off, returns why instead of failing. Spends the shared assistant budget.";
-    const RISK: Risk = Risk::Read;
-    const CAPABILITY: &'static str = RUN;
-    const IDEMPOTENT: bool = false;
-}
-
-impl ReadOperation for Triage {
-    async fn execute(&self, ctx: &Context, input: CaseInput) -> Result<Triaged, ApiError> {
-        let (network, _) = cases::staff(ctx)?;
-        let store = store(ctx)?;
-        let off = |store: &Store| -> Result<Triaged, ApiError> {
-            Ok(Triaged {
-                advisory: true,
-                status: status_of(store, network)?.1,
-                annotation: None,
-            })
-        };
-        let (_, status) = status_of(&store, network)?;
-        if !status.active {
-            return off(&store);
-        }
-        let full = store
-            .read(|tx| tx.get(ANNOTATIONS, &(network, input.id)))?
-            .is_some_and(|row| row.value.len() >= MAX_HISTORY);
-        if full {
-            return Err(ApiError::new(
-                ErrorCode::RateLimited,
-                "This case already holds the maximum number of annotations",
-            ));
-        }
-        let case = store.read(|tx| Ok(case_store::get(tx, network, input.id)?))?;
-        let (excerpts, refs) = excerpts(&case, ctx.principal.allows(EVIDENCE));
-        if excerpts.is_empty() {
-            return Err(ApiError::new(
-                ErrorCode::InvalidInput,
-                "The case has nothing to assess",
-            ));
-        }
-        let (settings, _) = assistant::load(&store, &network.to_string())?;
-        let Some(settings) = settings else {
-            return off(&store);
-        };
-        let remaining = ctx
-            .deadline
-            .checked_duration_since(Instant::now())
-            .unwrap_or_default()
-            .saturating_sub(Duration::from_secs(1));
-        let deadline = Instant::now() + remaining;
-        let Some((provider, meter)) = assistant::connect(
-            &store,
-            &network.to_string(),
-            &settings,
-            remaining.min(assistant::PROVIDER_TIMEOUT),
-        )
-        .await?
-        else {
-            pause(&store, network, OffReason::ProviderFailed)?;
-            return off(&store);
-        };
-        let count = excerpts.len();
-        let outcome = atoll_ai::run(
-            &provider,
-            &meter,
-            &settings.limits,
-            triage::request(&excerpts),
-            deadline,
-            |answer| triage::parse(answer, count),
-        )
-        .await;
-        let outcome = match outcome {
-            Ok(outcome) => outcome,
-            Err(TurnError::Meter(MeterError::Limit(_), _)) => {
-                pause(&store, network, OffReason::BudgetExhausted)?;
-                return off(&store);
-            }
-            Err(_) => {
-                pause(&store, network, OffReason::ProviderFailed)?;
-                return off(&store);
-            }
-        };
-        let mut assessment = outcome.value;
-        assessment.summary = hooks::scrub(&assessment.summary);
-        let mut annotation = Annotation {
-            number: 0,
-            advisory: true,
-            assessment,
-            sources: refs,
-            provider: settings.provider.kind,
-            model: outcome
-                .steps
-                .last()
-                .map(|s| s.model.clone())
-                .unwrap_or_default(),
-            case_revision: case.revision,
-            requested_by: ctx.principal.id.clone(),
-            at: Timestamp::now(),
-            review: None,
-        };
-        annotation.number =
-            store.write(|tx| Ok(append(tx, network, case.id, annotation.clone())?))?;
-        Ok(Triaged {
-            advisory: true,
-            status: status_of(&store, network)?.1,
-            annotation: Some(annotation),
-        })
+fn view(ctx: &Context, annotation: Annotation) -> AnnotationView {
+    let withheld = withheld(ctx, &annotation);
+    AnnotationView {
+        number: annotation.number,
+        advisory: true,
+        evidence: annotation.evidence,
+        withheld,
+        assessment: (!withheld).then_some(annotation.assessment),
+        sources: (!withheld).then_some(annotation.sources),
+        provider: annotation.provider,
+        model: annotation.model,
+        case_revision: annotation.case_revision,
+        requested_by: annotation.requested_by,
+        at: annotation.at,
+        review: annotation.review,
     }
 }
 
@@ -674,22 +548,44 @@ struct Get;
 
 impl Operation for Get {
     type Input = CaseInput;
-    type Output = Vec<Annotation>;
+    type Output = CaseAssist;
     const NAME: &'static str = "moderation.assist.get";
     const SUMMARY: &'static str = "Read the advisory annotations of a case";
-    const DESCRIPTION: &'static str = "Returns every advisory model assessment of the case, oldest first, with its sources, requester, provider kind, model, time and staff review.";
+    const DESCRIPTION: &'static str = "Returns the newest triage request with its state, every advisory model assessment, oldest first, with its sources, requester, model, time and staff review, and recent attempts without a usable answer. Also needs moderation.read. The assessment and sources of an annotation made from preserved chat need moderation.evidence and are withheld without it.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = RUN;
     const IDEMPOTENT: bool = true;
 }
 
 impl ReadOperation for Get {
-    async fn execute(&self, ctx: &Context, input: CaseInput) -> Result<Vec<Annotation>, ApiError> {
-        let (network, _) = cases::staff(ctx)?;
-        Ok(store(ctx)?
-            .read(|tx| tx.get(ANNOTATIONS, &(network, input.id)))?
-            .map(|row| row.value)
-            .unwrap_or_default())
+    async fn execute(&self, ctx: &Context, input: CaseInput) -> Result<CaseAssist, ApiError> {
+        let network = reader(ctx)?;
+        let key = (network, input.id);
+        let (annotations, attempts, outcome) = store(ctx)?.read(|tx| {
+            let annotations = tx.get(ANNOTATIONS, &key)?.map(|row| row.value);
+            let attempts = tx.get(ATTEMPTS, &key)?.map(|row| row.value);
+            let outcome = match attempts.as_ref().and_then(|a| a.request.as_ref()) {
+                Some(request) => jobs::outcome(tx, request.job_id)?,
+                None => None,
+            };
+            Ok((
+                annotations.unwrap_or_default(),
+                attempts.unwrap_or_default(),
+                outcome,
+            ))
+        })?;
+        let request = attempts.request.zip(outcome);
+        Ok(CaseAssist {
+            request: request.map(|(request, (state, refused))| RequestView {
+                job_id: request.job_id,
+                state,
+                refused,
+                requested_by: request.requested_by,
+                at: request.at,
+            }),
+            annotations: annotations.into_iter().map(|a| view(ctx, a)).collect(),
+            failures: attempts.failures,
+        })
     }
 }
 
@@ -717,14 +613,34 @@ fn pick(history: &mut [Annotation], number: Option<u32>) -> Result<&mut Annotati
     }
 }
 
+/// The recorded decision.
+#[derive(Serialize, JsonSchema)]
+pub struct Reviewed {
+    /// Annotation number.
+    pub number: u32,
+    /// The decision.
+    pub review: Review,
+}
+
+/// Nobody decides about a suggestion they may not read.
+fn readable(ctx: &Context, annotation: &Annotation) -> Result<(), ApiError> {
+    if withheld(ctx, annotation) {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "This annotation was made from preserved chat. Reviewing it needs moderation.evidence",
+        ));
+    }
+    Ok(())
+}
+
 struct ReviewOp;
 
 impl Operation for ReviewOp {
     type Input = ReviewInput;
-    type Output = Annotation;
+    type Output = Reviewed;
     const NAME: &'static str = "moderation.assist.review";
     const SUMMARY: &'static str = "Record whether you agree with an advisory suggestion";
-    const DESCRIPTION: &'static str = "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. Changes neither the case nor any sanction.";
+    const DESCRIPTION: &'static str = "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. Also needs moderation.read, and moderation.evidence for an annotation made from preserved chat. Changes neither the case nor any sanction.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = RUN;
     const IDEMPOTENT: bool = true;
@@ -733,18 +649,22 @@ impl Operation for ReviewOp {
 impl Mutation for ReviewOp {
     const PRIVATE_EVENTS: bool = true;
 
+    fn related_grants(_: &ReviewInput, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(vec![READ.into()])
+    }
+
     fn preview(
         &self,
         ctx: &Context,
         input: &ReviewInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let (network, _) = cases::staff(ctx)?;
+        let network = reader(ctx)?;
         let row = tx
             .get(ANNOTATIONS, &(network, input.id))?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No annotation for this case"))?;
         let mut history = row.value;
-        pick(&mut history, input.number)?;
+        readable(ctx, pick(&mut history, input.number)?)?;
         Ok(Preview {
             observed: json!(row.version),
             impact: Impact {
@@ -760,34 +680,43 @@ impl Mutation for ReviewOp {
         ctx: &Context,
         input: ReviewInput,
         tx: &mut WriteTx,
-    ) -> Result<Annotation, ApiError> {
-        let (network, _) = cases::staff(ctx)?;
+    ) -> Result<Reviewed, ApiError> {
+        let network = reader(ctx)?;
         let row = tx
             .get(ANNOTATIONS, &(network, input.id))?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No annotation for this case"))?;
         let mut history = row.value;
         let annotation = pick(&mut history, input.number)?;
-        annotation.review = Some(Review {
+        readable(ctx, annotation)?;
+        let review = Review {
             accepted: input.accepted,
             by: ctx.principal.id.clone(),
             at: Timestamp::now(),
-        });
-        let annotation = annotation.clone();
+        };
+        annotation.review = Some(review.clone());
+        let number = annotation.number;
         tx.put(
             ANNOTATIONS,
             &(network, input.id),
             &history,
             Some(row.version),
         )?;
-        Ok(annotation)
+        Ok(Reviewed { number, review })
     }
 }
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(Status)?;
     registry.register_read(Get)?;
-    // Triage spends budget and sends case material to a model. Keep it off MCP.
-    registry.register_read_hidden(Triage, Some(TRIAGE_BUDGET))?;
+    offer(registry, triage::Triage::default())?;
     registry.register_mutation(Configure)?;
     registry.register_mutation(ReviewOp)
+}
+
+/// Triage spends budget and sends case material to a model. Keep it off MCP.
+fn offer(registry: &mut Registry, triage: triage::Triage) -> Result<(), RegistrationError> {
+    registry.maintenance.push(triage.maintenance());
+    registry.register_job(triage)?;
+    registry.hide_from_models(triage::Triage::NAME);
+    Ok(())
 }

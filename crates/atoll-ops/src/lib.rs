@@ -304,6 +304,13 @@ impl Registry {
         Ok(())
     }
 
+    /// Keep an already registered operation away from model-facing surfaces.
+    pub(crate) fn hide_from_models(&mut self, name: &str) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.mcp_allowed = false;
+        }
+    }
+
     /// Extend the request deadline of an already registered operation whose
     /// work grows with a file's size.
     pub(crate) fn set_budget(&mut self, name: &str, budget: std::time::Duration) {
