@@ -85,8 +85,11 @@ impl Fixture {
             mode: Mode::Plan,
             plan_id: None,
         };
-        let plan = self.registry.dispatch(&ctx.fresh(), name, call.clone());
-        let plan: Plan = serde_json::from_value(plan.await.unwrap()).unwrap();
+        let plan = self
+            .registry
+            .dispatch(&ctx.fresh(), name, call.clone())
+            .await;
+        let plan: Plan = serde_json::from_value(plan.unwrap()).unwrap();
         call.mode = Mode::Apply;
         call.plan_id = Some(plan.plan_id);
         let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
