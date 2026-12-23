@@ -276,6 +276,42 @@ impl ContentSet {
         diagnostics.extend(graph.cycles());
         (graph, diagnostics)
     }
+
+    /// Check the bone every mob hitbox follows. [`Self::validate`] cannot do
+    /// this, because bones are inside the model files. `bones` holds the bone
+    /// names of each imported rig, repeats included. A rig without an entry
+    /// has no bones.
+    #[must_use]
+    pub fn check_hitbox_bones(&self, bones: &BTreeMap<ContentId, Vec<String>>) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        for (i, entry) in self.entries.iter().enumerate() {
+            let Definition::Mob(mob) = &entry.definition else {
+                continue;
+            };
+            let known = bones
+                .get(&mob.model)
+                .map_or(&[] as &[String], Vec::as_slice);
+            for (j, hitbox) in mob.hitboxes.iter().enumerate() {
+                let Some(bone) = &hitbox.bone else {
+                    continue;
+                };
+                let problem = match known.iter().filter(|name| *name == bone).count() {
+                    1 => continue,
+                    0 => "has no bone",
+                    _ => "has more than one bone",
+                };
+                diagnostics.push(Diagnostic::error(
+                    DiagnosticCode::UnresolvedReference,
+                    format!("/entries/{i}/definition/data/hitboxes/{j}/bone"),
+                    format!(
+                        "Hitbox {j} of {}: rig {} {problem} named {bone:?}",
+                        entry.key, mob.model
+                    ),
+                ));
+            }
+        }
+        diagnostics
+    }
 }
 
 /// Escape one dynamic RFC 6901 reference token, before joining it to a path.

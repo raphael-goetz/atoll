@@ -382,6 +382,11 @@ impl RigInstance {
         DisplayBatch { viewers, changes }
     }
 
+    /// Viewers that have the displays after the last plan.
+    pub fn paired(&self) -> impl Iterator<Item = ViewerId> + '_ {
+        self.sent.keys().copied()
+    }
+
     /// Reset a session after an unexpected engine-side child removal. Release
     /// the remaining siblings, then pair from scratch on the next eligible tick.
     pub fn unpair(&mut self, viewer: ViewerId) -> TickPlan {

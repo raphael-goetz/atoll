@@ -1,0 +1,266 @@
+//! Fetch and verify everything one lifetime needs, in its own task. The
+//! supervision loop keeps polling, reporting and sending heartbeats while a
+//! transfer runs, so a slow download never costs other servers their lease.
+//!
+//! A transient control error is retried here until the startup limit. The
+//! instance stays in `preparing` meanwhile and keeps its generation.
+
+use std::{
+    fs, io,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use atoll_client::Client;
+use atoll_control::{FetchArtifact, Work};
+use atoll_ops::control::{NODE_ARTIFACT, NODE_MAP};
+use atoll_store::{BlobError, BlobId, BlobStore};
+use atoll_types::{ApiError, ErrorCode, NetworkId, NodeId};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::{Serialize, de::DeserializeOwned};
+use tokio::{sync::Mutex, task::JoinHandle};
+use tracing::warn;
+
+use crate::{
+    Error, arena_map, artifacts,
+    content::{self, ContentError},
+};
+
+/// Authenticated reads that outlast a short control failure.
+#[derive(Clone)]
+pub(crate) struct Control {
+    client: Client,
+    until: Instant,
+}
+
+// A refusal, a missing object or a changed assignment stays what it is.
+fn transient(error: &ApiError) -> bool {
+    error.retryable
+        || matches!(
+            error.code,
+            ErrorCode::RateLimited | ErrorCode::Unavailable | ErrorCode::Internal
+        )
+}
+
+impl Control {
+    pub(crate) fn new(client: Client, limit: Duration) -> Self {
+        Self {
+            client,
+            until: Instant::now() + limit,
+        }
+    }
+
+    /// Repeat transient failures with a doubling pause until the limit.
+    pub(crate) async fn read<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        input: &impl Serialize,
+    ) -> Result<T, ApiError> {
+        let mut pause = Duration::from_millis(500);
+        loop {
+            match self.client.read::<T>(name, input).await {
+                Ok(receipt) => return Ok(receipt.output),
+                Err(error) if transient(&error) && Instant::now() + pause < self.until => {
+                    warn!(operation = name, code = %error.code, "retrying a transfer");
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(Duration::from_secs(10));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// One attempt, for a question that also has a local answer.
+    pub(crate) async fn ask<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        input: &impl Serialize,
+    ) -> Result<T, ApiError> {
+        Ok(self.client.read::<T>(name, input).await?.output)
+    }
+}
+
+/// Why a lifetime cannot start.
+pub(crate) enum Failure {
+    /// Report the instance as failed.
+    Report {
+        reason: &'static str,
+        /// Control was away for the whole startup limit. A later lifetime can
+        /// succeed, so this one counts against the restart limit.
+        retry: bool,
+    },
+    /// Control refused the request. The agent refreshes its assignments.
+    Agent(Error),
+}
+
+pub(crate) struct Transfer {
+    pub(crate) client: Client,
+    /// Time for retries, counted from the first request.
+    pub(crate) limit: Duration,
+    /// Held by the one transfer of this agent that fills the shared cache.
+    pub(crate) filling: Arc<Mutex<()>>,
+    pub(crate) network_id: NetworkId,
+    pub(crate) node_id: NodeId,
+    pub(crate) cache: PathBuf,
+    pub(crate) directory: PathBuf,
+    pub(crate) grace_ms: u64,
+    pub(crate) forwarding: Option<PathBuf>,
+}
+
+impl Failure {
+    // No later attempt can change the outcome.
+    fn fixed(reason: &'static str) -> Self {
+        Self::Report {
+            reason,
+            retry: false,
+        }
+    }
+}
+
+/// A running transfer. Dropping it stops the task at its next await.
+pub(crate) struct Running(JoinHandle<Result<PathBuf, Failure>>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Running {
+    /// The result if it arrives within this time. A finished transfer must
+    /// not be asked again.
+    pub(crate) async fn result(&mut self, wait: Duration) -> Option<Result<PathBuf, Failure>> {
+        match tokio::time::timeout(wait, &mut self.0).await {
+            Err(_) => None,
+            Ok(Ok(result)) => Some(result),
+            Ok(Err(_)) => Some(Err(Failure::Agent(Error::Local(io::Error::other(
+                "transfer stopped",
+            ))))),
+        }
+    }
+
+    /// Stop and wait until the task no longer touches the data directory.
+    pub(crate) async fn cancel(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
+impl Transfer {
+    pub(crate) fn spawn(self, work: Work) -> Running {
+        Running(tokio::spawn(async move { self.run(&work).await }))
+    }
+
+    async fn run(&self, work: &Work) -> Result<PathBuf, Failure> {
+        let fetched = match self.fetch(work).await {
+            // Waiting for another transfer took none of this one's time.
+            Ok(()) => {
+                let control = Control::new(self.client.clone(), self.limit);
+                self.map(&control, work).await.map(|()| control)
+            }
+            Err(error) => Err(error),
+        };
+        let control = fetched.map_err(|error| match error {
+            Error::Control(e) if e.code == ErrorCode::NotFound || transient(&e) => {
+                Failure::Report {
+                    reason: "artifact_unavailable",
+                    retry: transient(&e),
+                }
+            }
+            Error::Control(_) => Failure::Agent(error),
+            _ => Failure::fixed("artifact_corrupt"),
+        })?;
+        fs::create_dir_all(&self.directory).map_err(|e| Failure::Agent(e.into()))?;
+        let executable = artifacts::prepare(
+            &self.cache,
+            &self.directory,
+            work,
+            self.grace_ms,
+            self.forwarding.as_deref(),
+        )
+        .map_err(|error| Failure::fixed(error.reason()))?;
+        // Provision the pinned content release before the server can start.
+        let provisioned = content::provision(&control, self.network_id, work, &self.directory)
+            .await
+            .map_err(|error| {
+                // The assignment changed meanwhile. That is no failure.
+                if let ContentError::Unavailable(e) = &error
+                    && e.code == ErrorCode::Conflict
+                {
+                    return Failure::Agent(Error::Control(e.clone()));
+                }
+                warn!(instance = %work.assignment.id, reason = error.reason(), code = ?error.code(), %error, "content release not provisioned");
+                Failure::Report {
+                    reason: error.reason(),
+                    retry: matches!(&error, ContentError::Unavailable(e) if transient(e)),
+                }
+            })?;
+        content::configure(&self.directory, provisioned.as_ref())
+            .map_err(|_| Failure::fixed("invalid_configuration"))?;
+        Ok(executable)
+    }
+
+    async fn fetch(&self, work: &Work) -> Result<(), Error> {
+        let objects = BlobStore::open(&self.cache).map_err(|_| Error::Inventory)?;
+        let missing = |digest| {
+            let objects = artifacts::for_pin(&objects, work.manifest.runtime_digest, digest);
+            match objects.verify(digest) {
+                Ok(()) => Ok(false),
+                Err(BlobError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+                Err(_) => Err(Error::Assignment),
+            }
+        };
+        let mut wanted = Vec::new();
+        for digest in work.manifest.retained_blobs() {
+            if missing(digest)? {
+                wanted.push(digest);
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        // Replicas share their artifacts. Whoever waited here usually finds
+        // them in the cache, and its retry limit starts only now.
+        let _filling = self.filling.lock().await;
+        let control = Control::new(self.client.clone(), self.limit);
+        for digest in wanted {
+            if !missing(digest)? {
+                continue;
+            }
+            let objects = artifacts::for_pin(&objects, work.manifest.runtime_digest, digest);
+            let encoded: String = control
+                .read(NODE_ARTIFACT, &self.request(work, digest))
+                .await?;
+            let bytes = STANDARD.decode(encoded).map_err(|_| Error::Assignment)?;
+            if BlobId::digest(&bytes) != digest
+                || objects.put(&bytes).map_err(|_| Error::Inventory)? != digest
+            {
+                return Err(Error::Assignment);
+            }
+        }
+        Ok(())
+    }
+
+    fn request(&self, work: &Work, digest: BlobId) -> FetchArtifact {
+        FetchArtifact {
+            network_id: self.network_id,
+            node_id: self.node_id,
+            instance_id: work.assignment.id,
+            generation: work.assignment.generation,
+            digest,
+        }
+    }
+
+    // A map goes to this instance's own directory, not to the cache.
+    async fn map(&self, control: &Control, work: &Work) -> Result<(), Error> {
+        if let Some(digest) = work.manifest.map
+            && work.manifest.distro == "arena"
+        {
+            let objects: Vec<String> = control.read(NODE_MAP, &self.request(work, digest)).await?;
+            fs::create_dir_all(&self.directory)?;
+            arena_map::stage(&self.directory, objects)?;
+        }
+        Ok(())
+    }
+}

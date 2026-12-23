@@ -53,6 +53,7 @@ pub use atoll_wire::items::SlotStack;
 const ID: &str = "atoll:id";
 const SCHEMA: &str = "atoll:schema_version";
 const INERT: &str = "atoll:inert";
+const ICON: &str = "atoll:menu_icon";
 /// Model shown for a stack whose definition is retired or unknown.
 pub const RETIRED_MODEL: &str = "minecraft:barrier";
 
@@ -129,6 +130,20 @@ fn classify(stack: &ItemStack) -> Classified {
         },
         _ => Classified::Malformed,
     }
+}
+
+/// Mark a menu icon that borrows a custom item's model. It has no identity, so
+/// it counts as malformed and is never usable, and a client cannot create it.
+pub(crate) fn icon() -> CustomDataImpl {
+    let mut data = NbtCompound::new();
+    data.put_byte(ICON, 1);
+    CustomDataImpl::new(data)
+}
+
+fn is_icon(stack: &ItemStack) -> bool {
+    stack
+        .get_data_component::<CustomDataImpl>()
+        .is_some_and(|data| data.data.child_tags.len() == 1 && data.data.get_byte(ICON).is_some())
 }
 
 fn component(id: DataComponent, data: Box<dyn DataComponentImpl>) -> ComponentEntry {
@@ -913,7 +928,8 @@ impl ItemHook for Hook {
     fn allow_move(&self, stack: &ItemStack) -> bool {
         match classify(stack) {
             Classified::Vanilla => !self.0.reserved_model(stack),
-            Classified::Malformed => false,
+            // Its menu answers the click and never lets the icon move.
+            Classified::Malformed => is_icon(stack),
             Classified::Custom {
                 identity,
                 inert: true,

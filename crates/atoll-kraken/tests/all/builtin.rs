@@ -394,6 +394,15 @@ fn an_earlier_menu_definition_is_told_from_a_customised_one() -> TestResult {
         .ok_or("no menu schema")?;
     menu.json_schema["x-atoll-actions"] = json!({});
     assert!(is_current(&menu), "bindings and actions may differ");
+    // A reworded doc comment changes no field.
+    menu.json_schema["description"] = json!("Earlier words");
+    menu.json_schema["properties"]["pages"]["description"] = json!("Earlier words");
+    menu.json_schema["$defs"]["MenuSlot"]["properties"]["index"]["description"] = json!("Before");
+    assert!(is_current(&menu), "descriptions may differ");
+    // A field that happens to be called description is not an annotation.
+    let mut field = menu.clone();
+    field.json_schema["properties"]["description"] = json!({"type":"string"});
+    assert!(!is_current(&field));
     // As installed before a menu could be opened by an item.
     let fields = menu.json_schema["properties"].as_object_mut();
     assert!(

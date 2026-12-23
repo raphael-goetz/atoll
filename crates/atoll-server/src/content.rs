@@ -13,14 +13,19 @@ use atoll_types::{ContentId, ReleaseId, Timestamp};
 use serde::Deserialize;
 
 /// The trusted projection comes from the pinned configuration, never the cache.
+/// A managed node writes a release-level section: the runtime link carries
+/// the exact release, so no entry is needed to learn it. A standalone host
+/// can still name one required entry and its schema.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Content {
     consumer: String,
     environment: String,
     projection: BlobId,
-    required_entry: ContentId,
-    schema: String,
+    #[serde(default)]
+    required_entry: Option<ContentId>,
+    #[serde(default)]
+    schema: Option<String>,
 }
 
 impl Content {
@@ -37,21 +42,35 @@ impl Content {
             capabilities: capabilities.clone(),
             cursor: None,
         };
-        let mut compiler = Compiler::default();
-        compiler.register_builtins(&BindingCatalog::default())?;
-        compiler.require_entry(self.required_entry, &self.schema)?;
+        let mut compiler = Compiler::server(&BindingCatalog::default())?;
+        match (self.required_entry, &self.schema) {
+            (Some(entry), Some(schema)) => compiler.require_entry(entry, schema)?,
+            (None, None) => {}
+            _ => anyhow::bail!("set both a required Kraken entry and its schema, or neither"),
+        }
         let root = data_dir.to_owned();
         let cache = tokio::task::spawn_blocking(move || Cache::open(root)).await??;
         Ok(Client::open(cache, hello, self.projection, Arc::new(compiler)).await?)
     }
 }
 
-/// The required entry determines which release owns its companion artifacts.
+/// A required entry determines which release owns its companion artifacts.
+/// Without one, the restored view's own bundle is the release.
 #[derive(Clone)]
 pub(super) struct Active {
     pub(super) view: View,
-    pub(super) entry: ContentId,
+    pub(super) entry: Option<ContentId>,
     pub(super) release: ReleaseId,
+}
+
+impl Active {
+    /// Bytes of a named artifact from the active release.
+    pub(super) fn artifact(&self, name: &str) -> Option<&[u8]> {
+        match self.entry {
+            Some(entry) => self.view.artifact_for(entry, name),
+            None => self.view.artifact(name),
+        }
+    }
 }
 
 pub(super) async fn load(
@@ -74,9 +93,12 @@ pub(super) async fn load(
         "no verified Kraken release"
     );
     let view = client.view().context("missing active Kraken view")?;
-    let active = view
-        .release_for(entry)
-        .context("missing required content entry")?;
+    let active = match entry {
+        Some(entry) => view
+            .release_for(entry)
+            .context("missing required content entry")?,
+        None => view.release().context("missing active Kraken release")?,
+    };
     ensure!(active == required, "cached release differs from assignment");
     Ok(Some(Active {
         view,
@@ -111,8 +133,8 @@ mod tests {
             consumer: "hub".into(),
             environment: "dev".into(),
             projection: pin.projection,
-            required_entry: pin.entry,
-            schema: MESSAGE.into(),
+            required_entry: Some(pin.entry),
+            schema: Some(MESSAGE.into()),
         };
         let active = load(Some(content), &data, &BTreeSet::new(), Some(pin.release)).await?;
         let pack = compile(
@@ -162,8 +184,8 @@ mod tests {
             consumer: "hub".into(),
             environment: "dev".into(),
             projection,
-            required_entry: entry,
-            schema: MESSAGE.into(),
+            required_entry: Some(entry),
+            schema: Some(MESSAGE.into()),
         };
         let restore = |settings, pin| load(settings, &data, &caps, pin);
         assert!(restore(None, Some(release)).await.is_err());
@@ -196,6 +218,26 @@ mod tests {
             ..config()
         };
         assert!(restore(Some(foreign), Some(release)).await.is_err());
+        // A managed node pins the release itself and names no entry.
+        let managed = || Content {
+            required_entry: None,
+            schema: None,
+            ..config()
+        };
+        let active = restore(Some(managed()), Some(release))
+            .await?
+            .context("no release")?;
+        assert_eq!((active.release, active.entry), (release, None));
+        assert!(
+            restore(Some(managed()), Some(ReleaseId::generate()))
+                .await
+                .is_err()
+        );
+        let half = Content {
+            schema: None,
+            ..config()
+        };
+        assert!(restore(Some(half), Some(release)).await.is_err());
 
         // With no binary artifacts, the only blob is the cached manifest.
         let mut shards = fs::read_dir(data.join("kraken-cache-v1/blobs"))?;

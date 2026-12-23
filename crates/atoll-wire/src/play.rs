@@ -141,6 +141,13 @@ pub enum PlayPacket {
         /// Anchor in blocks, in X, Y, Z order.
         position: [f64; 3],
     },
+    /// An entity other than a player or an item display entered view.
+    OtherSpawned {
+        /// World-local entity ID.
+        entity_id: i32,
+        /// Vanilla entity key without namespace, such as `slime`.
+        kind: &'static str,
+    },
     /// Item display fields of an entity data update.
     DisplayData {
         /// World-local entity ID.
@@ -148,13 +155,30 @@ pub enum PlayPacket {
         /// Fields present in this update.
         data: DisplayData,
     },
+    /// An invisible clickable entity entered view.
+    InteractionSpawned {
+        /// World-local entity ID.
+        entity_id: i32,
+        /// Center of the base in blocks, in X, Y, Z order.
+        position: [f64; 3],
+    },
+    /// The clickable size of an interaction entity.
+    InteractionData {
+        /// World-local entity ID.
+        entity_id: i32,
+        /// Edge length of the square base in blocks.
+        width: f32,
+        /// Height in blocks.
+        height: f32,
+    },
     /// A play packet outside this client's observation set.
     Other,
 }
 
-// Decode item display entries. Other entities and entry types are left to
+// Decode item display and interaction entries. Only interactions carry floats
+// at both 8 and 9. Other entities and entry types are left to
 // the server, since skipping them would need every metadata codec.
-fn display_data(input: &mut &[u8]) -> Result<Option<(i32, DisplayData)>, WireError> {
+fn display_data(input: &mut &[u8]) -> Result<PlayPacket, WireError> {
     let entity_id = read_varint(input)?;
     let kind = |t: MetaDataType| t.id(CURRENT_MC_VERSION);
     let floats = |input: &mut &[u8], out: &mut [f32]| {
@@ -165,6 +189,7 @@ fn display_data(input: &mut &[u8]) -> Result<Option<(i32, DisplayData)>, WireErr
     };
     let mut data = DisplayData::default();
     let mut display = false;
+    let (mut width, mut height) = (None, None);
     loop {
         let index = input.get_u8().map_err(WireError::codec)?;
         if index == 0xff {
@@ -181,8 +206,11 @@ fn display_data(input: &mut &[u8]) -> Result<Option<(i32, DisplayData)>, WireErr
             }
         } else if r#type == kind(MetaDataType::FLOAT) {
             let value = input.get_f32_be().map_err(WireError::codec)?;
-            if index == 17 {
-                data.view_range = Some(value);
+            match index {
+                8 => width = Some(value),
+                9 => height = Some(value),
+                17 => data.view_range = Some(value),
+                _ => {}
             }
         } else if r#type == kind(MetaDataType::BYTE) || r#type == kind(MetaDataType::BOOLEAN) {
             input.get_u8().map_err(WireError::codec)?;
@@ -213,13 +241,23 @@ fn display_data(input: &mut &[u8]) -> Result<Option<(i32, DisplayData)>, WireErr
                 .map(|model| model.id.to_string());
             display = true;
         } else {
-            return Ok(None);
+            return Ok(PlayPacket::Other);
         }
     }
     if !input.is_empty() {
         return Err(WireError::Invalid("trailing entity data"));
     }
-    Ok(display.then_some((entity_id, data)))
+    if display {
+        return Ok(PlayPacket::DisplayData { entity_id, data });
+    }
+    Ok(match (width, height) {
+        (Some(width), Some(height)) => PlayPacket::InteractionData {
+            entity_id,
+            width,
+            height,
+        },
+        _ => PlayPacket::Other,
+    })
 }
 
 pub(crate) fn component(input: &mut &[u8]) -> Result<String, WireError> {
@@ -317,8 +355,20 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
                     position: [spawn.position.x, spawn.position.y, spawn.position.z],
                 });
             }
+            if spawn.r#type.0 == i32::from(EntityType::INTERACTION.id) {
+                return Ok(PlayPacket::InteractionSpawned {
+                    entity_id: spawn.entity_id.0,
+                    position: [spawn.position.x, spawn.position.y, spawn.position.z],
+                });
+            }
             if spawn.r#type.0 != i32::from(EntityType::PLAYER.id) {
-                return Ok(PlayPacket::Other);
+                let kind = u16::try_from(spawn.r#type.0)
+                    .ok()
+                    .and_then(EntityType::from_raw);
+                return Ok(PlayPacket::OtherSpawned {
+                    entity_id: spawn.entity_id.0,
+                    kind: kind.map_or("unknown", |kind| kind.resource_name),
+                });
             }
             PlayPacket::EntitySpawned {
                 entity_id: spawn.entity_id.0,
@@ -364,10 +414,7 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
             }
         }
         id::SET_ENTITY_DATA => {
-            return Ok(match display_data(&mut input)? {
-                Some((entity_id, data)) => PlayPacket::DisplayData { entity_id, data },
-                None => PlayPacket::Other,
-            });
+            return display_data(&mut input);
         }
         id::REMOVE_ENTITIES => {
             let count = read_varint(&mut input)?;

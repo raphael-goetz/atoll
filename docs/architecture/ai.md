@@ -340,12 +340,17 @@ A turn sends this to the provider, and nothing else:
 - In Draft mode the JSON Schema of the content kind.
 - In a repair round, the model's earlier answers of the same turn and the
   reason each was rejected.
-- In an item or mob draft, the names, BLAKE3 hashes and kinds of up to 40
+- In an item draft, the names, BLAKE3 hashes and kinds of up to 40
   files of the network's asset library, never their contents. A remote
   provider gets this listing only after someone with `assistant.manage` sets
   `share_library` in `assistant.configure` (**Send names of library files**
   in Studio). It is off by default; drafts then leave asset references out. A
   local provider always gets it.
+- In a menu draft, the IDs and keys of up to 40 released items, only to a
+  local provider. A remote provider learns no more than the item IDs the
+  author writes in the prompt, whatever `share_library` says. A prompt
+  without one is refused before anything is sent. A mob draft treats rigged
+  model entries the same way.
 
 A remote provider also receives the API key in the `Authorization` header.
 Moderation assist uses the same provider and has its own
@@ -386,8 +391,9 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
 
 - **Ask** returns a text answer and calls no operation.
 - **Draft** needs the grant for `kraken.draft.create`, `content.read`, an
-  existing environment and the content schema of this build. All are checked before the model is called, so a turn that
-  could not end in a draft costs nothing. Studio offers Draft only to roles
+  existing environment, the content schema of this build and, for a menu, a
+  released item to show as an icon. All are checked before the model is
+  called, so a turn that could not end in a draft costs nothing. Studio offers Draft only to roles
   that may create drafts, so not to `builder`. It turns a brief into an item, mob or menu proposal. The answer is
   decoded against the content type (`atoll.item`, `atoll.mob`, `atoll.menu`)
   and rejected with a field path and reason if it does not fit. Tern sends
@@ -396,14 +402,24 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
   and open questions, is planned as `kraken.draft.create`. After the user
   applies it, `assistant.stage` plans `kraken.draft.add` in that draft. The
   draft then follows the normal Kraken review. Tern never requests review
-  or release. Studio offers only the Item kind. An item proposal may leave
+  or release. Studio offers the Item and Menu kinds. An item proposal may leave
   out `model` and keeps the look of its base material, or use the exact path
   and hash of a model in the network's asset library. The prompt lists up to
   40 library files; any other reference is rejected, in the turn and again
-  when the proposal is staged. Mobs need a
-  rigged model entry and menus the schema that
-  `kraken.schema.install_interactions` installs, so the
-  API accepts those kinds but Studio does not offer them.
+  when the proposal is staged. Menu is always offered. If its schema or a
+  released item is missing, Tern says what to do and no model is called. A
+  menu answer is checked against the actions in the schema this network has
+  stored, and every item, menu or other entry it names must exist, so a
+  mistake is repaired in the turn. Studio links a staged menu to the entry
+  editor.
+- **Mobs cannot be drafted on a real installation yet**, so Studio does not
+  offer the kind. A mob names a rigged model entry (`atoll.rig`), and no
+  operation, schema installer or editor creates one: **Kraken → Models**
+  only stores the `.bbmodel` file in the asset library, and a release
+  compiles neither rigs nor mobs. Roadmap step 46 (custom mobs) owns the
+  definitions and step 73 (model and mob editor) the editor. The API accepts
+  `mob` and refuses it before the model is called while the network has no
+  such entry.
 - **Operate** plans one mutation the model proposes. Applying it ends the
   exchange; Studio continues to staging only after a Draft turn. The operation must be
   visible to the user and allowed on agent surfaces, so credential
@@ -427,12 +443,17 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
 2. Install the content schemas. `kraken.schema.install_packs` installs
    `atoll.item` and `atoll.mob` with the block, font and HUD schemas.
    `kraken.schema.install_interactions` installs `atoll.menu` and
-   `atoll.npc` with the default action catalog.
+   `atoll.npc` with the default action catalog. Both are buttons in the
+   content explorer of Kraken CMS: **Install pack schemas** and **Install
+   menu and NPC schemas**.
 3. Open **Tern settings** under Network, choose the provider, enter the base
    address and model (and for a remote provider the key and a cost budget
    above zero), save, review the effects and apply, then press **Test connection**.
-4. Open **Tern** in the header, choose Draft, the Item kind and the environment,
-   and describe the content. Review the plan, apply it, then apply the
+4. Open **Tern** in the header, choose Draft, the Item or Menu kind and the
+   environment, and describe the content. A menu needs a released item for
+   its icons, so draft and release an item first. With a remote provider,
+   also write the ID of each item in the prompt: it starts with `cnt_` and is
+   in the address of the item's editor page. Review the plan, apply it, then apply the
    staging plan. Inspect the result under Kraken drafts.
 
 ### Not built yet

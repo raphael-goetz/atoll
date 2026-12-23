@@ -228,7 +228,8 @@ shows its own translation.
 `kraken.schema.install_interactions` installs the `atoll.menu` and `atoll.npc`
 schemas with the default viewer bindings and action catalog on a running host,
 so menu drafts can be created there (item icons also need
-`kraken.schema.install_packs`). Repeating it changes nothing. A differing
+`kraken.schema.install_packs`). In Studio it is **Install menu and NPC
+schemas** in the content explorer of Kraken CMS. Repeating it changes nothing. A differing
 registered version is a conflict.
 
 ### Not done yet
