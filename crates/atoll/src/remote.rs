@@ -1,6 +1,7 @@
 //! Remote dispatch shares the CLI's input parsing with local registry calls.
 
 use std::{
+    collections::HashSet,
     env,
     io::{self, IsTerminal, Read, Write},
     time::Duration,
@@ -161,6 +162,42 @@ pub(super) fn next_step(result: &Value, token: bool) -> Option<String> {
         format!(
             "Review the plan. To apply it, repeat the command with --apply {id} in place of --plan"
         )
+    })
+}
+
+/// Say that `atoll ops list` without a scope leaves out what works on one
+/// network. None if nothing is missing, or if this machine gave the list.
+pub(super) async fn left_out(args: &ArgMatches, listed: &Value) -> Option<String> {
+    if option(args, "scope").is_some() {
+        return None;
+    }
+    let client = Remote::from_args(args).ok()??.client;
+    let networks = client.read::<Vec<Value>>("network.list", &serde_json::json!({}));
+    let Ok(networks) = networks.await else {
+        return Some(
+            "Operations that need a network are not listed. Add --scope '{\"network\":\"<network ID>\"}' to see them".into(),
+        );
+    };
+    let Some(first) = networks.output.first() else {
+        return Some(
+            "Operations that need a network are not listed. Create one with network.create first"
+                .into(),
+        );
+    };
+    let scope = serde_json::json!({"network": first["id"]});
+    let scoped = client.with_scope(serde_json::from_value(scope.clone()).ok()?);
+    let known: HashSet<_> = listed
+        .as_array()?
+        .iter()
+        .filter_map(|op| op["name"].as_str())
+        .collect();
+    let hidden = scoped.discover().await.ok()?;
+    let hidden = hidden
+        .iter()
+        .filter(|op| !known.contains(op.name.as_str()))
+        .count();
+    (hidden > 0).then(|| {
+        format!("{hidden} more operations need a network. Add --scope '{scope}' to see them")
     })
 }
 

@@ -44,7 +44,11 @@ fn explain(root: &Value, path: &Path, message: &str) -> ApiError {
         && fields(&schemas).contains(&name)
     {
         let path = join(&at, name);
-        return invalid(path.clone(), format!("Missing required field `{path}`"));
+        let error = invalid(path.clone(), format!("Missing required field `{path}`"));
+        return match form(root, &schemas, name) {
+            Some(form) => error.with_guidance(format!("Send {place} in this form: {form}")),
+            None => error,
+        };
     }
     // The path of an unknown field ends with that field, one step further.
     if rest <= 1
@@ -101,6 +105,30 @@ fn explain(root: &Value, path: &Path, message: &str) -> ApiError {
         format!("Invalid value in {place}. Check it against the operation schema")
     };
     invalid(at, message)
+}
+
+/// The required fields of the object that lacks `name`, each with its type in
+/// place of a value.
+fn form(root: &Value, schemas: &[&Value], name: &str) -> Option<Value> {
+    let (properties, required) = schemas.iter().find_map(|schema| {
+        let required = schema["required"].as_array()?;
+        let named = required.iter().any(|field| field == name);
+        Some((schema["properties"].as_object()?, required)).filter(|_| named)
+    })?;
+    let fields = required.iter().filter_map(Value::as_str).take(LISTED);
+    Some(
+        fields
+            .filter_map(|field| {
+                let types = types(&expand(root, [properties.get(field)?]));
+                let kind = if types.is_empty() {
+                    "value".to_owned()
+                } else {
+                    types.join(" or ")
+                };
+                Some((field.to_owned(), json!(format!("<{kind}>"))))
+            })
+            .collect(),
+    )
 }
 
 fn list(names: &[&str]) -> String {
@@ -356,6 +384,22 @@ mod tests {
             let error = reject(input.clone());
             assert_eq!(error.details["path"], path, "{input}: {error}");
             assert_eq!(error.message, text, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_missing_field_shows_the_form_of_a_valid_input() {
+        for (input, form) in [
+            (
+                json!({}),
+                r#"Send the input in this form: {"node_id":"<string>"}"#,
+            ),
+            (
+                json!({"node_id":"a","ports":[{"first":1}]}),
+                r#"Send `ports[0]` in this form: {"first":"<integer>","last":"<integer>"}"#,
+            ),
+        ] {
+            assert_eq!(reject(input).guidance(), Some(form));
         }
     }
 

@@ -80,12 +80,20 @@ async fn main() -> anyhow::Result<ExitCode> {
     };
     match result {
         Ok(value) => {
+            let left_out = if listing(&matches) && !matches.get_flag("json") {
+                remote::left_out(&matches, &value).await
+            } else {
+                None
+            };
             let mut out = io::stdout().lock();
             if matches.get_flag("json") {
                 serde_json::to_writer(&mut out, &value)?;
                 writeln!(out)?;
             } else {
                 human_output(&mut out, &matches, &value)?;
+                if let Some(line) = left_out {
+                    writeln!(out, "{line}")?;
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -115,6 +123,13 @@ async fn main() -> anyhow::Result<ExitCode> {
             Ok(exit_code(error.code))
         }
     }
+}
+
+/// Whether the command is `atoll ops list`.
+fn listing(matches: &ArgMatches) -> bool {
+    matches
+        .subcommand_matches("ops")
+        .is_some_and(|ops| ops.subcommand_name() == Some("list"))
 }
 
 fn exit_code(code: ErrorCode) -> ExitCode {

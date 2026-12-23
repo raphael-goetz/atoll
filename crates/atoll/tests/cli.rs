@@ -1248,3 +1248,54 @@ fn a_sign_in_that_waits_for_the_password_keeps_what_others_saved() {
         assert_eq!(printed(&status)["server"], json!(server));
     }
 }
+
+#[test]
+fn a_list_without_a_network_says_what_it_leaves_out() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    signed_in(home.path(), &base, &password);
+    let run = |args: &[&str]| person(home.path(), "", args);
+    let last = |args: &[&str]| {
+        let output = command()
+            .env("HOME", home.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        text.lines().last().unwrap().to_owned()
+    };
+    assert!(last(&["ops", "list"]).contains("network.create"));
+
+    let input = r#"{"name":"list","budget":{"cpu_millis":1000,"memory_mib":1024}}"#;
+    let create = ["ops", "call", "network.create", "--input", input];
+    let plan = printed(&run(&[&create[..], &["--plan"]].concat()));
+    let id = plan["output"]["plan_id"].as_str().unwrap();
+    let digest = plan["output"]["digest"].as_str().unwrap();
+    let apply = [&create[..], &["--apply", id, "--approve-plan", digest]].concat();
+    let network = printed(&run(&apply))["output"]["id"].clone();
+    let scope = json!({ "network": network }).to_string();
+
+    let names = |args: &[&str]| -> Vec<String> {
+        let list = printed(&run(args));
+        let name = |op: &Value| op["name"].as_str().unwrap().to_owned();
+        list.as_array().unwrap().iter().map(name).collect()
+    };
+    let all = names(&["ops", "list"]);
+    let scoped = names(&["ops", "list", "--scope", &scope]);
+    let hidden = scoped.iter().filter(|name| !all.contains(name)).count();
+    assert!(scoped.iter().any(|name| name == "player.resolve"));
+    assert!(!all.iter().any(|name| name == "player.resolve"));
+    assert_eq!(
+        last(&["ops", "list"]),
+        format!("{hidden} more operations need a network. Add --scope '{scope}' to see them")
+    );
+    assert!(!last(&["ops", "list", "--scope", &scope]).contains("--scope"));
+
+    let error = refused(&run(&["ops", "call", "instance.list"]), 7);
+    assert_eq!(error.message, "Missing required field `network_id`");
+    let form = error.details["guidance"].as_str().unwrap();
+    assert!(form.contains(r#"{"network_id":"<string>"}"#), "{form}");
+}
