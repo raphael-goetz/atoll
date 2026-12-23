@@ -461,6 +461,7 @@ fn stream<L: Locator>(
         Ok(found)
     };
     let mut failure = None;
+    history.forget(network, &privacy::erased(tx, network)?)?;
     let page = history.public_since(
         network,
         input.after,

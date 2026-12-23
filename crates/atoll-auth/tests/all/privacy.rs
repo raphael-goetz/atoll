@@ -972,12 +972,20 @@ async fn an_erasure_reaches_the_chat_buffer() {
     assert!(found.contains("synthetic one"));
     let shown = lookup(kept).await.unwrap().to_string();
     assert!(shown.contains(&f.reference.to_string()));
+    let page = json!({"limit":10});
+    let stream = host.read(&staff, "chat.stream", page.clone()).await;
+    assert!(stream.unwrap().to_string().contains("synthetic one"));
 
     let request = json!({"reference":f.reference, "reason":"subject_request"});
     let erase: JobRef =
         serde_json::from_value(host.change(&staff, "privacy.erase", request).await).unwrap();
     host.finish(&staff, erase).await;
 
+    // The first read after the erasure, so no other operation helped.
+    let stream = host.read(&staff, "chat.stream", page).await.unwrap();
+    let messages = stream["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], json!(kept));
     assert_eq!(lookup(theirs).await.unwrap_err().code, ErrorCode::NotFound);
     let shown = lookup(kept).await.unwrap().to_string();
     assert!(shown.contains("synthetic two"));
