@@ -240,7 +240,11 @@ async fn mobs_require_a_published_definition_and_reach_the_node_once_approved() 
         ("mob.clear", target.clone(), Command::Clear(None)),
     ] {
         let descriptor = host.registry.descriptor(name).unwrap();
-        assert_eq!(descriptor.risk, Risk::Write);
+        let risk = match expected {
+            Command::Spawn(..) => Risk::Write,
+            Command::Clear(_) => Risk::Destructive,
+        };
+        assert_eq!(descriptor.risk, risk);
         assert_eq!(descriptor.capability, CONSOLE_GRANT);
         host.operator().denied(name, input.clone()).await;
         let plan = staff.plan(name, &input).await;
@@ -258,5 +262,33 @@ async fn mobs_require_a_published_definition_and_reach_the_node_once_approved() 
         let command = delivery.queued.command.strip_prefix(PREFIX).unwrap();
         assert_eq!(serde_json::from_str::<Command>(command).unwrap(), expected);
         cursor["console"][0]["after"] = json!(receipt.sequence);
+    }
+
+    // Before anything is removed, the plan says how many mobs that are.
+    let unknown = staff.plan("mob.clear", &target).await.impact;
+    assert_eq!(unknown.changes["mobs"], Value::Null);
+    let snapshot = f.node.poll(&host).await;
+    let mut heartbeat = f.node.ready_heartbeat(&snapshot);
+    let gone = ContentId::generate();
+    heartbeat["instances"][0]["runtime"]["mobs"] = json!({
+        mob.to_string(): {"live": 3, "saved": 0},
+        gone.to_string(): {"live": 0, "saved": 2},
+    });
+    node.change(control::NODE_HEARTBEAT, heartbeat).await;
+    for (kind, live, saved) in [(Some(mob), 3, 0), (Some(gone), 0, 2), (None, 3, 2)] {
+        let mut input = target.clone();
+        input["mob"] = json!(kind);
+        let impact = staff.plan("mob.clear", &input).await.impact;
+        assert_eq!(
+            impact.changes["mobs"],
+            json!({"live": live, "saved": saved})
+        );
+        assert!(impact.approvals.contains(&"ops.production".to_owned()));
+        assert!(
+            impact
+                .recovery
+                .iter()
+                .any(|text| text.contains("do not come back"))
+        );
     }
 }

@@ -495,6 +495,7 @@ async fn sample(
         arena.last_command = completed;
         arena
     });
+    report.mobs = crate::mobs::tally(engine);
     report.connections = Some(report.metrics.players);
     report.participants = Some(report.metrics.participants);
     report.phase = match report.phase {

@@ -1,12 +1,13 @@
 //! Spawn and clear custom mobs of a published release on a running instance.
 //! Uses the same transactional console relay and permission as `actor.spawn`.
-//! The receipt confirms queueing. Only the running instance knows how many
-//! mobs it has and whether its release is the requested one.
+//! The receipt confirms queueing. Only the running instance knows whether its
+//! release is the requested one. The number of mobs in a plan is from its last
+//! report.
 
-use atoll_control::{Boundary, Change, Prepared};
+use atoll_control::{Boundary, Change, ListInstances, Prepared, Query, RuntimeReport};
 use atoll_store::{BlobId, ReadTransaction, Store};
 use atoll_types::{
-    ApiError, ContentId, ErrorCode, GroupId, InstanceId, NetworkId, ReleaseId, Timestamp,
+    ApiError, ContentId, ErrorCode, GroupId, Impact, InstanceId, NetworkId, ReleaseId, Timestamp,
     instances::{ConsoleCommand, ConsoleReceipt},
 };
 use schemars::JsonSchema;
@@ -71,9 +72,17 @@ trait Action: Serialize + serde::de::DeserializeOwned + JsonSchema + Send + 'sta
         store: &Store,
         scope: Boundary,
     ) -> Result<Command, ApiError>;
+
+    /// How to undo it.
+    const RECOVERY: &'static str;
+
+    /// What the plan says about the mobs on the server.
+    fn affected(&self, _: Option<&RuntimeReport>, _: &mut Impact) {}
 }
 
 impl Action for Spawn {
+    const RECOVERY: &'static str = "Remove mobs with mob.clear.";
+
     fn command(
         &self,
         tx: &impl ReadTransaction,
@@ -99,6 +108,36 @@ impl Action for Spawn {
 }
 
 impl Action for Clear {
+    const RECOVERY: &'static str = "Removed mobs do not come back. Their places and health are lost. Place new ones with mob.spawn.";
+
+    fn affected(&self, report: Option<&RuntimeReport>, impact: &mut Impact) {
+        let which = if self.mob.is_some() {
+            "mobs of this kind"
+        } else {
+            "mobs of every kind"
+        };
+        let Some(mobs) = report.and_then(|report| report.mobs.as_ref()) else {
+            impact.changes["mobs"] = serde_json::Value::Null;
+            impact.warnings.push(format!(
+                "Removes all {which} for good. The server has not reported how many it has."
+            ));
+            return;
+        };
+        let (live, saved) = mobs
+            .iter()
+            .filter(|(kind, _)| self.mob.is_none_or(|mob| mob == **kind))
+            .fold((0_u32, 0_u32), |(live, saved), (_, mobs)| {
+                (
+                    live.saturating_add(mobs.live),
+                    saved.saturating_add(mobs.saved),
+                )
+            });
+        impact.changes["mobs"] = json!({"live": live, "saved": saved});
+        impact.warnings.push(format!(
+            "Removes all {which} for good: {live} in the world and {saved} saved for a later release."
+        ));
+    }
+
     fn command(
         &self,
         _: &impl ReadTransaction,
@@ -140,9 +179,21 @@ impl<A: Action> Change for Request<A> {
             "instance": self.instance_id, "generation": self.generation, "action": self.action,
         });
         prepared.impact.recovery = vec![
-            "Delivery is queued. Check instance logs for rejection. Remove mobs with mob.clear."
-                .into(),
+            "Delivery is queued. Check instance logs for rejection.".into(),
+            A::RECOVERY.into(),
         ];
+        let instances = ListInstances {
+            network_id: self.network_id,
+            group_id: Some(self.group_id),
+        }
+        .query(tx, scope)?;
+        let instance = instances
+            .iter()
+            .find(|i| i.assignment.id == self.instance_id);
+        self.action.affected(
+            instance.and_then(|i| i.runtime.as_ref()),
+            &mut prepared.impact,
+        );
         if let Command::Spawn(_, _, registry, ..) = command {
             prepared.observed["registry"] = json!(registry);
         }

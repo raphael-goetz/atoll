@@ -1,11 +1,11 @@
 //! The node checks each local registration against the immutable launch inputs.
 //! Control checks the same contract before retaining observations.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_observe::RuntimeMetrics;
 use atoll_store::BlobId;
-use atoll_types::{ApiError, ReleaseId};
+use atoll_types::{ApiError, ContentId, ReleaseId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -163,6 +163,19 @@ pub struct MatchReport {
     pub players: u32,
 }
 
+/// Most kinds of mobs one report may list. Keeps the report within a link frame.
+pub const MAX_MOB_KINDS: usize = 128;
+
+/// Custom mobs of one kind on one server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MobTally {
+    /// In the world now.
+    pub live: u32,
+    /// Kept in the world's file until a release has their kind again.
+    pub saved: u32,
+}
+
 /// One observation on an authenticated, generation-specific runtime link.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -195,6 +208,10 @@ pub struct RuntimeReport {
     /// Match slots, reported only by arena generations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena: Option<ArenaReport>,
+    /// Custom mobs by permanent identity. Missing means unknown: the release
+    /// has none, or more than 128 kinds are present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobs: Option<BTreeMap<ContentId, MobTally>>,
 }
 
 fn runtime_tag(name: &str) -> bool {
@@ -242,6 +259,9 @@ impl RuntimeReport {
                     "Report 1 to 32 slots and at most that many matches with unique numbers, map names and states",
                 ));
             }
+        }
+        if self.mobs.as_ref().is_some_and(|m| m.len() > MAX_MOB_KINDS) {
+            return Err(invalid("mobs", "Report up to 128 kinds of mobs"));
         }
         let valid_outcome = match &self.outcome {
             Some(outcome) => outcome.valid_for(self.phase, expected.writable),

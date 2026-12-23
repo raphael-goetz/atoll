@@ -2,9 +2,10 @@
 //! before play and apply the reserved `mob.spawn` and `mob.clear` console
 //! lines (`atoll:mob `).
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
+use atoll_control::{MAX_MOB_KINDS, MobTally};
 use atoll_kraken::client::View;
 use atoll_ops::{
     actors::REGISTRY_ARTIFACT,
@@ -13,10 +14,10 @@ use atoll_ops::{
 use atoll_pack::compiler::{ReleaseMobs, release_mobs};
 use atoll_pumpkin::{
     RunningEngine,
-    mobs::{MobContent, MobKind},
+    mobs::{MobContent, MobCount, MobKind},
 };
 use atoll_store::BlobId;
-use atoll_types::ReleaseId;
+use atoll_types::{ContentId, ReleaseId};
 use tracing::info;
 
 /// Rigs and mobs of one release with the pins a command has to name.
@@ -86,6 +87,18 @@ pub(crate) fn install(engine: &RunningEngine, content: Option<&Content>) -> Resu
     Ok(())
 }
 
+/// Mobs by kind for the runtime report. Absent without mobs in the release, or
+/// with too many kinds for a report.
+pub(crate) fn tally(engine: &RunningEngine) -> Option<BTreeMap<ContentId, MobTally>> {
+    let counts = engine.mobs()?.counts();
+    (counts.len() <= MAX_MOB_KINDS).then(|| {
+        counts
+            .into_iter()
+            .map(|(kind, MobCount { live, saved })| (kind, MobTally { live, saved }))
+            .collect()
+    })
+}
+
 /// Only lines outside the reserved prefix return false. A malformed reserved
 /// line never reaches the game command dispatcher.
 pub(crate) fn handle(
@@ -114,7 +127,11 @@ pub(crate) fn handle(
         }
         Command::Clear(kind) => {
             let removed = mobs.clear(kind);
-            info!(removed, "mobs cleared by operator");
+            info!(
+                live = removed.live,
+                saved = removed.saved,
+                "mobs cleared by operator"
+            );
         }
     }
     Ok(true)
