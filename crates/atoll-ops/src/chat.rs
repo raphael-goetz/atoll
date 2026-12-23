@@ -5,6 +5,7 @@ use atoll_chat::{
     config,
     evidence::{History, Investigation},
     filter::CompiledFilter,
+    privacy,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -155,6 +156,16 @@ struct List {
     limit: u16,
 }
 
+/// The attached history, after dropping every player erased by now. The
+/// listener does the same on its next refresh.
+fn history(ctx: &Context, network: NetworkId) -> Result<&History, ApiError> {
+    let history = ctx.service::<History>()?;
+    let store = &ctx.service::<WriteServices>()?.store;
+    let erased = store.read(|tx| Ok(privacy::erased(tx, network)?))?;
+    history.forget(network, &erased)?;
+    Ok(history)
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Lookup {
@@ -254,8 +265,7 @@ query!(
     Vec<DeliveryRecord>,
     |ctx, network, input| {
         staff(&ctx)?;
-        ctx.service::<History>()?
-            .records(network, input.limit, Timestamp::now())
+        history(&ctx, network)?.records(network, input.limit, Timestamp::now())
     }
 );
 
@@ -268,8 +278,7 @@ query!(
     Evidence,
     |ctx, network, input| {
         staff(&ctx)?;
-        ctx.service::<History>()?
-            .public(network, input.id, Timestamp::now())
+        history(&ctx, network)?.public(network, input.id, Timestamp::now())
     }
 );
 
@@ -285,7 +294,7 @@ query!(
             return Err(denied());
         }
         let grant = ctx.service::<Investigation>().map_err(|_| denied())?;
-        ctx.service::<History>()?.investigate(
+        history(&ctx, network)?.investigate(
             network,
             staff(&ctx)?,
             input.case_id,
@@ -312,8 +321,7 @@ query!(
             return Err(denied());
         }
         let participant = principal.id.parse().map_err(|_| denied())?;
-        ctx.service::<History>()?
-            .participant(network, participant, input.id, Timestamp::now())
+        history(&ctx, network)?.participant(network, participant, input.id, Timestamp::now())
     }
 );
 
@@ -453,6 +461,7 @@ fn stream<L: Locator>(
         Ok(found)
     };
     let mut failure = None;
+    history.forget(network, &privacy::erased(tx, network)?)?;
     let page = history.public_since(
         network,
         input.after,

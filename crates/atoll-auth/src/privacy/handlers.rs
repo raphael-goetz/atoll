@@ -142,6 +142,7 @@ pub(super) fn builtins() -> Vec<Source> {
         super::integrations::annotations(),
         super::cases::source(),
         super::appeals::source(),
+        super::chat::source(),
         super::integrations::discord(),
         Source {
             name: "social",

@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use atoll_moderation::{
-    cases,
+    cases::{self, Status},
     decisions::{self, Assessment, Change, Confirmation},
 };
 use atoll_store::{ReadTransaction, Storage, WriteTx};
@@ -160,6 +160,15 @@ fn check_issue(
     if case.subject != issue.subject {
         return Err(invalid(
             "case_id: this case is about another player. Open a case about the subject with moderation.case.open",
+        ));
+    }
+    if case.status == Status::Resolved {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            format!(
+                "case_id: {} is resolved. Open a new case about the subject with moderation.case.open",
+                case.id
+            ),
         ));
     }
     Ok(())

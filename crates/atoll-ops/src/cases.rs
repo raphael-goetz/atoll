@@ -1,6 +1,8 @@
 //! Report and case operations. The network, reporter and staff identity come
 //! from authentication. Case references in input never grant evidence access.
 
+use std::sync::Arc;
+
 use atoll_chat::evidence::History;
 use atoll_moderation::cases::{
     self, Case, Edit, EventKind, Filed, Filing, Reporter, Resolution, Status,
@@ -17,6 +19,7 @@ use serde_json::{Value, json};
 use crate::{
     Context, Impact, Mutation, Operation, Preview, PrincipalKind, ReadOperation, RegistrationError,
     Registry, Risk, WriteServices, encode,
+    moderation_staff::{MANAGE, StaffAccounts},
 };
 
 const EVIDENCE: &str = "moderation.evidence";
@@ -63,6 +66,7 @@ pub(super) fn audit_target(name: &str, input: &Value) -> Option<String> {
         "moderation.case.get"
         | "moderation.case.claim"
         | "moderation.case.comment"
+        | "moderation.case.reassign"
         | "moderation.case.resolve" => input.get("id")?.as_str()?.parse::<CaseId>().ok()?,
         _ => return None,
     };
@@ -156,6 +160,9 @@ impl Mutation for FileReport {
         let (network, reporter) = player(ctx)?;
         let statement = CaseId::generate();
         let now = Timestamp::now();
+        if let Ok(history) = ctx.service::<History>() {
+            history.forget(network, &atoll_chat::privacy::erased(tx, network)?)?;
+        }
         let evidence = match ctx.service::<History>() {
             Ok(history) if input.messages.is_empty() => {
                 history.freeze_recent_public(network, reporter, input.subject, statement, now)?
@@ -215,7 +222,7 @@ impl Operation for OpenCase {
 }
 
 fn known(ctx: &Context, network: NetworkId, subject: PlayerRef) -> Result<(), ApiError> {
-    if let Ok(players) = ctx.service::<std::sync::Arc<dyn crate::social::PlayerReferences>>()
+    if let Ok(players) = ctx.service::<Arc<dyn crate::social::PlayerReferences>>()
         && !players.known(network, subject)?
     {
         return Err(ApiError::new(
@@ -416,7 +423,10 @@ macro_rules! edit {
             ) -> Result<CaseView, ApiError> {
                 let (network, actor) = staff(ctx)?;
                 let change = match input.change {
-                    Change::Claim => Edit::Claim,
+                    Change::Claim => {
+                        let case = cases::get(tx, network, input.id)?;
+                        departed(ctx, network, &case)?.map_or(Edit::Claim, Edit::TakeOver)
+                    }
                     Change::Comment(text) => Edit::Comment(text),
                     Change::Resolve { resolution, note } => Edit::Resolve(resolution, note),
                 };
@@ -442,6 +452,18 @@ macro_rules! edit {
     };
 }
 
+/// The assignee of a claimed case who can no longer moderate this network.
+/// Without the identity service every claim counts as live.
+fn departed(ctx: &Context, network: NetworkId, case: &Case) -> Result<Option<AccountId>, ApiError> {
+    let Some(assignee) = case.assignee.filter(|_| case.status == Status::Claimed) else {
+        return Ok(None);
+    };
+    let Ok(accounts) = ctx.service::<Arc<dyn StaffAccounts>>() else {
+        return Ok(None);
+    };
+    Ok((!accounts.moderates(network, assignee)?).then_some(assignee))
+}
+
 trait Accepts {
     fn accepts(change: &Change) -> bool;
 }
@@ -462,11 +484,17 @@ fn revise<O: Mutation + Accepts>(
         ));
     }
     let case = cases::get(tx, network, input.id)?;
+    let mut changes = json!({"case": input.id, "revision": case.revision, "change": input.change});
+    if matches!(input.change, Change::Claim)
+        && let Some(from) = departed(ctx, network, &case)?
+    {
+        changes["takes_over_from"] = json!(from);
+    }
     // The plan pins the observed revision. A concurrent edit invalidates it.
     Ok(Preview {
         observed: json!(case.revision),
         impact: Impact {
-            changes: json!({"case": input.id, "revision": case.revision, "change": input.change}),
+            changes,
             resources: vec![format!("moderation.case:{}", input.id)],
             ..Impact::default()
         },
@@ -478,7 +506,7 @@ edit!(
     "moderation.case.claim",
     "moderation.read",
     "Claim an open case",
-    "Supply the observed revision and change claim. Exactly one concurrent claim wins. The loser receives a conflict and must refresh.",
+    "Supply the observed revision and change claim. Exactly one concurrent claim wins. The loser receives a conflict and must refresh. A case whose assignee can no longer moderate this network can be claimed too.",
     Change::Claim
 );
 edit!(
@@ -497,6 +525,107 @@ edit!(
     "Only the assignee can resolve. Record no_action or the sanction decided through sanction.issue.",
     Change::Resolve { .. }
 );
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReassignInput {
+    id: CaseId,
+    /// Revision you last observed. A stale value returns a conflict.
+    expected_revision: u64,
+    /// Moderator who takes the case. Omit to release it to the open cases.
+    #[serde(default)]
+    assignee: Option<AccountId>,
+}
+
+/// Ownership after the change, without case content.
+#[derive(Serialize, JsonSchema)]
+struct Ownership {
+    id: CaseId,
+    revision: u64,
+    status: Status,
+    assignee: Option<AccountId>,
+}
+
+struct Reassign;
+
+impl Operation for Reassign {
+    type Input = ReassignInput;
+    type Output = Ownership;
+    const NAME: &'static str = "moderation.case.reassign";
+    const SUMMARY: &'static str = "Give an unresolved case to another moderator or release it";
+    const DESCRIPTION: &'static str = "For staff directory managers, also while the current assignee is still on the team. The new assignee needs moderation.read and moderation.sanction in this network and must not have issued a sanction whose appeal is pending. The timeline records who moved the case, from whom and to whom.";
+    const RISK: Risk = Risk::Write;
+    const CAPABILITY: &'static str = MANAGE;
+    const IDEMPOTENT: bool = true;
+}
+
+impl Mutation for Reassign {
+    const PRIVATE_EVENTS: bool = true;
+
+    fn audit_target(output: &Ownership, _: &Impact) -> String {
+        cases::audit_reference(output.id)
+    }
+
+    fn normalized_input(input: &ReassignInput, _: &Value) -> Result<Value, ApiError> {
+        encode(input)
+    }
+
+    // Apply recomputes this, so the new assignee's rights are checked live.
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &ReassignInput,
+        tx: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let (network, _) = staff(ctx)?;
+        let case = cases::get(tx, network, input.id)?;
+        cases::check_reassign(tx, network, &case, input.assignee)?;
+        if let Some(assignee) = input.assignee
+            && !ctx
+                .service::<Arc<dyn StaffAccounts>>()?
+                .moderates(network, assignee)?
+        {
+            return Err(ApiError::new(
+                ErrorCode::InvalidInput,
+                "assignee: this account cannot moderate this network. It needs a role with both moderation.read and moderation.sanction, such as moderator. Assign one first, or name another moderator",
+            ));
+        }
+        let from = case.assignee.filter(|_| case.status == Status::Claimed);
+        Ok(Preview {
+            observed: json!(case.revision),
+            impact: Impact {
+                changes: json!({"case": input.id, "revision": case.revision,
+                    "from": from, "to": input.assignee}),
+                resources: vec![format!("moderation.case:{}", input.id)],
+                ..Impact::default()
+            },
+        })
+    }
+
+    fn apply(
+        &self,
+        ctx: &Context,
+        input: ReassignInput,
+        tx: &mut WriteTx,
+    ) -> Result<Ownership, ApiError> {
+        let (network, by) = staff(ctx)?;
+        let case = cases::reassign(
+            tx,
+            network,
+            input.id,
+            input.expected_revision,
+            by,
+            input.assignee,
+            Timestamp::now(),
+        )?;
+        Ok(Ownership {
+            id: case.id,
+            revision: case.revision,
+            status: case.status,
+            assignee: case.assignee,
+        })
+    }
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -541,5 +670,6 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read(List)?;
     registry.register_mutation(CaseEdit::<0>)?;
     registry.register_mutation(CaseEdit::<1>)?;
-    registry.register_mutation(CaseEdit::<2>)
+    registry.register_mutation(CaseEdit::<2>)?;
+    registry.register_mutation(Reassign)
 }

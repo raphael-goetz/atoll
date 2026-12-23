@@ -1,7 +1,10 @@
 //! Drive real dispatches against a virtual server clock. All text is synthetic.
 #![cfg(test)]
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 use atoll_chat::{
     Audience, Enforcement, Pipeline, Preference,
@@ -99,6 +102,90 @@ impl<const N: usize> Audience for Peers<N> {
         } else {
             Preference::Receive
         }
+    }
+}
+
+#[test]
+fn an_erased_player_leaves_every_buffer_and_is_not_captured_again() {
+    let network = NetworkId::generate();
+    let mut config = Configuration::default();
+    let limit = Window {
+        seconds: 60,
+        ..Window::default()
+    };
+    capture(&mut config, "direct", Some(limit));
+    let mut pipe = Pipeline::new(network, config).unwrap();
+    let peers = Peers::new();
+    let [erased, other, _] = peers.0;
+    let history = pipe.history();
+    let theirs = peers.send(&mut pipe, erased, Route::Public, "synthetic one", 0);
+    let private = peers.send(&mut pipe, erased, Route::Direct(other), "synthetic two", 1);
+    let kept = peers.send(&mut pipe, other, Route::Public, "synthetic three", 2);
+    let shown = |history: &atoll_chat::evidence::History, id| {
+        let evidence = history.public(network, id, at(9)).unwrap();
+        serde_json::to_string(&evidence).unwrap()
+    };
+    assert!(shown(&history, kept.record.id).contains(&erased.to_string()));
+
+    let players = BTreeSet::from([erased]);
+    fails(
+        history.forget(NetworkId::generate(), &players),
+        ErrorCode::Forbidden,
+    );
+    let before = history.expire(at(9)).unwrap();
+    history.forget(network, &players).unwrap();
+    fails(
+        history.public(network, theirs.record.id, at(9)),
+        ErrorCode::NotFound,
+    );
+    fails(
+        history.participant(network, other, private.record.id, at(9)),
+        ErrorCode::NotFound,
+    );
+    let text = shown(&history, kept.record.id);
+    assert!(text.contains("synthetic three"));
+    assert!(!text.contains(&erased.to_string()));
+    let after = history.expire(at(9)).unwrap();
+    assert_eq!((before.entries, after.entries), (2, 1));
+    assert!(after.bytes < before.bytes);
+
+    // A session that ends a moment later does not refill the buffer.
+    let late = peers.send(&mut pipe, erased, Route::Public, "synthetic four", 3);
+    let reply = peers.send(&mut pipe, other, Route::Public, "synthetic five", 4);
+    history.forget(network, &players).unwrap();
+    fails(
+        history.public(network, late.record.id, at(9)),
+        ErrorCode::NotFound,
+    );
+    assert!(!shown(&history, reply.record.id).contains(&erased.to_string()));
+
+    // Usage accounting still empties the buffer exactly.
+    assert_eq!(history.expire(at(999_000)).unwrap(), Occupancy::default());
+}
+
+#[test]
+fn erasure_rows_outlive_the_longest_window_and_are_pruned() {
+    use atoll_chat::privacy;
+    use atoll_store::{Storage, Store};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let player = PlayerRef::generate();
+    store
+        .write(|tx| Ok(privacy::erase(tx, network, player, at(0))?))
+        .unwrap();
+    let hours = |n: u64| at(n * 3_600_000);
+    for (now, rows) in [(hours(24), 1), (hours(25), 0)] {
+        let due = store.read(|tx| Ok(privacy::preview(tx, now)?)).unwrap();
+        let pruned = store.write(|tx| Ok(privacy::retain(tx, now)?)).unwrap();
+        assert_eq!((due, pruned), (1 - rows, 1 - rows));
+        let erased = store.read(|tx| Ok(privacy::erased(tx, network)?)).unwrap();
+        assert_eq!(erased.len(), rows);
+        let elsewhere = store
+            .read(|tx| Ok(privacy::erased(tx, NetworkId::generate())?))
+            .unwrap();
+        assert!(elsewhere.is_empty());
     }
 }
 

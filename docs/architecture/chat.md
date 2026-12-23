@@ -372,6 +372,13 @@ that reporter. The owned case copy includes the outcomes, exact displays,
 audiences, capture and preservation times and a BLAKE3 digest. Never send the
 case copy to the reporter. Missing and expired references are unavailable.
 Step 84 owns atomic case persistence, integrity checks and review access.
+An [erasure](privacy.md#durability-and-erasure) commits a row in
+`chat.erasures`. Every registry read applies it first, and every listener
+applies it with its next policy refresh, about once a second: the player's
+messages leave the buffers, their reference leaves the recipient lists of
+other messages, and nothing of theirs is captured again. Text that others
+wrote stays. Messages waiting in the relay for another proxy are dropped too.
+The row is pruned after 25 hours, when no window can reach back.
 Restarting the process discards ordinary buffers and local quota state. Preserved case copies follow the [case retention](cases.md#retention-and-erasure).
 
 ## Reproduce the checks

@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use atoll_auth::{Authenticator, Scope, players::Subject};
-use atoll_moderation::appeals;
+use atoll_moderation::{appeals, policy::address_range};
 use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
 use atoll_store::{Storage, Store};
 use atoll_types::{
@@ -488,4 +488,473 @@ async fn evidence_references_need_the_evidence_duty() {
     let text = view.to_string();
     assert!(text.contains("Griefing at spawn"), "{text}");
     assert!(!text.contains("screenshot ref 7"), "{text}");
+}
+
+impl Team {
+    // Withdraw the moderator role as the guide describes.
+    async fn dismiss(&self, network: NetworkId, staff: &Context) {
+        confirmed(
+            &self.registry,
+            &self.admin,
+            "role.assign",
+            json!({"account_id":staff.principal.id, "scope":Scope::Network(network),
+                "role":"moderator", "remove":true}),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn case(&self, reader: &Context, id: CaseId) -> Value {
+        let input = json!({"id":id});
+        let view = read(&self.registry, reader, "moderation.case.get", input).await;
+        view.unwrap()["case"].take()
+    }
+
+    async fn claim(&self, actor: &Context, reader: &Context, id: CaseId) -> Result<(), ApiError> {
+        let revision = self.case(reader, id).await["revision"].clone();
+        let input = json!({"id":id, "expected_revision":revision, "change":"claim"});
+        confirmed(&self.registry, actor, "moderation.case.claim", input)
+            .await
+            .map(drop)
+    }
+
+    async fn reassign(
+        &self,
+        actor: &Context,
+        reader: &Context,
+        id: CaseId,
+        to: Option<&Context>,
+    ) -> Result<Value, ApiError> {
+        let revision = self.case(reader, id).await["revision"].clone();
+        let assignee = to.map(|staff| staff.principal.id.clone());
+        let input = json!({"id":id, "expected_revision":revision, "assignee":assignee});
+        confirmed(&self.registry, actor, "moderation.case.reassign", input).await
+    }
+
+    // A ban by `issuer` under a new case, appealed in game.
+    async fn appealed(&self, network: NetworkId, issuer: &Context) -> (CaseId, Value) {
+        let subject = self.player(network);
+        let case = self.open_case(issuer, subject).await;
+        let issued = confirmed(
+            &self.registry,
+            issuer,
+            "sanction.issue",
+            ban(subject, case, 0, 3600),
+        )
+        .await
+        .unwrap();
+        let sanction = serde_json::from_value(issued["id"].clone()).unwrap();
+        let now = Timestamp::now();
+        let filed = self
+            .store
+            .write(|tx| {
+                Ok(appeals::file(
+                    tx,
+                    network,
+                    subject,
+                    sanction,
+                    "It was my brother",
+                    appeals::Via::Game,
+                    now,
+                )?)
+            })
+            .unwrap();
+        (case, json!(filed.id))
+    }
+
+    async fn audited(&self, operation: &str, actor: &Context) -> usize {
+        let input = json!({"operation":operation, "actor":actor.principal.id,
+            "outcome":"success", "limit":100});
+        let page = read(&self.registry, &self.admin, "audit.query", input).await;
+        page.unwrap()["items"].as_array().unwrap().len()
+    }
+}
+
+fn moved(case: &Value, by: &Context, from: Option<&Context>, to: Option<&Context>) {
+    let id = |staff: Option<&Context>| staff.map(|staff| staff.principal.id.clone());
+    let last = case["timeline"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        last["kind"],
+        json!({"reassigned":{"by":by.principal.id, "from":id(from), "to":id(to)}})
+    );
+    assert_eq!(case["assignee"], json!(id(to)));
+}
+
+#[tokio::test]
+async fn a_case_of_a_departed_moderator_is_claimed_and_its_appeal_decided() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let issuer = team.moderator(network, "issuer").await;
+    let leaver = team.moderator(network, "leaver").await;
+    let heir = team.moderator(network, "heir").await;
+    let (case, appeal) = team.appealed(network, &issuer).await;
+    team.claim(&leaver, &owner, case).await.unwrap();
+
+    // A colleague who is still on the team keeps the case.
+    let error = team.claim(&heir, &owner, case).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    team.dismiss(network, &leaver).await;
+    // The issuer never takes over the appeal against their own sanction.
+    let error = team.claim(&issuer, &owner, case).await.unwrap_err();
+    refused(&error, ErrorCode::Forbidden, "issuer of a sanction");
+    team.claim(&heir, &owner, case).await.unwrap();
+    let view = team.case(&owner, case).await;
+    moved(&view, &heir, Some(&leaver), Some(&heir));
+    assert_eq!(team.audited("moderation.case.claim", &heir).await, 1);
+
+    let input = json!({"id":appeal, "expected_revision":view["revision"], "outcome":"lift",
+        "reason":"Shared computer", "response":"The ban is lifted"});
+    let decided = confirmed(&team.registry, &heir, "moderation.appeal.decide", input)
+        .await
+        .unwrap();
+    assert_eq!(decided["sanction"]["revision"], 2);
+}
+
+#[tokio::test]
+async fn managers_reassign_and_release_cases_of_active_moderators() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let issuer = team.moderator(network, "issuer").await;
+    let first = team.moderator(network, "first").await;
+    let second = team.moderator(network, "second").await;
+    let bystander = team.staff(network, "viewer", &["viewer"]).await;
+    let (case, appeal) = team.appealed(network, &issuer).await;
+    team.claim(&first, &owner, case).await.unwrap();
+
+    let error = team
+        .reassign(&second, &owner, case, Some(&second))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    let error = team
+        .reassign(&owner, &owner, case, Some(&bystander))
+        .await
+        .unwrap_err();
+    refused(&error, ErrorCode::InvalidInput, "assignee");
+    let error = team
+        .reassign(&owner, &owner, case, Some(&first))
+        .await
+        .unwrap_err();
+    refused(&error, ErrorCode::InvalidInput, "already handles");
+    let error = team
+        .reassign(&owner, &owner, case, Some(&issuer))
+        .await
+        .unwrap_err();
+    refused(&error, ErrorCode::Forbidden, "issuer of a sanction");
+    let stale = json!({"id":case, "expected_revision":1, "assignee":second.principal.id});
+    let error = confirmed(&team.registry, &owner, "moderation.case.reassign", stale)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+
+    // Release it, assign it from the open cases, then move it once more.
+    let released = team.reassign(&owner, &owner, case, None).await.unwrap();
+    assert_eq!(released["status"], "open");
+    assert_eq!(released["assignee"], Value::Null);
+    moved(&team.case(&owner, case).await, &owner, Some(&first), None);
+    let error = team.reassign(&owner, &owner, case, None).await.unwrap_err();
+    refused(&error, ErrorCode::InvalidInput, "cannot be released");
+    for (from, to) in [(None, &first), (Some(&first), &second)] {
+        team.reassign(&owner, &owner, case, Some(to)).await.unwrap();
+        moved(&team.case(&owner, case).await, &owner, from, Some(to));
+    }
+    assert_eq!(team.audited("moderation.case.reassign", &owner).await, 3);
+
+    // The previous assignee has no say any more; the new one decides.
+    let revision = team.case(&owner, case).await["revision"].clone();
+    let input = json!({"id":appeal, "expected_revision":revision, "outcome":"uphold",
+        "reason":"Clear evidence", "response":"The ban stays"});
+    let error = confirmed(
+        &team.registry,
+        &first,
+        "moderation.appeal.decide",
+        input.clone(),
+    )
+    .await
+    .unwrap_err();
+    refused(&error, ErrorCode::Forbidden, "Claim");
+    confirmed(&team.registry, &second, "moderation.appeal.decide", input)
+        .await
+        .unwrap();
+    let error = team
+        .reassign(&owner, &owner, case, Some(&first))
+        .await
+        .unwrap_err();
+    refused(&error, ErrorCode::Conflict, "resolved");
+}
+
+#[tokio::test]
+async fn removing_a_directory_entry_releases_the_claims_of_that_account() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let first = team.moderator(network, "first").await;
+    let second = team.moderator(network, "second").await;
+    let theirs = team.open_case(&second, team.player(network)).await;
+    let other = team.open_case(&second, team.player(network)).await;
+    team.claim(&first, &owner, theirs).await.unwrap();
+    team.claim(&second, &owner, other).await.unwrap();
+    let account = first.principal.id.clone();
+    let limits = json!({"rank":5, "max_duration_secs":600, "scopes":["network"],
+        "address_ranges":false});
+    let set = json!({"account_id":account, "limits":limits});
+    confirmed(&team.registry, &owner, "moderation.staff.set", set)
+        .await
+        .unwrap();
+    assert_eq!(team.case(&owner, theirs).await["status"], "claimed");
+    let remove = json!({"account_id":account});
+    confirmed(&team.registry, &owner, "moderation.staff.remove", remove)
+        .await
+        .unwrap();
+
+    let released = team.case(&owner, theirs).await;
+    assert_eq!(released["status"], "open");
+    moved(&released, &owner, Some(&first), None);
+    assert_eq!(team.audited("moderation.staff.remove", &owner).await, 1);
+    // Claims of other moderators stay.
+    let kept = team.case(&owner, other).await;
+    assert_eq!(kept["assignee"], json!(second.principal.id));
+    team.claim(&second, &owner, theirs).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_sanction_planned_under_an_open_case_is_refused_once_it_is_resolved() {
+    let (team, _) = Team::new();
+    let network = NetworkId::generate();
+    let first = team.moderator(network, "first").await;
+    let subject = team.player(network);
+    let case = team.open_case(&first, subject).await;
+    let input = ban(subject, case, 0, 3600);
+    let call = Call {
+        mode: Mode::Plan,
+        input: input.clone(),
+        plan_id: None,
+    };
+    let plan = team
+        .registry
+        .dispatch(&first.fresh(), "sanction.issue", call)
+        .await
+        .unwrap();
+    let plan: Plan = serde_json::from_value(plan).unwrap();
+
+    team.claim(&first, &first, case).await.unwrap();
+    let revision = team.case(&first, case).await["revision"].clone();
+    let resolve = json!({"id":case, "expected_revision":revision,
+        "change":{"resolve":{"resolution":"no_action", "note":"Mistaken report"}}});
+    confirmed(&team.registry, &first, "moderation.case.resolve", resolve)
+        .await
+        .unwrap();
+
+    let approved = first.fresh().with_approval(&plan, &first.principal);
+    let call = Call {
+        mode: Mode::Apply,
+        input: input.clone(),
+        plan_id: Some(plan.plan_id),
+    };
+    let late = team
+        .registry
+        .dispatch(&approved, "sanction.issue", call)
+        .await
+        .unwrap_err();
+    let fresh = confirmed(&team.registry, &first, "sanction.issue", input)
+        .await
+        .unwrap_err();
+    for error in [late, fresh] {
+        refused(&error, ErrorCode::Conflict, &case.to_string());
+        refused(&error, ErrorCode::Conflict, "moderation.case.open");
+    }
+    let query = json!({"subject":subject});
+    let listed = read(&team.registry, &first, "sanction.list", query).await;
+    assert_eq!(listed.unwrap()["items"], json!([]));
+}
+
+#[tokio::test]
+async fn nobody_acts_on_address_ranges_until_an_entry_grants_it() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let duties = ["moderator", "admin"];
+    let manager = team.staff(network, "manager", &duties).await;
+    let subject = team.player(network);
+    let registry = &team.registry;
+    let case = team.open_case(&owner, subject).await;
+    let peer = std::net::Ipv4Addr::LOCALHOST.into();
+    let mut input = ban(subject, case, 0, 3600);
+    input["address"] = json!(address_range(&[0; 32], network, peer, 24).unwrap());
+
+    let listed = read(registry, &owner, "moderation.staff.list", json!({})).await;
+    let listed = listed.unwrap();
+    for default in ["manager", "role_default"] {
+        assert_eq!(listed[default]["address_ranges"], false, "{default}");
+    }
+    for actor in [&owner, &manager] {
+        let error = confirmed(registry, actor, "sanction.issue", input.clone())
+            .await
+            .unwrap_err();
+        refused(&error, ErrorCode::Forbidden, "address");
+    }
+
+    // The entry opts the manager in without narrowing the manager limits.
+    let set = json!({"account_id":manager.principal.id, "limits":{"rank":5,
+        "max_duration_secs":600, "scopes":["network"], "address_ranges":true}});
+    confirmed(registry, &owner, "moderation.staff.set", set)
+        .await
+        .unwrap();
+    let error = confirmed(registry, &owner, "sanction.issue", input.clone())
+        .await
+        .unwrap_err();
+    refused(&error, ErrorCode::Forbidden, "address");
+    confirmed(registry, &manager, "sanction.issue", input)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn scope_lists_are_bounded_unique_and_well_formed() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let first = team.moderator(network, "first").await;
+    let entry = |scopes: Vec<Value>| {
+        json!({"account_id":first.principal.id, "limits":{"rank":5,
+            "max_duration_secs":600, "scopes":scopes, "address_ranges":false}})
+    };
+    let set = async |scopes: Vec<Value>| {
+        confirmed(
+            &team.registry,
+            &owner,
+            "moderation.staff.set",
+            entry(scopes),
+        )
+        .await
+    };
+    let channels = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|n| json!({"channel":format!("team-{n}")}))
+            .collect()
+    };
+    for (scopes, needle) in [
+        (channels(65), "at most 64"),
+        (vec![json!("network"), json!("network")], "only once"),
+        (vec![json!({"channel":"Team Chat"})], "channel name"),
+        (vec![json!({"channel":""})], "channel name"),
+    ] {
+        // Already the plan is refused, so nobody reviews it.
+        let call = Call {
+            mode: Mode::Plan,
+            input: entry(scopes),
+            plan_id: None,
+        };
+        let planned = team
+            .registry
+            .dispatch(&owner.fresh(), "moderation.staff.set", call)
+            .await;
+        refused(&planned.unwrap_err(), ErrorCode::InvalidInput, needle);
+    }
+    let listed = read(&team.registry, &owner, "moderation.staff.list", json!({})).await;
+    assert_eq!(listed.unwrap()["entries"], json!([]));
+    set(channels(64)).await.unwrap();
+}
+
+#[tokio::test]
+async fn delegated_credentials_never_change_the_staff_directory() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let scope = Scope::Network(network);
+    let owner = team.session(&token, network);
+    let first = team.moderator(network, "first").await;
+    let account = first.principal.id.clone();
+    let set = json!({"account_id":account, "limits":{"rank":5, "max_duration_secs":600,
+        "scopes":["network"], "address_ranges":false}});
+    confirmed(&team.registry, &owner, "moderation.staff.set", set.clone())
+        .await
+        .unwrap();
+    for (name, kind) in [("api", PrincipalKind::Api), ("agent", PrincipalKind::Agent)] {
+        let issued = confirmed(
+            &team.registry,
+            &team.admin,
+            "token.create",
+            json!({"kind":name, "label":name, "scope":scope,
+                "capabilities":["moderation.staff"],
+                "expires_at":Timestamp::now().checked_add(Duration::from_secs(3600)).unwrap()}),
+        )
+        .await
+        .unwrap();
+        let secret = issued["token"].as_str().unwrap();
+        let principal = team.auth.authenticate(secret, kind, Some(scope.clone()));
+        let delegate = team.auth.context(principal.unwrap());
+        // It holds the grant, so only its kind stands in the way.
+        assert!(delegate.principal.allows("moderation.staff"), "{name}");
+        for (operation, input) in [
+            ("moderation.staff.set", set.clone()),
+            ("moderation.staff.remove", json!({"account_id":account})),
+        ] {
+            let error = confirmed(&team.registry, &delegate, operation, input)
+                .await
+                .unwrap_err();
+            refused(&error, ErrorCode::Forbidden, "staff session");
+        }
+    }
+    let listed = read(&team.registry, &owner, "moderation.staff.list", json!({})).await;
+    assert_eq!(listed.unwrap()["revision"], 1);
+}
+
+#[tokio::test]
+async fn a_stale_directory_revision_is_a_conflict() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let first = team.moderator(network, "first").await;
+    let set = async |revision: u64, rank: u16| {
+        let input = json!({"account_id":first.principal.id, "expected_revision":revision,
+            "limits":{"rank":rank, "max_duration_secs":600, "scopes":["network"],
+                "address_ranges":false}});
+        confirmed(&team.registry, &owner, "moderation.staff.set", input).await
+    };
+    assert_eq!(set(0, 5).await.unwrap()["revision"], 1);
+    refused(
+        &set(0, 6).await.unwrap_err(),
+        ErrorCode::Conflict,
+        "moderation.staff.list",
+    );
+    let listed = read(&team.registry, &owner, "moderation.staff.list", json!({})).await;
+    assert_eq!(listed.unwrap()["entries"][0]["limits"]["rank"], 5);
+    assert_eq!(set(1, 6).await.unwrap()["revision"], 2);
+}
+
+#[tokio::test]
+async fn a_holder_of_the_sanction_duty_alone_neither_keeps_nor_gets_a_case() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let moved_on = team.moderator(network, "moved").await;
+    let heir = team.moderator(network, "heir").await;
+    let case = team.open_case(&heir, team.player(network)).await;
+    team.claim(&moved_on, &owner, case).await.unwrap();
+
+    // duty.sanctions grants moderation.sanction without moderation.read.
+    confirmed(
+        &team.registry,
+        &team.admin,
+        "role.assign",
+        json!({"account_id":moved_on.principal.id, "scope":Scope::Network(network),
+            "role":"duty.sanctions"}),
+    )
+    .await
+    .unwrap();
+    let error = team.claim(&heir, &owner, case).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    team.dismiss(network, &moved_on).await;
+    team.claim(&heir, &owner, case).await.unwrap();
+    let view = team.case(&owner, case).await;
+    moved(&view, &heir, Some(&moved_on), Some(&heir));
+
+    let error = team
+        .reassign(&owner, &owner, case, Some(&moved_on))
+        .await
+        .unwrap_err();
+    refused(&error, ErrorCode::InvalidInput, "moderation.read");
+    refused(&error, ErrorCode::InvalidInput, "moderation.sanction");
 }
