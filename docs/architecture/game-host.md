@@ -270,6 +270,8 @@ operating system sandbox: the boundary against the component is Wasmtime.
 | Simulated round | 250 000 ticks |
 | Round on the server | twice the simulated time and a minute, at most 12 minutes |
 | Whole test, one component check | 20 minutes, 45 seconds |
+| Component | 8 MiB, compiled on one thread |
+| Resident memory of the child | 2 GiB, looked at five times a second |
 | Output | 1 MiB, of which a report keeps 240 lines of 160 characters |
 
 The child simulates the scenario first, without a server: the objective, the
@@ -278,11 +280,32 @@ result and the tick of the end must be equal, and no timer may outlive the
 round. Then an arena on a loopback port loads the map and bots play the
 objective. Results go to the temporary directory.
 
+The host ends the child at each of these limits, and the report names it. It
+also ends a child whose job was cancelled, or whose job has not asked for it
+for two minutes. If the host itself is killed, the child ends with it and its
+temporary directory stays behind.
+
+The budget counts 64 MiB for each linear memory, and Wasmtime allows a
+component several memories, so one match can use more than 64 MiB. A callback
+that sleeps or waits traps: waiting uses no fuel, and the clocks of a match
+stand still during a callback.
+
 A report belongs to one candidate: the digests of the entries, component, map,
-guest manifest and scenario, the runtime with its version, the suite version
-and the seed. `game.publish`, `kraken.release.publish` and
-`kraken.rollout.schedule` compute the candidate again and refuse a scaffolded
-game whose newest report is for another one or did not pass.
+guest manifest and scenario, the launch contract of the runtime, the version of
+Atoll, the suite version and the seed. The version contains the revision of a
+release build, and the digest of the executable for a build from source.
+`game.publish`, `kraken.release.publish` and `kraken.rollout.schedule` compute
+the candidate of every scaffolded game in the release again. A game passes if
+the release now active in the target environment has it with the same entries,
+or if a kept report for exactly this candidate passed. `game.test` with a
+`draft_id` tests a game as that draft would release it, for a restore or for a
+change to a kit in another draft.
+
+`game.scaffold` and `game.build.push` approve and publish a map release, and
+`game.deploy` and `game.rollback` start a component. The plan of a token for
+any of them waits for the confirmation of a staff session, whose account is
+then the reviewer of the map. A deployment runs the game as `dev.<key>`, so its
+results stay apart, and is refused in an environment marked as production.
 
 ## Not yet covered
 - Synchronous decisions for cancellable actions (GM-005), engine events from

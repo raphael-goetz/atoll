@@ -47,8 +47,8 @@ A game that starts but cannot be won passes startup and fails playability. If
 a limit ended the test, the report names it.
 
 The test runs in a world of its own that is deleted afterwards. It gives no
-rewards and stores no results. Games on a development server do store their
-results under the game's key. Atoll does not pay out rewards yet, on any
+rewards and stores no results. Games on a development server store their
+results as `dev.<key>`, apart from the released game. Atoll does not pay out rewards yet, on any
 server.
 
 ## On the command line
@@ -68,8 +68,14 @@ atoll ops call game.rollback --review --input '{"key":"hill"}'
 
 Values you leave out are the template's own, also when you scaffold the same
 key again. `game.get` shows the values, problems, reports, builds and servers.
-A draft made with an agent or API token needs the approval of a person before
-it is published.
+With an agent or API token, `game.scaffold`, `game.build.push`, `game.deploy`
+and `game.rollback` stop at the plan until a staff session confirms it with
+`plan.approve`. A draft made with a token also needs the approval of a person
+before it is published.
+
+To restore an older release, or to change a kit or an item of a game in another
+Kraken draft, test the game with `"draft_id"` set to that draft. After an
+update of Atoll, a game needs a new test before its next change is published.
 
 ## Let players in
 
@@ -77,10 +83,16 @@ Map a host name to the group with `queue.settings.set`, as described in
 [From a queue](../architecture/game-host.md#delivery-and-durable-results).
 `game.get` shows the `group_id`.
 
+The scaffolder only deploys to development servers. If the environment `dev`
+is marked as production, it refuses.
+
 A second deployment and a rollback start the new server beside the old one.
 On a local network give it a free port: `atoll up --game-ports 25600-25631`.
 
 ## With your own code
+
+Do not build a stranger's project: like every Rust build, it can run any code
+in it as you.
 
 You need Rust with the target `wasm32-wasip2`. Atoll never compiles on the
 server. Your own cargo does, on your machine.
@@ -102,10 +114,13 @@ atoll game push . --key hill
   fails it.
 - `push` uploads the component. The host checks its digest, size and interface,
   starts it once and makes it the development build of the game `hill`, which
-  has to exist already. Test it again before you publish.
+  has to exist already. A component has at most 8 MiB. Test it again before
+  you publish.
 
 The suite is data: steps for the bots (`walk`, `hear`, `wait`), the expected
-winner, and the steps of the failure path. The settings on your network come
+winner, and the steps of the failure path. With `push`, your suite replaces the
+template's. The plan shows both, and the report says `"suite": "author"`: it
+proves only what you chose to ask. The settings on your network come
 from the game's entries, not from `game.json`.
 
 ## Limits
