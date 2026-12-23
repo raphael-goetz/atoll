@@ -81,7 +81,14 @@ impl Players for Crowd {
                 return false;
             }
             let bot = self.bots.lock().unwrap().remove(&player);
-            bot.unwrap().disconnect().await.is_ok()
+            let Some(bot) = bot else {
+                return false;
+            };
+            // The connection may have ended before, and then they are gone too.
+            if let Err(error) = bot.disconnect().await {
+                tracing::warn!(%player, %error, "a client did not leave in order");
+            }
+            true
         })
     }
 
@@ -816,7 +823,13 @@ async fn a_world_in_use_that_cannot_be_saved_waits_for_an_operator() -> Result {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_player_in_the_world_does_not_keep_a_stopping_host_from_saving() -> Result {
-    let stage = Stage::new().await?;
+    // So long that the test fails if the host waits for the player at all. A
+    // save itself can take many seconds on a busy disk.
+    let timing = Timing {
+        patience: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let stage = Stage::timed(Fixture::new()?, timing).await?;
     let map = stage.fixture.create("Castle", Generator::Void)?;
     let builder = stage.crowd.join("Creator", writer());
     stage
@@ -825,14 +838,8 @@ async fn a_player_in_the_world_does_not_keep_a_stopping_host_from_saving() -> Re
     let area = Selection::new([0, 70, 0], [1, 70, 0]);
     stage.fill(builder, area, "stone").await?;
     stage.task.abort();
-    let start = Instant::now();
-    assert_eq!(stage.host.close().await, Ok(()));
-    // Not only after it lost its patience.
-    assert!(
-        start.elapsed() < Duration::from_secs(20),
-        "{:?}",
-        start.elapsed()
-    );
+    let closed = timeout(Duration::from_secs(300), stage.host.close()).await?;
+    assert_eq!(closed, Ok(()));
     let fixture = stage.kill().await;
     assert_eq!(fixture.state(map, area).await?, Some(STONE));
     Ok(())
@@ -996,6 +1003,7 @@ async fn the_timer_of_the_host_saves_an_open_world() -> Result {
     })
     .await?;
     let fixture = stage.kill().await;
+    MapStore::new(fixture.store.clone()).retire_writers("local")?;
     assert_eq!(fixture.state(map, area).await?, Some(STONE));
     Ok(())
 }
@@ -1221,14 +1229,23 @@ async fn a_visitor_neither_opens_a_project_nor_keeps_it_open() -> Result {
     stage.host.send_visitors_home(now, grace);
     assert_eq!(stage.crowd.bots.lock().unwrap().len(), 1);
     // The answer to a leave comes before the builder has arrived in the lobby.
-    timeout(WAIT, async {
+    let emptied = timeout(WAIT, async {
         while !stage.crowd.bots.lock().unwrap().is_empty() {
             stage.host.send_visitors_home(now, grace);
             stage.host.send_visitors_home(now + grace + WAIT, grace);
             sleep(Duration::from_millis(50)).await;
         }
     })
-    .await?;
+    .await;
+    if emptied.is_err() {
+        let edit = stage.project(map)?.edit(writer()).await?;
+        return Err(format!(
+            "the engine lists {:?}, and the players read {:?}",
+            edit.engine.online_players(),
+            stage.crowd.told.lock().unwrap()
+        )
+        .into());
+    }
     stage
         .crowd
         .hears(watcher, "The last builder has left")

@@ -2821,7 +2821,7 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
     // Both left a record in the audit log, in the name of the account.
     let audit = async |operation: &str| -> Result<Vec<Value>> {
         let filter = json!({"operation": operation, "actor": builders[0].0});
-        let page = staff.read::<Value>("audit.query", &filter).await?.output;
+        let page = owner.read::<Value>("audit.query", &filter).await?.output;
         Ok(page["items"].as_array().cloned().unwrap_or_default())
     };
     let mut fills = audit("build.edit").await?;

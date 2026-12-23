@@ -384,7 +384,12 @@ Air inside the area is written as air.
 ## Known limits
 
 - A save copies the whole world and reads it several times inside one tick. The
-  world stands still meanwhile. This was not measured for a large world.
+  world stands still meanwhile: 0.4 s with 64 MiB, 1.1 s with 256 MiB and 2.1 s
+  with 512 MiB of files, measured with `measure_a_save` in a test build on a
+  laptop that did nothing else. That is about 0.4 s for each 100 MiB, so a
+  world at the limit of 1 GiB would stand still for about 4 s every five
+  minutes. This last number is an extrapolation. The whole save takes longer,
+  but the rest runs beside the game. On a busy disk it can take much longer.
 - Blocks placed by hand and newly generated chunks can still take a world past
   the size that can be saved. The saves then fail and say so, and the world has
   to shrink before the last one.

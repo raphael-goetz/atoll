@@ -9301,7 +9301,7 @@
                 "type": "integer"
               },
               "saved": {
-                "description": "Whether a revision of the branch holds it. Otherwise it is in the open\nworld only, or was lost with one that was never saved.",
+                "description": "Whether a revision of the branch holds it. Otherwise it is in the open\nworld only. Edits that were lost with a world are not listed.",
                 "type": "boolean"
               },
               "undone": {

@@ -352,6 +352,8 @@ impl BuildNetwork {
         let home = self.players.home(player).await;
         if home {
             self.abandon(player);
+        } else {
+            tracing::warn!("no lobby took a player who leaves a build world");
         }
         home
     }
