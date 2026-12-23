@@ -175,10 +175,21 @@ explorer of Kraken CMS again, or run `kraken.schema.install_interactions`. It
 adds version 2 next to version 1. Nothing else changes: menus and NPCs of
 version 1 stay valid and keep working, and Tern can draft menus again.
 
-New menus use version 2. A menu of version 1 cannot name an operation or give
-a kit with the built-in roles. To move one, call `kraken.draft.patch` in a
+New menus use version 2. A menu of version 1 cannot name an operation, move
+a player to another group or give a kit with the built-in roles. To move one, call `kraken.draft.patch` in a
 draft with `"version": 2`, with your edits or with `"edits": []`, then submit
 and publish the draft. The fields stay the same.
+
+Moving a menu or NPC has two consequences, because a release that is brought
+back must keep every entry's schema version:
+
+- `kraken.release.restore` refuses a whole earlier release that holds the
+  entry in version 1 ("restore would change the deployed schema version").
+  Restore the other entries by naming their IDs in `entries`, or correct the
+  menu in a draft and publish that.
+- `kraken.rollout.schedule` refuses the release that moves the entry, because
+  it could not go back by itself. Publish that release directly, and use
+  guarded rollouts again for the ones after it.
 
 ### Store versions and migrations
 

@@ -1002,7 +1002,7 @@ impl Approve {
             let mut error = ApiError::new(
                 ErrorCode::InvalidInput,
                 format!(
-                    "No operation has this name. The nearest are {}",
+                    "No change has this name. The nearest are {}",
                     names.join(", ")
                 ),
             );
@@ -1929,6 +1929,12 @@ mod tests {
         };
         let error = refused("group.scal", "network.scale").await;
         assert_eq!(error.details["nearest"][0], "group.scale", "{error:?}");
+        // A read operation exists, but is no change.
+        let error = refused("group.get", "network.scale").await;
+        assert!(
+            error.message.starts_with("No change has this name"),
+            "{error:?}"
+        );
         // The name exists, but with another grant.
         let error = refused("group.scale", "instance.console").await;
         assert_eq!(error.details["path"], "action.capability");
