@@ -6,7 +6,7 @@ use crate::actors::tests::{Released, provision};
 
 fn deliver(engine: &RunningEngine, content: &Content, command: &Command) -> Result<bool> {
     let line = format!("{PREFIX}{}", serde_json::to_string(command)?);
-    handle(engine, Some(content), &console_command(&line)?)
+    handle(engine, Some(content), console_command(&line)?)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
