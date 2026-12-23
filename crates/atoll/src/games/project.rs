@@ -298,11 +298,15 @@ fn read_project(dir: &Path) -> Result<Project, ApiError> {
 
 fn read_component(dir: &Path) -> Result<Vec<u8>, ApiError> {
     let path = component(dir);
-    let size = fs::metadata(&path)
-        .map_err(|_| invalid("Run atoll game build first"))?
-        .len();
-    if size > COMPONENT_BYTES as u64 {
-        return Err(invalid("The component is larger than 32 MiB"));
+    let found = fs::symlink_metadata(&path).map_err(|_| invalid("Run atoll game build first"))?;
+    // A push uploads this file. A link could name any other file of its author.
+    if !found.is_file() {
+        return Err(invalid(
+            "The component is a link. Run atoll game build again",
+        ));
+    }
+    if found.len() > COMPONENT_BYTES as u64 {
+        return Err(invalid("The component is larger than 8 MiB"));
     }
     fs::read(path).map_err(|_| invalid("Cannot read the component"))
 }
@@ -367,7 +371,7 @@ fn play(dir: &Path) -> Result<Value, ApiError> {
     };
     let failed = |_| ApiError::new(ErrorCode::Unavailable, "Cannot run the test here");
     let exe = std::env::current_exe().map_err(failed)?;
-    let finding = super::test(&exe, &store, trial, |_| ()).map_err(|error| {
+    let finding = super::test(&exe, &store, trial, |_| true).map_err(|error| {
         tracing::warn!(%error, "cannot run a game test");
         ApiError::new(ErrorCode::Unavailable, "Cannot run the test here")
     })?;
@@ -424,6 +428,17 @@ mod tests {
             let manifest: toml::Table =
                 toml::from_str(&fs::read_to_string(dir.join("Cargo.toml")).unwrap()).unwrap();
             assert_eq!(manifest["package"]["name"].as_str(), Some(template.name()));
+            #[cfg(unix)]
+            {
+                let built = component(&dir);
+                fs::create_dir_all(built.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(dir.join("README.md"), &built).unwrap();
+                let error = read_component(&dir).unwrap_err();
+                assert!(error.message.contains("link"), "{error}");
+                fs::remove_file(&built).unwrap();
+                fs::write(&built, "component").unwrap();
+                assert_eq!(read_component(&dir).unwrap(), b"component");
+            }
             // An existing project is never overwritten.
             assert_eq!(
                 create(&dir, template).unwrap_err().code,

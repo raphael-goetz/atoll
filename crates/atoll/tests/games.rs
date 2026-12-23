@@ -162,6 +162,7 @@ fn hostile_components_end_at_a_named_limit() {
         ("spin", Some("fuel budget")),
         ("bomb", Some("memory limit")),
         ("trap", None),
+        ("sleep", None),
     ] {
         let begun = Instant::now();
         let found = probe(&guests.first, &fixture(mode));

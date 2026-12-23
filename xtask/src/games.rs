@@ -43,6 +43,9 @@ pub(super) fn build(root: &Path) -> Result<Vec<Value>> {
         if fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
             fs::write(&path, &bytes)?;
         }
+        // A build from source checks the component against this digest.
+        let digest = format!("{}\n", blake3::hash(&bytes).to_hex());
+        fs::write(out.join(format!("{name}.blake3")), digest)?;
         built.push(json!({
             "file": file,
             "size": bytes.len(),

@@ -26,7 +26,7 @@ use atoll_types::InstanceId;
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::broadcast::error::RecvError,
-    task::JoinSet,
+    task::{JoinSet, block_in_place},
     time::{Instant, sleep},
 };
 
@@ -91,7 +91,7 @@ async fn answer(dir: &Path) -> anyhow::Result<Finding> {
     let job: Job = serde_json::from_slice(&fs::read(dir.join(JOB))?)?;
     let component = fs::read(dir.join(COMPONENT))?;
     Ok(match job {
-        Job::Check { manifest } => match activate(&manifest, &component) {
+        Job::Check { manifest } => match block_in_place(|| activate(&manifest, &component)) {
             Ok(_) => Finding {
                 startup: Check::pass("a match started"),
                 playability: Check::fail("did not run"),
@@ -123,7 +123,9 @@ fn refused(error: &BuildError) -> Box<Finding> {
     Box::new(Finding::failed(detail, limit))
 }
 
-/// Load a component with every check of an arena, including one start.
+/// Load a component with every check of an arena, including one start. Like
+/// every call of a guest it must not run on an async thread: what a guest
+/// prints, for example the message of a panic, goes through a blocking call.
 fn activate(manifest: &GuestManifest, component: &[u8]) -> Result<GameHost, Box<Finding>> {
     let host = GameHost::new(HostPolicy::default()).map_err(|error| refused(&error))?;
     host.activate(guest(manifest)?, component)
@@ -231,12 +233,12 @@ async fn test(
     scenario: &Scenario,
     seed: u64,
 ) -> anyhow::Result<Finding> {
-    let host = match activate(manifest, component) {
+    let host = match block_in_place(|| activate(manifest, component)) {
         Ok(host) => host,
         Err(finding) => return Ok(*finding),
     };
     say(&Line::Progress(5))?;
-    let simulated = simulate(&host, manifest, scenario, seed);
+    let simulated = block_in_place(|| simulate(&host, manifest, scenario, seed));
     drop(host);
     say(&Line::Progress(40))?;
 
@@ -303,7 +305,7 @@ async fn on_server(
     let games = MatchGames::new(HostPolicy::default())?;
     let served = match guest(manifest) {
         Ok(guest) => {
-            games.host().activate(guest, component)?;
+            block_in_place(|| games.host().activate(guest, component))?;
             host_round(dir, &server, &games, manifest, scenario, seed, ticks).await
         }
         Err(finding) => bail!("{}", finding.startup.detail),
@@ -338,7 +340,7 @@ async fn host_round(
         .await
         .context("loading the map")?
         .id;
-    if let Err(error) = games.attach(id, seed, &manifest.game) {
+    if let Err(error) = block_in_place(|| games.attach(id, seed, &manifest.game)) {
         let fault = Fault::start(error);
         return Ok(Served {
             startup: Check::fail(fault.detail),
@@ -369,7 +371,7 @@ async fn host_round(
     }
     say(&Line::Progress(50))?;
     log.note(MomentKind::Transition, "round started");
-    games.start_round(id);
+    block_in_place(|| games.start_round(id));
     // A round that breaks on its first ticks did not start.
     sleep(Duration::from_secs(1)).await;
     let (startup, limit) = match status() {
@@ -403,7 +405,7 @@ async fn host_round(
         _ => None,
     };
     driver.abort();
-    games.detach(id);
+    block_in_place(|| games.detach(id));
     say(&Line::Progress(90))?;
     Ok(Served {
         startup,

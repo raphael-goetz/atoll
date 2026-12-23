@@ -3728,6 +3728,8 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
         ("parkour", &guests.parkour),
     ] {
         fs::copy(from, games.join(format!("{name}.wasm")))?;
+        let digest = blake3::hash(&fs::read(from)?).to_hex().to_string();
+        fs::write(games.join(format!("{name}.blake3")), digest)?;
     }
     let dir = tempfile::tempdir()?;
     let password = bootstrap(dir.path(), true).await?;

@@ -94,6 +94,7 @@ struct Level {
 
 #[derive(Clone, Deserialize, PartialEq)]
 struct Report {
+    suite: String,
     levels: Vec<Level>,
     limit: Option<String>,
 }
@@ -658,6 +659,9 @@ fn Outcome(tested: Tested) -> Element {
                             }
                         }
                     }
+                }
+                if tested.report.suite == "author" {
+                    p { "The author of the component wrote this suite. It proves only what they chose to ask." }
                 }
                 if let Some(limit) = &tested.report.limit { p { "Ended by a limit: {limit}" } }
             }
