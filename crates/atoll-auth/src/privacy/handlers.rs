@@ -209,6 +209,7 @@ pub(super) fn builtins() -> Vec<Source> {
             },
         },
         files::source(),
+        super::edits::source(),
         Source {
             name: "operations",
             tables: atoll_ops::privacy::DERIVED_TABLES,

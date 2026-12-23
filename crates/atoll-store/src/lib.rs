@@ -30,6 +30,7 @@
 pub mod backup;
 mod blob;
 mod dump;
+pub mod edits;
 mod embedded;
 mod error;
 mod migrations;

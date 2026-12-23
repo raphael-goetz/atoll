@@ -8,12 +8,12 @@ use std::{
 
 use atoll_ops::Principal;
 use atoll_pumpkin::{Distro, Engine, EngineConfig, RunningEngine, SaveOutcome, WorldKind};
-use atoll_store::{BlobId, Storage, Store};
+use atoll_store::{BlobId, Storage, Store, edits::EditHistory};
 use atoll_world::{Generator, MapAction, MapId, MapStore, Workspace};
 use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
 use uuid::Uuid;
 
-use crate::{Access, Error, Physics, Result, Visit};
+use crate::{Access, Error, Physics, Result, Visit, bulk::Bulk, edit::Limits, journal};
 
 pub(super) type Roster = Mutex<HashMap<Uuid, Arc<Access>>>;
 
@@ -50,6 +50,7 @@ struct Loaded {
     root: PathBuf,
     engine: Arc<RunningEngine>,
     roster: Arc<Roster>,
+    bulk: Arc<Bulk>,
     idle: Option<Instant>,
 }
 
@@ -144,6 +145,7 @@ impl Project {
             id,
             roster: session.roster.clone(),
             access,
+            bulk: session.bulk.clone(),
         })
     }
 
@@ -171,6 +173,10 @@ impl Project {
             {
                 return Ok(None);
             }
+            // An edit whose rollback failed gets another chance before the last
+            // save. If that fails too, the session stays for the next poll.
+            let (bulk, engine) = (session.bulk.clone(), session.engine.clone());
+            spawn_blocking(move || bulk.repair(engine)).await??;
             let State::Live(session) = std::mem::replace(&mut *state, State::Failed) else {
                 return Err(Error::Unavailable);
             };
@@ -253,11 +259,46 @@ impl Config {
             engine.shutdown().await?;
             return Err(error.into());
         }
+        let engine = Arc::new(engine);
+        let bulk = Arc::new(Bulk::new(
+            journal::Journal::new(
+                self.store.clone(),
+                (
+                    self.scope.clone(),
+                    self.map.to_string(),
+                    self.branch.clone(),
+                ),
+                base,
+                generation,
+                directory.path().join("instance/world"),
+                directory.path().join("journal"),
+                EditHistory::default(),
+            ),
+            Limits::default(),
+        ));
+        // Nobody can join yet, so nothing else changes the world meanwhile.
+        let recovered = {
+            let (bulk, engine) = (bulk.clone(), engine.clone());
+            spawn_blocking(move || bulk.open(engine)).await?
+        };
+        match recovered {
+            Ok(None) => {}
+            // Only a revision that was published with a part of an edit in
+            // it could bring one along, and `save` refuses that.
+            Ok(Some(edit)) => tracing::warn!(edit = edit.number, "took back an unfinished edit"),
+            Err(error) => {
+                if let Ok(engine) = Arc::try_unwrap(engine) {
+                    engine.shutdown().await?;
+                }
+                return Err(error);
+            }
+        }
         Ok(Loaded {
             workspace: workspace.clone(),
             root: directory.keep(),
-            engine: Arc::new(engine),
+            engine,
             roster,
+            bulk,
             idle: None,
         })
     }
@@ -275,10 +316,17 @@ impl Loaded {
         // Keep the private checkpoint and lease on failure. Only an explicit
         // recovery may retire this generation or remove its files.
         spawn_blocking(move || {
+            let world = self.root.join("instance/world");
+            // The catalog drops files it does not know, the journal too. A
+            // part of an edit must never get there. The directory and the
+            // lease stay, but no host opens such a directory again yet.
+            if journal::is_unfinished(&world)? {
+                return Err(Error::Recovery);
+            }
             let revision = maps.checkpoint_writable(
                 &self.workspace,
                 self.workspace.base(),
-                &self.root.join("instance/world"),
+                &world,
                 digest.parse().map_err(|_| Error::Recovery)?,
             )?;
             maps.close_workspace(&self.workspace)?;
