@@ -10,6 +10,7 @@ mod hitboxes;
 mod hud;
 mod items;
 mod menus;
+mod mobs;
 mod proxy;
 mod reservations;
 mod storage;
