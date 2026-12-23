@@ -21,7 +21,9 @@ const ACCOUNTS: Table<(NetworkId, String), Value> = Table::new("discord.accounts
 pub(crate) const DROP_UNVERIFIED: StoreMigration = StoreMigration {
     id: "discord.drop-unverified-links",
     summary: "Drop Discord links that never proved who owns the Discord account",
-    reversibility: Reversibility::Rollback,
+    // The previous binary could read the data, but it refuses a store that
+    // records a migration it does not know.
+    reversibility: Reversibility::RequiresRestore,
     // One batch: codes could only be issued through a player session that no
     // route creates, so these tables are empty or tiny.
     batch: |tx, _| {

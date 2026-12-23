@@ -31,6 +31,11 @@ A player types `/link discord` in the game and gets a code. They enter it in the
 Atoll checks the signature. [How it works](../architecture/moderation-integrations.md#linking-a-minecraft-player-to-discord)
 says what this proves.
 
+The update to this version removes all links that an earlier version stored,
+because they never proved who owns the Discord account; players link again. Going
+back to the earlier version means restoring the
+[backup taken before the update](upgrades.md#steps).
+
 ### Before you start
 
 - Atoll must be reachable from the internet at an HTTPS address with a valid

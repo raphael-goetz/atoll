@@ -128,7 +128,9 @@ recovery time.
 Links between a Minecraft player and a Discord account that an earlier version
 stored never proved who owns the Discord account. The first start of this
 version deletes them and their open codes. Players link again with
-`/link discord` after you [set up Discord](discord.md).
+`/link discord` after you [set up Discord](discord.md). The previous version
+refuses a store that this version has started with, so going back means
+restoring the backup taken before the update.
 
 The operations `discord.link.request`, `discord.link.confirm` and
 `discord.link.remove` and the grant `discord.link` no longer exist. The role
@@ -216,10 +218,8 @@ This version contains one store migration:
 
 | Migration | Declaration | Effect |
 | --- | --- | --- |
-| `discord.drop-unverified-links` | `rollback` | Deletes the [unverified Discord links](#before-the-upgrade-discord-links-are-dropped). |
+| `discord.drop-unverified-links` | `requires_restore` | Deletes the [unverified Discord links](#before-the-upgrade-discord-links-are-dropped). |
 
-The previous version refuses the store after it ran, so going back needs the
-backup from step 2.
 
 Persistent worlds follow the same rule: a rollout that changes a world
 irreversibly needs the checkpoint recorded before the upgrade to go back.
