@@ -354,7 +354,8 @@ A turn sends this to the provider, and nothing else:
 
 A remote provider also receives the API key in the `Authorization` header.
 Moderation assist uses the same provider and has its own
-[approval for evidence](moderation-integrations.md). The preview of
+[approval for evidence](moderation-integrations.md#what-leaves-the-server). It
+runs as a job, so it never holds up a turn. The preview of
 `assistant.configure` names what will be sent and to which host.
 
 ### The provider form in Studio

@@ -129,37 +129,104 @@ provider configuration.
 
 | Operation | Grant | Purpose |
 | --- | --- | --- |
-| `moderation.assist.status` | `moderation.read` | Whether triage would run now and, if not, why. |
+| `moderation.assist.status` | `moderation.read` | Whether triage would run now and, if not, why. Also how many annotations of the last 30 days staff accepted and overrode. |
 | `moderation.assist.configure` | `moderation.assist.manage` | Turn it on or off; `allow_remote_evidence` approves sending material to a remote provider. Turning it on clears an automatic pause. |
-| `moderation.assist.triage` | `moderation.assist` | Score and summarize one case. Hidden from MCP. |
-| `moderation.assist.get` | `moderation.assist` | The case's annotation history. |
-| `moderation.assist.review` | `moderation.assist` | Record that staff accepted or dismissed one annotation. |
+| `moderation.assist.triage` | `moderation.assist` | Start a job that scores and summarizes one case. Returns the job receipt. Hidden from MCP. |
+| `moderation.assist.get` | `moderation.assist` | The newest request with its state, the annotation history and recent failed attempts of the case. |
+| `moderation.assist.review` | `moderation.assist` | Record that staff accepted or overrode one annotation. |
 
-Limits and guarantees:
+### Advisory only
 
-- **Advisory only.** Results are annotations next to the case, labeled
-  `advisory: true` in every response and in Studio. Nothing in this path creates,
-  changes or lifts a sanction, changes the case or messages a player.
-- **Data minimization.** The request contains report reasons and, only for
-  callers holding `moderation.evidence`, the preserved chat lines. Players
-  appear as roles (`subject`, `reporter 1`, `other player`) and every text
-  passes the same scrubber as notifications. A remote provider additionally needs
-  `allow_remote_evidence` (AI-038). The provider is shared with Tern: when
-  `assistant.configure` changes its kind, scheme, host or port, or removes it, that
-  approval is withdrawn and must be given again. The preview names the host,
-  and a planned approval is refused if the provider changed since.
-- **Strict answers.** The model must answer with exactly `score`, `labels`
-  (a fixed set), `summary`, `uncertainty` and `sources` ([`atoll-ai/src/triage.rs`](../../crates/atoll-ai/src/triage.rs)).
-  Player text is sent as quoted JSON data; an answer with any other field is
-  rejected and repaired once at most.
-- **Failure is quiet and visible.** A spent budget or a failing provider pauses
-  triage and records why (`budget_exhausted`, `provider_failed`); status and the
-  Studio panel show the reason. Moderation keeps working.
-- **History.** Each run appends an annotation with its requester, time, provider
-  kind and model; earlier entries and their reviews are never overwritten. A case
-  keeps at most 64. Retention removes annotations older than
-  `policy.annotations` or whose case is gone; erasure of the case subject removes them.
-- **Audit.** Triage and reads are privileged reads and audited by the registry.
+Results are annotations next to the case, labeled `advisory: true` in every
+response and in Studio. Nothing in this path creates, changes or lifts a
+sanction, changes the case or messages a player.
+
+### The job
+
+`moderation.assist.triage` is planned and applied like any other change. It is
+refused while triage is off, while another request for the same case runs, and
+when the case already holds 64 annotations. Otherwise it answers at once and the
+[job worker](../../crates/atoll-ops/src/assist/triage.rs) does the rest.
+
+- The job checks again before it sends: triage is on, a remote provider is still
+  approved, and the requester still holds `moderation.assist`, and
+  `moderation.evidence` if chat is to be sent. It checks once more before a
+  repair request. If a check fails, nothing more is sent, nothing is stored, and
+  the job ends as `failed` with the code `forbidden` or `conflict`.
+- The provider has two minutes. After that the attempt counts as `timed_out`.
+  Other jobs, other moderation work and the shutdown of the control process do
+  not wait for it.
+- A request is sent at most once. If the control process stops during a request,
+  the attempt is recorded as `interrupted` and not repeated, because the
+  provider may have charged for it.
+- `job.cancel` stops the job. An answer that is still on its way is discarded; it
+  can still be charged.
+
+### Who may read an annotation
+
+An annotation made from preserved chat is marked `evidence: true`. Its score,
+labels, summary and sources need `moderation.evidence`. Without that grant a
+reader sees that the annotation exists, with its time, requester, model and staff
+decision, and `withheld: true`. They cannot review it either. Annotations stored
+before the mark existed count as made from chat.
+
+### What leaves the server
+
+| Sent | Not sent |
+| --- | --- |
+| The report reasons | Player references, UUIDs, case and account IDs |
+| The preserved chat lines, if the requester holds `moderation.evidence` | Staff notes, evidence references, closing notes, sanctions |
+| A placeholder and a role for each speaker | Names of players and staff |
+
+- Every text first passes the scrubber of the notifications, which masks e-mail
+  and network addresses, UUIDs and mentions.
+- Then every name the case knows becomes a placeholder: the current and earlier
+  names of the reported player, of the reporters and of the authors of the chat,
+  and the login and display names of staff who filed a statement. Letter case does
+  not matter. `Player A` is always the reported player. Nothing is mapped back:
+  a summary keeps the placeholders.
+- Names of people who have no part in the case are not known and stay in the
+  text. So do names that are misspelled or written with spaces between letters.
+- A remote provider also needs `allow_remote_evidence` (AI-038). When
+  `assistant.configure` changes the kind, scheme, host or port of the provider, or
+  removes it, that approval is withdrawn and must be given again. The preview
+  names the host, and a planned approval is refused if the provider changed since.
+
+### What the model may answer
+
+The model must answer with exactly `score`, `labels` (a fixed set), `summary`,
+`uncertainty` and `sources` ([`atoll-ai/src/triage.rs`](../../crates/atoll-ai/src/triage.rs)).
+Player text is sent as quoted JSON data. An answer with any other field is
+rejected and repaired as often as the limits of the provider allow.
+
+### What pauses triage
+
+Only the provider's own failures and the budget turn triage off for the network.
+Status and the Studio panel show the reason. A failure that the text of one case
+could cause stays with that case, and the next case works.
+
+| What happened | Reason in `failures` | Pauses the network |
+| --- | --- | --- |
+| Cannot connect, key refused, server error | `provider_failed` | Yes |
+| Token or cost budget spent | `budget_exhausted` | Yes |
+| Answer does not fit the closed format | `invalid_answer` | No |
+| No complete answer in time | `timed_out` | No |
+| The provider refuses this request (400, 413, 422, 451) | `request_rejected` | No |
+| The provider asks to slow down (429) | `provider_busy` | No |
+| The case text is longer than one request may be | `too_long` | No |
+| The control process stopped | `interrupted` | No |
+
+A case keeps its 16 most recent failed attempts. They hold no case or answer text.
+
+### History, privacy and audit
+
+- Each run appends an annotation with its requester, time, provider kind and
+  model. Earlier entries and their reviews are never overwritten.
+- Retention removes annotations and attempts older than `policy.annotations` or
+  whose case is gone. Erasure of the case subject removes them too, and a job
+  that is still running can then store nothing.
+- Requests, results and reviews are audited as changes, reads as privileged
+  reads.
 
 ## Dashboards
 
