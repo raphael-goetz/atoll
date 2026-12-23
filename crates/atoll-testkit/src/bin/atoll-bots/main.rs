@@ -161,6 +161,7 @@ fn offline_uuid(name: &str) -> Uuid {
 
 /// A connected bot and the task that prints what it sees.
 struct Live {
+    name: String,
     bot: Bot,
     view: Arc<Mutex<View>>,
     reader: JoinHandle<()>,
@@ -278,6 +279,7 @@ impl House {
             connect_timeout: CONNECT,
             pack_responses: vec![answer; PACKS],
             observe_sounds: true,
+            observe_chunks: true,
             lenient: true,
             auto_respawn: false,
             ..BotOptions::named(name)
@@ -296,6 +298,7 @@ impl House {
             self.note.clone(),
         ));
         Ok(Live {
+            name: name.to_owned(),
             bot,
             view,
             reader,
@@ -499,6 +502,9 @@ impl Live {
             );
             self.bot.step(position, yaw, pitch, ground).await?;
             expected = position;
+            if ground && let Some((kind, data)) = lock(&self.view).stand(position) {
+                emit(&self.name, kind, &data);
+            }
         }
         Ok(())
     }

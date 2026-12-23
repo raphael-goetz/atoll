@@ -1,6 +1,18 @@
 //! Static overworld policy. A new snapshot or spawn requires a new instance.
 
-use pumpkin_util::math::position::BlockPos;
+pub(crate) mod platform;
+
+use std::sync::{Arc, atomic::Ordering};
+
+use pumpkin_core::{
+    entity::{EntityBase, player::Player},
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler, server::server_tick_end::ServerTickEndEvent,
+    },
+    server::Server,
+    world::chunker,
+};
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_world::level::StaticWorld;
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +92,52 @@ impl EngineConfig {
     }
 }
 
+/// A player this many blocks below the spawn has fallen off the map.
+const MAX_DEPTH: f64 = 32.0;
+
+/// Puts players who fall off the map back at the spawn. The engine itself does
+/// so only below the lowest layer of the world.
+struct Rescue(Vector3<f64>);
+
+pub(crate) fn install_rescue(server: &Server, lobby: LobbyConfig) {
+    server.plugin_manager.register_blocking(
+        Arc::new(Rescue(lobby.for_level().spawn_position())),
+        EventPriority::Normal,
+        None,
+    );
+}
+
+impl Rescue {
+    fn check(&self, player: &Arc<Player>) {
+        // A joining player has no place in the world yet.
+        if !player.has_played_before.load(Ordering::Relaxed)
+            || player.position().y >= self.0.y - MAX_DEPTH
+        {
+            return;
+        }
+        let entity = player.get_entity();
+        if entity.has_vehicle() {
+            entity.stop_riding();
+        }
+        entity.velocity.store(Vector3::default());
+        entity.movement.store(Vector3::default());
+        entity.fall_distance.store(0.0);
+        player.request_teleport(self.0, 0.0, 0.0);
+        chunker::update_position(player);
+    }
+}
+
+impl EventRwHandler<ServerTickEndEvent> for Rescue {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        _: &'a mut ServerTickEndEvent,
+    ) -> BoxFuture<'a, ()> {
+        server.for_each_player(|player| self.check(player));
+        Box::pin(std::future::ready(()))
+    }
+}
+
 /// Counters across all dimensions for the lifetime of this instance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChunkCacheStats {
@@ -142,5 +200,109 @@ impl RunningEngine {
             .first()?
             .get_block_state_id_if_loaded(&BlockPos::new(x, y, z))
             .map(pumpkin_data::BlockStateId::as_u16)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_util::GameMode;
+
+    use super::*;
+    use crate::{Engine, checkpoint::digest};
+
+    type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_lobby_returns_a_player_from_far_below_the_spawn() -> Result {
+        for distro in [Distro::Lobby, Distro::Arena] {
+            let directory = tempfile::tempdir()?;
+            let engine = Engine::start(EngineConfig {
+                data_dir: directory.path().into(),
+                online_mode: false,
+                port: 0,
+                ..distro.settings()
+            })
+            .await?;
+            let world = Arc::clone(&engine.server.worlds.load()[0]);
+            let start = Vector3::new(3.5, 32.0, 0.5);
+            let simulated = engine
+                .server
+                .spawn_simulated_player(&world, "Faller", start, GameMode::Adventure)
+                .await?;
+            let player = Arc::clone(simulated.player());
+            // Several ticks at the limit leave the player alone.
+            for _ in 0..3 {
+                engine.commands().try_enqueue(|_| ())?.wait().await?;
+            }
+            if distro == Distro::Lobby {
+                assert_eq!(player.position(), start);
+            }
+            player.get_entity().set_rotation(90.0, 45.0);
+            player.get_entity().set_pos(Vector3::new(3.5, 31.9, 0.5));
+            // The second command runs after the end of a full tick.
+            for _ in 0..2 {
+                engine.commands().try_enqueue(|_| ())?.wait().await?;
+            }
+            if distro == Distro::Lobby {
+                assert_eq!(player.position(), Vector3::new(0.5, 64.0, 0.5));
+                assert_eq!(player.rotation(), (0.0, 0.0));
+            } else {
+                assert!(player.position().y <= 31.9);
+                assert_eq!(player.position().x, 3.5);
+            }
+            engine.shutdown().await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_platform_appears_only_in_a_world_without_chunks() -> Result {
+        let directory = tempfile::tempdir()?;
+        let empty = directory.path().join("empty");
+        crate::world::prepare(&empty, &Default::default(), crate::WorldKind::Void)?;
+        let map = directory.path().join("map");
+        crate::lighting::fixture::publish(&map)?;
+        for (source, spawn, floor) in [
+            (None, [0, 64, 0], true),
+            (Some(&empty), [0, 64, 0], true),
+            // The map has blocks at the first spawn's chunk only.
+            (Some(&map), [4, 64, 4], false),
+            (Some(&map), [100, 64, 100], false),
+        ] {
+            let before = source.map(|path| digest(path)).transpose()?;
+            let instance = directory.path().join("instance");
+            let mut settings = Distro::Lobby.settings();
+            settings.storage.source = source.cloned();
+            settings.lobby = Some(LobbyConfig {
+                spawn,
+                ..Default::default()
+            });
+            let engine = Engine::start(EngineConfig {
+                data_dir: instance.clone(),
+                online_mode: false,
+                port: 0,
+                ..settings
+            })
+            .await?;
+            let [x, y, z] = spawn;
+            engine
+                .load_chunk(x.div_euclid(16), z.div_euclid(16), false)
+                .await?;
+            let stone = pumpkin_data::Block::STONE.default_state.id.as_u16();
+            let expected = if floor { stone } else { 0 };
+            assert_eq!(engine.loaded_block_state([x, y - 1, z]), Some(expected));
+            assert_eq!(engine.loaded_block_state(spawn), Some(0));
+            assert_eq!(engine.subsystem_work(), SubsystemWork::default());
+            engine.shutdown().await?;
+            // The temporary world is gone, and the source is as it was.
+            if floor {
+                assert_eq!(std::fs::read_dir(&instance)?.count(), 0);
+                std::fs::remove_dir(&instance)?;
+            } else {
+                assert!(!instance.exists());
+            }
+            assert_eq!(source.map(|path| digest(path)).transpose()?, before);
+        }
+        Ok(())
     }
 }

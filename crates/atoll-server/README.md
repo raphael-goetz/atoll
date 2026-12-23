@@ -339,7 +339,7 @@ from the instance's writable paths.
 | `mode` | What happens to changes |
 |---|---|
 | `"writable"` (default) | The server opens or creates a persistent world in `directory`, which defaults to `data_dir/world`. |
-| `"read-only"` | Read from `source` or omit it with `missing_chunks = "empty"` for a disposable void. [Lobby](../../docs/architecture/distros.md#serving-a-lobby) forbids terrain edits and opens no temporary world. Other profiles discard live changes and temporary storage on shutdown. Omit `directory` and `writer_generation`. |
+| `"read-only"` | Read from `source` or omit it with `missing_chunks = "empty"` for a disposable void. [Lobby](../../docs/architecture/distros.md#serving-a-lobby) forbids terrain edits and opens a map in place. Without one it puts a platform under the spawn. Other profiles discard live changes and temporary storage on shutdown. Omit `directory` and `writer_generation`. |
 | `"copy-on-write"` | Reads fall back to `source`. Changes persist in an instance overlay at `directory` (default `data_dir/world`). Keep the same base when reopening it. Stop the instance and discard its overlay to reset the map. |
 
 The arena distro hosts several disposable matches in one process, each in

@@ -140,6 +140,11 @@ pub fn block_of_state(state: u16) -> Option<u16> {
     Some(BlockStateId::new(state)?.to_block_id().as_u16())
 }
 
+/// Name of the block a state belongs to, without namespace, such as `stone`.
+pub fn block_name(state: u16) -> Option<&'static str> {
+    Some(Block::from_state_id(BlockStateId::new(state)?).name)
+}
+
 /// Resolve `minecraft:name[key=value,…]`. Either all properties are named or
 /// none, which means the block's default state.
 pub fn state_from_name(name: &str) -> Option<u16> {

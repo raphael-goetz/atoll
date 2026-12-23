@@ -11,6 +11,7 @@ mod hitboxes;
 mod hud;
 mod item_behaviors;
 mod items;
+mod lobby_floor;
 mod menus;
 mod proxy;
 mod reservations;
