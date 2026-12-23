@@ -401,17 +401,16 @@ impl Remote {
             let mut error = ApiError::new(
                 ErrorCode::Forbidden,
                 "This change needs a reviewer. Ask staff to confirm the plan in the details, then apply it.",
-            )
-            .with_guidance(format!(
-                "Staff confirms with atoll ops call plan.approve --review and this plan_id and digest. Then run atoll ops call {name} --apply {} with the input from the details.",
-                plan.plan_id
-            ));
+            );
             error.details = serde_json::json!({
                 "plan_id": plan.plan_id,
                 "digest": plan.digest,
                 "input": input,
             });
-            return Err(error);
+            return Err(error.with_guidance(format!(
+                "Staff confirms with atoll ops call plan.approve --review and this plan_id and digest. Then run atoll ops call {name} --apply {} with the input from the details.",
+                plan.plan_id
+            )));
         }
         let client = if self.staff_session {
             client.clone().confirm(&plan.digest)
