@@ -999,6 +999,7 @@ dependencies = [
  "atoll-kraken",
  "atoll-mapview",
  "atoll-model",
+ "atoll-moderation",
  "atoll-ops",
  "atoll-store",
  "atoll-types",
