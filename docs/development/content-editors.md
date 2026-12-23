@@ -64,4 +64,5 @@ for rigs:
   the plan and applies it after confirmation. **Play clip** sends the
   timeline's clip through `actor.play`, and **Remove actor** cleans up.
 
-A Tern draft for an item links to the item editor once it is staged.
+A Tern draft for an item links to the item editor once it is staged. A menu
+or a mob links to the entry editor.
