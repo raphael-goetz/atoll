@@ -3175,6 +3175,15 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
         .output;
     let undone: Vec<_> = history.iter().map(|edit| edit["undone"].clone()).collect();
     assert_eq!(undone, [json!(true), json!(false)]);
+    // Staff see who made them, with the network selected.
+    let everybody = staff
+        .read::<Vec<Value>>("build.edits", &json!({"map": map}))
+        .await?
+        .output;
+    ensure!(
+        everybody.len() == 2 && everybody.iter().all(|edit| edit["actor"] == builders[0].0),
+        "{everybody:?}"
+    );
 
     // Into the library, and from there back into the world.
     let asset = "castle:schematics/beam.schem";

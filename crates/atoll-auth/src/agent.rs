@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use atoll_ops::{
     Context, Preview,
     auth::{AgentPolicy, AgentRules, Change, GetAgentPolicy, Query},
+    build::MAPS_AUDIT,
 };
 use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::ApiError;
@@ -28,7 +29,7 @@ pub(super) fn delegable(grant: &str) -> bool {
         || grant.starts_with("privacy.")
         || grant.starts_with("players.")
         || roles::private_target(grant)
-        || matches!(grant, "ops.production" | "plans.approve"))
+        || matches!(grant, MAPS_AUDIT | "ops.production" | "plans.approve"))
 }
 
 fn rule(tx: &impl ReadTransaction, scope: Option<&Scope>) -> Result<(u64, AgentRules), ApiError> {
