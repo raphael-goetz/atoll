@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AssetHash, AssetRef, Block, ContentId, ContentSet, Definition, Font, Furniture, Glyph,
-    GlyphRef, Hud, Item, JAVA_VERSION, Key, Kind, RichText, SCHEMA_VERSION, Vec3,
+    GlyphRef, Hud, Item, JAVA_VERSION, Key, Kind, RichText, SCHEMA_VERSION, Sound, SoundEmitter,
+    Vec3,
 };
 
 /// Whether a finding blocks publication.
@@ -191,6 +192,20 @@ impl Font {
 
 impl Hud {
     /// Validate the complete localized draft and collect its font references.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
+impl Sound {
+    /// Validate one draft sound and collect its recordings and nested events.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
+impl SoundEmitter {
+    /// Validate one draft emitter and collect its sound reference.
     pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
         analyze_draft(|cx| self.inspect(cx))
     }

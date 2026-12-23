@@ -1578,6 +1578,7 @@ mod tests {
         let component = games.host().activate(manifest, &bytes)?.0.digest();
         let template = MatchTemplate {
             map: "duel".into(),
+            map_id: None,
             revision: 1,
             snapshot: None,
         };

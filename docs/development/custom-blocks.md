@@ -10,8 +10,11 @@ packets. Keep a single release, target and world pinned for the whole operation.
 
 Call `Kraken::register_blocks()` for the network. The schema is `atoll.block`,
 version 1. Kraken supplies the permanent `ContentId`, editable namespaced key,
-schema version and revision. Install `register_items()` for loot and a matching
-`atoll.sound` schema for sound overrides. Both references use permanent IDs.
+schema version and revision. Install `register_items()` for loot and
+`register_sounds()` for sound overrides. Both references use permanent IDs.
+`atoll.sound` is a built-in schema. Do not register it by hand. A version 1
+that a network registered earlier stays valid if its JSON Schema equals the
+built-in one.
 Here is an example of a block with its front facing north in the source model.
 Replace the sample digest with the imported Java model's BLAKE3.
 

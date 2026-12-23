@@ -7,7 +7,7 @@ use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, Write
 use atoll_types::{
     ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, TemplateId, Timestamp,
 };
-use atoll_world::{ChannelChange, MapSelector, MapSource, MapStore, ResolvedMap, Roster};
+use atoll_world::{ChannelChange, MapId, MapSelector, MapSource, MapStore, ResolvedMap, Roster};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -414,6 +414,14 @@ pub(crate) fn has_binding(
     revision: u64,
 ) -> Result<bool, ApiError> {
     Ok(tx.get(BINDINGS, &(network, template, revision))?.is_some())
+}
+
+/// The map of this lifetime, whichever revision it pins.
+pub(crate) fn assigned_map(
+    tx: &impl ReadTransaction,
+    a: &Assignment,
+) -> Result<Option<MapId>, ApiError> {
+    Ok(MapStore::instance_pin(tx, a.id, a.generation)?.map(|pin| pin.map))
 }
 
 pub(crate) fn assigned_manifest(

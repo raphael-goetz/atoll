@@ -930,6 +930,7 @@ dependencies = [
  "atoll-wire",
  "atoll-world",
  "axum",
+ "base64 0.22.1",
  "blake3",
  "clap",
  "md5",

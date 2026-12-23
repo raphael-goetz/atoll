@@ -12,6 +12,7 @@ mod network;
 mod observe;
 pub mod packs;
 mod runtime;
+mod sounds;
 
 use std::{
     fs,

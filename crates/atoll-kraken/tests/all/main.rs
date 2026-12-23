@@ -22,5 +22,6 @@ mod reviews;
 mod rollout;
 mod sdk;
 mod semantic_diff;
+mod sounds;
 mod transactions;
 mod websocket;

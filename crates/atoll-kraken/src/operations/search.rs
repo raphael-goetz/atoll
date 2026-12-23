@@ -461,11 +461,7 @@ fn install_catalog(
     for def in &schemas {
         def.check()?;
         match tx.get(storage::SCHEMAS, &(n, def.id.clone(), def.version))? {
-            Some(saved) if saved.value != *def => {
-                return Err(release::conflict(
-                    "built-in schema or binding catalog differs",
-                ));
-            }
+            Some(saved) if !def.matches_saved(&saved.value) => return Err(def.conflict()),
             Some(_) => (),
             None => added.push(def.id.clone()),
         }

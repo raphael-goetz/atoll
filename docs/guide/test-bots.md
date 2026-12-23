@@ -33,7 +33,9 @@ got shorter is read from its start again. Lines run one after another: a walk
 or a `wait` holds up the lines after it.
 
 `--packs accept` answers resource pack offers as loaded, without downloading
-them; the default is `decline`. `--stay SECS` ends the run after that time.
+them; the default is `decline`. The packs of published content are required,
+so a bot that declines one while it joins or changes servers is disconnected.
+Use `accept` on a network with such a pack. `--stay SECS` ends the run after that time.
 The bots also leave on `quit`, Ctrl-C and SIGTERM. The exit code is 0 unless
 no bot could join.
 
@@ -89,6 +91,56 @@ Text is plain, without colors.
 | `camera` | The entity the bot looks through; `own` is true for itself. |
 | `seen`, `gone` | A player entered or left view, with its entity ID. |
 | `pack` | A resource pack offer with the answer given, or a removal. |
+| `sound` | A sound started, with its name, volume slider and position, or the entity it follows. With `stopped`, sounds of this name and slider ended; null means all. |
 | `kicked` | The server ended the connection, with its reason. |
 | `left` | The bot disconnected. |
 | `error` | A line that could not be read or done. The name is `-` if it belongs to no bot. |
+
+## Check published content
+
+These lines show what a content author looks for after
+[publishing](publish-content.md). They were recorded on a local test host on
+23 December 2026; `…` shortens IDs and digests.
+
+The proxy offers the pack of the new release. `in_play` is false while the
+bot joins or changes servers:
+
+```text
+01:53:19.751 Player1 pack {"id":"06f388a4-…","url":"http://127.0.0.1:28180/packs/9438855e….zip","required":true,"prompt":null,"in_play":false,"answer":"accept"}
+```
+
+The bot moved to the replaced lobby. A `window` line with `id` 0 follows for
+the inventory there, which starts empty:
+
+```text
+01:53:19.788 Player1 switched {"entity":1,"dimension":"minecraft:overworld","gamemode":"adventure","position":[0.5,64.0,0.5]}
+```
+
+A delivered item arrived. `window` 0 is the inventory, and slots 36 to 44 are
+the hotbar. `item` is the vanilla material, `name` the item's own name:
+
+```text
+01:53:32.510 Player1 slot {"slot":36,"item":"paper","count":1,"name":"Pass","window":0}
+```
+
+A menu opened, with its title and filled slots. The slots after the menu's
+own rows are the player's inventory, here the two items in the hotbar:
+
+```text
+01:53:37.555 Player1 window {"id":1,"kind":"generic_9x1","title":"Hook works","slots":[{"slot":0,"item":"paper","count":1,"name":"Yes"},{"slot":36,"item":"paper","count":1,"name":"Pass"},{"slot":37,"item":"paper","count":1,"name":"VIP pass"}]}
+```
+
+A sound started. Servers play the sounds of a release only to players whose
+client reported the pack as loaded, so this check needs `--packs accept`:
+
+```text
+01:53:19.813 Player1 sound {"name":"demo:waves","channel":"ambient","volume":1.0,"pitch":1.0,"entity":1}
+```
+
+This sound follows the player, so the line names the bot's own `entity`. A
+sound at a fixed place has a `position` instead.
+
+The tool does not print item cooldowns, what the server did with a use or a
+click, block changes, sidebars, or entities other than players. It never
+downloads the pack, so it cannot tell whether a model, texture or recording is
+right. Check those with a Minecraft client.

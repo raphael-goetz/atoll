@@ -545,8 +545,11 @@ fn install(
     for schema in schemas {
         changed |= catalog.insert((schema.id.clone(), schema.version));
         let key = (network, schema.id.clone(), schema.version);
-        if allow_identical && tx.get(SCHEMAS, &key)?.is_some_and(|r| r.value == *schema) {
-            continue;
+        if allow_identical && let Some(saved) = tx.get(SCHEMAS, &key)? {
+            if schema.matches_saved(&saved.value) {
+                continue;
+            }
+            return Err(schema.conflict().into());
         }
         tx.put(SCHEMAS, &key, schema, Some(0))?;
         tx.append(

@@ -1,5 +1,8 @@
 //! Single-stream Ogg Vorbis, following Vorbis I, appendix A.2. The final PCM
-//! granule supplies the duration. Codebooks and audio samples are not decoded.
+//! granule supplies the duration, checked against the block size of every audio
+//! packet. Audio samples are not decoded.
+
+mod setup;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -43,7 +46,12 @@ pub(crate) fn validate(mut bytes: &[u8], limits: &Limits) -> Result<SoundMetadat
         return Err(invalid("Vorbis sample rate out of range"));
     }
 
-    let samples = scan_stream(bytes, first.serial)?;
+    let blocks = [1u64 << (id[28] & 15), 1u64 << (id[28] >> 4)];
+    let (samples, decoded) = scan_stream(bytes, first.serial, channels, blocks)?;
+    // The end of the stream may trim less than one long block.
+    if samples < decoded.saturating_sub(blocks[1]) {
+        return Err(invalid("Vorbis length is too short for its audio packets"));
+    }
     let duration = (u128::from(samples) * 1000).div_ceil(u128::from(sample_rate));
     if duration > u128::from(limits.max_duration_ms) {
         return Err(invalid("Vorbis duration exceeds the limit"));
@@ -58,15 +66,25 @@ pub(crate) fn validate(mut bytes: &[u8], limits: &Limits) -> Result<SoundMetadat
 
 enum Packet {
     Comment(Vec<u8>),
-    Setup,
-    Audio,
+    Setup(Vec<u8>),
+    /// Whether each mode uses the long block.
+    Audio(Vec<bool>),
 }
 
-fn scan_stream(mut bytes: &[u8], serial: u32) -> Result<u64, Diagnostics> {
+/// Final granule position, and the number of samples that a decoder produces
+/// from packets with short and long blocks of these sizes.
+fn scan_stream(
+    mut bytes: &[u8],
+    serial: u32,
+    channels: u8,
+    blocks: [u64; 2],
+) -> Result<(u64, u64), Diagnostics> {
     let mut packet = Packet::Comment(Vec::new());
     let mut continued = false;
     let mut sequence = 1u32;
     let mut samples = 0;
+    let mut decoded = 0;
+    let mut previous = None;
     while !bytes.is_empty() {
         let page = Page::read(&mut bytes).ok_or_else(|| invalid("invalid Ogg page or checksum"))?;
         // A single stream must have exactly one final page and no trailing data.
@@ -76,7 +94,7 @@ fn scan_stream(mut bytes: &[u8], serial: u32) -> Result<u64, Diagnostics> {
         }
         sequence = sequence.wrapping_add(1);
 
-        let audio = matches!(packet, Packet::Audio);
+        let audio = matches!(packet, Packet::Audio(_));
         let mut completed = false;
         let mut body = page.body;
         for &length in page.laces {
@@ -94,23 +112,42 @@ fn scan_stream(mut bytes: &[u8], serial: u32) -> Result<u64, Diagnostics> {
                     data.extend_from_slice(part);
                     if end {
                         check_comment(data).ok_or_else(|| invalid("invalid Vorbis comments"))?;
-                        packet = Packet::Setup;
+                        packet = Packet::Setup(Vec::new());
                     }
                 }
-                Packet::Setup => {
+                Packet::Setup(data) => {
                     // Packet type, signature, codebook count and first sync word.
                     if !continued
                         && (!part.starts_with(b"\x05vorbis") || part.get(8..11) != Some(b"BCV"))
                     {
                         return Err(invalid("invalid Vorbis setup header"));
                     }
+                    if data.len() + part.len() > 1024 * 1024 {
+                        return Err(invalid("Vorbis setup exceeds 1 MiB"));
+                    }
+                    data.extend_from_slice(part);
                     if end {
-                        packet = Packet::Audio;
+                        let modes = setup::modes(data, channels)
+                            .ok_or_else(|| invalid("invalid Vorbis setup header"))?;
+                        packet = Packet::Audio(modes);
                     }
                 }
-                Packet::Audio => {
-                    if !audio || (!continued && part.first().is_none_or(|b| b & 1 != 0)) {
-                        return Err(invalid("invalid Vorbis audio packet boundary"));
+                Packet::Audio(modes) => {
+                    let boundary = || invalid("invalid Vorbis audio packet boundary");
+                    if !audio {
+                        return Err(boundary());
+                    }
+                    if !continued {
+                        // The packet type is the lowest bit, then the mode.
+                        let head = *part.first().filter(|b| **b & 1 == 0).ok_or_else(boundary)?;
+                        let mask = modes.len().next_power_of_two() - 1;
+                        let long = *modes
+                            .get(usize::from(head >> 1) & mask)
+                            .ok_or_else(|| invalid("unknown Vorbis mode"))?;
+                        let block = blocks[usize::from(long)];
+                        // Two blocks overlap by half. The first adds nothing.
+                        decoded += previous.map_or(0, |before: u64| (before + block) / 4);
+                        previous = Some(block);
                     }
                 }
             }
@@ -126,7 +163,7 @@ fn scan_stream(mut bytes: &[u8], serial: u32) -> Result<u64, Diagnostics> {
     if continued || samples == 0 {
         return Err(invalid("missing or incomplete Vorbis audio"));
     }
-    Ok(samples)
+    Ok((samples, decoded))
 }
 
 fn check_comment(packet: &[u8]) -> Option<()> {
@@ -247,6 +284,46 @@ mod tests {
             assert!(validate(&file, &limits).is_err());
         }
         Ok(())
+    }
+
+    /// Set the final position and seal every page.
+    fn with_length(mut file: Vec<u8>, samples: u64) -> Vec<u8> {
+        file[AUDIO + 6..AUDIO + 14].copy_from_slice(&samples.to_le_bytes());
+        seal(&mut file[..FIRST_END]);
+        seal(&mut file[FIRST_END..AUDIO]);
+        seal(&mut file[AUDIO..]);
+        file
+    }
+
+    // The five packets of 512-sample blocks complete 1024 samples, of which the
+    // end may trim fewer than 512.
+    #[test]
+    fn a_length_below_the_minimum_of_the_audio_packets_is_refused() {
+        for (samples, valid) in [(1u64, false), (511, false), (512, true), (800, true)] {
+            let result = validate(&with_length(SHORT.to_vec(), samples), &Limits::default());
+            assert_eq!(result.is_ok(), valid, "{samples}: {result:?}");
+        }
+    }
+
+    // Blocks of 64 and 8192 samples. The bit that selects the block of the only
+    // mode comes 41 bits before the framing bit, which is bit 2 of the last byte.
+    #[test]
+    fn each_packet_counts_with_the_block_of_its_mode() {
+        let mut file = SHORT.to_vec();
+        file[28 + 28] = 0xd6;
+        // All short: 128 samples, less than any trimming.
+        for samples in [128, 800] {
+            assert!(validate(&with_length(file.clone(), samples), &Limits::default()).is_ok());
+        }
+        // All long: 16384 samples, of which the end may trim fewer than 8192.
+        file[AUDIO - 6] ^= 2;
+        for (samples, valid) in [(128, false), (8191, false), (8192, true), (16_384, true)] {
+            let result = validate(&with_length(file.clone(), samples), &Limits::default());
+            assert_eq!(result.is_ok(), valid, "{samples}: {result:?}");
+        }
+        // Without its framing bit the setup header is refused.
+        file[AUDIO - 1] = 0;
+        assert!(validate(&with_length(file, 16_384), &Limits::default()).is_err());
     }
 
     #[test]
