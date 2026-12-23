@@ -1187,7 +1187,7 @@ mod tests {
             let network = host
                 .change(
                     "network.create",
-                    json!({"name":host.node.to_string().to_lowercase(),"budget":{"cpu_millis":1000,"memory_mib":1024}}),
+                    json!({"name":host.node.to_string().to_lowercase(),"budget":{"cpu_millis":2000,"memory_mib":2048}}),
                 )
                 .await
                 .unwrap();
@@ -1722,7 +1722,8 @@ mod tests {
             let job = host.job(player, server, scale(1));
             let outcome = job.finish(&host.registry, &host.auth).await;
             assert_eq!(outcome, expected);
-            tokio::time::sleep(Duration::from_millis(1100)).await;
+            // The waiting time is not the subject here.
+            host.auth.clicks.runs.lock().unwrap().clear();
         }
         let rows = async || {
             let call = Call {
@@ -1992,7 +1993,17 @@ mod tests {
         host.release = Some(release.release);
 
         let group = host.group_of("live", "hub", "lobby").await;
-        let input = json!({"network_id":host.network,"group_id":group,"replicas":1});
+        // One server fits on a node, so the second one goes to another node.
+        host.change(
+            "node.register",
+            json!({"network_id":host.network,"name":"other","environment":"hub",
+                "credential_id":atoll_types::TokenId::generate(),
+                "capacity":{"cpu_millis":1000,"memory_mib":1024},
+                "ports":[{"first":27000,"last":27001}]}),
+        )
+        .await
+        .unwrap();
+        let input = json!({"network_id":host.network,"group_id":group,"replicas":2});
         host.change("group.scale", input).await.unwrap();
         let call = Call {
             input: json!({"network_id":host.network}),
@@ -2003,8 +2014,17 @@ mod tests {
             .dispatch(&host.owner.fresh(), "instance.list", call)
             .await
             .unwrap();
-        let server: InstanceId = serde_json::from_value(servers[0]["id"].clone()).unwrap();
-        let generation = servers[0]["generation"].as_u64().unwrap();
+        let servers = servers.as_array().unwrap();
+        let (own, foreign): (Vec<_>, Vec<_>) = servers
+            .iter()
+            .partition(|row| row["node_id"] == json!(host.node));
+        assert_eq!((own.len(), foreign.len()), (1, 1), "{servers:?}");
+        let lifetime = |row: &Value| {
+            let id: InstanceId = serde_json::from_value(row["id"].clone()).unwrap();
+            (id, row["generation"].as_u64().unwrap())
+        };
+        let (server, generation) = lifetime(own[0]);
+        let foreign = lifetime(foreign[0]);
         let (player, _) = host.login(1, server);
 
         let principal = host
@@ -2052,13 +2072,17 @@ mod tests {
         assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidInput);
         assert!(host.auth.clicks.lock().is_empty());
 
-        // An unknown server and an old lifetime have no say.
+        // Neither have an unknown server, another node's server in the same
+        // group and another lifetime.
         let strange = vec![
+            click(foreign.0, foreign.1, 1, 0),
             click(InstanceId::generate(), generation, 2, 0),
             click(server, generation + 1, 3, 0),
         ];
         let values = exchange(&node, strange).await.unwrap();
         assert!(host.auth.clicks.lock().is_empty());
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].instance_id, server);
         assert_eq!((values[0].online, values[0].group_online), (1, 1));
 
         // A slot without an action, or without anything, ends as failed.
