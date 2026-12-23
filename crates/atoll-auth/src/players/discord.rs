@@ -14,7 +14,10 @@
 //! link (`links.rs`): the same uniqueness, audit, privacy and unlinking
 //! rules apply.
 
-use std::time::Duration;
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use atoll_ops::{
     Context, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry, Risk,
@@ -30,7 +33,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
-use super::{DISCORD_CODES, Subject, VerifiedExternal, links, operations::network, random, record};
+use super::{
+    DISCORD_CODES, PROFILES, Subject, VerifiedExternal, links, operations::network, random, record,
+};
 use crate::{Authenticator, Service, denied, invalid, preview};
 
 /// Provider name of Discord links. Only a signed interaction asserts it.
@@ -186,10 +191,12 @@ impl LinkCommand {
 }
 
 /// What the endpoint may tell the Discord user.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkReply {
-    /// The code was consumed and both accounts are linked.
-    Linked,
+    /// The code was consumed and both accounts are linked. Holds the name of
+    /// the character: its player gave the code away, and the Discord user
+    /// must be able to see a character that is not theirs.
+    Linked(String),
     /// This Discord account already has a link in this network. Decided
     /// before the code is looked at, so it says nothing about the code.
     AlreadyLinked,
@@ -252,7 +259,23 @@ fn hexadecimal<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(bytes)
 }
 
+/// At most one clock warning a minute, for all networks of this host.
+const WARN_EVERY: Duration = Duration::from_secs(60);
+static WARNED: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn due(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
+    let Ok(mut last) = last.lock() else {
+        return false;
+    };
+    if last.is_some_and(|last| now.saturating_duration_since(last) < WARN_EVERY) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
 fn check(
+    network: NetworkId,
     application: &Application,
     request: &SignedInteraction<'_>,
     now: Timestamp,
@@ -267,10 +290,17 @@ fn check(
         .verify(&message, &signature)
         .map_err(|_| denied())?;
     let sent: i64 = request.timestamp.parse().map_err(|_| denied())?;
-    if sent.abs_diff(now.into_jiff().as_second()) > MAX_SKEW.as_secs() {
+    let offset_seconds = sent.saturating_sub(now.into_jiff().as_second());
+    if offset_seconds.unsigned_abs() > MAX_SKEW.as_secs() {
         // Only the application's own requests get here, so this is a replay
         // or a wrong clock, and an operator can tell the two apart.
-        tracing::warn!("Refused a signed Discord interaction with an old or future timestamp");
+        if due(&WARNED, Instant::now()) {
+            tracing::warn!(
+                %network,
+                offset_seconds,
+                "Refused a signed Discord interaction with an old or future timestamp"
+            );
+        }
         return Err(denied());
     }
     Ok(())
@@ -290,7 +320,7 @@ impl Authenticator {
             .read(|tx| tx.get(APPLICATIONS, &network))?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Discord is not set up"))?
             .value;
-        check(&application, request, Timestamp::now())?;
+        check(network, &application, request, Timestamp::now())?;
         let payload: Payload =
             serde_json::from_slice(request.body).map_err(|_| invalid("Unknown interaction"))?;
         match payload.kind {
@@ -341,7 +371,9 @@ impl Authenticator {
                 match links::link_verified(tx, subject, &command.external, now) {
                     Ok(()) => {
                         record(tx, subject, "player.link.discord")?;
-                        Ok(LinkReply::Linked)
+                        let profile = tx.get(PROFILES, &subject)?;
+                        let name = profile.map(|row| row.value.profile.name);
+                        Ok(LinkReply::Linked(name.unwrap_or_default()))
                     }
                     // The player got another Discord link meanwhile, or the
                     // proof expired. The code stays consumed.

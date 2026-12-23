@@ -17,6 +17,7 @@ use crate::{
 
 const DISCORD: &str = "123456789012345678";
 const OTHER: &str = "987654321098765432";
+const NAME: &str = "Synthetic1";
 
 fn application() -> Ed25519KeyPair {
     Ed25519KeyPair::from_seed_unchecked(&random::<32>().unwrap()).unwrap()
@@ -39,6 +40,15 @@ fn command(user: &str, code: &str) -> Vec<u8> {
     })
     .to_string()
     .into_bytes()
+}
+
+/// The most careless verifier a host could install.
+struct AcceptAll;
+
+impl crate::players::ExternalVerifier for AcceptAll {
+    fn verify(&self, _: NetworkId, _: &str, proof: &str) -> Result<String, ApiError> {
+        Ok(proof.into())
+    }
 }
 
 struct Fixture {
@@ -196,7 +206,7 @@ async fn a_code_from_the_game_and_a_signed_command_link_both_accounts_once() {
     assert_eq!(f.confirm(DISCORD, &first), LinkReply::Refused);
     assert_eq!(f.linked(&game), None);
     let typed = format!(" {} ", code.to_ascii_lowercase());
-    assert_eq!(f.confirm(DISCORD, &typed), LinkReply::Linked);
+    assert_eq!(f.confirm(DISCORD, &typed), LinkReply::Linked(NAME.into()));
     assert_eq!(f.linked(&game).as_deref(), Some(DISCORD));
     assert_eq!(f.open_codes(), 0);
 
@@ -210,7 +220,13 @@ async fn a_code_from_the_game_and_a_signed_command_link_both_accounts_once() {
     let theirs = f.code(&other);
     assert_eq!(f.confirm(DISCORD, &theirs), LinkReply::AlreadyLinked);
     assert_eq!(f.confirm(DISCORD, "AAAAAAAAAA"), LinkReply::AlreadyLinked);
-    assert_eq!(f.confirm(OTHER, &theirs), LinkReply::Linked);
+    assert_eq!(
+        f.confirm(OTHER, &theirs),
+        LinkReply::Linked("Synthetic2".into())
+    );
+    // A Discord link lets nobody act for staff.
+    let Subject { network, player } = game.subject();
+    assert!(f.auth.linked_staff(network, player.0).is_err());
 
     // Neither the code nor the account ID enters the outbox.
     let tail = f.auth.store.read(|tx| tx.outbox_tail()).unwrap();
@@ -248,15 +264,19 @@ async fn racing_confirmations_of_one_code_link_exactly_one_account() {
     });
     let winner = replies
         .iter()
-        .position(|reply| *reply == LinkReply::Linked)
+        .position(|reply| matches!(reply, LinkReply::Linked(name) if name == NAME))
         .unwrap();
     assert_eq!(replies[1 - winner], LinkReply::Refused);
     assert_eq!(f.linked(&game).as_deref(), Some([DISCORD, OTHER][winner]));
+    assert_eq!(f.open_codes(), 0, "the winner consumed the code");
     // The loser holds nothing and can link another character.
     let other = f.player(f.network, 2);
     let code = f.code(&other);
     let loser = [DISCORD, OTHER][1 - winner];
-    assert_eq!(f.confirm(loser, &code), LinkReply::Linked);
+    assert_eq!(
+        f.confirm(loser, &code),
+        LinkReply::Linked("Synthetic2".into())
+    );
 }
 
 #[tokio::test]
@@ -337,14 +357,12 @@ async fn only_the_configured_application_with_a_fresh_signature_is_heard() {
         LinkReply::Refused
     );
     // Nor can an installed verifier or a caller assert a Discord account.
-    assert!(
-        f.auth
-            .verify_external(f.network, PROVIDER, DISCORD)
-            .is_err()
-    );
+    let host = f.auth.clone().with_external_verifier(AcceptAll);
+    assert!(host.verify_external(f.network, "example", DISCORD).is_ok());
+    assert!(host.verify_external(f.network, PROVIDER, DISCORD).is_err());
     // None of this consumed the code.
     assert_eq!(f.linked(&game), None);
-    assert_eq!(f.confirm(DISCORD, &code), LinkReply::Linked);
+    assert_eq!(f.confirm(DISCORD, &code), LinkReply::Linked(NAME.into()));
 }
 
 #[tokio::test]
@@ -352,7 +370,7 @@ async fn unlinking_ends_the_old_session_and_the_old_proof() {
     let f = Fixture::new().await;
     let game = f.player(f.network, 1);
     let code = f.code(&game);
-    assert_eq!(f.confirm(DISCORD, &code), LinkReply::Linked);
+    assert_eq!(f.confirm(DISCORD, &code), LinkReply::Linked(NAME.into()));
 
     let proof = f.command(DISCORD, "");
     let session = f.auth.linked_session(proof.external()).unwrap();
@@ -368,7 +386,7 @@ async fn unlinking_ends_the_old_session_and_the_old_proof() {
     // Staff with the existing grant can do the same. A new link to the same
     // account does not revive the sessions of the old one.
     let code = f.code(&game);
-    assert_eq!(f.confirm(DISCORD, &code), LinkReply::Linked);
+    assert_eq!(f.confirm(DISCORD, &code), LinkReply::Linked(NAME.into()));
     assert!(f.auth.linked_context(&session).is_err());
     let proof = f.command(DISCORD, "");
     let session = f.auth.linked_session(proof.external()).unwrap();
@@ -464,4 +482,15 @@ async fn an_open_code_is_player_data() {
         .unwrap();
     assert_eq!(f.open_codes(), 0);
     assert_eq!(f.confirm(DISCORD, &code), LinkReply::Refused);
+}
+
+#[test]
+fn the_clock_warning_comes_at_most_once_a_minute() {
+    let (last, start) = (Mutex::new(None), Instant::now());
+    let after = |seconds| due(&last, start + Duration::from_secs(seconds));
+    assert!(after(0));
+    assert!(!after(1));
+    assert!(!after(59));
+    assert!(after(60));
+    assert!(!after(61));
 }

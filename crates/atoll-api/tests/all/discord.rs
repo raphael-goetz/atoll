@@ -13,10 +13,10 @@ use atoll_auth::{
     players::{PlayerSession, Subject, game::Command},
     registry,
 };
-use atoll_ops::{Call, Mode, Plan, PrincipalKind};
-use atoll_store::Store;
+use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
+use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{
-    InstanceId, NetworkId, OperationId, Timestamp,
+    ErrorCode, InstanceId, NetworkId, OperationId, Timestamp, TokenId,
     players::{Destination, Profile},
 };
 use axum::{
@@ -33,6 +33,8 @@ use tower::ServiceExt;
 const DISCORD: &str = "123456789012345678";
 
 struct Fixture {
+    store: Store,
+    owner: String,
     auth: Authenticator,
     app: Router,
     network: NetworkId,
@@ -54,6 +56,20 @@ fn command(user: &str, code: &str) -> String {
     .to_string()
 }
 
+async fn change(registry: &Registry, ctx: &Context, name: &str, input: Value) -> Value {
+    let mut call = Call {
+        input,
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    let plan = registry.dispatch(&ctx.fresh(), name, call.clone()).await;
+    let plan: Plan = serde_json::from_value(plan.unwrap()).unwrap();
+    call.mode = Mode::Apply;
+    call.plan_id = Some(plan.plan_id);
+    let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
+    registry.dispatch(&approved, name, call).await.unwrap()
+}
+
 impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -73,22 +89,14 @@ impl Fixture {
             .unwrap(),
         );
         let registry = registry().unwrap();
-        let mut call = Call {
-            input: json!({"public_key": hex::encode(key.public_key().as_ref())}),
-            mode: Mode::Plan,
-            plan_id: None,
-        };
-        let name = "discord.configure";
-        let plan = registry.dispatch(&ctx.fresh(), name, call.clone()).await;
-        let plan: Plan = serde_json::from_value(plan.unwrap()).unwrap();
-        call.mode = Mode::Apply;
-        call.plan_id = Some(plan.plan_id);
-        let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
-        registry.dispatch(&approved, name, call).await.unwrap();
-        let app = Api::new(registry, store)
+        let input = json!({"public_key": hex::encode(key.public_key().as_ref())});
+        change(&registry, &ctx, "discord.configure", input).await;
+        let app = Api::new(registry, store.clone())
             .with_authenticator(auth.clone())
             .router();
         Self {
+            store,
+            owner: owner.token,
             auth,
             app,
             network,
@@ -186,6 +194,7 @@ async fn a_signed_command_links_and_refused_codes_look_alike() {
     assert!(unknown.contains("does not work"), "{unknown}");
     let linked = f.content(DISCORD, &code).await;
     assert!(linked.contains("now linked"), "{linked}");
+    assert!(linked.contains("`Synthetic1`"), "{linked}");
     // A used code and one that never existed get one answer, at one time.
     let start = Instant::now();
     assert_eq!(f.content("2", &code).await, unknown);
@@ -244,6 +253,12 @@ async fn attempts_are_limited_per_account_source_and_network() {
         limited += usize::from(content.contains("Too many attempts"));
     }
     assert!((1..=2).contains(&limited), "{limited}");
+    // Nor can it use up the budget of the network with further attempts.
+    for _ in 0..300 {
+        let response = f.signed(command("7", "AAAAAAAAAA")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    assert!(f.content("8", "AAAAAAAAAA").await.contains("does not work"));
 
     // Unsigned floods are cut per source and spend nothing of the network.
     let network = f.network.to_string();
@@ -270,4 +285,68 @@ async fn attempts_are_limited_per_account_source_and_network() {
         }
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn no_token_names_the_discord_application() {
+    const CREDENTIALS: Table<TokenId, Value> = Table::new("auth.credentials", 1);
+    let f = Fixture::new().await;
+    let registry = registry().unwrap();
+    let staff = f.auth.context(
+        f.auth
+            .authenticate(&f.owner, PrincipalKind::Staff, None)
+            .unwrap(),
+    );
+    let scope = json!(Scope::Network(f.network));
+    for kind in ["api", "agent"] {
+        let token = |grant: &str| {
+            json!({"kind":kind, "label":"test", "scope":scope, "capabilities":[grant],
+                "expires_at":Timestamp::now().checked_add(Duration::from_secs(600)).unwrap()})
+        };
+        let refused = Call {
+            input: token("discord.manage"),
+            mode: Mode::Plan,
+            plan_id: None,
+        };
+        let refused = registry
+            .dispatch(&staff.fresh(), "token.create", refused)
+            .await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+
+        // Nor does a token that already names the grant.
+        let issued = change(&registry, &staff, "token.create", token("network.read")).await;
+        let id: TokenId = serde_json::from_value(issued["id"].clone()).unwrap();
+        f.store
+            .write(|tx| {
+                let mut row = tx.get(CREDENTIALS, &id)?.unwrap().value;
+                row["delegation"]["capabilities"] = json!(["discord.manage", "network.read"]);
+                tx.put(CREDENTIALS, &id, &row, None)?;
+                Ok(())
+            })
+            .unwrap();
+        let off = json!({"public_key": null});
+        let plan = atoll_types::PlanId::generate();
+        for (name, body) in [
+            ("discord.configure", json!({"input":off, "mode":"plan"})),
+            (
+                "discord.configure",
+                json!({"input":off, "mode":"apply", "plan_id":plan}),
+            ),
+            ("discord.get", json!({"input":{}})),
+        ] {
+            let request = Request::post(format!("/v1/operations/{name}"))
+                .header("content-type", "application/json")
+                .header(
+                    "authorization",
+                    format!("Bearer {}", issued["token"].as_str().unwrap()),
+                )
+                .header("x-atoll-scope", scope.to_string())
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let response = f.app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{kind} {body}");
+        }
+    }
+    let ping = f.signed(r#"{"type":1}"#.into()).await;
+    assert_eq!(ping.status(), StatusCode::OK, "the key is still there");
 }

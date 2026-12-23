@@ -26,20 +26,25 @@ use axum::{
     routing::post,
 };
 use serde_json::{Value, json};
-use tokio::{sync::Semaphore, task::spawn_blocking, time};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::spawn_blocking,
+    time,
+};
 
-use crate::packs::Clients;
+use crate::packs::{Clients, source};
 
 pub(crate) const ROUTE: &str = "/v1/discord/interactions/{network}";
 /// A slash command with one option needs a small part of this.
 const BODY_BYTES: usize = 32 * 1024;
 const BODY_TIMEOUT: Duration = Duration::from_secs(3);
-/// Every request of one source, signed or not. Discord uses few addresses, and
+/// Every request of one [source], signed or not. Discord uses few addresses, and
 /// behind a reverse proxy all requests share the proxy's address.
 const PER_SOURCE: u32 = 600;
 /// Requests with a valid signature, per network.
 const PER_NETWORK: u32 = 240;
 /// Commands of one Discord account in one network, against guessing codes.
+/// Charged first, so that one account cannot use up the network's budget.
 const PER_USER: u32 = 10;
 const CONCURRENT: usize = 32;
 /// Command answers leave at a multiple of this after the request arrived.
@@ -115,7 +120,7 @@ async fn receive(
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|peer| peer.0.ip().to_canonical());
+        .map(|peer| source(peer.0.ip()));
     if !admit(&state.sources, peer) {
         return refuse(StatusCode::TOO_MANY_REQUESTS);
     }
@@ -132,13 +137,20 @@ async fn receive(
         Err(_) => return refuse(StatusCode::REQUEST_TIMEOUT),
     };
     // Taken only for work of this host, so slow senders cannot hold a slot.
-    let Ok(_slot) = state.slots.clone().try_acquire_owned() else {
+    // It moves into that work, which goes on after a caller disconnects.
+    let Ok(slot) = state.slots.clone().try_acquire_owned() else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE);
     };
-    let interaction = match verify(&state, network, signature, timestamp, body).await {
-        Ok(interaction) => interaction,
-        Err(code) => return failed(code),
+    let (interaction, slot) = match verify(&state, network, signature, timestamp, body, slot).await
+    {
+        (Ok(interaction), slot) => (interaction, slot),
+        (Err(code), _) => return failed(code),
     };
+    if let Interaction::Link(command) = &interaction
+        && !admit(&state.users, (network, command.user().to_owned()))
+    {
+        return message("Too many attempts. Wait a minute and try again.");
+    }
     if !admit(&state.networks, network) {
         return refuse(StatusCode::TOO_MANY_REQUESTS);
     }
@@ -147,15 +159,18 @@ async fn receive(
         Interaction::Unknown => return message("Atoll only answers the command /link."),
         Interaction::Link(command) => command,
     };
-    if !admit(&state.users, (network, command.user().to_owned())) {
-        return message("Too many attempts. Wait a minute and try again.");
-    }
     let auth = state.auth.clone();
-    let reply = spawn_blocking(move || auth.confirm_discord(&command)).await;
+    let reply = spawn_blocking(move || {
+        let _slot = slot;
+        auth.confirm_discord(&command)
+    })
+    .await;
     let response = match reply {
-        Ok(Ok(LinkReply::Linked)) => {
-            message("Your Discord account and your Minecraft character are now linked.")
-        }
+        // Names hold only letters, digits and underscores, which are markup.
+        Ok(Ok(LinkReply::Linked(name))) => message(&format!(
+            "Your Discord account is now linked to the Minecraft character `{name}`. If that \
+             is not your character, ask the staff of this network to remove the link."
+        )),
         Ok(Ok(LinkReply::AlreadyLinked)) => message(
             "This Discord account is already linked to a character on this network. \
              To change it, type /link discord remove in the game first.",
@@ -190,19 +205,21 @@ async fn verify(
     signature: String,
     timestamp: String,
     body: Bytes,
-) -> Result<Interaction, ErrorCode> {
+    slot: OwnedSemaphorePermit,
+) -> (Result<Interaction, ErrorCode>, Option<OwnedSemaphorePermit>) {
     let auth = state.auth.clone();
-    spawn_blocking(move || {
+    let checked = spawn_blocking(move || {
         let request = SignedInteraction {
             signature: &signature,
             timestamp: &timestamp,
             body: &body,
         };
-        auth.verify_discord(network, &request)
-    })
-    .await
-    .map_err(|_| ErrorCode::Internal)?
-    .map_err(|error| error.code)
+        (auth.verify_discord(network, &request), slot)
+    });
+    match checked.await {
+        Ok((result, slot)) => (result.map_err(|error| error.code), Some(slot)),
+        Err(_) => (Err(ErrorCode::Internal), None),
+    }
 }
 
 #[cfg(test)]
