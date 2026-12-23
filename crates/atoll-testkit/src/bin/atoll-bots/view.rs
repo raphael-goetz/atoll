@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use atoll_testkit::BotEvent;
+use atoll_testkit::{BotEvent, InteractionChange};
 use atoll_wire::{
     hud::HudPacket,
     menus::{WindowPacket, WindowStack},
@@ -49,6 +49,10 @@ pub(crate) struct View {
     overlay: bool,
     bars: HashMap<Uuid, String>,
     players: HashMap<i32, Uuid>,
+    /// Boxes of one spawn that are still arriving, with their positions.
+    arriving: Vec<(i32, [f64; 3])>,
+    /// Boxes of each visible mob.
+    mobs: Vec<Vec<i32>>,
     /// On the death screen.
     pub(crate) dead: bool,
 }
@@ -124,7 +128,17 @@ impl View {
     /// Take one observation and return the lines to print for it.
     pub(crate) fn observe(&mut self, event: BotEvent) -> (Vec<Line>, Option<End>) {
         let mut lines = Vec::new();
+        // The boxes of one mob arrive without other packets in between.
+        if !matches!(
+            event,
+            BotEvent::Interaction(InteractionChange::Spawned(..) | InteractionChange::Sized(..))
+        ) {
+            lines = self.settle();
+        }
         match event {
+            BotEvent::Interaction(InteractionChange::Spawned(id, position)) => {
+                self.arriving.push((id, position));
+            }
             BotEvent::Player(packet) => self.player(packet, &mut lines),
             BotEvent::GameMode(mode) => self.mode(mode.into(), &mut lines),
             BotEvent::Camera(entity) => lines.push((
@@ -196,6 +210,9 @@ impl View {
                     if let Some(uuid) = self.players.remove(&id) {
                         lines.push(("gone", json!({"entity": id, "player": self.who(uuid)})));
                     }
+                    if let Some(at) = self.mobs.iter().position(|boxes| boxes.contains(&id)) {
+                        lines.push(("mob_gone", json!({"boxes": self.mobs.swap_remove(at)})));
+                    }
                 }
             }
             BotEvent::Transfer { host, port } => return (lines, Some(End::Transfer(host, port))),
@@ -206,6 +223,27 @@ impl View {
             _ => {}
         }
         (lines, None)
+    }
+
+    /// Whether boxes wait for [`Self::settle`].
+    pub(crate) fn arriving(&self) -> bool {
+        !self.arriving.is_empty()
+    }
+
+    /// One line for each mob whose boxes have arrived. The server numbers the
+    /// boxes of a mob without a gap, and never those of two mobs in a row.
+    pub(crate) fn settle(&mut self) -> Vec<Line> {
+        let mut arrived = std::mem::take(&mut self.arriving);
+        arrived.sort_by_key(|(id, _)| *id);
+        arrived
+            .chunk_by(|a, b| a.0 + 1 == b.0)
+            .map(|boxes| {
+                let ids: Vec<_> = boxes.iter().map(|(id, _)| *id).collect();
+                let line = json!({"boxes": ids, "position": round(boxes[0].1)});
+                self.mobs.push(ids);
+                ("mob", line)
+            })
+            .collect()
     }
 
     fn player(&mut self, packet: PlayerPacket, lines: &mut Vec<Line>) {
@@ -223,6 +261,7 @@ impl View {
                 self.window = None;
                 self.windows.clear();
                 self.players.clear();
+                self.mobs.clear();
                 self.actionbar = None;
                 self.bars.clear();
                 self.dead = false;
@@ -409,6 +448,41 @@ mod tests {
         assert_eq!(lines[0].0, "switched");
         assert_eq!(lines[0].1["entity"], 2);
         assert_eq!(kinds(&mut view, here()), ["moved"]);
+    }
+
+    #[test]
+    fn a_mob_is_one_line_when_it_appears_and_one_when_it_goes() {
+        let mut view = View::new(HashMap::new(), "decline");
+        for id in [7, 8, 11] {
+            let at = [f64::from(id), 64.0, 0.5];
+            for change in [
+                InteractionChange::Spawned(id, at),
+                InteractionChange::Sized(id, 1.0, 2.0),
+            ] {
+                assert!(kinds(&mut view, BotEvent::Interaction(change)).is_empty());
+            }
+        }
+        assert!(view.arriving());
+        // Nothing else has to happen for the lines.
+        let lines = view.settle();
+        assert_eq!(
+            lines,
+            [
+                (
+                    "mob",
+                    json!({"boxes": [7, 8], "position": [7.0, 64.0, 0.5]})
+                ),
+                ("mob", json!({"boxes": [11], "position": [11.0, 64.0, 0.5]})),
+            ]
+        );
+        let moved = InteractionChange::Moved(7, [0.0; 3]);
+        assert!(kinds(&mut view, BotEvent::Interaction(moved)).is_empty());
+        let (lines, _) = view.observe(BotEvent::EntitiesRemoved(vec![6, 7, 8]));
+        assert_eq!(lines, [("mob_gone", json!({"boxes": [7, 8]}))]);
+        assert_eq!(
+            kinds(&mut view, BotEvent::EntitiesRemoved(vec![11])),
+            ["mob_gone"]
+        );
     }
 
     #[test]

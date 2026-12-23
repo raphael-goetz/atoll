@@ -194,7 +194,22 @@ async fn read(
     notes: mpsc::UnboundedSender<Note>,
 ) {
     loop {
-        let (lines, end) = match events.recv().await {
+        let arriving = lock(&view).arriving();
+        let next = if arriving {
+            // The boxes of a mob arrive together. Quiet means that was all.
+            match tokio::time::timeout(Duration::from_millis(50), events.recv()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    for (kind, data) in lock(&view).settle() {
+                        emit(&name, kind, &data);
+                    }
+                    continue;
+                }
+            }
+        } else {
+            events.recv().await
+        };
+        let (lines, end) = match next {
             Ok(event) => lock(&view).observe(event),
             Err(broadcast::error::RecvError::Lagged(count)) => {
                 emit(

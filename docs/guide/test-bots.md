@@ -50,7 +50,7 @@ no bot could join.
 | `NAME close` | Close the open window. |
 | `NAME hotbar 0-8` | Select a hotbar slot. |
 | `NAME use` | Use the held item, without a target block. |
-| `NAME attack ENTITY` | Attack an entity by its ID, see `seen`. |
+| `NAME attack ENTITY` | Attack an entity by its ID, see `seen` and `mob`. For a mob, first turn to it with `look`: the view decides which box is hit. |
 | `NAME respawn` | Leave the death screen. |
 | `NAME leave`, `NAME join` | Disconnect, or connect again to `--host`. |
 | `wait SECS` | Pause the file. |
@@ -88,6 +88,8 @@ Text is plain, without colors.
 | `gamemode`, `health`, `died` | The bot's own state. |
 | `camera` | The entity the bot looks through; `own` is true for itself. |
 | `seen`, `gone` | A player entered or left view, with its entity ID. |
+| `mob` | A custom mob, or another actor with hitboxes, entered view: the entity IDs of its boxes and the position of the first one. Needs `--packs accept`. |
+| `mob_gone` | It died, was removed or left view, with the same IDs. |
 | `pack` | A resource pack offer with the answer given, or a removal. |
 | `kicked` | The server ended the connection, with its reason. |
 | `left` | The bot disconnected. |
