@@ -26,7 +26,7 @@ pub(super) struct Outcome {
 
 // Never persist reqwest errors. They may include the URL or server-provided data.
 #[derive(Debug, thiserror::Error, Eq, PartialEq)]
-enum Failure {
+pub(crate) enum Failure {
     #[error("egress_denied")]
     Denied,
     #[error("dns")]
@@ -72,6 +72,48 @@ fn public(ip: IpAddr) -> bool {
                     (0x2001, 0..=0x1ff | 0xdb8) | (0x2002, _) | (0x3fff, 0..=0x0fff)
                 )
         }
+    }
+}
+
+/// Where an address leads, for callers with their own private-target rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Reach {
+    /// Global unicast.
+    Public,
+    /// Loopback or a private network.
+    Private,
+    /// Link-local, which includes most cloud metadata services.
+    LinkLocal,
+    /// Other cloud metadata addresses and every other special range.
+    Refused,
+}
+
+pub(crate) fn reach(ip: IpAddr) -> Reach {
+    let ip = ip.to_canonical();
+    if public(ip) {
+        return Reach::Public;
+    }
+    let link_local = match ip {
+        IpAddr::V4(ip) => ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_unicast_link_local(),
+    };
+    if link_local {
+        return Reach::LinkLocal;
+    }
+    let private = match ip {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => {
+            let [first, second, ..] = ip.segments();
+            // Two clouds place metadata services inside the unique local range.
+            ip.is_loopback()
+                || first & 0xfe00 == 0xfc00
+                    && !matches!((first, second), (0xfd00, 0xec2) | (0xfd20, 0xce))
+        }
+    };
+    if private {
+        Reach::Private
+    } else {
+        Reach::Refused
     }
 }
 
@@ -121,34 +163,70 @@ impl Resolve for Pinned {
     }
 }
 
-fn pin(
-    answers: impl IntoIterator<Item = SocketAddr>,
-    private: bool,
-    plaintext: bool,
-) -> Result<Pinned, Failure> {
-    let mut first = None;
-    for address in answers {
-        if !permitted(address.ip(), private, plaintext) {
-            return Err(Failure::Denied);
-        }
-        first.get_or_insert(address);
-    }
-    first.map(Pinned).ok_or(Failure::Dns)
+/// What a caller does with one resolved address.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Answer {
+    /// A request may connect to it.
+    Use,
+    /// Leave it out and go on with the others.
+    Skip,
+    /// Refuse the whole set.
+    Refuse,
 }
 
-async fn client(url: &Url, private: bool) -> Result<Client, Failure> {
+impl Answer {
+    fn allow(allowed: bool) -> Self {
+        if allowed { Self::Use } else { Self::Refuse }
+    }
+}
+
+/// Every usable address in the order of the answers, never empty.
+fn select(
+    answers: impl IntoIterator<Item = SocketAddr>,
+    judge: impl Fn(IpAddr) -> Answer,
+) -> Result<Vec<SocketAddr>, Failure> {
+    let mut usable = Vec::new();
+    let mut skipped = false;
+    for address in answers {
+        match judge(address.ip()) {
+            Answer::Use if usable.contains(&address) => {}
+            Answer::Use => usable.push(address),
+            Answer::Skip => skipped = true,
+            Answer::Refuse => return Err(Failure::Denied),
+        }
+    }
+    match (usable.is_empty(), skipped) {
+        (false, _) => Ok(usable),
+        (true, true) => Err(Failure::Denied),
+        (true, false) => Err(Failure::Dns),
+    }
+}
+
+/// Resolve the host of `url` once and return every address a request may
+/// connect to, in order and never empty.
+pub(crate) async fn resolve(
+    url: &Url,
+    judge: impl Fn(IpAddr) -> Answer,
+) -> Result<Vec<SocketAddr>, Failure> {
     let port = url.port_or_known_default().ok_or(Failure::Denied)?;
-    let plaintext = url.scheme() == "http";
-    let pinned = match url.host().ok_or(Failure::Denied)? {
-        Host::Ipv4(ip) => Pinned(SocketAddr::new(ip.into(), port)),
-        Host::Ipv6(ip) => Pinned(SocketAddr::new(ip.into(), port)),
+    match url.host().ok_or(Failure::Denied)? {
+        Host::Ipv4(ip) => select([SocketAddr::new(ip.into(), port)], judge),
+        Host::Ipv6(ip) => select([SocketAddr::new(ip.into(), port)], judge),
         Host::Domain(name) => {
             let addresses = tokio::net::lookup_host((name, port))
                 .await
                 .map_err(|_| Failure::Dns)?;
-            pin(addresses, private, plaintext)?
+            select(addresses, judge)
         }
-    };
+    }
+}
+
+async fn client(url: &Url, private: bool) -> Result<Client, Failure> {
+    let plaintext = url.scheme() == "http";
+    let judge = |ip| Answer::allow(permitted(ip, private, plaintext));
+    // One attempt uses one connection, so a delivery keeps the first address.
+    let first = resolve(url, judge).await?.into_iter().next();
+    let pinned = Pinned(first.ok_or(Failure::Dns)?);
     Client::builder()
         .tls_backend_rustls()
         .dns_resolver(pinned)

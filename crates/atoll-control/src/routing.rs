@@ -334,8 +334,12 @@ impl Instance {
                     None | Some(GroupKind::Proxy | GroupKind::Limbo)
                 ),
             lease_until,
+            // A lifetime never changes its pin, and a server only becomes ready
+            // on it. A lifecycle transition briefly has no matching heartbeat,
+            // which must not look like a release change to connected players.
             release: runtime
                 .and_then(|report| report.release)
+                .or(self.content_release)
                 .map(|id| id.to_string()),
             phase: runtime
                 .filter(|_| game)

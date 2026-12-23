@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Acknowledgement, Grant, Hub, Phase, grant::denied};
 use crate::{
-    Candidate, DraftId, ReleaseManifest, Result, draft,
+    Candidate, DraftId, Kraken, ReleaseManifest, Result, draft,
     history::{self, Attribution},
     publish,
     release::{GENERATIONS, conflict, environment, release},
@@ -508,6 +508,33 @@ pub(crate) fn projected_release(
             .ok_or_else(|| invalid("missing rollout generation"))?
             .value,
     ))
+}
+
+impl<S: Storage> Kraken<S> {
+    /// The release that servers following this environment should run. While a
+    /// gate holds back its candidate, that is the gate's baseline. A server is
+    /// never part of a canary. It gets the candidate once the gate has ended by
+    /// widening, and stays on the baseline after a recovery.
+    pub fn followed_release(&self, name: &str) -> Result<Option<ReleaseId>> {
+        Ok(self.store.read(|tx| {
+            let env = environment(tx, self.network, name)?;
+            let scope = (self.network, name.to_owned());
+            let gate = Policy::load(tx, &scope)?
+                .rollout
+                .filter(|gate| gate.plan.generation <= env.generation);
+            let Some(gate) = gate else {
+                return Ok(env.active);
+            };
+            let baseline = gate.plan.generation - 1;
+            if baseline == 0 {
+                return Ok(None);
+            }
+            let row = tx
+                .get(GENERATIONS, &(self.network, scope.1, baseline))?
+                .ok_or_else(|| invalid("missing rollout generation"))?;
+            Ok(Some(row.value))
+        })?)
+    }
 }
 
 impl<S: Storage> Hub<S> {

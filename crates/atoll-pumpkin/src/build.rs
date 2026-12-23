@@ -62,7 +62,8 @@ impl PlayerAccess for Access {
     fn current(&self, player: &Player) -> bool {
         match (self.0)(player.gameprofile.id) {
             Some(BuildRole::Visitor) => player.is_spectator(),
-            Some(BuildRole::Builder { .. }) => player.is_creative(),
+            // A builder on staff duty is a spectator for a while and cannot interact.
+            Some(BuildRole::Builder { .. }) => player.is_creative() || player.is_observing(),
             None => false,
         }
     }

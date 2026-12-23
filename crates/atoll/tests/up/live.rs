@@ -266,6 +266,12 @@ async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
     let mob = json!({"model": atoll_types::ContentId::generate(), "hitboxes": [],
                      "stats": {"max_health": 20, "movement_speed": 0.25, "attack_damage": 2}});
     publish("port:crab", "atoll.mob", mob).await?;
+    let sound = json!({"variants": [{"source": {"kind": "file",
+        "asset": asset("port:sounds/bell.ogg")}}]});
+    let sound = publish("port:bell", "atoll.sound", sound).await?;
+    let emitter = json!({"sound": sound, "area": {"kind": "everywhere"},
+        "place": {"kind": "template", "template": atoll_types::TemplateId::generate()}});
+    publish("port:harbor", "atoll.sound_emitter", emitter).await?;
     let kit = json!({"inventory_slots": 9, "entries": [{
         "id": "kitentry_01J00000000000000000000001", "slot": 0, "item": item, "quantity": 1}]});
     publish("arena:starter", "atoll.kit", kit).await?;

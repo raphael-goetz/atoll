@@ -157,6 +157,11 @@ pub struct PackSession {
     // Java responses carry only the UUID. Even a delayed reply from a
     // superseded or interrupted offer must never match a retry or rollback.
     pushed: HashSet<Uuid>,
+    // Bottom layers that the current offer did not push.
+    kept: usize,
+    // Applied layers of the previous offer, still on the client below an
+    // optional replacement that nobody has accepted yet.
+    previous: Vec<Uuid>,
 }
 
 impl PackSession {
@@ -168,6 +173,8 @@ impl PackSession {
             gate: Gate::Idle,
             packs: Vec::new(),
             pushed: HashSet::new(),
+            kept: 0,
+            previous: Vec::new(),
         }
     }
 
@@ -210,6 +217,10 @@ impl PackSession {
     /// Retry a held offer with fresh UUIDs. A replacement keeps only the
     /// confirmed, byte-identical bottom prefix in place with its actual UUIDs.
     /// Pop the rest top-down before pushing new layers in manifest order.
+    ///
+    /// During play the player can refuse a replacement that has no required
+    /// layer. The applied layers it replaces therefore stay on the client
+    /// until the first new one is applied, and for good if none is.
     pub fn register(
         &mut self,
         release: ReleaseId,
@@ -251,13 +262,23 @@ impl PackSession {
         if self.gate == Gate::Ready && (kept != self.packs.len() || kept != packs.len()) {
             actions.push(Action::Hold);
         }
-        actions.extend(
-            self.packs
-                .drain(kept..)
-                .rev()
-                .filter(|old| !old.removed)
-                .map(|old| Action::Pop(old.pack.uuid)),
-        );
+        let refusable = phase == Phase::Play
+            && packs.len() > kept
+            && packs[kept..].iter().all(|pack| !pack.required);
+        let mut applied = Vec::new();
+        for old in self.packs.drain(kept..).rev().filter(|old| !old.removed) {
+            if refusable && old.usable {
+                applied.push(old.pack.uuid);
+            } else {
+                actions.push(Action::Pop(old.pack.uuid));
+            }
+        }
+        if refusable {
+            self.previous.extend(applied.into_iter().rev());
+        } else {
+            actions.extend(self.previous.drain(..).rev().map(Action::Pop));
+        }
+        self.kept = kept;
         self.offer = Some(Offer {
             session: self.session,
             release,
@@ -393,6 +414,9 @@ impl PackSession {
                 }
                 state.usable = true;
             }
+        }
+        if self.packs[self.kept..].iter().any(|state| state.usable) {
+            actions.extend(self.previous.drain(..).rev().map(Action::Pop));
         }
         for uuid in pops.into_iter().rev() {
             actions.push(Action::Pop(uuid));

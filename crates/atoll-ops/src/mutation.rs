@@ -4,7 +4,7 @@ use std::{
 };
 
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
+use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp, players::PlayerRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -60,6 +60,30 @@ pub(crate) struct VerifiedReview {
     pub(crate) grants: Vec<String>,
 }
 
+/// Audit reference of the resources a mutation touches, without their names.
+fn hashed(resources: &[String]) -> String {
+    let mut hash = blake3::Hasher::new();
+    for resource in resources {
+        hash.update(&(resource.len() as u64).to_le_bytes());
+        hash.update(resource.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
+}
+
+/// The player a refused `observe.start` named, written as for an accepted one.
+pub(super) fn observation_target(name: &str, input: &Value) -> Option<String> {
+    if name != "observe.start" {
+        return None;
+    }
+    let player = input
+        .get("target")?
+        .get("reference")?
+        .as_str()?
+        .parse::<PlayerRef>()
+        .ok()?;
+    Some(hashed(&[player.to_string()]))
+}
+
 /// A mutation with a side-effect-free preview and a short transactional commit.
 /// Both methods run on a blocking worker. Stage external work through the outbox.
 pub trait Mutation: Operation {
@@ -112,12 +136,7 @@ pub trait Mutation: Operation {
         if impact.resources.is_empty() {
             return Self::NAME.into();
         }
-        let mut hash = blake3::Hasher::new();
-        for resource in &impact.resources {
-            hash.update(&(resource.len() as u64).to_le_bytes());
-            hash.update(resource.as_bytes());
-        }
-        hash.finalize().to_hex().to_string()
+        hashed(&impact.resources)
     }
 
     /// Inspect every dependency of the change, including policy and revisions.
@@ -319,6 +338,9 @@ fn token_denied() -> ApiError {
     ApiError::new(
         ErrorCode::Forbidden,
         "Apply requires the approval token issued with this plan to this caller",
+    )
+    .with_guidance(
+        "Pass the approval_token that mode=plan returned with this plan_id (REST: the header X-Atoll-Approval-Token), with unchanged input and the same credential. If it is lost, create a new plan.",
     )
 }
 
@@ -625,6 +647,7 @@ impl WriteServices {
                             ErrorCode::Forbidden,
                             "Independent reviewer required: you took part in the original decision. Another staff member with the same grant in this scope must plan and apply this change, or confirm your plan with plan.approve",
                         )
+                        .with_guidance(atoll_moderation::decisions::INDEPENDENT_ADVICE)
                         .into());
                     }
                     committing = committing.with_service(VerifiedReview {
@@ -708,7 +731,11 @@ fn check_approval<'a, O: Mutation>(
     if impact.approvals.is_empty() {
         return Ok(None);
     }
-    let denied = || ApiError::new(ErrorCode::Forbidden, "Staff approval required");
+    let denied = || {
+        ApiError::new(ErrorCode::Forbidden, "Staff approval required").with_guidance(
+            "The confirmation does not match this plan. Confirm the digest that belongs to this plan_id, in the scope where it was planned, from a staff session.",
+        )
+    };
     let approval = ctx.approval.as_ref().ok_or_else(denied)?;
     let reviewer = &approval.reviewer;
     if reviewer.kind() != PrincipalKind::Staff
@@ -724,7 +751,13 @@ fn check_approval<'a, O: Mutation>(
     }
     for requirement in &impact.approvals {
         match requirement.as_str() {
-            "ops.production" => reviewer.authorize("ops.production", Some(tx))?,
+            "ops.production" => reviewer
+                .authorize("ops.production", Some(tx))
+                .map_err(|error| {
+                    error.with_guidance(
+                        "Production and destructive changes need a reviewer with ops.production. Ask one to confirm this plan with plan.approve in the same scope, then apply it again without a confirmation of your own.",
+                    )
+                })?,
             "Human confirmation" => (),
             _ => return Err(denied()),
         }

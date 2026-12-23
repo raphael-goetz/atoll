@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 atoll-client.workspace = true
 atoll-control.workspace = true
+atoll-kraken = { workspace = true, features = ["client"] }
 atoll-ops.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
@@ -22,7 +23,7 @@ subtle.workspace = true
 sysinfo = { workspace = true, features = ["disk"] }
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 toml = { workspace = true, features = ["display"] }
 tracing.workspace = true
 

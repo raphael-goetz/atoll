@@ -96,7 +96,7 @@ fn validate_drafts_with_relative_pointers_and_resolve_only_frozen_dependencies()
     let (refs, diagnostics) = item.analyze();
     assert!(diagnostics.is_empty());
     assert_eq!(refs.references.len(), 2);
-    assert!(refs.assets.contains(&item.model));
+    assert!(refs.assets.contains(item.model.as_ref().unwrap()));
     item.tags.push(item.tags[0].clone());
     item.material = "minecraft:unknown".parse().unwrap();
     item.translations
@@ -154,7 +154,7 @@ fn tooltips_use_exact_language_then_packaged_text_and_the_retained_selector() {
         "port:icons"
     );
     assert_eq!(en.lore[0].extra[0].translate.as_deref(), Some("port.token"));
-    assert_eq!(en.item_model.as_str(), "port:original");
+    assert_eq!(en.item_model.as_ref().unwrap().as_str(), "port:original");
     assert_eq!(en.patch.rarity, Some(Rarity::Epic));
     assert_eq!(en.patch.enchantment_glint_override, Some(true));
     assert_eq!(
@@ -340,4 +340,38 @@ fn lowering_a_limit_preserves_previously_valid_saves_but_rejects_forgeries() {
         current.restore(&saved, &source, "en", "en"),
         Err(StackError::Count)
     );
+}
+
+#[test]
+fn an_item_without_a_model_uses_its_material_and_keeps_its_identity() {
+    let mut set = fixture();
+    token(&mut set).model = None;
+    token(&mut set).fallback = None;
+    let payload = serde_json::to_value(&*token(&mut set)).unwrap();
+    assert!(payload.get("model").is_none(), "{payload}");
+    let errors: Vec<_> = set
+        .validate()
+        .into_iter()
+        .filter(|d| d.severity == atoll_content::Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    // No selector is needed for it; the other item keeps its own.
+    let mut table = selectors();
+    table.remove(&id(2));
+    let registry = ItemRegistry::compile(&set, &table).unwrap();
+    assert_eq!(registry.get(id(2)).unwrap().item_model, None);
+    let stack = registry.stack(id(2), 1, "en").unwrap();
+    assert_eq!(stack.item_model, None);
+    assert_eq!(stack.material.to_string(), "minecraft:paper");
+    assert_eq!(stack.custom_data.id, id(2));
+    let encoded = serde_json::to_value(&stack).unwrap();
+    assert!(encoded.get("item_model").is_none());
+    let decoded: ItemStack = serde_json::from_value(encoded).unwrap();
+    assert_eq!(registry.validate(&decoded, "en").unwrap(), stack);
+    // It needs nothing from the pack, so it shows even before the pack loads.
+    assert!(matches!(registry.view(&stack, false), ItemView::Packed(_)));
+    // An item with a model still needs its allocation.
+    let ticket = registry.stack(id(1), 1, "en").unwrap();
+    assert_eq!(ticket.item_model.unwrap().to_string(), "port:ticket");
+    assert!(ItemRegistry::compile(&fixture(), &table).is_err());
 }

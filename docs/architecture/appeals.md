@@ -14,7 +14,12 @@ Only the sanctioned player can appeal, and only their own sanction.
 - On the web, a linked player session calls `moderation.appeal.mine` to
   see their sanctions, the player-facing explanation, whether an appeal is
   accepted now and each outcome, then `moderation.appeal.file`. Linked
-  sessions are not subject to sanctions, so this works while banned.
+  sessions are not subject to sanctions, so this is the way to appeal while
+  banned. **No installation can use it yet:** only Rust code can create such
+  a session, with
+  [`Authenticator::linked_session`](../../crates/atoll-auth/src/players/links.rs),
+  and no HTTP route or operation calls it. Until one exists, a banned player
+  cannot file an appeal.
 - In game, `/appeal <reason>`, `/appeal <sanction> <reason>` and
   `/appeal status` run [before the sanction gate](../../crates/atoll-proxy/README.md#appeals-in-game),
   so they work while muted or confined.

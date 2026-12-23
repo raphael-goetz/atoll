@@ -376,17 +376,28 @@ pub(super) fn Explorer() -> Element {
         })
         .icon(Glyph::Retry),
     ];
-    let name = "schema.install_builtins";
-    if cms.can(name) {
-        actions.push(
-            ToolbarAction::new(
-                "Install built-in types",
-                ToolbarPriority::Tertiary,
-                move || install(name, "Built-in"),
-            )
-            .disabled(!cms.connected() || installing().is_some())
-            .pending((installing() == Some(name)).then(|| "Installing".to_owned())),
-        );
+    for (name, family, label) in [
+        (
+            "schema.install_builtins",
+            "Built-in",
+            "Install built-in types",
+        ),
+        ("schema.install_packs", "Pack", "Install pack schemas"),
+        (
+            "schema.install_interactions",
+            "Menu and NPC",
+            "Install menu and NPC schemas",
+        ),
+    ] {
+        if cms.can(name) {
+            actions.push(
+                ToolbarAction::new(label, ToolbarPriority::Tertiary, move || {
+                    install(name, family)
+                })
+                .disabled(!cms.connected() || installing().is_some())
+                .pending((installing() == Some(name)).then(|| "Installing".to_owned())),
+            );
+        }
     }
     let value = list.read();
     rsx! {

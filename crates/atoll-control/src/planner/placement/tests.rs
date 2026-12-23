@@ -83,6 +83,7 @@ fn writer_restart_reacquires_the_port_and_the_target_startup_peak() {
             counter: None,
             placement: None,
             canary: None,
+            content: None,
             rollout: None,
             manual: None,
         },

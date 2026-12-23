@@ -19,8 +19,8 @@ use anyhow::{Context, Result, ensure};
 use atoll_client::Client;
 use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
 use atoll_types::{
-    CaseId, ErrorCode, GroupId, NetworkId, OperationId, Scope, Timestamp, moderation::Explanation,
-    players::PlayerRef,
+    ApiError, CaseId, ErrorCode, GroupId, NetworkId, OperationId, Scope, Timestamp,
+    moderation::Explanation, players::PlayerRef,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -120,11 +120,20 @@ struct Ready {
 
 // Keep the returned directory for the lifetime of the process.
 fn up(data: &Path, offline: bool, json: bool) -> Result<(Command, Option<tempfile::TempDir>)> {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).to_string();
+    // Two consecutive ports from here, or free ones.
+    let base = match std::env::var("ATOLL_UP_TEST_PORT") {
+        Ok(port) => port.parse::<u16>().context("ATOLL_UP_TEST_PORT")?,
+        Err(_) => 0,
+    };
+    let address = |port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)).to_string();
     let mut command = atoll();
     command
-        .args(["up", "--listen-api", &address])
-        .args(["--listen-public", &address, "--data-dir"])
+        .args(["up", "--listen-api", &address(base)])
+        .args([
+            "--listen-public",
+            &address(if base == 0 { 0 } else { base + 1 }),
+        ])
+        .arg("--data-dir")
         .arg(data)
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
@@ -161,8 +170,17 @@ impl Network {
     }
 
     async fn start_with_args(data: &Path, offline: bool, args: &[&str]) -> Result<(Self, Ready)> {
+        Self::start_logged(data, offline, args, Stdio::inherit()).await
+    }
+
+    async fn start_logged(
+        data: &Path,
+        offline: bool,
+        args: &[&str],
+        log: Stdio,
+    ) -> Result<(Self, Ready)> {
         let (mut command, _fixture) = up(data, offline, true)?;
-        command.args(args);
+        command.args(args).stderr(log);
         let mut network = Self(command.spawn()?);
         let mut out = BufReader::new(network.0.stdout.as_mut().unwrap()).lines();
         let line = timeout(Duration::from_secs(110), out.next_line())
@@ -175,9 +193,16 @@ impl Network {
         assert!(ready.api.ip().is_loopback() && ready.public.ip().is_loopback());
         assert_ne!(ready.api.port(), 0);
         assert_ne!(ready.public.port(), 0);
-        assert_eq!(ready.lobby.len(), 1);
-        assert_eq!(ready.lobby[0]["phase"], "ready");
-        assert_eq!(ready.lobby[0]["players"], 0);
+        // A rollout leaves its retired lifetime listed as stopped, or its
+        // replacement as failed. Neither has a process.
+        let live: Vec<_> = ready
+            .lobby
+            .iter()
+            .filter(|row| row["phase"] != "stopped" && row["phase"] != "failed")
+            .collect();
+        assert_eq!(live.len(), 1, "{:?}", ready.lobby);
+        assert_eq!(live[0]["phase"], "ready");
+        assert_eq!(live[0]["players"], 0);
         Ok((network, ready))
     }
 
@@ -373,6 +398,21 @@ async fn change(owner: &Client, name: &str, input: Value) -> Result<Value> {
         .output)
 }
 
+/// Like [`change`] while instances still change phase. Each such report makes
+/// an open plan stale, and a client then plans again.
+async fn replanned(owner: &Client, name: &str, input: Value) -> Result<Value> {
+    for _ in 0..5 {
+        match change(owner, name, input.clone()).await {
+            Err(error)
+                if error
+                    .downcast_ref::<ApiError>()
+                    .is_some_and(|e| e.code == ErrorCode::Conflict) => {}
+            result => return result,
+        }
+    }
+    change(owner, name, input).await
+}
+
 #[tokio::test]
 #[ignore = "CL-047 samples the process tree after five idle minutes"]
 async fn idle_management_rss() -> Result<()> {
@@ -559,8 +599,11 @@ impl Ready {
     }
 }
 
-async fn lobby_echo(bot: &mut Bot, message: &str) -> Result<()> {
-    // The proxy's waiting room cannot echo a normal world chat packet.
+/// Send one chat line and wait for its echo from the lobby. A connection can
+/// begin in the proxy's waiting room, which drops ordinary chat, so wait for
+/// the player's confirmed seat on the lobby first.
+async fn lobby_echo(ready: &Ready, staff: &Client, bot: &mut Bot, message: &str) -> Result<()> {
+    ready.occupied(staff).await?;
     bot.chat(message).await?;
     bot.wait_for(
         |event| matches!(event, BotEvent::Chat { text, .. } if text.contains(message)),
@@ -614,7 +657,7 @@ async fn bundled_proxy_enforces_an_owner_ban_on_reconnect() -> Result<()> {
     })
     .await
     .context("waiting for routing policy at bundled proxy")??;
-    lobby_echo(&mut bot, "before ban").await?;
+    lobby_echo(&ready, &staff, &mut bot, "before ban").await?;
     let history = staff
         .read::<Vec<atoll_types::chat::DeliveryRecord>>("chat.delivery.list", &json!({"limit": 1}))
         .await?
@@ -701,7 +744,7 @@ async fn one_installation_serves_the_bot_studio_and_both_mcp_transports() -> Res
     let agent = ready.agent(&owner).await?;
 
     let mut bot = Bot::connect(ready.public, BotOptions::default()).await?;
-    lobby_echo(&mut bot, "first visit").await?;
+    lobby_echo(&ready, &owner, &mut bot, "first visit").await?;
     let lobby = ready.instance(&owner, "allocated").await?;
     check_players(&lobby, 1);
     let first_seat = ready.occupied(&owner).await?;
@@ -717,7 +760,7 @@ async fn one_installation_serves_the_bot_studio_and_both_mcp_transports() -> Res
     timeout(WAIT, ready.check_mcp(data, &agent, &lobby, 1)).await??;
 
     let originals = network.restart_agent(data).await?;
-    lobby_echo(&mut bot, "still connected").await?;
+    lobby_echo(&ready, &owner, &mut bot, "still connected").await?;
 
     // Withdraw the only lobby through control and wait for its confirmed exit
     // before allowing another generation. Keep the same Java connection.
@@ -734,7 +777,7 @@ async fn one_installation_serves_the_bot_studio_and_both_mcp_transports() -> Res
     ready.scale(&owner, 1).await?;
     bot.wait_for(|event| matches!(event, BotEvent::Reconfigured { .. }), WAIT)
         .await?;
-    lobby_echo(&mut bot, "second visit").await?;
+    lobby_echo(&ready, &owner, &mut bot, "second visit").await?;
     let replacement = ready.instance(&owner, "allocated").await?;
     check_players(&replacement, 1);
     let next_seat = ready.occupied(&owner).await?;
@@ -1002,6 +1045,60 @@ async fn the_controller_expires_a_lobby_override_and_returns_to_policy() -> Resu
     network.shutdown().await
 }
 
+// The lobby distro registers no game commands. Its console still answers
+// `list` and `say`, and refuses every other built-in command.
+#[tokio::test]
+async fn a_lobby_console_keeps_list_and_say_and_refuses_other_commands() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let owner = ready.studio(&password).await?;
+    let mut bot = Bot::connect(ready.public, BotOptions::named("Listener")).await?;
+    ready.occupied(&owner).await?;
+    let lobby = ready
+        .until(&owner, "the player in the status", |row, _| {
+            row["phase"] == "allocated" && row["runtime"]["connections"] == 1
+        })
+        .await?;
+    let target = json!({
+        "network_id": ready.network_id, "group_id": ready.group_id, "instance_id": lobby["id"]
+    });
+    for (line, expected) in [
+        ("/list", "players online: Listener"),
+        ("say Doors open soon", "[Server] Doors open soon"),
+        ("time set day", "Unknown or incomplete command"),
+    ] {
+        let mut command = target.clone();
+        command["generation"] = lobby["generation"].clone();
+        command["command"] = json!(line);
+        change(&owner, "instance.console.send", command).await?;
+        timeout(WAIT, async {
+            loop {
+                let page = owner.read::<Value>("instance.logs", &target).await?.output;
+                let lines = page["lines"].as_array().cloned().unwrap_or_default();
+                if lines
+                    .iter()
+                    .filter_map(|line| line["text"].as_str())
+                    .any(|text| text.contains(expected))
+                {
+                    return anyhow::Ok(());
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await
+        .with_context(|| format!("waiting for the answer to {line}"))??;
+    }
+    // Players see the announcement, not only the console.
+    bot.wait_for(
+        |event| matches!(event, BotEvent::Chat { text, .. } if text.contains("Doors open soon")),
+        WAIT,
+    )
+    .await?;
+    bot.disconnect().await?;
+    network.shutdown().await
+}
+
 // CL-045: a console line sent through control reaches the bundled lobby's
 // command dispatcher over the runtime link, and the server's answer appears
 // in the instance log that Studio follows.
@@ -1026,65 +1123,252 @@ async fn a_console_command_runs_on_the_lobby_and_its_output_is_followed() -> Res
         .output;
     assert_eq!(tail["generation"], lobby["generation"]);
     let mut cursor = tail["next"].clone();
-    let mut command = target.clone();
-    command["generation"] = lobby["generation"].clone();
-    command["command"] = json!("/list");
-    let receipt = change(&owner, "instance.console.send", command).await?;
-    assert_eq!(receipt["sequence"], 1);
-    let answer = timeout(WAIT, async {
-        loop {
-            let page = owner
-                .read::<Value>("instance.logs", &logs(&cursor))
-                .await?
-                .output;
-            cursor = page["next"].clone();
-            let lines = page["lines"].as_array().cloned().unwrap_or_default();
-            if let Some(text) = lines
-                .iter()
-                .filter_map(|line| line["text"].as_str())
-                .find(|text| text.contains("players online"))
-            {
-                return anyhow::Ok(text.to_owned());
+    let mut answer = String::new();
+    // A normal answer, an announcement and a refusal must all be visible.
+    for (sequence, line, expected) in [
+        (1, "/definitely-not-a-command", "nknown"),
+        (2, "say audit-marker-42", "audit-marker-42"),
+        (3, "/list", "players online"),
+    ] {
+        let mut command = target.clone();
+        command["generation"] = lobby["generation"].clone();
+        command["command"] = json!(line);
+        let receipt = change(&owner, "instance.console.send", command).await?;
+        assert_eq!(receipt["sequence"], sequence);
+        answer = timeout(WAIT, async {
+            loop {
+                let page = owner
+                    .read::<Value>("instance.logs", &logs(&cursor))
+                    .await?
+                    .output;
+                cursor = page["next"].clone();
+                let lines = page["lines"].as_array().cloned().unwrap_or_default();
+                if let Some(text) = lines
+                    .iter()
+                    .filter_map(|line| line["text"].as_str())
+                    .find(|text| text.contains(expected))
+                {
+                    return anyhow::Ok(text.to_owned());
+                }
+                sleep(Duration::from_millis(250)).await;
             }
-            sleep(Duration::from_millis(250)).await;
-        }
-    })
-    .await
-    .context("waiting for the console answer in the followed log")??;
+        })
+        .await
+        .with_context(|| format!("waiting for the answer to {line}"))??;
+    }
     assert!(answer.contains("There are 0 of a max of"), "{answer}");
     network.shutdown().await
 }
 
-async fn publish_lobby_pack(staff: &Client) -> Result<Value> {
-    change(staff, "kraken.schema.install_packs", json!({})).await?;
-    let created = change(
-        staff,
-        "kraken.draft.create",
-        json!({"environment":"dev", "name":"Welcome"}),
-    )
-    .await?;
+async fn located(staff: &Client, name: &str) -> Result<Value> {
+    timeout(WAIT, async {
+        loop {
+            let page = staff
+                .read::<Value>("player.directory", &json!({"limit":50,"query":name}))
+                .await?
+                .output;
+            let row = page["players"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["name"] == name));
+            if let Some(row) = row
+                && row["session"]["destination"]["world"] != "atoll:holding"
+            {
+                return anyhow::Ok(row.clone());
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("waiting for {name} in the directory"))?
+}
+
+/// Read events until one matches, and return everything seen up to it.
+async fn until(bot: &mut Bot, wanted: impl Fn(&[BotEvent]) -> bool) -> Result<Vec<BotEvent>> {
+    let mut seen = Vec::new();
+    let done = timeout(WAIT, async {
+        while !wanted(&seen) {
+            seen.push(bot.events().recv().await?);
+        }
+        anyhow::Ok(())
+    })
+    .await;
+    match done {
+        Ok(result) => result?,
+        Err(_) => anyhow::bail!("staff client timed out after {seen:?}"),
+    }
+    Ok(seen)
+}
+
+fn told(seen: &[BotEvent], text: &str) -> bool {
+    seen.iter()
+        .any(|event| matches!(event, BotEvent::SystemMessage(line) if line.contains(text)))
+}
+
+// MD-035, MD-036: the whole path on a deployed network. The proxy worker
+// drives two supervised lobbies. No part of the handoff is simulated.
+#[tokio::test]
+async fn a_staff_member_links_a_character_and_spectates_across_deployed_servers() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let owner = ready.studio(&password).await?;
+    ready.scale(&owner, 2).await?;
+    let input = json!({"network_id":ready.network_id});
+    timeout(WAIT, async {
+        loop {
+            let rows = owner
+                .read::<Vec<Value>>("instance.list", &input)
+                .await?
+                .output;
+            if rows.iter().filter(|row| row["phase"] == "ready").count() == 2 {
+                return anyhow::Ok(());
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .context("waiting for two lobbies")??;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+
+    let mut warden = Bot::connect(ready.public, BotOptions::named("Warden")).await?;
+    let home = located(&staff, "Warden").await?["server"].clone();
+    // Placement spreads players over the lobbies. Find one on the other.
+    let mut suspects = Vec::new();
+    let mut found = None;
+    for index in 0..4 {
+        let name = format!("Suspect{index}");
+        suspects.push(Bot::connect(ready.public, BotOptions::named(&name)).await?);
+        let row = located(&staff, &name).await?;
+        if row["server"] != home {
+            found = Some(row);
+            break;
+        }
+    }
+    let target = found.context("every player joined the same lobby")?;
+    let away = target["server"].clone();
+    let request = |mode: &str| {
+        json!({"mode":mode, "target":{
+            "reference":target["reference"],
+            "epoch":target["session"]["epoch"],
+            "destination":target["session"]["destination"],
+        }})
+    };
+
+    // Without a linked character the request is refused.
+    let refused = staff.plan("observe.start", &request("spectate")).await;
+    assert!(matches!(refused, Err(error) if error.code == ErrorCode::Conflict));
+    let code = change(&staff, "observe.link", json!({})).await?;
+    let command = code["command"].as_str().context("no link command")?;
+    warden.command(command).await?;
+    until(&mut warden, |seen| told(seen, "/link confirm only if")).await?;
+    warden.command("link confirm").await?;
+    until(&mut warden, |seen| told(seen, "now linked")).await?;
+    let before = warden.position();
+
+    for (mode, ending) in [("spectate", "Observation ended"), ("teleport", "left")] {
+        let own = warden.entity_id();
+        change(&staff, "observe.start", request(mode)).await?;
+        let seen = until(&mut warden, |seen| {
+            told(seen, "Observation started")
+                && (mode == "teleport" || seen.iter().any(|e| matches!(e, BotEvent::Camera(_))))
+        })
+        .await?;
+        let arrived = seen
+            .iter()
+            .position(|e| matches!(e, BotEvent::Reconfigured { .. }))
+            .context("the staff character did not change servers")?;
+        assert!(
+            !seen[..arrived]
+                .iter()
+                .any(|e| matches!(e, BotEvent::GameMode(3))
+                    || matches!(e, BotEvent::Camera(id) if *id != own)
+                    || matches!(e, BotEvent::SystemMessage(text) if text.contains("started"))),
+            "changed before the destination answered: {seen:?}"
+        );
+        assert_eq!(located(&staff, "Warden").await?["server"], away);
+        let view = staff.read::<Value>("observe.get", &json!({})).await?.output;
+        assert_eq!(view["stage"], "active");
+        if mode == "spectate" {
+            change(&staff, "observe.stop", json!({})).await?;
+        } else {
+            // The target leaves the network, which ends the observation.
+            suspects
+                .pop()
+                .context("target client missing")?
+                .disconnect()
+                .await?;
+        }
+        let seen = until(&mut warden, |seen| told(seen, "You are back")).await?;
+        assert!(told(&seen, ending), "{seen:?}");
+        assert_eq!(located(&staff, "Warden").await?["server"], home);
+        let view = staff.read::<Value>("observe.get", &json!({})).await?.output;
+        assert_eq!(view["stage"]["closed"]["restored"], true);
+        let last = seen.iter().rev().find_map(|e| match e {
+            BotEvent::GameMode(mode) => Some(*mode),
+            _ => None,
+        });
+        assert_ne!(last, Some(3), "left in spectator mode: {seen:?}");
+        // The restoring teleport can still be on its way to the client.
+        timeout(WAIT, async {
+            while (0..3).any(|axis| (warden.position()[axis] - before[axis]).abs() > 0.1) {
+                warden.events().recv().await?;
+            }
+            anyhow::Ok(())
+        })
+        .await
+        .with_context(|| format!("{:?} is not {before:?}", warden.position()))??;
+    }
+    network.shutdown().await
+}
+
+/// Author one entry in `dev` and publish it, as a person does in Studio.
+/// Returns the release ID.
+async fn publish_entry(staff: &Client, key: &str, schema: &str, payload: Value) -> Result<String> {
+    let name = json!({"environment": "dev", "name": "Welcome"});
+    let created = change(staff, "kraken.draft.create", name).await?;
     let draft = &created["draft_id"];
     change(
         staff,
         "kraken.draft.add",
         json!({
-            "draft_id":draft,"expected":0,"key":"hub:panel","schema":"atoll.font","version":1,
-            "payload":{"glyphs":{"spacer":{"kind":"space","advance":4}}}
+            "draft_id": draft, "expected": 0, "key": key, "schema": schema, "version": 1,
+            "payload": payload,
         }),
     )
     .await?;
-    let request = change(
+    let submitted = change(
         staff,
         "kraken.review.request",
-        json!({"draft_id":draft,"expected":1}),
+        json!({"draft_id": draft, "expected": 1}),
     )
     .await?;
-    let candidate = json!({"draft_id":draft,"candidate":request["candidate"]});
+    release_submission(staff, draft, &submitted).await
+}
+
+/// Approve and publish a submitted draft. Returns the release ID.
+async fn release_submission(staff: &Client, draft: &Value, submitted: &Value) -> Result<String> {
+    let candidate = json!({"draft_id": draft, "candidate": submitted["candidate"]});
     change(staff, "kraken.review.approve", candidate.clone()).await?;
     let published = change(staff, "kraken.release.publish", candidate).await?;
-    let selection = json!({"release":published["release_id"]});
+    Ok(published["release_id"]
+        .as_str()
+        .context("missing Kraken release")?
+        .to_owned())
+}
+
+async fn publish_font(staff: &Client) -> Result<String> {
+    change(staff, "kraken.schema.install_packs", json!({})).await?;
+    let glyphs = json!({"glyphs": {"spacer": {"kind": "space", "advance": 4}}});
+    publish_entry(staff, "hub:panel", "atoll.font", glyphs).await
+}
+
+async fn publish_lobby_pack(staff: &Client) -> Result<Value> {
+    let selection = json!({"release": publish_font(staff).await?});
     let staged = change(staff, "pack.build", selection.clone()).await?;
-    ensure!(staged["release"] == published["release_id"]);
+    ensure!(staged["release"] == selection["release"]);
     ensure!(staged == change(staff, "pack.publish", selection.clone()).await?);
     Ok(selection)
 }
@@ -1099,6 +1383,8 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
         Network::start_with_args(data.path(), true, &["--pack-base-url", origin]).await?;
     let scope = Scope::Network(ready.network_id);
     let staff = ready.studio(&password).await?.with_scope(scope.clone());
+    // This lobby stays on its own revision, which pins no content.
+    ready.follow(&staff, None).await?;
     let selection = publish_lobby_pack(&staff).await?;
     let delivery = staff
         .read::<Value>("pack.delivery", &selection)
@@ -1113,7 +1399,7 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
     let mut vanilla = Bot::connect(ready.public, BotOptions::named("Vanilla"))
         .await
         .context("joining the lobby without a pack")?;
-    lobby_echo(&mut vanilla, "unmodified lobby")
+    lobby_echo(&ready, &staff, &mut vanilla, "unmodified lobby")
         .await
         .context("waiting for chat without a pack")?;
     vanilla.disconnect().await?;
@@ -1133,8 +1419,19 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
     let release = selection["release"]
         .as_str()
         .context("missing Kraken release")?;
-    let (network, ready) =
-        Network::start_with_args(data.path(), true, &["--lobby-pack", release]).await?;
+    let log = tempfile::NamedTempFile::new()?;
+    let (network, ready) = Network::start_logged(
+        data.path(),
+        true,
+        &["--lobby-pack", release],
+        log.reopen()?.into(),
+    )
+    .await?;
+    let started = fs::read_to_string(log.path())?;
+    ensure!(
+        started.contains("packs of published content are not offered"),
+        "{started}"
+    );
     let staff = ready.studio(&password).await?.with_scope(scope);
     let delivery = staff
         .read::<Value>("pack.delivery", &selection)
@@ -1168,7 +1465,7 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
         .bytes()
         .await?;
     ensure!(zip.starts_with(b"PK") && layer["digest"] == blake3::hash(&zip).to_string());
-    lobby_echo(&mut bot, "applied pack")
+    lobby_echo(&ready, &staff, &mut bot, "applied pack")
         .await
         .context("waiting for chat after pack application")?;
     bot.disconnect().await?;
@@ -1189,6 +1486,674 @@ async fn bundled_lobby_offers_only_a_published_pack_and_reports_real_replies() -
     ensure!(rows.len() == 2 && rows[0]["session"] != rows[1]["session"]);
     ensure!(rows[0]["outcome"] == "Declined" && rows[1]["outcome"] == "Loaded");
     ensure!(rows[1]["push"] == pack.uuid.to_string());
+
+    // The option also replaces the pack of a release that the lobby follows.
+    let glyphs = json!({"glyphs": {"gap": {"kind": "space", "advance": 7}}});
+    let next = publish_entry(&staff, "hub:title", "atoll.font", glyphs).await?;
+    ready.follow(&staff, Some("dev")).await?;
+    ready.serving_release(&staff, &next).await?;
+    let own = staff
+        .read::<Value>("pack.delivery", &json!({"release": next}))
+        .await?
+        .output;
+    ensure!(own["packs"][0]["sha1"] != layer["sha1"]);
+    let mut bot = Bot::connect(ready.public, collector("Override"))
+        .await
+        .context("joining the following lobby with an override")?;
+    let BotEvent::PackPush { pack, .. } = bot
+        .wait_for(|event| matches!(event, BotEvent::PackPush { .. }), WAIT)
+        .await?
+    else {
+        anyhow::bail!("missing override push");
+    };
+    ensure!(layer["sha1"] == pack.sha1);
+    bot.disconnect().await?;
+    network.shutdown().await
+}
+
+// Content releases reach deployed servers: publish, follow, deliver, roll back.
+
+/// Author one custom paper item in `dev` and publish it. No public
+/// operation binds an asset to a release on this base (uploads are separate
+/// work), so this step uses the Kraken API on the stopped installation,
+/// like the item fixture in `crates/atoll-ops/tests/all/items.rs`.
+fn publish_item(data: &Path, network: NetworkId, name: &str) -> Result<(String, String)> {
+    use atoll_kraken::{BuildOutput, DraftEdit, Kraken, builtin::ITEM};
+    use atoll_store::Storage;
+    let store = atoll_store::Store::open(data)?;
+    let hash = store.blobs().put(item_model(name).as_bytes())?;
+    let cms = Kraken::new(store, network);
+    cms.register_items()?;
+    let row = cms.create(
+        format!("demo:{name}").parse()?,
+        ITEM,
+        1,
+        json!({
+            "material": "minecraft:paper",
+            "model": {"path": format!("demo:{name}.json"), "hash": hash},
+            "display_name": [{"text": name}],
+        }),
+    )?;
+    let author = atoll_types::AccountId::generate();
+    let draft = cms.create_draft("dev", name, author)?;
+    let draft = cms.save_draft(
+        draft.id,
+        draft.edit_version,
+        &[DraftEdit::Pin(row.reference())],
+    )?;
+    let candidate = cms.submit_with(draft.id, draft.edit_version, |_| {
+        Ok(BuildOutput {
+            // A release carries the models of everything it contains.
+            artifacts: ["coin", name]
+                .map(|name| {
+                    let model = atoll_store::BlobId::digest(item_model(name).as_bytes());
+                    (format!("demo:{name}.json"), model)
+                })
+                .into(),
+            ..Default::default()
+        })
+    })?;
+    let release = cms.publish(draft.id, candidate.digest, author)?.release;
+    Ok((release.to_string(), row.id.to_string()))
+}
+
+/// Upload a file and register it in the network's library, as Studio does.
+async fn register(staff: &Client, path: &str, used_as: &str, bytes: Vec<u8>) -> Result<Value> {
+    let name = path.rsplit(['/', ':']).next();
+    let receipt: Value = staff.upload("asset", name, bytes).await?;
+    let input = json!({"upload": receipt["upload"], "path": path, "used_as": used_as});
+    change(staff, "asset.register", input).await
+}
+
+// What a new installation meets first: an idle player in the lobby, then the
+// first item someone publishes. Everything goes through the public API while
+// the network runs.
+#[tokio::test]
+#[ignore = "watches the lobby for three minutes"]
+async fn an_idle_player_is_safe_and_an_uploaded_item_reaches_the_lobby() -> Result<()> {
+    use atoll_wire::player::PlayerPacket;
+    const IDLE: Duration = Duration::from_secs(180);
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let (network, ready) = Network::start(dir.path(), true).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    let lobby = ready.instance(&staff, "ready").await?;
+    println!("lobby capabilities: {}", lobby["runtime"]["capabilities"]);
+    ensure!(capable(&lobby, "distro.lobby"), "{lobby}");
+
+    let mut bot = Bot::connect(ready.public, collector("Idler")).await?;
+    ready.occupied(&staff).await?;
+    let started = Instant::now();
+    let mut seen = 0;
+    while let Some(left) = IDLE.checked_sub(started.elapsed()) {
+        let Ok(event) = timeout(left, bot.events().recv()).await else {
+            break;
+        };
+        seen += 1;
+        match event? {
+            BotEvent::OtherSpawned { kind, .. } => anyhow::bail!("a {kind} appeared"),
+            BotEvent::Player(PlayerPacket::Health { health, .. }) if health <= 0.0 => {
+                anyhow::bail!("the player died")
+            }
+            BotEvent::Disconnect { reason } => anyhow::bail!("disconnected: {reason}"),
+            _ => {}
+        }
+    }
+    ensure!(seen > 0, "no event from the lobby");
+    println!("no mob in {:?}, {seen} events", started.elapsed());
+    // Still alive and connected to the same server.
+    lobby_echo(&ready, &staff, &mut bot, "still here").await?;
+    bot.disconnect().await?;
+
+    change(&staff, "kraken.schema.install_packs", json!({})).await?;
+    let mut texture = Vec::new();
+    let mut encoder = png::Encoder::new(&mut texture, 16, 16);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&[180; 16 * 16 * 4])?;
+    writer.finish()?;
+    register(&staff, "demo:textures/wood.png", "texture", texture).await?;
+    let sides = json!({"texture": 0, "uv": [0, 0, 16, 16]});
+    let project = serde_json::to_vec(&json!({
+        "meta": {"format_version": "5.0"}, "resolution": {"width": 16, "height": 16},
+        "textures": [{"id": "skin", "name": "wood.png", "relative_path": "textures/wood.png",
+                      "uv_width": 16, "uv_height": 16}],
+        "outliner": [{"uuid": "base", "name": "base", "origin": [8, 0, 8], "children": ["cube"]}],
+        "elements": [{"uuid": "cube", "from": [4, 0, 4], "to": [12, 8, 12], "origin": [8, 0, 8],
+                      "faces": {"north": sides, "south": sides}}],
+    }))?;
+    let model = register(&staff, "demo:lantern.bbmodel", "blockbench", project).await?;
+    let item = json!({
+        "display_name": [{"text": "Lantern"}], "material": "minecraft:paper",
+        "model": {"path": model["path"], "hash": model["hash"]},
+    });
+    let release = publish_entry(&staff, "demo:lantern", "atoll.item", item).await?;
+    let row = ready.serving_release(&staff, &release).await?;
+    ensure!(
+        capable(&row, "distro.lobby") && capable(&row, "items"),
+        "{row}"
+    );
+    let installed = staff
+        .read::<Vec<Value>>("item.engine.list", &engine(&ready, &row, &release))
+        .await?
+        .output;
+    println!("release {release} serves {installed:?}");
+    ensure!(installed.len() == 1, "{installed:?}");
+
+    let mut bot = Bot::connect(ready.public, collector("Collector")).await?;
+    ready.occupied(&staff).await?;
+    let row = ready
+        .until(&staff, "the player in the status", |row, _| {
+            row["phase"] == "allocated" && row["runtime"]["connections"] == 1
+        })
+        .await?;
+    let mut give = engine(&ready, &row, &release);
+    give["player"] = json!(bot.uuid());
+    give["id"] = installed[0]["id"].clone();
+    give["count"] = json!(1);
+    change(&staff, "item.deliver", give).await?;
+    bot.wait_for(
+        |event| {
+            use atoll_wire::items::ItemPacket;
+            let custom = |stack: &atoll_wire::items::SlotStack| {
+                stack.material == "minecraft:paper"
+                    && stack.component("minecraft:custom_data").is_some()
+            };
+            match event {
+                BotEvent::Item(ItemPacket::Slot {
+                    window: 0,
+                    stack: Some(stack),
+                    ..
+                }) => custom(stack),
+                BotEvent::Item(ItemPacket::Content { window: 0, slots }) => {
+                    slots.iter().flatten().any(custom)
+                }
+                _ => false,
+            }
+        },
+        WAIT,
+    )
+    .await
+    .context("waiting for the uploaded item")?;
+    println!("the uploaded item arrived in the player's inventory");
+    bot.disconnect().await?;
+    network.shutdown().await
+}
+
+fn item_model(name: &str) -> String {
+    format!(r#"{{"parent":"minecraft:item/paper","credit":"{name}"}}"#)
+}
+
+/// Move a stored object away, as a damaged or incomplete disk would. The
+/// returned pair restores it.
+fn lose_blob(data: &Path, digest: &Value) -> Result<(PathBuf, PathBuf)> {
+    let digest = digest.as_str().context("missing digest")?;
+    let path = data.join("blobs").join(&digest[..2]).join(&digest[2..]);
+    let aside = data.join(format!("lost-{digest}"));
+    fs::rename(&path, &aside).with_context(|| format!("losing {}", path.display()))?;
+    Ok((aside, path))
+}
+
+impl Ready {
+    fn group(&self) -> Value {
+        json!({"network_id": self.network_id, "group_id": self.group_id})
+    }
+
+    async fn follow(&self, staff: &Client, environment: Option<&str>) -> Result<Value> {
+        let mut input = self.group();
+        input["follow"] = json!(environment);
+        change(staff, "group.content.set", input).await
+    }
+
+    async fn instances(&self, staff: &Client) -> Result<Vec<Value>> {
+        let input = json!({"network_id": self.network_id});
+        Ok(staff.read("instance.list", &input).await?.output)
+    }
+
+    /// Poll the lobby's instances well below the API request limit until one
+    /// matches, and give up early when a content rollout failed.
+    async fn until(
+        &self,
+        staff: &Client,
+        what: &str,
+        matches: impl Fn(&Value, &Value) -> bool,
+    ) -> Result<Value> {
+        let mut last = (Vec::new(), Value::Null);
+        let found = timeout(Duration::from_secs(240), async {
+            loop {
+                let rows = self.instances(staff).await?;
+                let state = staff.read::<Value>("group.get", &self.group()).await?;
+                let group = json!(self.group_id);
+                let row = rows
+                    .iter()
+                    .find(|row| row["group_id"] == group && matches(row, &state.output))
+                    .cloned();
+                last = (rows, state.output);
+                if let Some(row) = row {
+                    return Ok::<_, anyhow::Error>(row);
+                }
+                sleep(Duration::from_millis(1500)).await;
+            }
+        })
+        .await;
+        found.with_context(|| format!("waiting for {what}, last seen {last:?}"))?
+    }
+
+    /// Wait until the lobby serves this content release and the rollout that
+    /// brought it is complete.
+    async fn serving_release(&self, staff: &Client, release: &str) -> Result<Value> {
+        self.until(staff, &format!("release {release}"), |row, group| {
+            matches!(row["phase"].as_str(), Some("ready" | "allocated"))
+                && row["content_release"] == release
+                && row["runtime"]["release"] == release
+                && group["rollout"]["status"] == "completed"
+        })
+        .await
+    }
+}
+
+fn engine(ready: &Ready, row: &Value, release: &str) -> Value {
+    json!({
+        "network_id": ready.network_id, "group_id": ready.group_id,
+        "instance_id": row["id"], "generation": row["generation"], "release": release,
+    })
+}
+
+fn capable(row: &Value, name: &str) -> bool {
+    row["runtime"]["capabilities"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|c| c == name))
+}
+
+/// A player who accepts and applies every offered pack.
+fn collector(name: &str) -> BotOptions {
+    use atoll_wire::packs::Status;
+    let mut options = BotOptions::named(name);
+    options.pack_responses = vec![vec![Status::Accepted, Status::Downloaded, Status::Loaded]; 4];
+    options
+}
+
+/// The controller's own build and publication of a release each leave one
+/// audit entry with the account that published or rolled back to it.
+async fn automatic_audit(owner: &Client, release: &str) -> Result<()> {
+    let audit = async |filter: Value| -> Result<Vec<Value>> {
+        let page = owner.read::<Value>("audit.query", &filter).await?.output;
+        Ok(page["items"].as_array().cloned().unwrap_or_default())
+    };
+    let own = audit(json!({"kind": "staff"})).await?;
+    let account = &own.first().context("staff audit entries")?["actor"];
+    for operation in ["pack.build", "pack.publish"] {
+        let rows = audit(json!({"operation": operation, "target": release})).await?;
+        ensure!(rows.len() == 1, "{rows:?}");
+        ensure!(&rows[0]["actor"] == account, "{rows:?}");
+        ensure!(rows[0]["kind"] == "local", "{rows:?}");
+        let request = &rows[0]["metadata"]["request"];
+        ensure!(request["surface"] == "automatic", "{rows:?}");
+        ensure!(request["params"]["release"] == release, "{rows:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_published_item_reaches_the_lobby_and_a_rollback_follows() -> Result<()> {
+    use atoll_wire::items::ItemPacket;
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let password = bootstrap(data, true).await?;
+    let (network, ready) = Network::start(data, true).await?;
+    let scope = Scope::Network(ready.network_id);
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(scope.clone());
+    // The bundled lobby follows the default environment and starts vanilla.
+    let state = staff
+        .read::<Value>("group.get", &ready.group())
+        .await?
+        .output;
+    ensure!(state["content"]["follow"] == "dev", "{state}");
+    let vanilla = ready.instance(&staff, "ready").await?;
+    ensure!(vanilla["runtime"]["release"].is_null(), "{vanilla}");
+    ensure!(vanilla["content_release"].is_null(), "{vanilla}");
+    // The node applies the manifest's distro, and the status names it.
+    ensure!(capable(&vanilla, "distro.lobby"), "{vanilla}");
+    let directory = data
+        .join("node/dev/instances")
+        .join(vanilla["id"].as_str().context("instance")?);
+    ensure!(!directory.join("data/content.json").exists());
+
+    // Publishing in Kraken is the only step. The controller builds the pack
+    // and replaces the lobby.
+    let first = publish_font(&staff).await?;
+    ready.serving_release(&staff, &first).await?;
+    automatic_audit(&owner, &first).await?;
+    network.shutdown().await?;
+
+    let (items, coin) = publish_item(data, ready.network_id, "coin")?;
+    let (network, ready) = Network::start(data, true).await?;
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(scope);
+    let row = ready.serving_release(&staff, &items).await?;
+    ensure!(capable(&row, "items"), "{row}");
+    let installed = staff
+        .read::<Vec<Value>>("item.engine.list", &engine(&ready, &row, &items))
+        .await?
+        .output;
+    ensure!(installed.len() == 1, "{installed:?}");
+
+    let mut bot = Bot::connect(ready.public, collector("Collector"))
+        .await
+        .context("joining the lobby")?;
+    // Deliver once the seat is confirmed and the status shows the player.
+    ready.occupied(&staff).await?;
+    let row = ready
+        .until(&staff, "the player in the status", |row, _| {
+            row["phase"] == "allocated" && row["runtime"]["connections"] == 1
+        })
+        .await?;
+    let mut give = engine(&ready, &row, &items);
+    give["player"] = json!(bot.uuid());
+    give["id"] = json!(coin);
+    give["count"] = json!(3);
+    let queued = change(&staff, "item.deliver", give).await?;
+    let custom = |stack: &atoll_wire::items::SlotStack| {
+        stack.material == "minecraft:paper"
+            && stack.count == 3
+            && stack
+                .component("minecraft:custom_data")
+                .is_some_and(|data| data.contains(coin.as_str()))
+    };
+    let delivered = bot
+        .wait_for(
+            |event| match event {
+                BotEvent::Item(ItemPacket::Slot {
+                    window: 0,
+                    stack: Some(stack),
+                    ..
+                }) => custom(stack),
+                BotEvent::Item(ItemPacket::Content { window: 0, slots }) => {
+                    slots.iter().flatten().any(custom)
+                }
+                _ => false,
+            },
+            WAIT,
+        )
+        .await;
+    if let Err(error) = delivered {
+        let mut lookup = engine(&ready, &row, &items);
+        lookup.as_object_mut().context("lookup")?.remove("release");
+        lookup["request"] = queued["request"].clone();
+        let status = staff.read::<Value>("item.delivery.get", &lookup).await;
+        anyhow::bail!("no custom stack: {error}, {:?}", status.map(|s| s.output));
+    }
+    // The connection survived the switch to a content server.
+    lobby_echo(&ready, &staff, &mut bot, "collected").await?;
+    bot.disconnect().await?;
+
+    // A crashed server comes back on the release its node already verified,
+    // even though control can no longer hand out one of its artifacts.
+    let build = staff
+        .read::<Value>("pack.delivery", &json!({"release": items}))
+        .await?
+        .output;
+    ensure!(build["release"] == items.as_str());
+    let record = data
+        .join("node/dev/instances")
+        .join(row["id"].as_str().context("instance")?);
+    let local: Value = serde_json::from_slice(&fs::read(record.join("data/content.json"))?)?;
+    let (aside, path) = lose_blob(data, &local["items"]["registry"])?;
+    let kill = |row: &Value| -> Result<()> {
+        let generation = row["generation"].as_u64().context("generation")?;
+        let status: Value = serde_json::from_slice(&fs::read(
+            record.join(generation.to_string()).join("status.json"),
+        )?)?;
+        let server = u32::try_from(status["pid"].as_u64().context("missing PID")?)?;
+        signal(Pid::from_u32(server), Signal::Kill)?;
+        Ok(())
+    };
+    kill(&row)?;
+    let restarted = ready
+        .until(&staff, "the restarted server", |next, _| {
+            next["phase"] == "ready"
+                && next["runtime"]["release"] == items.as_str()
+                && (&next["generation"], &next["restarts"])
+                    != (&row["generation"], &row["restarts"])
+        })
+        .await?;
+    ensure!(capable(&restarted, "items"), "{restarted}");
+    fs::rename(aside, path)?;
+
+    // A record from before the Java build existed gets the items later.
+    let mut early = local.clone();
+    early["items"] = Value::Null;
+    fs::write(
+        record.join("data/content.json"),
+        serde_json::to_vec(&early)?,
+    )?;
+    kill(&restarted)?;
+    let row = restarted;
+    let restarted = ready
+        .until(&staff, "the server with late items", |next, _| {
+            next["phase"] == "ready"
+                && next["runtime"]["release"] == items.as_str()
+                && next["generation"] != row["generation"]
+        })
+        .await?;
+    ensure!(capable(&restarted, "items"), "{restarted}");
+
+    // Rolling back in Kraken restores the first release's content as a new
+    // release of `dev`. The lobby follows it and no longer has the item.
+    let restore = change(
+        &staff,
+        "kraken.release.restore",
+        json!({"release_id": first}),
+    )
+    .await?;
+    let restored = release_submission(&staff, &restore["draft_id"], &restore).await?;
+    let row = ready.serving_release(&staff, &restored).await?;
+    automatic_audit(&owner, &restored).await?;
+    let installed = staff
+        .read::<Vec<Value>>("item.engine.list", &engine(&ready, &row, &restored))
+        .await?
+        .output;
+    ensure!(installed.is_empty(), "{installed:?}");
+    network.shutdown().await
+}
+
+#[tokio::test]
+async fn an_unavailable_release_is_reported_and_the_previous_lobby_keeps_serving() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let password = bootstrap(data, true).await?;
+    let (network, ready) = Network::start(data, true).await?;
+    let scope = Scope::Network(ready.network_id);
+    let staff = ready.studio(&password).await?.with_scope(scope.clone());
+    ready.follow(&staff, None).await?;
+    network.shutdown().await?;
+
+    // Stage the pack while no group follows, then lose the private registry.
+    // Control verifies the release itself, so only the node can notice.
+    let (items, _) = publish_item(data, ready.network_id, "coin")?;
+    let (network, ready) = Network::start(data, true).await?;
+    let staff = ready.studio(&password).await?.with_scope(scope);
+    let selection = json!({"release": items});
+    let build = change(&staff, "pack.build", selection.clone()).await?;
+    change(&staff, "pack.publish", selection).await?;
+    let _lost = lose_blob(data, &build["registry"])?;
+    let serving = ready.instance(&staff, "ready").await?;
+    ready.follow(&staff, Some("dev")).await?;
+    let failed = ready
+        .until(&staff, "the failed replacement", |row, group| {
+            row["content_release"] == items.as_str()
+                && row["phase"] == "failed"
+                && group["rollout"]["status"] == "rolled_back"
+        })
+        .await?;
+    let reasons: Vec<_> = failed["transitions"]
+        .as_array()
+        .context("history")?
+        .iter()
+        .map(|t| t["reason"].as_str().unwrap_or_default())
+        .collect();
+    ensure!(reasons.contains(&"content_unavailable"), "{reasons:?}");
+    // The first lifetime never stopped and still takes players.
+    let rows = ready.instances(&staff).await?;
+    let old = rows
+        .iter()
+        .find(|row| row["id"] == serving["id"])
+        .context("previous lobby missing")?;
+    ensure!(old["phase"] == "ready" && old["generation"] == serving["generation"]);
+    let mut bot = Bot::connect(ready.public, BotOptions::named("Visitor")).await?;
+    lobby_echo(&ready, &staff, &mut bot, "still here").await?;
+    bot.disconnect().await?;
+    network.shutdown().await?;
+
+    // A release control itself cannot verify is refused before any rollout,
+    // and the group says why.
+    let (second, _) = publish_item(data, ready.network_id, "gem")?;
+    let model = atoll_store::BlobId::digest(item_model("gem").as_bytes());
+    let _model = lose_blob(data, &json!(model))?;
+    let (network, ready) = Network::start(data, true).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    ready
+        .until(&staff, "the reason on the group", |_, group| {
+            group["content"]["blocked"]["release"] == second.as_str()
+        })
+        .await?;
+    network.shutdown().await
+}
+
+#[tokio::test]
+async fn a_restart_in_the_middle_of_a_content_rollout_recovers_and_finishes_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let (network, ready) = Network::start(dir.path(), true).await?;
+    let scope = Scope::Network(ready.network_id);
+    let staff = ready.studio(&password).await?.with_scope(scope.clone());
+    let release = publish_font(&staff).await?;
+    ready
+        .until(&staff, "the running rollout", |row, group| {
+            row["content_release"] == release.as_str() && group["rollout"]["status"] == "running"
+        })
+        .await?;
+    network.shutdown().await?;
+
+    let (network, ready) = Network::start(dir.path(), true).await?;
+    let staff = ready.studio(&password).await?.with_scope(scope);
+    ready.serving_release(&staff, &release).await?;
+    network.shutdown().await
+}
+
+#[tokio::test]
+async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    // Stay below the ephemeral ports of Linux and macOS, or a listener of
+    // another test could take a port of this block at any time.
+    let first = (21_100_u16..21_200)
+        .step_by(5)
+        .find(|first| {
+            (*first..first + 5)
+                .all(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
+        })
+        .context("no free block of ports")?;
+    let last = first + 4;
+    let range = format!("{first}-{last}");
+    let (network, ready) =
+        Network::start_with_args(dir.path(), true, &["--game-ports", &range]).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    let id = json!({"network_id": ready.network_id});
+    let nodes = staff.read::<Vec<Value>>("node.list", &id).await?.output;
+    // The two ports of the first start stay, because the lobby holds one.
+    let ports = nodes[0]["ports"].as_array().context("no ports")?;
+    let added = json!({"first": first, "last": last});
+    ensure!(ports.len() == 3 && ports.contains(&added), "{ports:?}");
+
+    change(&staff, "kraken.schema.install_builtins", json!({})).await?;
+    let release = publish_entry(
+        &staff,
+        "hub:welcome",
+        "atoll.message",
+        json!({
+            "locales": {"network_default": "en", "required": ["en"]}, "placeholders": {},
+            "text": {"translations": {"en": "Welcome"}, "packaged": "Welcome"},
+        }),
+    )
+    .await?;
+    let row = ready.serving_release(&staff, &release).await?;
+    ensure!(!capable(&row, "items"), "{row}");
+    let mut bot = Bot::connect(ready.public, BotOptions::named("Plain")).await?;
+    let mut offered = false;
+    ready.occupied(&staff).await?;
+    bot.chat("no pack").await?;
+    bot.wait_for(
+        |event| {
+            offered |= matches!(event, BotEvent::PackPush { .. });
+            matches!(event, BotEvent::Chat { text, .. } if text.contains("no pack"))
+        },
+        WAIT,
+    )
+    .await?;
+    ensure!(!offered, "a release without visual content offered a pack");
+    bot.disconnect().await?;
+
+    // The arena reuses the lobby's bundled runtime under another distro.
+    let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
+    let mut manifest = templates[0]["revisions"]["1"].clone();
+    manifest["distro"] = json!("arena");
+    manifest["capacity"] = json!({"players": 8, "matches": 1});
+    let network_id = &id["network_id"];
+    let template = replanned(
+        &staff,
+        "template.create",
+        json!({"network_id": network_id, "name": "duels"}),
+    )
+    .await?;
+    replanned(
+        &staff,
+        "template.publish",
+        json!({"network_id": network_id, "template_id": template["id"], "manifest": manifest}),
+    )
+    .await?;
+    let group = replanned(
+        &staff,
+        "group.create",
+        json!({
+            "network_id": network_id, "name": "duels", "environment": "dev", "kind": "arena",
+            "template_id": template["id"], "revision": 1, "policy": {"fixed": {"replicas": 1}},
+        }),
+    )
+    .await?;
+    let arena = Ready {
+        group_id: serde_json::from_value(group["id"].clone())?,
+        ..ready
+    };
+    let row = arena
+        .until(&staff, "the arena", |row, _| {
+            row["phase"] == "ready" && !row["runtime"]["arena"].is_null()
+        })
+        .await?;
+    ensure!(capable(&row, "distro.arena"), "{row}");
+    let mut input = arena.group();
+    input["instance_id"] = row["id"].clone();
+    input["generation"] = row["generation"].clone();
+    replanned(&staff, "arena.match.create", input)
+        .await
+        .context("opening a match on the arena")?;
+    arena
+        .until(&staff, "the open match", |row, _| {
+            row["runtime"]["arena"]["matches"]
+                .as_array()
+                .is_some_and(|all| all.len() == 1)
+        })
+        .await?;
     network.shutdown().await
 }
 

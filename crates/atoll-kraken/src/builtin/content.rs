@@ -8,10 +8,8 @@ use atoll_store::{BlobId, Storage};
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;
 
-use super::{BLOCK, FONT, HUD, ITEM};
+use super::{BLOCK, FONT, HUD, ITEM, SOUND, SOUND_EMITTER};
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
-
-const SOUND: &str = "atoll.sound";
 
 fn key(row: &RevisionMetadata) -> Result<Key> {
     row.key
@@ -22,7 +20,10 @@ fn key(row: &RevisionMetadata) -> Result<Key> {
 
 // Content keys also forbid segments made up entirely of dots.
 pub(crate) fn check_key(row: &RevisionMetadata) -> Result<()> {
-    if matches!(row.schema.as_str(), ITEM | BLOCK | FONT | HUD) {
+    if matches!(
+        row.schema.as_str(),
+        ITEM | BLOCK | FONT | HUD | SOUND | SOUND_EMITTER
+    ) {
         key(row)?;
     }
     Ok(())
@@ -117,6 +118,7 @@ impl<S: Storage> Kraken<S> {
                 FONT => serde_json::from_slice(&bytes).map(Definition::Font),
                 HUD => serde_json::from_slice(&bytes).map(Definition::Hud),
                 SOUND => serde_json::from_slice(&bytes).map(Definition::Sound),
+                SOUND_EMITTER => serde_json::from_slice(&bytes).map(Definition::SoundEmitter),
                 _ => return Err(field_error(id, "/schema", "unsupported content dependency")),
             }
             .map_err(|_| field_error(id, "/payload", "invalid release payload"))?;

@@ -113,7 +113,7 @@ impl GameResource {
             Self::Hud => super::HUD,
             Self::Sidebar => super::SIDEBAR,
             Self::TabList => super::TAB_LIST,
-            Self::Sound => "atoll.sound",
+            Self::Sound => super::SOUND,
             Self::Mob => super::MOB,
             Self::Scene => "atoll.scene",
         }

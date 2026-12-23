@@ -23,7 +23,8 @@ use std::{
 };
 
 use atoll_control::{Resources, RuntimeOutcome, RuntimePhase, RuntimeReport, RuntimeRequirements};
-use atoll_types::InstanceId;
+use atoll_types::{InstanceId, TemplateId};
+use atoll_world::MapId;
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
@@ -47,12 +48,19 @@ pub(crate) struct Survivor {
     pub suspended: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Launch {
     pub executable: PathBuf,
     pub port: u16,
     pub generation: u64,
     pub instance: InstanceId,
+    /// Server template. Absent only for launches recorded before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<TemplateId>,
+    /// Identity of the assigned map. Absent without a published map and for
+    /// launches recorded before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<MapId>,
     /// Absent only for monitors launched before authenticated registration.
     pub requirements: Option<RuntimeRequirements>,
     pub startup: Resources,
@@ -274,6 +282,15 @@ fn inspect(directory: &Path, release: bool) -> io::Result<Option<Status>> {
 }
 
 impl Launch {
+    /// Whether this record describes the same launch. One written before a node
+    /// upgrade does not name its template and map yet.
+    pub(crate) fn repeats(&self, launch: &Self) -> bool {
+        let mut recorded = self.clone();
+        recorded.template = recorded.template.or(launch.template);
+        recorded.map = recorded.map.or(launch.map);
+        recorded == *launch
+    }
+
     fn read(directory: &Path) -> io::Result<Self> {
         let launch: Self = serde_json::from_reader(File::open(directory.join("launch.json"))?)?;
         if !directory.is_absolute()
@@ -299,6 +316,12 @@ impl Launch {
             .env("ATOLL_RUNTIME_LINK", "1")
             .env("TOKIO_WORKER_THREADS", &workers)
             .env("RAYON_NUM_THREADS", &workers);
+        if let Some(template) = self.template {
+            command.env("ATOLL_TEMPLATE_ID", template.to_string());
+        }
+        if let Some(map) = self.map {
+            command.env("ATOLL_MAP_ID", map.to_string());
+        }
         command
     }
 
@@ -668,6 +691,8 @@ pub(crate) mod tests {
             executable: std::env::current_exe()?,
             port: 1,
             instance: InstanceId::generate(),
+            template: Some(TemplateId::generate()),
+            map: Some(MapId::generate()),
             generation: 1,
             requirements: Some(RuntimeRequirements::default()),
             startup: Resources::default(),
@@ -833,6 +858,42 @@ pub(crate) mod tests {
         server.kill()?;
         server.wait()?;
         probe.try_lock()?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_launch_recorded_before_an_upgrade_is_repeated() -> io::Result<()> {
+        let launch = launch()?;
+        assert!(launch.repeats(&launch));
+        let mut record = serde_json::to_value(&launch)?;
+        for name in ["template", "map"] {
+            assert!(
+                record
+                    .as_object_mut()
+                    .and_then(|r| r.remove(name))
+                    .is_some()
+            );
+        }
+        let old: Launch = serde_json::from_value(record)?;
+        assert!(old.repeats(&launch));
+        // A missing field excuses no other difference, and a named one counts.
+        for other in [
+            Launch {
+                port: 2,
+                ..launch.clone()
+            },
+            Launch {
+                generation: 2,
+                ..launch.clone()
+            },
+        ] {
+            assert!(!old.repeats(&other));
+        }
+        let moved = Launch {
+            template: Some(TemplateId::generate()),
+            ..launch.clone()
+        };
+        assert!(!launch.repeats(&moved));
         Ok(())
     }
 

@@ -7,7 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_ops::{Applied, Context, Principal, PrincipalKind, jobs::JobEvent};
+use atoll_auth::players::console::{DIRECTORY, DIRECTORY_TOPIC, DirectoryEvent};
+use atoll_ops::{Applied, Context, Principal, PrincipalKind, chat, jobs::JobEvent};
 use atoll_store::{Event, EventStream, Storage};
 use atoll_types::{
     ApiError, EventAck, EventEnvelope, EventFrame, EventSubscription, EventTicket, OperationId,
@@ -47,7 +48,13 @@ impl Ticket {
         let allowed = tokio::task::spawn_blocking(move || principal.allows(capability))
             .await
             .map_err(|_| internal())?;
-        if allowed { Ok(()) } else { Err(denied()) }
+        if allowed {
+            Ok(())
+        } else {
+            Err(denied(
+                "The session, its role or its scope no longer allows this subscription. Sign in again or ask for the operation's capability.",
+            ))
+        }
     }
 
     async fn delivery(&self, api: &Api, event: Event) -> Result<Option<EventEnvelope>, ApiError> {
@@ -68,6 +75,15 @@ impl Ticket {
                     return Ok(None);
                 }
                 id
+            }
+            DIRECTORY_TOPIC if operation == DIRECTORY => {
+                let Ok(change) = serde_json::from_value::<DirectoryEvent>(event.payload) else {
+                    return Ok(None);
+                };
+                if self.principal.scope != format!("network:{}", change.network) {
+                    return Ok(None);
+                }
+                change.id
             }
             Applied::TOPIC => {
                 // Legacy records lack a verifiable scope and must never be replayed.
@@ -107,9 +123,10 @@ pub(super) async fn ticket(
         // Cancellation notifications must also check the original job grant.
         // Subscribe via job.get for the full lifecycle, including cancellation.
         .filter(|op| {
-            (op.supports_plan && op.name != "job.cancel") || op.name == JobEvent::SUBSCRIPTION
+            (op.supports_plan && op.name != "job.cancel")
+                || [JobEvent::SUBSCRIPTION, DIRECTORY, chat::STREAM].contains(&op.name)
         })
-        .ok_or_else(|| Failure::new(trace, denied()))?;
+        .ok_or_else(|| Failure::new(trace, denied("Subscribe to an operation that changes state, to job.get for the progress of jobs, to player.directory for the players online, or to chat.stream for the public chat.")))?;
     let grant = Ticket {
         principal: ctx.principal,
         subscription,
@@ -206,6 +223,9 @@ async fn send(socket: &mut WebSocket, frame: EventFrame) -> Result<(), ApiError>
 }
 
 async fn stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Result<(), ApiError> {
+    if ticket.subscription.operation == chat::STREAM {
+        return chat_stream(api, ticket, socket).await;
+    }
     let mut after = ticket.subscription.after;
     let mut stream = api.store.subscribe_from(after);
     let mut pending = VecDeque::new();
@@ -244,6 +264,79 @@ async fn stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Result<()
                 let cursor = frame.cursor;
                 send(socket, EventFrame::Event(frame)).await?;
                 pending.push_back(cursor);
+            }
+        }
+    }
+}
+
+// Chat lives in the proxy's memory, not in the store outbox. Follow the
+// public buffer's sequence on the same clock that rechecks the grant, and
+// announce each advance; the reader fetches the page with `chat.stream`.
+// A revoked grant ends the socket within one recheck and a new ticket for
+// the same saved cursor is refused.
+async fn chat_stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Result<(), ApiError> {
+    let history = api
+        .chat_history
+        .clone()
+        .ok_or_else(|| ApiError::new(atoll_types::ErrorCode::Unavailable, "Chat unavailable"))?;
+    let network = history.network();
+    if ticket.principal.scope != format!("network:{network}") {
+        return Err(denied(
+            "This host streams the chat of another network. Select the network it runs.",
+        ));
+    }
+    let mut after = ticket.subscription.after;
+    let mut announced = after;
+    let mut pending = VecDeque::new();
+    let mut recheck = interval(Duration::from_millis(250));
+    let mut full_since = None;
+    loop {
+        let full = pending.len() >= api.limits.event_window.max(1);
+        let deadline =
+            *full_since.get_or_insert_with(tokio::time::Instant::now) + api.limits.ack_timeout;
+        if !full {
+            full_since = None;
+        }
+        tokio::select! {
+            _ = recheck.tick() => {
+                ticket.check().await?;
+                let latest = history.latest(network)?;
+                if latest < announced {
+                    // The host restarted and its history starts over. A client
+                    // drops events below its cursor, so make it read a page.
+                    return Err(ApiError::new(
+                        atoll_types::ErrorCode::Conflict,
+                        "The chat history started over. Read chat.stream before you subscribe again",
+                    ));
+                }
+                if latest > announced && !full {
+                    announced = latest;
+                    send(socket, EventFrame::Event(EventEnvelope {
+                        id: OperationId::generate(),
+                        cursor: latest,
+                        operation: chat::STREAM.into(),
+                        topic: "chat.public".into(),
+                    })).await?;
+                    pending.push_back(latest);
+                }
+            }
+            _ = tokio::time::sleep_until(deadline), if full => {
+                send(socket, EventFrame::Reset {after}).await?;
+                return Ok(());
+            }
+            incoming = socket.recv() => {
+                let text = match incoming {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    Some(Ok(Message::Binary(_))) => return Err(invalid("Expected a JSON acknowledgement")),
+                    _ => return Ok(()),
+                };
+                let ack: EventAck = serde_json::from_str(text.as_str()).map_err(|_| invalid("Invalid acknowledgement"))?;
+                if pending.pop_front() != Some(ack.cursor) {
+                    return Err(invalid("Acknowledge delivered cursors in order"));
+                }
+                after = ack.cursor;
+                full_since = None;
             }
         }
     }

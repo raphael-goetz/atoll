@@ -183,7 +183,7 @@ fn prepare(
         vec!["Submit the withdrawn change again for review.".into()]
     } else if policy.rollout.is_some() {
         impact.warnings.push(format!(
-            "After publication the gate waits {} minutes for a decision. It then delivers to everyone only if at least one consumer of its groups activated the release and none rejected it. Otherwise the release is withdrawn and the baseline published again. This happens after {} seconds if no server or proxy ever followed this environment.",
+            "After publication the gate waits {} minutes for a decision. It then delivers to everyone only if at least one consumer of its groups activated the release and none rejected it. Otherwise the release is withdrawn and the baseline published again. This happens after {} seconds if no proxy or other content consumer ever connected to this environment. Servers of groups that follow it do not count.",
             settle::DECISION_TIME.as_secs() / 60,
             settle::NO_CONSUMER_GRACE.as_secs(),
         ));

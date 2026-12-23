@@ -130,7 +130,7 @@ good. `kraken.rollout.get` shows when (`completes_at`), and afterwards why
 | `accepted` | 30 minutes, at least one activation by the canary and no rejection | The content release is open to everyone. |
 | `rejected` | 30 minutes, with rejections below the threshold | The baseline is published again. |
 | `not_tried` | 30 minutes without an activation by the canary | The baseline is published again. |
-| `no_consumer` | 30 seconds, if no server or proxy ever followed the environment | Nobody tried the content release. The baseline is published again. |
+| `no_consumer` | 30 seconds, if no proxy or other consumer ever connected to the environment. Servers of following groups do not count | Nobody tried the content release. The baseline is published again. |
 | `not_published` | 24 hours after scheduling, without a publication | Other drafts can be published. This one stays guarded. |
 | `cancelled` | A person finished the gate before its start time | The baseline is published again. |
 

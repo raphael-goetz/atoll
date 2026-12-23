@@ -379,3 +379,14 @@ fn the_generated_sample_imports_cleanly_and_animates() {
     assert_eq!(rest.triangles.len(), 24);
     assert_ne!(rest.triangles, nod.triangles, "the head turns at 0.5 s");
 }
+
+#[test]
+fn an_item_without_a_model_says_which_look_it_uses() {
+    let text = super::base_look("atoll.item", &json!({"material":"minecraft:iron_sword"})).unwrap();
+    assert!(text.contains("uses the look of minecraft:iron_sword"));
+    let new = super::base_look("atoll.item", &json!({"material":""})).unwrap();
+    assert!(new.contains("the look of its base material"));
+    let modeled = json!({"material":"minecraft:iron_sword","model":{"path":"a:b.json","hash":"a"}});
+    assert!(super::base_look("atoll.item", &modeled).is_none());
+    assert!(super::base_look("atoll.block", &json!({})).is_none());
+}

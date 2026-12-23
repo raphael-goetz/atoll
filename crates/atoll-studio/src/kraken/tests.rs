@@ -101,11 +101,11 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     .await;
 
     let installed = change(&staff, "kraken.schema.install_builtins", json!({})).await;
-    assert_eq!(installed["added"].as_array().unwrap().len(), 17);
+    assert_eq!(installed["added"].as_array().unwrap().len(), 19);
     let schemas = collect(&staff, "kraken.schema.list", json!({"limit":1}))
         .await
         .unwrap();
-    assert_eq!(schemas.len(), 17);
+    assert_eq!(schemas.len(), 19);
     open(
         &base,
         &explorer,
@@ -403,7 +403,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     open(
         &base,
         &View::Explorer.route(Some(n), "dev").to_string(),
-        &["Install built-in types"],
+        &["Install built-in types", "Install menu and NPC schemas"],
     )
     .await;
     let installed = change(&staff, "kraken.schema.install_packs", json!({})).await;
@@ -414,7 +414,9 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
             "atoll.block",
             "atoll.font",
             "atoll.hud",
-            "atoll.mob"
+            "atoll.mob",
+            "atoll.sound",
+            "atoll.sound_emitter"
         ])
     );
     let again = change(&staff, "kraken.schema.install_packs", json!({})).await;

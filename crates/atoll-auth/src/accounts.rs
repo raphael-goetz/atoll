@@ -7,7 +7,7 @@ use atoll_ops::{
     auth::{AssignRole, Change, CreateAccount, DisableAccount, ListAccounts, ListRoles, Query},
 };
 use atoll_store::{ReadTransaction, Record, Storage, Table, WriteTransaction, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Timestamp};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, OperationId, Timestamp};
 use serde_json::{Value, json};
 
 use crate::{
@@ -192,6 +192,22 @@ impl atoll_ops::moderation_staff::StaffAccounts for crate::Authenticator {
             .store
             .read(|tx| Ok(tx.get(ACCOUNTS, &account)?.is_some()))?)
     }
+
+    fn moderates(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError> {
+        Ok(self.store.read(|tx| {
+            let Some(row) = tx.get(ACCOUNTS, &account)? else {
+                return Ok(false);
+            };
+            if row.value.state != AccountState::Active {
+                return Ok(false);
+            }
+            let scope = Scope::Network(network);
+            let grants = roles::grants(tx, &row.value.assignments, Some(&scope))?;
+            Ok(["moderation.read", "moderation.sanction"]
+                .iter()
+                .all(|grant| grants.contains(*grant)))
+        })?)
+    }
 }
 
 impl Query<ListAccounts> for Service {
@@ -334,11 +350,17 @@ impl Change<AssignRole> for Service {
         if target.value.assignments.contains(&grant) != input.remove {
             return Err(conflict("Assignment already in requested state"));
         }
-        Ok(preview(
+        let mut result = preview(
             input.account_id,
             target.version,
             json!({"assignment":grant, "capabilities":role.capabilities, "remove":input.remove}),
-        ))
+        );
+        if input.role == roles::DISCORD_INTEGRATION && !input.remove {
+            result.impact.warnings.push(
+                "integration.discord is for the account that issues the integration's token, not for staff.".into(),
+            );
+        }
+        Ok(result)
     }
 
     fn apply(

@@ -123,11 +123,16 @@ pub trait PlayerAccess: Send + Sync {
     fn may_interact(&self, player: &Player) -> bool;
 }
 
+/// How long a login announced by [`Server::expect_observer`] may take.
+const OBSERVER_LOGIN: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
     pub paths: ServerPaths,
     pub player_access: std::sync::OnceLock<Arc<dyn PlayerAccess>>,
+    /// Staff characters whose next login starts as a hidden spectator (P074).
+    expected_observers: std::sync::Mutex<std::collections::HashMap<uuid::Uuid, std::time::Instant>>,
     /// Item interaction policy installed by an embedding host (P036).
     pub item_hook: std::sync::OnceLock<Arc<dyn crate::item::hooks::ItemHook>>,
     /// Set before accepting connections, only on a trusted proxy listener.
@@ -471,6 +476,7 @@ impl Server {
             ticker_done: std::sync::OnceLock::new(),
             pack_channel: std::sync::OnceLock::new(),
             player_access: std::sync::OnceLock::new(),
+            expected_observers: std::sync::Mutex::new(std::collections::HashMap::new()),
             item_hook: std::sync::OnceLock::new(),
             basic_config,
             advanced_config,
@@ -715,6 +721,29 @@ impl Server {
         F::Output: Send + 'static,
     {
         self.tasks.spawn_on(task, &self.runtime)
+    }
+
+    /// Lets the next login of `id` within half a minute start as a hidden spectator,
+    /// or takes that back. Only the embedding host's observation hook calls this (P074).
+    pub fn expect_observer(&self, id: uuid::Uuid, expected: bool) {
+        let mut observers = self
+            .expected_observers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        observers.retain(|_, since| since.elapsed() < OBSERVER_LOGIN);
+        if expected {
+            observers.insert(id, std::time::Instant::now());
+        } else {
+            observers.remove(&id);
+        }
+    }
+
+    fn take_expected_observer(&self, id: uuid::Uuid) -> bool {
+        self.expected_observers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id)
+            .is_some_and(|since| since.elapsed() < OBSERVER_LOGIN)
     }
 
     /// Finds the loaded dimension without falling back to the default world.
@@ -1376,6 +1405,10 @@ impl Server {
                 &TextComponent::text("Access denied"),
             );
             return None;
+        }
+
+        if self.take_expected_observer(player.gameprofile.id) {
+            player.join_observing();
         }
 
         // Wrap in Arc after data is loaded

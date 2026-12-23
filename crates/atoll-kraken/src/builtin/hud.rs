@@ -5,7 +5,7 @@ use atoll_store::Storage;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{BLOCK, FONT, HUD, ITEM, content};
+use super::{PACK_SCHEMAS, content};
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
 pub(super) fn font_dependencies(id: ContentId, payload: &Value) -> Result<Vec<Dependency>> {
@@ -26,7 +26,7 @@ impl<S: Storage> Kraken<S> {
         self.install_schemas(&[super::font_schema(), super::hud_schema()], true)
     }
 
-    /// Resolve fonts, HUDs, blocks, items and their dependencies together from
+    /// Resolve fonts, HUDs, blocks, items, sounds and their dependencies together from
     /// [Self::submit_with] or a [crate::ReleaseManifest]. The frozen asset catalog
     /// and exact font revisions determine which glyph references are valid.
     pub fn hud_content(
@@ -34,6 +34,6 @@ impl<S: Storage> Kraken<S> {
         graph: &BTreeMap<ContentId, RevisionMetadata>,
         assets: BTreeMap<Key, AssetHash>,
     ) -> Result<ContentSet> {
-        self.frozen_content(graph, assets, &[FONT, HUD, BLOCK, ITEM])
+        self.frozen_content(graph, assets, &PACK_SCHEMAS)
     }
 }

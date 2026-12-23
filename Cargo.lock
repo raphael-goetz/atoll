@@ -337,6 +337,7 @@ dependencies = [
  "atoll-auth",
  "atoll-client",
  "atoll-control",
+ "atoll-kraken",
  "atoll-mcp",
  "atoll-moderation",
  "atoll-node",
@@ -428,6 +429,8 @@ version = "0.0.0"
 dependencies = [
  "argon2",
  "atoll-ai",
+ "atoll-chat",
+ "atoll-control",
  "atoll-kraken",
  "atoll-moderation",
  "atoll-ops",
@@ -443,6 +446,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "tracing",
  "zip",
 ]
 
@@ -454,11 +458,17 @@ dependencies = [
  "atoll-pumpkin",
  "atoll-store",
  "atoll-testkit",
+ "atoll-types",
  "atoll-world",
+ "flate2",
  "md5",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -535,7 +545,9 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "ulid",
+ "uuid",
 ]
 
 [[package]]
@@ -715,6 +727,7 @@ dependencies = [
  "atoll-auth",
  "atoll-client",
  "atoll-control",
+ "atoll-kraken",
  "atoll-ops",
  "atoll-store",
  "atoll-types",
@@ -857,6 +870,7 @@ dependencies = [
  "atoll-chat",
  "atoll-content",
  "atoll-model",
+ "atoll-moderation",
  "atoll-observe",
  "atoll-types",
  "atoll-wire",
@@ -907,9 +921,11 @@ dependencies = [
  "atoll-game-host",
  "atoll-kraken",
  "atoll-model",
+ "atoll-moderation",
  "atoll-node",
  "atoll-ops",
  "atoll-pack",
+ "atoll-proxy",
  "atoll-pumpkin",
  "atoll-store",
  "atoll-testkit",
@@ -917,6 +933,8 @@ dependencies = [
  "atoll-wire",
  "atoll-world",
  "axum",
+ "base64 0.22.1",
+ "blake3",
  "clap",
  "md5",
  "png",
@@ -970,8 +988,10 @@ dependencies = [
 name = "atoll-studio"
 version = "0.0.0"
 dependencies = [
+ "atoll-ai",
  "atoll-api",
  "atoll-auth",
+ "atoll-chat",
  "atoll-client",
  "atoll-content",
  "atoll-kraken",

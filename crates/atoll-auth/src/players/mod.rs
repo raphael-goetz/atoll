@@ -36,6 +36,7 @@
 //! its handlers with [privacy::PrivacyRegistry]. The host privacy job owns
 //! requester verification, retention cutoffs and the surrounding audited write.
 
+pub mod console;
 pub mod game;
 mod links;
 mod operations;
@@ -59,7 +60,12 @@ use crate::{Authenticator, audit, conflict, invalid};
 
 use links::Pending;
 pub use links::{ExternalVerifier, LinkDecision, LinkedSession, VerifiedExternal};
-pub(super) use operations::register;
+pub(super) fn register(
+    registry: &mut atoll_ops::Registry,
+) -> Result<(), atoll_ops::RegistrationError> {
+    operations::register(registry)?;
+    console::register(registry)
+}
 pub use sessions::{PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session};
 
 /// Storage identity. A native Minecraft UUID is unique within one network.
@@ -143,6 +149,24 @@ fn resolve(
         .ok_or_else(missing)?
         .value;
     Ok(Subject { network, player })
+}
+
+/// Every retained name of a player, including the current one.
+pub(crate) fn known_names(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+) -> Result<Vec<String>, ApiError> {
+    Ok(tx.get(PROFILES, &subject)?.map_or_else(Vec::new, |row| {
+        let mut names: Vec<_> = row
+            .value
+            .history
+            .names
+            .into_iter()
+            .map(|p| p.value)
+            .collect();
+        names.push(row.value.profile.name);
+        names
+    }))
 }
 
 fn observe<T: Eq>(periods: &mut Vec<Period<T>>, value: T, now: Timestamp) -> Result<(), ApiError> {
@@ -274,6 +298,12 @@ impl Authenticator {
 fn record(tx: &mut WriteTx, subject: Subject, operation: &'static str) -> Result<(), ApiError> {
     let request_id = audit_proxy(tx, subject, operation)?;
     tx.append("operation.applied", (operation, request_id))?;
+    if matches!(
+        operation,
+        "player.login" | "player.transfer" | "player.disconnect"
+    ) {
+        console::changed(tx, subject.network)?;
+    }
     Ok(())
 }
 

@@ -419,7 +419,7 @@ fn Publish(
 }
 
 /// How a guard ends without a decision by a person.
-const GUARD_TIMES: &str = "After 30 minutes without a decision, everyone receives the release only if at least one consumer of these groups activated it and none rejected it. Otherwise Kraken withdraws it. If no server or proxy ever followed this environment, Kraken withdraws it after 30 seconds.";
+const GUARD_TIMES: &str = "After 30 minutes without a decision, everyone receives the release only if at least one consumer of these groups activated it and none rejected it. Otherwise Kraken withdraws it. If no proxy or other content consumer ever connected to this environment, Kraken withdraws it after 30 seconds. Servers of groups that follow it do not count.";
 
 #[component]
 fn GuardForm(env: Environment, candidate: String, on_change: EventHandler<String>) -> Element {

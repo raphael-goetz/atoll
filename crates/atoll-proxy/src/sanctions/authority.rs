@@ -64,6 +64,8 @@ pub(super) enum Request {
         revision: u64,
         wait: bool,
     },
+    /// Erased players that no evidence buffer may hold.
+    ChatErasures,
     Migrate {
         player: PlayerId,
         name: String,
@@ -124,6 +126,14 @@ pub(super) enum Request {
         player: PlayerId,
         epoch: SessionEpoch,
         name: String,
+    },
+    Observe {
+        wait: bool,
+    },
+    ObserveReport {
+        staff: PlayerRef,
+        started: Timestamp,
+        report: atoll_moderation::observe::Signal,
     },
     Appeal {
         player: PlayerId,
@@ -250,6 +260,9 @@ async fn handle(
     {
         host.wait_for_relay(proxy, after).await;
     }
+    if let Request::Observe { wait: true } = request {
+        wait_for_observation(&host).await?;
+    }
     let mut page = None;
     if let Request::Read { after, wait_ms } = &request
         && *wait_ms != 0
@@ -304,6 +317,42 @@ async fn wait_for_chat(host: &Host, revision: u64) -> Result<(), StatusCode> {
     timeout(Duration::from_secs(1), changed)
         .await
         .unwrap_or(Ok(()))
+}
+
+// Wake when a staff member starts or stops an observation. Timeouts, moved
+// targets and reconnects are found by the authority read that follows.
+async fn wait_for_observation(host: &Host) -> Result<(), StatusCode> {
+    let store = host.store.clone();
+    let auth = host.auth.clone();
+    let network = host.network;
+    let (tail, running) = spawn_blocking(move || {
+        let tail = store.read(|tx| tx.outbox_tail())?;
+        Ok::<_, ApiError>((tail, auth.observations_running(network)?))
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
+    .map_err(|_| UNAVAILABLE)?;
+    let mut changes = host.store.subscribe_from(tail);
+    let scope = format!("network:{network}");
+    let changed = async {
+        loop {
+            let event = changes
+                .recv()
+                .await
+                .map_err(|_| UNAVAILABLE)?
+                .ok_or(UNAVAILABLE)?;
+            if event.topic == Applied::TOPIC
+                && event.payload["operation"]
+                    .as_str()
+                    .is_some_and(|name| matches!(name, "observe.start" | "observe.stop"))
+                && event.payload["scope"] == scope
+            {
+                return Ok(());
+            }
+        }
+    };
+    let limit = Duration::from_millis(if running { 500 } else { 2_000 });
+    timeout(limit, changed).await.unwrap_or(Ok(()))
 }
 
 impl Host {
@@ -379,6 +428,14 @@ impl Host {
                     return Err(StatusCode::CONFLICT);
                 }
                 encode((config.revision > revision).then_some(config))?
+            }
+            Request::ChatErasures => {
+                let erased = self
+                    .store
+                    .read(|tx| Ok(atoll_chat::privacy::erased(tx, self.network)?))
+                    .map_err(|_| UNAVAILABLE)?;
+                self.relay.lock().map_err(|_| UNAVAILABLE)?.forget(&erased);
+                encode(erased)?
             }
             Request::Cluster(op) => self
                 .cluster
@@ -500,6 +557,20 @@ impl Host {
                 epoch,
                 name,
             } => encode(self.chat_lookup(&principal, proxy, player, epoch, &name)?)?,
+            Request::Observe { .. } => encode(
+                self.auth
+                    .observation_work(self.network, proxy, Timestamp::now())
+                    .map_err(status)?,
+            )?,
+            Request::ObserveReport {
+                staff,
+                started,
+                report,
+            } => encode(
+                self.auth
+                    .observation_reported(self.network, proxy, staff, started, report)
+                    .map_err(status)?,
+            )?,
             Request::Appeal {
                 player,
                 epoch,

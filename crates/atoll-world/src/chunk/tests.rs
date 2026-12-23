@@ -182,6 +182,16 @@ fn version_fallback_and_entity_records_are_preserved() -> Result<()> {
 }
 
 fn schematic_fixture(width: u16, samples: &[u8], display: &str) -> std::io::Result<Vec<u8>> {
+    schematic_fixture_with(width, samples, display, &[])
+}
+
+/// The same with more fields in the data of the entity.
+fn schematic_fixture_with(
+    width: u16,
+    samples: &[u8],
+    display: &str,
+    fields: &[u8],
+) -> std::io::Result<Vec<u8>> {
     use std::io::Write;
     let mut doc = vec![10, 0, 0];
     tag(&mut doc, 10, "Schematic");
@@ -228,7 +238,9 @@ fn schematic_fixture(width: u16, samples: &[u8], display: &str) -> std::io::Resu
     tag(&mut doc, 10, "item");
     tag(&mut doc, 8, "id");
     string(&mut doc, "minecraft:diamond");
-    doc.extend([0; 5]);
+    doc.push(0);
+    doc.extend(fields);
+    doc.extend([0; 4]);
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(&doc)?;
     encoder.finish()
@@ -300,5 +312,186 @@ fn sponge_rejects_bad_varints_unknown_states_and_unsupported_edits()
         assert!(Schematic::import(&schematic_fixture(2, bytes, "test:entity")?, |_| true).is_err());
     }
     assert!(Schematic::import(&schematic_fixture(0, &[], "test:entity")?, |_| true).is_err());
+    Ok(())
+}
+
+#[test]
+fn sponge_contents_are_read_as_values() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use schematic::Schematic;
+    let gz = schematic_fixture(2, &[0, 128, 1], "minecraft:item_display")?;
+    let contents = Schematic::import(&gz, |_| true)?.contents()?;
+    // Palette entries in name order, renumbered without gaps.
+    assert_eq!(
+        contents.palette,
+        [
+            "minecraft:chest[facing=south,type=single]",
+            "minecraft:oak_stairs[facing=east,shape=inner_left]"
+        ]
+    );
+    assert_eq!(contents.blocks, [1, 0]);
+    let [chest] = &contents.block_entities[..] else {
+        panic!("expected one block entity");
+    };
+    assert_eq!(chest.position, [1, 0, 0]);
+    let nbt = b"\x0a\x08\0\x02id\0\x0fminecraft:chest\x03\0\x06opaque\0\0\0\x7b\0";
+    assert_eq!(chest.nbt, nbt);
+    let [display] = &contents.displays[..] else {
+        panic!("expected one display");
+    };
+    assert_eq!(display.position, [0.25, 0.5, 0.75]);
+    assert_eq!(display.rotation, [90.0, 12.0]);
+    assert!(!display.transformed);
+    assert!(contents.other_entities.is_empty());
+    // Position and rotation are values, the item stays in the data.
+    let data = nbt::document(&display.nbt, false)?;
+    assert!(data.get("Rotation").is_none());
+    assert_eq!(data.text("id")?, Some("minecraft:item_display"));
+    let item = data.child("item")?.ok_or(ChunkError::Absent)?;
+    assert_eq!(item.text("id")?, Some("minecraft:diamond"));
+
+    let gz = schematic_fixture(2, &[0, 128, 1], "minecraft:cow")?;
+    let contents = Schematic::import(&gz, |_| true)?.contents()?;
+    assert_eq!(contents.other_entities, ["minecraft:cow"]);
+    assert!(contents.displays.is_empty());
+
+    // A display's passengers are named and taken out of its data.
+    let mut fields = Vec::new();
+    tag(&mut fields, 9, "Passengers");
+    fields.extend([10, 0, 0, 0, 1]);
+    tag(&mut fields, 8, "id");
+    string(&mut fields, "minecraft:text_display");
+    fields.push(0);
+    let gz = schematic_fixture_with(2, &[0, 128, 1], "minecraft:item_display", &fields)?;
+    let contents = Schematic::import(&gz, |_| true)?.contents()?;
+    assert_eq!(contents.other_entities, ["minecraft:text_display"]);
+    let [display] = &contents.displays[..] else {
+        panic!("expected one display");
+    };
+    assert!(
+        nbt::document(&display.nbt, false)?
+            .get("Passengers")
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_spawner_keeps_only_the_types_of_its_mobs()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use schematic::Schematic;
+    /// A command cart on a rail far away, as the data of an entity.
+    fn cart(buf: &mut Vec<u8>) {
+        tag(buf, 10, "entity");
+        tag(buf, 8, "Command");
+        string(buf, "op somebody");
+        tag(buf, 9, "Pos");
+        buf.extend([6, 0, 0, 0, 3]);
+        buf.extend([5.5_f64, 60.0, 5.5].into_iter().flat_map(f64::to_be_bytes));
+        tag(buf, 8, "id");
+        string(buf, "minecraft:command_block_minecart");
+        buf.push(0);
+    }
+    fn potentials(buf: &mut Vec<u8>, name: &str) {
+        tag(buf, 9, name);
+        buf.extend([10, 0, 0, 0, 2]);
+        for weight in [1, 7] {
+            tag(buf, 10, "data");
+            cart(buf);
+            buf.push(0);
+            int(buf, "weight", weight);
+            buf.push(0);
+        }
+    }
+    fn read(
+        id: &str,
+        fields: &[u8],
+    ) -> std::result::Result<contents::BlockEntity, Box<dyn std::error::Error>> {
+        let mut doc = vec![10, 0, 0];
+        tag(&mut doc, 10, "Schematic");
+        int(&mut doc, "Version", 3);
+        int(&mut doc, "DataVersion", 5141);
+        for name in ["Width", "Height", "Length"] {
+            tag(&mut doc, 2, name);
+            doc.extend([0, 1]);
+        }
+        tag(&mut doc, 10, "Blocks");
+        tag(&mut doc, 10, "Palette");
+        int(&mut doc, "minecraft:spawner", 0);
+        doc.push(0);
+        tag(&mut doc, 7, "Data");
+        doc.extend([0, 0, 0, 1, 0]);
+        tag(&mut doc, 9, "BlockEntities");
+        doc.extend([10, 0, 0, 0, 1]);
+        tag(&mut doc, 8, "Id");
+        string(&mut doc, id);
+        tag(&mut doc, 11, "Pos");
+        doc.extend([0, 0, 0, 3]);
+        doc.extend([0; 12]);
+        tag(&mut doc, 10, "Data");
+        doc.extend(fields);
+        doc.extend([0; 5]); // Data, entry, Blocks, Schematic, root
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gzip, &doc)?;
+        let mut contents = Schematic::import(&gzip.finish()?, |_| true)?.contents()?;
+        Ok(contents.block_entities.pop().ok_or(ChunkError::Absent)?)
+    }
+    fn only_type(spawn: &nbt::Compound<'_>) -> Result<()> {
+        let entity = spawn.child("entity")?.ok_or(ChunkError::Absent)?;
+        assert_eq!(entity.fields.len(), 1);
+        assert_eq!(entity.text("id")?, Some("minecraft:command_block_minecart"));
+        Ok(())
+    }
+    fn only_types(list: &[nbt::Tag<'_>]) -> Result<()> {
+        assert_eq!(list.len(), 2);
+        for (entry, weight) in list.iter().zip([1, 7]) {
+            let entry = entry.compound("entry")?;
+            assert_eq!(entry.int("weight")?, Some(weight));
+            only_type(entry.child("data")?.ok_or(ChunkError::Absent)?)?;
+        }
+        Ok(())
+    }
+
+    let mut fields = Vec::new();
+    tag(&mut fields, 2, "Delay");
+    fields.extend([0, 20]);
+    tag(&mut fields, 10, "SpawnData");
+    cart(&mut fields);
+    fields.push(0);
+    potentials(&mut fields, "SpawnPotentials");
+    let spawner = read("minecraft:mob_spawner", &fields)?;
+    assert!(spawner.reduced);
+    let data = nbt::document(&spawner.nbt, false)?;
+    assert!(data.get("Delay").is_some());
+    only_type(data.child("SpawnData")?.ok_or(ChunkError::Absent)?)?;
+    only_types(data.list("SpawnPotentials", 10)?)?;
+
+    let mut fields = Vec::new();
+    for name in ["normal_config", "ominous_config"] {
+        tag(&mut fields, 10, name);
+        int(&mut fields, "spawn_range", 3);
+        potentials(&mut fields, "spawn_potentials");
+        fields.push(0);
+    }
+    tag(&mut fields, 10, "spawn_data");
+    cart(&mut fields);
+    fields.push(0);
+    let trial = read("minecraft:trial_spawner", &fields)?;
+    assert!(trial.reduced);
+    let data = nbt::document(&trial.nbt, false)?;
+    for name in ["normal_config", "ominous_config"] {
+        let config = data.child(name)?.ok_or(ChunkError::Absent)?;
+        assert_eq!(config.int("spawn_range")?, Some(3));
+        only_types(config.list("spawn_potentials", 10)?)?;
+    }
+    only_type(data.child("spawn_data")?.ok_or(ChunkError::Absent)?)?;
+
+    // A spawner that names nothing but a type loses nothing.
+    let mut fields = Vec::new();
+    tag(&mut fields, 10, "SpawnData");
+    tag(&mut fields, 10, "entity");
+    tag(&mut fields, 8, "id");
+    string(&mut fields, "minecraft:zombie");
+    fields.extend([0; 2]);
+    assert!(!read("minecraft:mob_spawner", &fields)?.reduced);
     Ok(())
 }

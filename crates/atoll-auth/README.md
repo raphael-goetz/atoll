@@ -50,6 +50,10 @@ additional proof.
 
 ## Credential lifecycle
 
+On the command line, use `atoll auth login`, `atoll auth status` and
+`atoll auth logout`. The session is kept in `~/.atoll/sessions.json` with
+owner-only permissions; `ATOLL_SESSION` overrides it.
+
 Staff sessions expire after 30 minutes idle or 12 hours total. Successful
 authentication slides the idle deadline. Use `rotate_session` to atomically
 replace a session secret and invalidate old principals. Use `auth.logout` to

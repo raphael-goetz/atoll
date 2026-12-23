@@ -387,15 +387,19 @@ impl MapMetadata {
                 if !kinds.contains(&definition.kind.as_str()) {
                     return Err(invalid(field_path, "wrong placement content kind"));
                 }
-                let Some(Model::Asset { path: model, hash }) = &definition.data.model else {
-                    return Err(invalid(field_path, "missing model binding"));
+                let (model, hash) = match &definition.data.model {
+                    Some(Model::Asset { path, hash }) => (path, hash),
+                    // An item without a model has the look of its material.
+                    None if definition.kind == "item" => return Ok(None),
+                    _ => return Err(invalid(field_path, "missing model binding")),
                 };
                 if content.assets.get(model) != Some(hash) {
                     return Err(invalid(field_path, "model unavailable in pinned registry"));
                 }
-                Ok(*hash)
+                Ok(Some(*hash))
             };
-            if resolve("asset", placement.asset, &["rig", "furniture"])? != placement.revision {
+            if resolve("asset", placement.asset, &["rig", "furniture"])? != Some(placement.revision)
+            {
                 return Err(invalid(
                     format!("{path}/revision"),
                     "model revision differs from pinned registry",
@@ -767,6 +771,16 @@ mod tests {
             *changed.pointer_mut(pointer).unwrap() = replacement;
             assert_eq!(check(&changed).unwrap_err().path, expected);
         }
+        // The represented item may have no model, the placed asset may not.
+        let mut bare = registry.clone();
+        bare["content"]["entries"][1]["definition"]["data"] =
+            json!({"material": "minecraft:paper"});
+        check(&bare).unwrap();
+        bare["content"]["retired"] = json!([placement.item]);
+        assert_eq!(check(&bare).unwrap_err().path, "/placements/statue/item");
+        let mut bare = registry.clone();
+        bare["content"]["entries"][0]["definition"]["data"] = json!({});
+        assert_eq!(check(&bare).unwrap_err().path, "/placements/statue/asset");
         let mut changed = registry;
         changed["content"]["entries"][0]["definition"]["data"]["model"]["hash"] = json!(item_model);
         changed["content"]["assets"]["arena:statue.bbmodel"] = json!(item_model);

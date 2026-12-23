@@ -168,6 +168,7 @@ impl Proxy {
             .pipeline
             .revision();
         let next = edge.chat_config(revision, wait).await;
+        let erased = edge.chat_erasures().await;
         let hub = hub.clone();
         tokio::task::spawn_blocking(move || {
             let mut state = hub.state.lock().map_err(|_| ProxyError::Cache)?;
@@ -175,6 +176,11 @@ impl Proxy {
             hub.history
                 .expire(Timestamp::now())
                 .map_err(|_| ProxyError::Cache)?;
+            let erased = erased?;
+            hub.history
+                .forget(hub.network, &erased)
+                .map_err(|_| ProxyError::Cache)?;
+            state.records.retain(|r| !erased.contains(&r.sender));
             if let Some(config) = next? {
                 state
                     .pipeline
@@ -427,6 +433,17 @@ impl Hub {
             reference,
             inbox,
         })
+    }
+
+    /// Show a local player one private line. Dropped if they left.
+    pub(crate) fn tell(&self, player: PlayerRef, text: &str) {
+        if let Ok(state) = self.state.lock()
+            && let Some(member) = state.members.get(&player)
+            && let Ok(packet) = atoll_wire::limbo::status(text)
+            && member.outbox.try_send(packet).is_err()
+        {
+            tracing::debug!("Staff notice dropped");
+        }
     }
 
     fn find(&self, name: &str) -> Option<PlayerRef> {

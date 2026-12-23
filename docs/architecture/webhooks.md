@@ -123,7 +123,8 @@ the data directory. Restrict access to the service account. Unix systems
 reject a key file with any group or other permissions. Keep a protected
 backup of this file separate from the database backup and restore the
 matching file before opening a restored store. A newly generated node key
-cannot decrypt existing destinations.
+cannot decrypt existing destinations. The same holds for `webhook-urls.key`,
+which seals the addresses: keep and restore both files together.
 
 ## Configure a destination
 
@@ -148,7 +149,7 @@ Studio can use the authorized descriptors and OpenAPI schemas.
 | --- | --- | --- |
 | `webhook.create` | `webhooks.manage` | Supply the configuration below. Save the returned `id` and one-time `secret`. |
 | `webhook.list`, `webhook.get` | `webhooks.read` | Supply an empty object or a destination `id`, respectively. Check state, pause reason, unresolved failures, failure streak and latest failure time. |
-| `webhook.update` | `webhooks.manage` | Supply `id`, URL, description and filters. Network exceptions cannot be added or changed. |
+| `webhook.update` | `webhooks.manage` | Supply `id`, description and events; these replace the stored ones. An absent `url`, `format`, `environments` or `studio_url` keeps what is stored. An empty `environments` list selects all, an empty `studio_url` removes it. Network exceptions cannot be added or changed. |
 | `webhook.rotate` | `webhooks.manage` | Supply `id`. Save the replacement secret and check `overlap_until`. |
 | `webhook.test` | `webhooks.manage` | Supply `id`. Queue a signed test for just this active destination, independent of filters. |
 | `webhook.disable`, `webhook.resume` | `webhooks.manage` | Supply `id`. Disabling suspends queued work and skips new events. Resuming reactivates the queue and clears the failure streak. |
@@ -171,9 +172,51 @@ Example creation input for a release receiver under a network scope
 ```
 
 Set at least one event type. An empty environment list selects every
-environment. The URL and description are visible to readers. Keep credentials
-and personal data out of both. Query parameters, user information and
-fragments are rejected. Only use endpoints approved for the selected data.
+environment. Query parameters, user information and fragments are rejected.
+Only use endpoints approved for the selected data.
+
+### The address is a secret
+
+The path of an address often is the credential, so Atoll treats every address
+as one. It is sealed with `webhook-urls.key` in the data directory, and the
+worker unseals it only to send. `webhook.get`, `webhook.list`, plans and
+previews show scheme and host, for example `https://receiver.example.invalid/…`.
+Nobody can read the full address back, so keep it where you got it.
+
+To change only the events of a destination, leave `url`, `format` and
+`environments` out of `webhook.update`; they stay as they are. An address that contains `…`, as
+copied from a read, is refused: give the full address or leave it out.
+
+If `webhook-urls.key` is missing or does not fit, no destination with a sealed
+address can deliver. Attempts fail with `signing_key` in the history.
+`webhook.update` names the file in its error, and so does `webhook.create` when
+the file is missing or damaged: it has the wrong size, or its group or others
+have access to it. If only the permissions are wrong, correct them. An intact
+key file from another installation is noticed only by the update. Atoll does not
+make a new key while sealed addresses exist, because that would make them
+unreadable for good. There are two ways out:
+
+1. Put the original file back into the data directory, readable by the service
+   account only. Backups made with `backup.create` hold it, and
+   [`atoll restore`](../guide/upgrades.md#restore) writes it with everything
+   else; restore into a new directory and copy the file from there.
+2. Without the file, delete every destination with `webhook.delete`, in every
+   network, move a damaged key file away, and create the destinations again
+   with their full addresses. The first one creates a new key. Each gets a new
+   ID and signing secret, and its delivery history is gone.
+
+If no address is sealed yet and the file cannot be created or read,
+`webhook.create` says so in a different error. Check the free disk space and
+that Atoll may write to the data directory, and move a damaged key file away.
+No backup is needed, because nothing depends on the key yet.
+
+Two destinations on one host look the same in a list. Only the description
+tells them apart: name the receiver or the channel in it. Readers see the
+description, so keep credentials and personal data out of it.
+
+Destinations created by earlier versions may hold their address in plain text
+in the store and its backups. Reads hide it, and the next `webhook.update` of
+the destination seals it.
 
 Admins and owners have the three ordinary grants. Only an installation owner
 in an interactive staff session may create or change a private-network
@@ -191,7 +234,8 @@ Only allowlisted words from the first 256 response bytes enter history.
 The [worker](../../crates/atoll-ops/src/hooks/worker.rs) reads the committed
 outbox in batches of at most 64. One transaction queues each matching
 destination and advances the consumer cursor. A new endpoint starts after
-the current outbox tail. Changing the URL cancels outstanding deliveries.
+the current outbox tail. Changing the URL or the format cancels outstanding
+deliveries.
 Filters must match both at publication and at intake. Narrowing a subscription
 also cancels queued deliveries it no longer accepts. A live send must finish
 before disabling, deleting or editing its destination.

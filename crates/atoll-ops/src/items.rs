@@ -54,7 +54,8 @@ struct ItemSummary {
     id: ContentId,
     key: Key,
     material: Key,
-    item_model: Key,
+    /// Absent for an item that uses the look of its base material.
+    item_model: Option<Key>,
 }
 
 fn summaries(items: &ItemRegistry) -> Vec<ItemSummary> {

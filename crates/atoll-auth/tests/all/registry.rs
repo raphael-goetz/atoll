@@ -3,7 +3,7 @@
 
 use atoll_auth::{Authenticator, registry};
 use atoll_ops::{
-    Call, Context, Mode, Plan, PrincipalKind, Registry,
+    Call, Context, Mode, Plan, PlanId, PrincipalKind, Registry,
     audit::{AuditRow, Outcome},
     auth::{Account, AccountState, Role, Scope},
 };
@@ -1202,9 +1202,11 @@ async fn a_separate_human_session_can_confirm_an_agent_plan_until_rotation_or_re
         .registry
         .dispatch(&agent.fresh(), "network.deploy", call.clone())
         .await;
-    assert!(
-        matches!(stale, Err(e) if matches!(e.code, ErrorCode::Unauthorized | ErrorCode::Forbidden))
-    );
+    // The agent's own credential is valid, so this must not be a 401.
+    let stale = stale.unwrap_err();
+    assert_eq!(stale.code, ErrorCode::Forbidden);
+    let guidance = stale.details["guidance"].as_str().unwrap();
+    assert!(guidance.contains("plan.approve"), "{guidance}");
 
     let reviewer = staff(&rotated.token);
     f.change(&reviewer, "plan.approve", review).await.unwrap();
@@ -1317,4 +1319,301 @@ fn concurrent_bootstrap_has_exactly_one_winner_across_restart() {
     let reopened = Authenticator::new(Store::open(dir.path()).unwrap());
     let another = reopened.bootstrap("third", "Owner", &OperationId::generate().to_string());
     assert!(matches!(another, Err(e) if e.code == ErrorCode::Conflict));
+}
+
+#[tokio::test]
+async fn waiting_plans_are_found_and_name_their_scope() {
+    let mut f = Fixture::new();
+    f.registry.register_mutation(Deploy).unwrap();
+    let network = atoll_types::NetworkId::generate();
+    let scope = Scope::Network(network);
+    let (reader, reader_password) = f.account("reader").await;
+    f.change(
+        &f.owner,
+        "role.create",
+        json!({"name":"plan-reader","capabilities":["plans.read"]}),
+    )
+    .await
+    .unwrap();
+    f.change(
+        &f.owner,
+        "role.assign",
+        json!({"account_id":reader,"role":"plan-reader"}),
+    )
+    .await
+    .unwrap();
+    let reader = staff(&f.auth, "reader", &reader_password, None);
+    let (account, password) = f.account("operator").await;
+    f.change(
+        &f.owner,
+        "role.assign",
+        json!({"account_id":account,"role":"owner","scope":scope}),
+    )
+    .await
+    .unwrap();
+    let operator = staff(&f.auth, "operator", &password, Some(scope.clone()));
+    let token = json!({
+        "kind":"agent","label":"workflow","scope":scope,
+        "capabilities":["plans.read","network.write"],"expires_at":future()
+    });
+    let issued = f.change(&f.owner, "token.create", token).await.unwrap();
+    let agent = f.auth.context(
+        f.auth
+            .authenticate_agent(issued["token"].as_str().unwrap(), scope.clone())
+            .unwrap(),
+    );
+    let list = async |ctx: &Context| {
+        let call = Call {
+            input: json!({}),
+            ..Call::default()
+        };
+        let plans = f.registry.dispatch(&ctx.fresh(), "plan.list", call).await;
+        let plans = plans.unwrap();
+        assert_eq!(plans["more"], false);
+        plans["plans"].as_array().unwrap().clone()
+    };
+    let first = json!({"generation":1});
+    let second = json!({"generation":2});
+    let older = f.plan(&agent, "network.deploy", &first).await.unwrap();
+    // Plan IDs order by the millisecond.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let newer = f.plan(&agent, "network.deploy", &second).await.unwrap();
+
+    // The whole installation and the network itself both show them, newest
+    // first, with who asked for what.
+    for ctx in [&f.owner, &operator] {
+        let plans = list(ctx).await;
+        let ids: Vec<_> = plans.iter().map(|plan| plan["plan_id"].clone()).collect();
+        assert_eq!(ids, [json!(newer.plan_id), json!(older.plan_id)]);
+        assert_eq!(plans[0]["operation"], "network.deploy");
+        assert_eq!(plans[0]["requester"], "agent");
+        assert_eq!(plans[0]["approval"], "pending");
+        assert_eq!(plans[0]["scope"], json!(scope));
+        assert_eq!(plans[0]["requested_by"], agent.principal.id);
+        // The digest comes only with the full plan.
+        assert!(plans[0].get("digest").is_none());
+    }
+    assert_eq!(list(&agent).await.len(), 2);
+    assert!(list(&reader).await.is_empty());
+
+    // Reading one from the wrong scope names the right one, but only to a
+    // caller who may read it there.
+    let get = async |ctx: &Context| {
+        let call = Call {
+            input: json!({"plan_id":newer.plan_id}),
+            ..Call::default()
+        };
+        f.registry.dispatch(&ctx.fresh(), "plan.get", call).await
+    };
+    let error = get(&f.owner).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(
+        error
+            .message
+            .contains(&format!("Select the network {network}"))
+    );
+    assert_eq!(error.details["scope"], json!(scope));
+    let error = get(&reader).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(!json!(error).to_string().contains(&network.to_string()));
+
+    // An unconfirmed apply tells each caller what they themselves can do.
+    let refused = f
+        .registry
+        .dispatch(&agent.fresh(), "network.deploy", apply_call(&newer, second))
+        .await
+        .unwrap_err();
+    let guidance = refused.details["guidance"].as_str().unwrap();
+    assert!(guidance.contains("Ask a staff member"), "{guidance}");
+    let own = f.plan(&operator, "network.deploy", &first).await.unwrap();
+    let refused = f
+        .registry
+        .dispatch(&operator.fresh(), "network.deploy", apply_call(&own, first))
+        .await
+        .unwrap_err();
+    let guidance = refused.details["guidance"].as_str().unwrap();
+    assert!(guidance.contains("X-Atoll-Confirm-Plan"), "{guidance}");
+
+    // A confirmed plan no longer waits.
+    let review = json!({"plan_id":older.plan_id,"digest":older.digest});
+    f.change(&operator, "plan.approve", review).await.unwrap();
+    let left = list(&operator).await;
+    assert!(
+        left.iter()
+            .all(|plan| plan["plan_id"] != json!(older.plan_id))
+    );
+
+    // Once its reviewer is signed out, it waits again.
+    f.change(&operator, "auth.logout", json!({})).await.unwrap();
+    let again = list(&agent).await;
+    let entry = |id: PlanId| again.iter().find(|plan| plan["plan_id"] == json!(id));
+    assert_eq!(entry(older.plan_id).unwrap()["approval"], "stale");
+    assert_eq!(entry(newer.plan_id).unwrap()["approval"], "pending");
+    let operator = staff(&f.auth, "operator", &password, Some(scope.clone()));
+
+    // An installation-wide read refused in a network says to leave it.
+    let error = f
+        .registry
+        .dispatch(
+            &operator.fresh(),
+            "privacy.retention.preview",
+            Call::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    let guidance = error.details["guidance"].as_str().unwrap();
+    assert!(guidance.contains("whole installation"), "{guidance}");
+}
+
+#[tokio::test]
+async fn the_list_of_waiting_plans_is_bounded_and_says_so() {
+    let mut f = Fixture::new();
+    f.registry.register_mutation(Deploy).unwrap();
+    let mut newest = None;
+    for generation in 0..101 {
+        let input = json!({"generation":generation});
+        let plan = f.plan(&f.owner, "network.deploy", &input).await.unwrap();
+        newest = newest.max(Some(plan.plan_id));
+    }
+    let listing = f.read("plan.list", json!({})).await;
+    let plans = listing["plans"].as_array().unwrap();
+    assert_eq!(plans.len(), 100);
+    assert_eq!(listing["more"], true);
+    assert_eq!(plans[0]["plan_id"], json!(newest.unwrap()));
+}
+
+/// A protected change that its rules keep from some reviewers.
+struct Restricted<const PRIVATE: bool>;
+
+impl<const PRIVATE: bool> atoll_ops::Operation for Restricted<PRIVATE> {
+    type Input = Value;
+    type Output = bool;
+    const NAME: &'static str = if PRIVATE {
+        "network.private"
+    } else {
+        "network.appeal"
+    };
+    const SUMMARY: &'static str = "Change something with a restricted review";
+    const DESCRIPTION: &'static str = "Exercise who may see a waiting plan";
+    const CAPABILITY: &'static str = "network.write";
+    const RISK: atoll_ops::Risk = atoll_ops::Risk::Production;
+    const IDEMPOTENT: bool = true;
+}
+
+impl<const PRIVATE: bool> atoll_ops::Mutation for Restricted<PRIVATE> {
+    const PRIVATE_REVIEW: bool = PRIVATE;
+
+    fn review_rules(
+        _: &Context,
+        input: &Value,
+        _: &impl atoll_store::ReadTransaction,
+    ) -> Result<atoll_ops::ReviewRules, ApiError> {
+        Ok(atoll_ops::ReviewRules {
+            excluded_reviewers: input["excluded"]
+                .as_str()
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &Value,
+        tx: &impl atoll_store::ReadTransaction,
+    ) -> Result<atoll_ops::Preview, ApiError> {
+        atoll_ops::Mutation::preview(&Deploy, ctx, input, tx)
+    }
+
+    fn apply(&self, _: &Context, _: Value, _: &mut atoll_store::WriteTx) -> Result<bool, ApiError> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_plan_is_listed_only_for_those_who_may_act_on_it() {
+    let mut f = Fixture::new();
+    f.registry.register_mutation(Deploy).unwrap();
+    f.registry.register_mutation(Restricted::<true>).unwrap();
+    f.registry.register_mutation(Restricted::<false>).unwrap();
+    let (second, password) = f.account("second").await;
+    let role = json!({"account_id":second,"role":"owner"});
+    f.change(&f.owner, "role.assign", role).await.unwrap();
+    let second = staff(&f.auth, "second", &password, None);
+    let listed = async |ctx: &Context| -> Vec<PlanId> {
+        let call = Call {
+            input: json!({}),
+            ..Call::default()
+        };
+        let plans = f
+            .registry
+            .dispatch(&ctx.fresh(), "plan.list", call)
+            .await
+            .unwrap();
+        plans["plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|plan| serde_json::from_value(plan["plan_id"].clone()).unwrap())
+            .collect()
+    };
+
+    // The second staff member sees an ordinary plan, so what is missing below
+    // is missing because of its own rule.
+    let ordinary = f
+        .plan(&f.owner, "network.deploy", &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed(&second).await, [ordinary.plan_id]);
+
+    // A private review stays with the person who asked.
+    let private = f
+        .plan(&f.owner, "network.private", &json!({}))
+        .await
+        .unwrap();
+    assert!(listed(&f.owner).await.contains(&private.plan_id));
+    assert_eq!(listed(&second).await, [ordinary.plan_id]);
+
+    // Someone who took part in the earlier decision is not asked to confirm.
+    let input = json!({"excluded":second.principal.id});
+    let appeal = f.plan(&f.owner, "network.appeal", &input).await.unwrap();
+    assert!(listed(&f.owner).await.contains(&appeal.plan_id));
+    assert_eq!(listed(&second).await, [ordinary.plan_id]);
+    // The same operation without the exclusion is shown.
+    let open = f
+        .plan(&f.owner, "network.appeal", &json!({}))
+        .await
+        .unwrap();
+    assert!(listed(&second).await.contains(&open.plan_id));
+
+    // An agent sees its own plans and not those of another one.
+    let mut agents = Vec::new();
+    for label in ["one", "two"] {
+        let token = json!({
+            "kind":"agent","label":label,"scope":{"namespace":"build"},
+            "capabilities":["plans.read","network.write"],"expires_at":future()
+        });
+        let issued = f.change(&f.owner, "token.create", token).await.unwrap();
+        let principal = f
+            .auth
+            .authenticate_agent(
+                issued["token"].as_str().unwrap(),
+                Scope::Namespace("build".into()),
+            )
+            .unwrap();
+        let agent = f.auth.context(principal);
+        let plan = f.plan(&agent, "network.deploy", &json!({})).await.unwrap();
+        agents.push((agent, plan.plan_id));
+    }
+    for (agent, plan) in &agents {
+        assert_eq!(listed(agent).await, [*plan]);
+    }
+    assert!(
+        agents
+            .iter()
+            .all(|(agent, _)| agent.principal.id == f.owner.principal.id)
+    );
 }

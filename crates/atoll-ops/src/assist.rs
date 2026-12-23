@@ -71,6 +71,10 @@ pub enum OffReason {
     Disabled,
     /// The network has no model provider.
     NoProvider,
+    /// The provider has a loopback or private address and was saved before
+    /// that needed permission. An owner of the installation must save it again;
+    /// triage then resumes by itself.
+    ProviderNeedsOwner,
     /// The provider is remote and sending moderation material to it was not approved.
     RemoteNotApproved,
     /// The token or cost budget is spent. Raise it and turn triage on again.
@@ -162,6 +166,8 @@ fn status_of(
     } else {
         match &provider {
             None => Some(OffReason::NoProvider),
+            // Not a pause: it ends as soon as an owner saved the provider.
+            Some(p) if p.needs_owner() => Some(OffReason::ProviderNeedsOwner),
             Some(p) if p.provider.kind == ProviderKind::Remote && !settings.remote_evidence => {
                 Some(OffReason::RemoteNotApproved)
             }
@@ -179,6 +185,28 @@ fn status_of(
         remaining_tokens,
     };
     Ok((settings, status))
+}
+
+/// Was sending moderation material to a remote provider approved?
+pub(crate) fn remote_approved(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<bool, ApiError> {
+    Ok(tx
+        .get(SETTINGS, &network)?
+        .is_some_and(|row| row.value.remote_evidence))
+}
+
+/// Withdraw that approval: it was given for a provider that is replaced.
+pub(crate) fn withdraw_remote(tx: &mut WriteTx, network: NetworkId) -> Result<(), ApiError> {
+    if let Some(row) = tx.get(SETTINGS, &network)?
+        && row.value.remote_evidence
+    {
+        let mut settings = row.value;
+        settings.remote_evidence = false;
+        tx.put(SETTINGS, &network, &settings, Some(row.version))?;
+    }
+    Ok(())
 }
 
 fn store(ctx: &Context) -> Result<Store, ApiError> {
@@ -377,7 +405,7 @@ impl Operation for Configure {
     type Output = Configured;
     const NAME: &'static str = "moderation.assist.configure";
     const SUMMARY: &'static str = "Turn AI moderation assist on or off";
-    const DESCRIPTION: &'static str = "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence. Turning it on clears an automatic pause after a spent budget or a provider failure.";
+    const DESCRIPTION: &'static str = "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence, which is withdrawn when the address or kind of the provider changes. Turning it on clears an automatic pause after a spent budget or a provider failure.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = MANAGE;
     const IDEMPOTENT: bool = true;
@@ -392,15 +420,23 @@ impl Mutation for Configure {
     ) -> Result<Preview, ApiError> {
         let (network, _) = cases::staff(ctx)?;
         let current = tx.get(SETTINGS, &network)?;
+        let provider = assistant::destination(tx, &network.to_string())?;
         let mut warnings = Vec::new();
         if input.allow_remote_evidence {
-            warnings.push(
-                "Redacted report reasons and chat evidence will be sent to a remote provider"
-                    .into(),
-            );
+            warnings.push(match &provider {
+                Some((ProviderKind::Remote, _, host)) => format!(
+                    "Redacted report reasons and chat evidence will be sent to the remote provider at {host}"
+                ),
+                _ => "No remote provider is configured. This approval ends when the provider's address or kind changes, so approve again after setting one".into(),
+            });
         }
         Ok(Preview {
-            observed: json!({ "revision": current.map(|row| row.version) }),
+            // An approval holds for the provider the person saw, so a switch
+            // between plan and apply makes the plan stale.
+            observed: json!({
+                "revision": current.map(|row| row.version),
+                "provider": provider.map(|(kind, origin, _)| json!([kind, origin])),
+            }),
             impact: Impact {
                 changes: json!({ "enabled": input.enabled, "allow_remote_evidence": input.allow_remote_evidence }),
                 resources: vec![format!("moderation.assist:{network}")],
@@ -573,19 +609,25 @@ impl ReadOperation for Triage {
             .checked_duration_since(Instant::now())
             .unwrap_or_default()
             .saturating_sub(Duration::from_secs(1));
-        let (provider, meter) = assistant::connect(
+        let deadline = Instant::now() + remaining;
+        let Some((provider, meter)) = assistant::connect(
             &store,
             &network.to_string(),
             &settings,
             remaining.min(assistant::PROVIDER_TIMEOUT),
-        )?;
+        )
+        .await?
+        else {
+            pause(&store, network, OffReason::ProviderFailed)?;
+            return off(&store);
+        };
         let count = excerpts.len();
         let outcome = atoll_ai::run(
             &provider,
             &meter,
             &settings.limits,
             triage::request(&excerpts),
-            Instant::now() + remaining,
+            deadline,
             |answer| triage::parse(answer, count),
         )
         .await;

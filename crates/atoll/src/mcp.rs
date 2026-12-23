@@ -13,12 +13,15 @@ use atoll_ops::{
     auth::{Contract, CreateToken},
 };
 use atoll_store::Store;
-use atoll_types::{ApiError, CallRequest, ErrorCode, Scope, Timestamp};
-use clap::{ArgAction, ArgMatches, Command, arg, value_parser};
+use atoll_types::{ApiError, CallRequest, ErrorCode, Mode, Scope, Timestamp};
+use clap::{ArgAction, ArgGroup, ArgMatches, Command, arg, value_parser};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{invalid, remote::Remote};
+use crate::{
+    invalid,
+    remote::{self, Remote},
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +45,7 @@ pub(super) fn command() -> Command {
 
 pub(super) fn agent_command() -> Command {
     let create = Command::new("create")
-        .about("Review a scoped delegation with ATOLL_SESSION. Displays the credential once")
+        .about("Issue a scoped agent credential after a staff review. Displays it once")
         .arg(arg!(--label <NAME> "Label for the staff token inventory").required(true))
         .arg(
             arg!(--capability <GRANT> "Exact delegated capability, repeat for each grant")
@@ -54,15 +57,24 @@ pub(super) fn agent_command() -> Command {
                 .required(true)
                 .value_parser(value_parser!(Timestamp)),
         )
-        .after_help("Supply --scope as JSON. Use --server or ATOLL_SERVER for the control host.");
-    Command::new("agent")
+        .arg(arg!(--plan "Print the plan for a scripted review instead of asking"))
+        .arg(arg!(--apply <PLAN_ID> "Apply a plan that --plan printed"))
+        .arg(
+            arg!(--"approve-plan" <DIGEST> "Confirm the reviewed plan by its digest")
+                .requires("apply"),
+        )
+        .group(ArgGroup::new("execution").args(["plan", "apply"]))
+        .after_help("Sign in with atoll auth login first. --scope is required and is the exact scope of the new credential. By default the command shows the plan and asks you to type apply. A script runs it with --plan, checks the plan, then runs the same command with --apply <PLAN_ID> --approve-plan <DIGEST>.");
+    let agent = Command::new("agent")
         .about("Manage delegated agent credentials")
         .subcommand_required(true)
         .subcommand(
             Command::new("token")
+                .about("Issue agent credentials")
                 .subcommand_required(true)
                 .subcommand(create),
-        )
+        );
+    remote::options(agent, &["server", "scope"])
 }
 
 pub(super) async fn issue(matches: &ArgMatches) -> Result<Value, ApiError> {
@@ -71,9 +83,8 @@ pub(super) async fn issue(matches: &ArgMatches) -> Result<Value, ApiError> {
         .and_then(|a| a.subcommand_matches("token"))
         .and_then(|t| t.subcommand_matches("create"))
         .ok_or_else(|| invalid("Choose agent token create"))?;
-    let scope: Scope = matches
-        .get_one::<String>("scope")
-        .and_then(|raw| serde_json::from_str(raw).ok())
+    let scope: Scope = remote::option(matches, "scope")
+        .and_then(|raw| serde_json::from_str(&raw).ok())
         .ok_or_else(|| invalid("Supply an exact delegation --scope in JSON"))?;
     let remote =
         Remote::from_args(matches)?.ok_or_else(|| invalid("Supply --server or ATOLL_SERVER"))?;
@@ -86,15 +97,21 @@ pub(super) async fn issue(matches: &ArgMatches) -> Result<Value, ApiError> {
         "kind":"agent", "scope":scope, "capabilities":capabilities,
         "label":args.get_one::<String>("label"), "expires_at":args.get_one::<Timestamp>("expires-at"),
     });
-    let mut result = remote
-        .review(
-            CreateToken::NAME,
-            CallRequest {
-                input,
-                ..Default::default()
-            },
-        )
-        .await?;
+    let mut request = CallRequest {
+        input,
+        ..Default::default()
+    };
+    let mut result = if args.get_flag("plan") {
+        request.mode = Mode::Plan;
+        remote.approve(CreateToken::NAME, None, &request).await?
+    } else if let Some(id) = args.get_one::<String>("apply") {
+        request.mode = Mode::Apply;
+        request.plan_id = Some(id.parse().map_err(|_| invalid("Invalid plan ID"))?);
+        let digest = args.get_one::<String>("approve-plan");
+        remote.approve(CreateToken::NAME, digest, &request).await?
+    } else {
+        remote.review(CreateToken::NAME, request).await?
+    };
     Ok(result["output"].take())
 }
 

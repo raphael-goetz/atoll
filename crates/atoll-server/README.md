@@ -116,8 +116,9 @@ schema = "atoll.message"
 
 The [loader](src/content.rs) supports Kraken's default JSON compiler profile
 and built-in presentation schemas. It checks the release of the compiled
-entry against the template pin. An unavailable or incompatible release,
-unimplemented game component or required pack blocks readiness. Omit both
+entry against the template pin. An unavailable or incompatible release or a
+required pack blocks readiness, as does a [staged game
+build](../../docs/architecture/game-host.md) that the arena rejects. Omit both
 the table and the release pin for a world without managed content.
 
 On drain the server closes admission before acknowledging the request.
@@ -160,7 +161,7 @@ profile. Choose a projection with a compatible required entry such as
 `atoll.message`. The loader does not register required pack UUIDs, so
 [pack-dependent schema rows](../atoll-kraken/src/builtin/client.rs) such as
 `atoll.item` cannot appear in that projection. Installing the registry leaves
-the template's game and required-pack restrictions in force. The
+the template's required-pack restriction in force. The
 [proxy](#pack-dependent-content) handles client downloads separately.
 
 The server checks the manifest digest, Java target and

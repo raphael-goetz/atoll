@@ -1,9 +1,136 @@
 # Project status
 
-_Last updated 22 December 2026._
+_Last updated 23 December 2026, early morning. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
+
+## Landed on 23 December
+
+- **Tern, second part (96)**. Admins and owners set the provider up on the
+  [Tern settings](architecture/ai.md#the-provider-form-in-studio) page and test the connection there. A
+  saved key never moves to another address. Only an owner of the whole installation can save a loopback
+  or private address, and every local model has one; a local provider that was saved earlier must be
+  [saved again](guide/upgrades.md) after the update. An item may now have no model of its own and
+  then looks like its material. On a network started with `atoll up`, against a scripted local endpoint,
+  Tern answered a question, proposed one change that was applied after its review, and drafted an item
+  that opened in the item editor. Studio offers the Item and the Menu kind. A menu draft is refused
+  before any model is asked while the menu schema is missing, the content explorer has a button that
+  installs it, and the staged menu opens in the entry editor. A mob draft waits for custom mobs (46),
+  so step 96 stays open. No test used a real provider or a real key.
+- **Discord links and webhook addresses (88 part)**. Only an API token of the Discord integration may
+  [confirm a link](architecture/moderation-integrations.md#who-may-confirm-a-link); the supporter and
+  moderator roles lost that grant. Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
+  and shown as scheme and host only, and `webhook.update` keeps what it leaves out. Both changes need a
+  step [before the upgrade](guide/upgrades.md).
+- **Test bots**. `atoll-bots` puts players on a network started with `atoll up --offline-dev` and
+  steers them [from a file](guide/test-bots.md): they chat, walk, use items and run commands. The staff
+  console was checked with it, without a Java client.
+- **Published content reaches servers (35 to 40, 63, 65)**. A server group can
+  [follow a Kraken environment](architecture/content-delivery.md), and the bundled lobby of `atoll up`
+  follows `dev`. Publishing builds the pack, the node fetches and verifies the release, and the lobby is
+  replaced by a rolling deployment; the [guide](guide/publish-content.md) has the steps. On a network
+  started with `atoll up`, an item and a menu that Tern had drafted were published: about eight seconds
+  later a new lobby ran each release, the proxy offered the pack and moved the bot players over,
+  `item.deliver` put the item into a player's inventory and `menu.open` showed the menu with the item as
+  its icon. A replaced lobby starts every player with an empty inventory.
+  [What is still missing](#not-usable-yet-on-a-real-installation) is listed below.
+- **Distro profiles and more local servers (23 to 27, 54)**. A node applies the distro profile that a
+  template names. In the bundled lobby two bot players stood for four and a half minutes, saw no mob and
+  took no damage. `atoll up --game-ports` and `node.ports.set` widen the ports for game servers. After
+  `node.ports.set` on a running network a second lobby started, and a release replaced both lobbies in
+  thirty seconds. A third lobby was refused with "Placement blocked" on the capacity of the bundled
+  node. The `--game-ports` flag was not tried on a running network.
+- **Item behaviors (36)**. Use, hit, eating and equipping of a custom item obey its permission and
+  cooldown, also on a right click on an entity and when the item places a block. An accepted use
+  performs the ordinary use of the item it is built on. The
+  [behavior matrix](architecture/items.md#behavior-matrix) names the test for each case. On a network
+  started with `atoll up`, a published item opened its menu on use, was refused while its cooldown ran
+  and opened it again afterwards; a second item with a permission node did nothing for a player without
+  it.
+- **Sounds (47)**. Upload an OGG file, publish it as an `atoll.sound` and place it with an
+  `atoll.sound_emitter` on a template or a map: everywhere, in a region or biome, or at a point
+  ([document](development/sounds.md)). A server plays it to each player once the pack is applied. On a
+  network started with `atoll up`, a bot player that accepted the pack heard a published sound every two
+  seconds, also after the next release replaced the lobby.
+- **Hitboxes (45)**. An actor carries up to 64 [hitboxes](architecture/actor-runtime.md#hitboxes) that
+  follow its bones. A click only selects the actor: the server itself checks the player's view ray
+  against the exact boxes, the reach and an optional permission. Protocol bots cover it. Custom mobs
+  (46) will be the first content that uses them.
+- **Edit core for build worlds (76 part)**. The library for
+  [bulk edits](architecture/build-edits.md) of a build project's world is on main, with a journal, undo
+  and schematics. No command or operation reaches it yet.
+
+## Landed on 22 December
+
+These features pass automated tests with protocol bots or a local host. Nobody has checked them with
+an unmodified Java client, and several do not reach a network started with `atoll up` yet; see
+[what does not work on a real installation](#not-usable-yet-on-a-real-installation).
+
+- **Moderation team (82, 84, 85)**. Give an account the built-in `moderator` role and it can act at
+  once: open a [case](architecture/cases.md#staff-open-a-case) about a player, sanction against it and
+  reverse a colleague's decision. Whoever took part in a decision cannot reverse it. Owners and admins
+  narrow or widen each moderator in the [staff directory](architecture/cases.md#staff-directory), in
+  Studio or with operations. The [guide](guide/moderation.md) lists the steps. Permanent sanctions
+  still need the owner role, and appeals can only be filed in the game.
+- **File uploads (35, 37, 72, 73, 75)**. [Upload](guide/assets.md) textures, models, Blockbench
+  projects, sounds and font sheets into the network's asset library from Studio, the command line or an
+  agent. The host checks each file and names what is wrong with it. A ZIP of a Java world becomes a map
+  in the catalog. A file cannot be removed from the library yet. A world whose regions are stored in
+  the engine's own format is refused.
+- **Custom items in the engine (35 part B, 36 part)**. A server that runs a release gives players
+  [custom items](architecture/items.md) with their name, model and components. Permissions and cooldowns
+  apply to use, hit, eat and equip. Items keep their identity and wear across restarts, chests and
+  releases, and creative clients cannot forge them. `item.deliver` hands one to an online player.
+  A player without the pack sees the packed item instead of a plain replacement.
+- **HUD and menus (39 part B, 40 part)**. A server shows [HUDs](architecture/hud-menu-runtime.md) as
+  action bar, boss bar, title, notice and sidebar in the player's language. A player without the pack
+  gets the text without icons. [Menus](architecture/hud-menu-runtime.md#menus) have pages, open from an
+  item or with `menu.open`, lead to other menus and can send an event to the running game. Nobody can
+  take their icons. A click cannot move a player to another server, run an Atoll operation or give a
+  kit yet.
+- **Content editors in Studio (72 part, 73 part)**. Items, blocks and furniture have
+  [forms with checks next to each field](development/content-editors.md) and a 3D preview. The Models
+  page shows the bones of a Blockbench project and plays its animations. A rig can be spawned on a
+  development server from there. The preview was tested with simple shapes only. Hitboxes, mob behaviour
+  and placed furniture are missing.
+- **Tern, first part (96)**. [Tern](architecture/ai.md#tern-the-studio-assistant) answers questions,
+  drafts an item, mob or menu, or proposes one change, using a provider with your own key or a local
+  model. It acts with the rights of the signed-in user, and nothing applies before that user confirms
+  the plan. Token and cost limits stop it. The built-in builder, developer, admin and owner roles may
+  use it; admins and owners configure it. The document lists
+  [what is not built](architecture/ai.md#not-built-yet).
+- **Discord notifications and AI moderation assist (88 part, 89 part, 90 part)**. A
+  [webhook destination](architecture/moderation-integrations.md) can post new and escalated cases and
+  appeals to Discord without names or texts. The optional assist scores and summarizes a case for staff
+  and never sanctions. Studio has number-only boards for support and players. Linking a Discord account
+  is not usable yet, and live support conversations do not exist.
+- **Game SDK (92)**. A game is one Rust type with lifecycle methods, built on the
+  [SDK](../crates/atoll-game-sdk/README.md) with teams, kits, objectives, cooldowns, statistics and
+  results. A two-team example plays a full round in the tests.
+- **Backups and service secrets (97, part)**. [Encrypted backups](guide/upgrades.md) run on a schedule
+  into a local repository, with retention and a separate recovery key. `atoll restore` rebuilds an
+  installation in an empty folder. An automated drill destroys and restores one. The step is not
+  finished: read [the open gaps](#data-loss-and-recovery) before you rely on a backup of a world.
+- **Release checks and large servers (15, 98)**. The release workflow no longer fails because of the
+  informational systemd security score. A server lock is no longer inherited by unrelated processes.
+  Server executables may have up to [2 GiB](architecture/operations.md#runtime-artifact-limit).
+- **Live staff console (86)**. Studio lists who is online on a network and follows public chat, and
+  both pages update by themselves. Staff link their own Minecraft character with a code and
+  `/link confirm`, then spectate a player or teleport next to them as a hidden spectator. The
+  character returns to where it stood when they stop or when the player leaves. The
+  [document](architecture/staff-console.md) has the steps and the limits. All of this was seen on a
+  network started with `atoll up`, with protocol bots as players. Nobody on the death screen is
+  observed.
+- **Example games (93)**. Capture with two teams, an elimination ring and a lobby parkour with best
+  times are built only on the [SDK](../crates/atoll-game-sdk/README.md). The control plane
+  [keeps finished rounds](architecture/game-host.md#delivery-and-durable-results), so a best time
+  survives a restart of the arena, and `game.results.list` and `game.results.best` read them. Bots play
+  all three in the tests, one of them through a queue and the proxy. No operation brings a game build
+  to a real installation yet; see [below](#not-usable-yet-on-a-real-installation).
+- **Engine patches (45, 76)**. The engine reports attacks on hitboxes and loads the entities of a
+  chunk that a host holds; see the [patch list](../vendor/PATCHES.md). Hitboxes and the edit core use
+  them since 23 December. A saved item display keeps its item.
 
 ## Landed on 21 December
 
@@ -74,23 +201,29 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   Evidence is erased after its retention period and the case after the audit
   period; open cases and holds defer both.
 - **Appeals (85)**. A sanctioned player appeals their own sanction with
-  `/appeal`, which works while muted or confined, or from a linked web
-  session while banned. The appeal reopens the sanction's [case](architecture/appeals.md).
+  `/appeal`, which works while muted or confined. A banned player would need
+  a linked web session, which no installation can create yet. The appeal reopens the sanction's [case](architecture/appeals.md).
   The staff members who issued the sanction can never claim or decide it.
   A reduction or lift is an ordinary sanction decision, so live sessions and
   logins follow it at once. Appeal texts follow the privacy registry.
-- **Custom blocks in the engine (37, part)**. A managed server installs the
+- **Custom blocks in the engine (37)**. A managed server installs the
   blocks of its release after the engine starts. Players place them, other
   players see the substituted state and hear the place sound, and the blocks
   survive a restart. Without the pack a client sees the block's declared
-  fallback. `block.allocations` lists each active appearance. Breaking a
-  custom block, with its drop and sound, has no passing test yet. See the
-  [block runtime](architecture/block-runtime.md).
-- **Chat pipeline (83, proxy part)**. Chat on a proxy runs through one
+  fallback. `block.allocations` lists each active appearance. Since 22 December
+  a player can break a custom block and gets its drop and sound, placing
+  respects spawn protection, and the step is marked done. Clients still mine
+  at the speed of the vanilla block behind it, and custom light is not
+  applied. See the [block runtime](architecture/block-runtime.md#known-limits).
+- **Chat pipeline (83, part)**. Chat on a proxy runs through one
   [pipeline](architecture/chat.md): channels, filters, rate limits, delivery
   outcomes and evidence buffers. The proxy drops chat signatures and delivers
-  unsigned chat. A relay between proxies and chat that game servers produce
-  themselves remain open.
+  unsigned chat. Since 22 December approved chat also
+  [crosses proxies](architecture/chat.md#cross-proxy-relay): each proxy
+  receives only what its own players may see, and a report there keeps the
+  evidence. Chat commands such as `/me` pass the
+  [same pipeline](architecture/chat.md#chat-that-backends-produce). Behind a
+  proxy, players cannot use `/say` and `/teammsg`.
 
 ## Landed on main on 20 December
 
@@ -127,38 +260,127 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Open roadmap work by area
 
-| Area | Steps |
-|---|---|
-| Server distros | 28 dev, 30 benchmarks |
-| Content creation | 35 part B (items in the engine), 36 item behaviors, 38 furniture, 39 part B (fonts and HUD delivery), 40 menus, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
-| CMS and Studio | 72 content editor UI, 73 model and mob editor |
-| Maps and building | 76 build tooling |
-| Moderation and support | 83 part B (chat across proxies, chat that game servers produce themselves), 86 live staff console, 87 live support, 88 Discord and webhooks, 89 AI moderation assist, 90 remaining dashboards for players, queues and support |
-| Games | 93 example games, 94 scaffolder |
-| AI workflow | 96 Tern (Studio assistant) |
-| Release | 97 part B (recovery gaps, see below), 99 acceptance and cost report, 100 v0.1 and organization readiness |
+"In progress" and "not started" follow the [roadmap](ROADMAP.md). Steps 72, 73, 88 and 89 count
+as not started there, but a large part of their code is on main (see
+[22 December](#landed-on-22-december)). Read it before you begin one of them.
+
+| Area | In progress | Not started |
+|---|---|---|
+| Server distros | 30 benchmarks | 28 dev |
+| Content creation | 35 custom items (plain replacement for players without the pack), 39 fonts and HUD, 40 menus (actions outside the game, network values) | 38 furniture, 46 custom mobs, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
+| Maps and building | 76 build tooling (the edit core is on main; commands and operations are not) | |
+| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main), 89 AI moderation assist (code on main) |
+| Games | | 94 scaffolder |
+| AI workflow | 96 Tern (mob drafts wait for custom mobs, 46) | |
+| Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
 
-- Moderation: staff-to-player hierarchy bindings are not modelled in the built-in roles yet.
-- Network: runtime-requested moves (NW-021) are shared by steps 51, 55 and 56 and not implemented yet.
-- Privacy: MD-051 and MD-052 are deferred.
-- Operations hardening (step 97) is not finished. Backups, restore, retention, service secrets and store
-  migrations are merged. A review of the step's requirements on 22 December found these gaps by reading
-  the code; none has been reproduced in a test yet:
-  - A running persistent world is checkpointed only when its server drains, so scheduled backups hold the
-    world as of its last shutdown. Stop a survival server before you rely on a backup of it.
-  - A checkpoint published while a backup runs can produce a generation that does not restore, and
-    `backup.verify` does not notice.
-  - Retention and erasure expiry stop running while backups fail or are disabled. A repository that
-    reached its storage limit stays stopped until an owner runs `backup.prune`.
-  - Restoring a generation from before a privacy erasure brings the erased data back; nothing replays
-    the erasure yet.
-  - Service secrets can be stored, scoped and rotated, but no game server or proxy can read one yet.
-  - The `rollback` path the upgrade guide describes for store migrations is refused by the older binary.
-    No migration exists yet, so nothing is affected today.
-  - Not built: replication of backups to an S3-compatible destination (CL-042) and metrics export
-    (CL-046). The optional container and Kubernetes/Agones drivers (CL-037) were dropped from the step.
+These points were found by reading the code or by driving a fresh installation, and each was checked
+against the code on main on 22 December. "A fix is written and not merged yet" means that main still has
+the problem.
+
+### Access and privacy
+
+- **A Discord link does not prove who owns the Discord account.** `discord.link.confirm` takes the
+  account ID as given. Staff sessions can no longer call it; only an API token of the integration can.
+  Whoever holds such a token and learns a player's code can still bind any Discord account to that
+  player. No installation can issue a code yet, so nobody can use this today. Do not treat a link as
+  proof of identity.
+- **AI summaries can reveal preserved chat.** `moderation.assist.get` asks only for `moderation.assist`,
+  although a summary can be made from chat that needs `moderation.evidence`. The built-in roles always
+  grant both. Do the same in custom roles.
+- **A configured HTTP proxy sees local requests.** With `HTTP_PROXY` set, the command line sends plain
+  HTTP requests for the local host, session token included, through that proxy. Set
+  `NO_PROXY=127.0.0.1,localhost`. A fix is written and not merged yet.
+- **Staff characters are not protected from lower ranks.** Ranks are compared when a sanction hits a
+  player character bound to a staff account, but no operation creates that binding. Any moderator can
+  therefore sanction another staff member's character.
+- **An erasure misses the chat buffer.** Recent chat stays readable for staff with the evidence grant
+  until its buffer expires, after 15 minutes by default. A fix is written and not merged yet.
+
+### Data loss and recovery
+
+- **A bucket can still be emptied into a custom block from afar.** A bucket is no longer emptied into the
+  cell of a custom slab or tripwire block, by hand or by a dispenser. A player whose reach is raised above
+  4.5 blocks still loses the content when the block is further away than that.
+- **A backup holds an old world.** A running persistent world is checkpointed only when its server
+  drains, so scheduled backups hold the world as of its last shutdown. Stop a survival server before you
+  rely on a backup of it. A fix is written and not merged yet.
+- **A backup can be impossible to restore.** This happens if a world publishes a checkpoint while the
+  backup runs, and `backup.verify` does not notice. Do not stop persistent servers during a backup. A fix
+  is written and not merged yet.
+- **Backups can stop.** A repository that reached its storage limit stays stopped until an owner runs
+  `backup.prune`. Retention and erasure expiry do not run while backups fail or are disabled. If the
+  host's clock was ahead once, scheduled backups wait until that time is reached; run `backup.create`
+  once to bring the schedule back. A fix is written and not merged yet.
+- **A restore can bring erased data back.** Nothing replays a privacy erasure on a generation from before
+  it. Repeat such erasures by hand before you open the restored network.
+- **The packaged systemd service cannot write to the backup folder of the guide.** The units allow writes
+  only to Atoll's own state folder. Add the repository with `ReadWritePaths=` in a drop-in file.
+- **Going back after a store migration does not work.** The upgrade guide describes a `rollback` path
+  that the older binary refuses. No migration exists yet, so nothing is affected today.
+
+### Not usable yet on a real installation
+
+On 22 December an audit drove a fresh `atoll up` installation through the command line, REST and MCP.
+Several finished steps pass their tests and still cannot be used end to end. The roadmap keeps them as
+built. A point leaves this list once it has been seen working on a running network.
+
+- **Some published content still stops at the server (46, 66).** Servers load no mobs and none of a
+  network's own schemas, and a game entry that refers to a mob keeps its whole release off the servers.
+  No server code hands out kits or rewards.
+- **Following a release has gaps (63, 65).** A group in an environment that needs staff approval cannot
+  follow, and a game server is never part of a guarded rollout's canary. A group that an operator
+  created follows only after `group.content.set`. With `--lobby-pack`, players of the lobby do not get
+  the packs of published content. A replaced library file alone changes no pack; the release needs a
+  content change.
+- **Inventories do not survive a new release.** Every release starts a fresh lobby server, and an item
+  that was delivered before is gone.
+- **A second host runs nothing (15, 59).** A node on another machine enrolls, but every instance placed
+  on it fails, because no operation publishes a server executable or its configuration.
+- **Maps cannot be edited in the game (26, 76, 77).** No operation opens a map in a build session. An
+  imported world brings terrain, but its way to a published map release has not been tried on a running
+  network.
+- **Game builds cannot be published (54, 91).** No operation brings a game to an arena.
+- **Players have no web session (55, 84, 85, 88).** Appeals and reports over the web, friends and parties
+  outside the game and Discord linking need one, and no route creates it. In the game, `/appeal`,
+  `/report` and the social commands work.
+- **Some content types cannot be installed (66).** Kits, rewards, network settings with flags, and games
+  have no install operation. Menus and NPCs do. A fix is written and not merged yet.
+- **The Kraken audit history is refused for everyone (64).** `kraken.history.audit` needs a grant that no
+  network session keeps. Use `audit.query` in an installation-wide session. A fix is written and not
+  merged yet.
+- **The command line is hard to use (10, 13, 95).** There is no `atoll auth login`; sign in with
+  `atoll ops call auth.login --plan`, then `--apply`. A change that needs confirmation answers "Staff
+  approval required" and advises checking the grant, but `--review` is what it needs. `--server`,
+  `--token` and `--scope` work only with `ops` and `agent`. A fix is written and not merged yet.
+- **Service secrets have no reader (97).** They can be stored, scoped and rotated, but no game server or
+  proxy can read one.
+
+### Other limits and follow-ups
+
+- Custom items: a refused use on an entity also stops the entity's own answer. A player who holds an
+  item that is cooling down or not permitted cannot mount a horse or trade with a villager until they
+  hold something else.
+- Item delivery: on 23 December one `item.deliver` was reported as delivered and did not show on the
+  bot player; ten later deliveries did. It was not reproduced.
+- Custom items: a crafting grid can show the result of the plain item. Nobody can take it.
+- AI moderation assist: any provider error, an unusable answer included, pauses it for the whole network.
+  Turn it on again with `moderation.assist.configure`.
+- Pack builds: building an older release again takes the current version of a library file that the
+  release does not list. Keep the old pack instead of rebuilding it.
+- Games: a game cannot allow or refuse damage, building or item use before it happens (GM-005). The
+  [game host](architecture/game-host.md#not-yet-covered) lists this, and no open step carries it.
+- Network: a running game cannot ask for a player to be moved to another server (NW-021). Steps 51, 55
+  and 56 share the requirement, are marked done, and do not implement it.
+- Dashboards: the staff dashboards of MD-051 and MD-052 are only partly there. Steps 87 and 90 carry
+  what is left.
+- Client checks: resource packs, sounds and listener replacement still need a check with an unmodified
+  Java client. A person has to do it.
+- Operations: replication of backups to an S3-compatible destination (CL-042) and metrics export (CL-046)
+  are not built. The optional container and Kubernetes/Agones drivers (CL-037) were dropped from step 97.
 - Animation: the opt-in reference model corpus test stays ignored until a corpus is provided.
 - Lobby: the full 200-bot comparison with the generic profile on the large map and optimized Linux
   measurements belong to step 30.
