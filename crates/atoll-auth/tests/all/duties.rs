@@ -11,7 +11,7 @@ use atoll_auth::{
 };
 use atoll_moderation::cases;
 use atoll_ops::{Call, Context, Mode, Plan, Principal, PrincipalKind, Registry};
-use atoll_store::{Storage, Store};
+use atoll_store::{Storage, Store, Table, WriteTransaction};
 use atoll_types::{
     ApiError, ErrorCode, InstanceId, NetworkId, OperationId, Timestamp,
     players::{Destination, Identity, IdentityHistory, PlayerRef, Profile},
@@ -772,4 +772,37 @@ async fn an_answer_that_is_thrown_away_costs_its_real_usage() {
     assert_eq!(seen["request"]["refused"], "unauthorized", "{seen}");
     assert_eq!(seen["annotations"], json!([]));
     assert_eq!(a.tokens().await, (used, 0));
+}
+
+#[tokio::test]
+async fn a_custom_role_with_a_retired_grant_can_be_assigned_and_removed() {
+    let f = Fixture::new().await;
+    let global = f.staff(&f.owner, None);
+    // As a version stored it that still had the grant.
+    let role = json!({"name":"links-and-bans",
+        "capabilities":["discord.link", "moderation.sanction"]});
+    f.store
+        .write(|tx| {
+            const ROLES: Table<str, Value> = Table::new("auth.roles", 1);
+            const NAMES: Table<(), Value> = Table::new("auth.role_names", 1);
+            tx.put(ROLES, "links-and-bans", &role, None)?;
+            tx.put(NAMES, &(), &json!(["links-and-bans"]), None)?;
+            Ok(())
+        })
+        .unwrap();
+    let roles = f.query(&global, "role.list", json!({})).await.unwrap();
+    let listed = roles.as_array().unwrap().iter();
+    let found = listed.filter(|role| role["name"] == "links-and-bans");
+    let grants: Vec<_> = found.map(|role| &role["capabilities"]).collect();
+    assert_eq!(grants, [&json!(["moderation.sanction"])]);
+
+    let mut input = json!({"account_id":f.helper.account_id,
+        "scope":Scope::Network(f.network), "role":"links-and-bans"});
+    change(&f.registry, &global, "role.assign", input.clone()).await;
+    let helper = || f.staff(&f.helper, Some(f.network)).principal;
+    assert!(helper().allows("moderation.sanction"));
+    assert!(!helper().allows("discord.link"));
+    input["remove"] = json!(true);
+    change(&f.registry, &global, "role.assign", input).await;
+    assert!(!helper().allows("moderation.sanction"));
 }

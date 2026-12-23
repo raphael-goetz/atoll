@@ -21,6 +21,15 @@ const NAMES: Table<(), BTreeSet<String>> = Table::new("auth.role_names", 1);
 /// before a signed interaction proved them. Existing assignments still name it.
 pub(crate) const DISCORD_INTEGRATION: &str = "integration.discord";
 
+/// Grants that no operation asks for any more. Put a grant here in the change
+/// that removes its last operation, and never use the name again: custom roles
+/// stored before may still hold it. Nobody holds a retired grant, so without
+/// this such a role could be neither assigned nor taken away.
+const RETIRED: &[&str] = &[
+    // Confirmed Discord links before a signed interaction proved them.
+    "discord.link",
+];
+
 static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     let mut roles = BTreeMap::new();
     let mut add = |name: &'static str, extra: &[&str]| {
@@ -191,10 +200,13 @@ pub(crate) fn role(state: &impl ReadTransaction, name: &str) -> Result<Role, Api
     if let Some(role) = BUILTINS.get(name) {
         return Ok(role.clone());
     }
-    state
+    let mut role = state
         .get(CUSTOM, name)?
         .map(|r| r.value)
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown role"))
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown role"))?;
+    role.capabilities
+        .retain(|grant| !RETIRED.contains(&grant.as_str()));
+    Ok(role)
 }
 
 fn valid_segment(segment: &str) -> bool {
@@ -358,6 +370,9 @@ mod tests {
         );
         let stale: Vec<_> = excused.difference(&used).collect();
         assert!(stale.is_empty(), "excused but unused: {stale:?}");
+        for grant in RETIRED {
+            assert!(!granted.contains(grant) && !used.contains(grant), "{grant}");
+        }
     }
 
     #[test]
