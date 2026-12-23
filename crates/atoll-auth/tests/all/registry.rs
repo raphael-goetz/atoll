@@ -539,6 +539,54 @@ async fn bearer_audiences_are_distinct_and_secrets_never_reach_a_receipt() {
 }
 
 #[tokio::test]
+async fn staff_who_may_see_who_built_what_list_it_inside_the_network() {
+    let f = Fixture::new();
+    let network = Scope::Network(atoll_types::NetworkId::generate());
+    let elsewhere = Scope::Network(atoll_types::NetworkId::generate());
+    let mut staffed = Vec::new();
+    for (handle, role, scope) in [
+        ("mason", "builder", Some(&network)),
+        ("manager", "admin", Some(&network)),
+        ("inspector", "duty.audit", Some(&network)),
+        ("auditor", "duty.audit", None),
+        ("stranger", "admin", Some(&elsewhere)),
+    ] {
+        let (id, password) = f.account(handle).await;
+        let input = json!({"account_id": id, "role": role, "scope": scope});
+        f.change(&f.owner, "role.assign", input).await.unwrap();
+        staffed.push((handle, password));
+    }
+    let sign_in = |handle: &str, scope: Option<Scope>| {
+        let (_, password) = staffed.iter().find(|(known, _)| *known == handle).unwrap();
+        staff(&f.auth, handle, password, scope)
+    };
+    let mason = sign_in("mason", Some(network.clone()));
+    let input = json!({"name": "Castle", "generator": "void"});
+    let map = f.change(&mason, "map.create", input).await.unwrap()["id"].clone();
+    let list = async |ctx: Context| {
+        let call = Call {
+            input: json!({"map": map}),
+            ..Call::default()
+        };
+        f.registry.dispatch(&ctx, "build.edits", call).await
+    };
+    for handle in ["manager", "inspector", "auditor"] {
+        let rows = list(sign_in(handle, Some(network.clone()))).await;
+        assert_eq!(rows.unwrap(), json!([]), "{handle}");
+    }
+    for ctx in [
+        mason,
+        sign_in("stranger", Some(network.clone())),
+        sign_in("inspector", Some(elsewhere)),
+    ] {
+        assert_eq!(list(ctx).await.unwrap_err().code, ErrorCode::Forbidden);
+    }
+    // Without a network the answer says what is missing.
+    let error = list(sign_in("auditor", None)).await.unwrap_err();
+    assert!(error.message.contains("Select the network"), "{error:?}");
+}
+
+#[tokio::test]
 async fn delegated_grants_are_bounded_by_current_issuer_policy() {
     let f = Fixture::new();
     let (id, password) = f.account("limited").await;
@@ -582,6 +630,7 @@ async fn delegated_grants_are_bounded_by_current_issuer_policy() {
         "auth.agent_policy",
         "auth.admin",
         "audit.read",
+        atoll_ops::build::MAPS_AUDIT,
         "auth.tokens",
         "auth.logout",
     ] {

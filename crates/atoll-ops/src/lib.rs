@@ -33,6 +33,7 @@ pub mod jobs;
 mod kraken;
 mod maps;
 pub mod menu_live;
+pub mod mob_live;
 pub mod moderation_staff;
 mod mutation;
 mod octopus;

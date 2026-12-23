@@ -1,21 +1,19 @@
-//! Generation-local actor aliases and resolution of immutable release artifacts.
+//! Generation-local actor aliases and rigs of the installed release.
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
-use atoll_content::{ContentSet, Definition};
-use atoll_kraken::client::View;
-use atoll_model::{RuntimeRig, import_bbmodel, rig::Rig};
-use atoll_ops::actors::{Command, PREFIX, REGISTRY_ARTIFACT};
-use atoll_pack::compiler::{Target, TargetProfile};
+use atoll_model::rig::Rig;
+use atoll_ops::actors::{Command, PREFIX};
 use atoll_pumpkin::actors::{ActorId, ActorSpec, Actors};
 use atoll_store::BlobId;
 use atoll_types::{ContentId, ReleaseId};
-use serde::Deserialize;
 
-/// One managed generation owns both its actor aliases and its pinned view.
+use crate::mobs::Content;
+
+/// One managed generation owns both its actor aliases and its rigs.
 pub(crate) struct Commands {
-    active: Option<(View, ReleaseId)>,
+    content: Option<Arc<Content>>,
     aliases: BTreeMap<u32, ActorId>,
     /// HUDs of the same generation, driven by `hud.show` and `hud.clear`.
     pub(crate) hud: crate::hud::Commands,
@@ -24,13 +22,19 @@ pub(crate) struct Commands {
 }
 
 impl Commands {
-    pub(crate) fn new(active: Option<(View, ReleaseId)>) -> Self {
+    /// `content` is absent for a server without a content release.
+    pub(crate) fn new(content: Option<Arc<Content>>) -> Self {
         Self {
-            active,
+            content,
             aliases: BTreeMap::new(),
             hud: crate::hud::Commands::default(),
             menu: crate::menus::Commands::default(),
         }
+    }
+
+    /// Rigs and mobs of the same generation.
+    pub(crate) fn content(&self) -> Option<&Content> {
+        self.content.as_deref()
     }
 
     fn lookup(&self, alias: u32) -> Result<ActorId> {
@@ -51,18 +55,9 @@ impl Commands {
         match command {
             Command::Spawn(actor, release, rig, registry, position) => {
                 ensure!(!self.aliases.contains_key(&actor), "actor alias in use");
-                let (view, active) = self.active.as_ref().context("no active actor release")?;
-                ensure!(release == *active, "actor release differs from assignment");
-                // Decode the registry and source outside the simulation and
-                // without taking the actor lock. The SDK view owns both blobs.
-                let view = view.clone();
-                let actors = actors.clone();
-                let id = tokio::task::spawn_blocking(move || {
-                    let spec = resolve(&view, release, registry, rig, position)?;
-                    actors.spawn(spec).context("actor spawn rejected")
-                })
-                .await
-                .context("actor loader failed")??;
+                let content = self.content.as_ref().context("no active actor release")?;
+                let spec = resolve(content, release, registry, rig, position)?;
+                let id = actors.spawn(spec).context("actor spawn rejected")?;
                 self.aliases.insert(actor, id);
             }
             Command::Play { actor, clip } => {
@@ -84,62 +79,24 @@ impl Commands {
     }
 }
 
-// Only these fields of the compiler's private registry are needed. Never
-// accept selectors, clip data, asset names or paths from the command.
-#[derive(Deserialize)]
-struct Registry {
-    target: TargetProfile,
-    content: ContentSet,
-    rigs: BTreeMap<ContentId, RuntimeRig>,
-}
-
 fn resolve(
-    view: &View,
+    content: &Content,
     release: ReleaseId,
     digest: BlobId,
     id: ContentId,
     position: [f64; 3],
 ) -> Result<ActorSpec> {
-    let bytes = view
-        .artifact(REGISTRY_ARTIFACT)
-        .context("missing actor registry")?;
-    ensure!(BlobId::digest(bytes) == digest, "actor registry mismatch");
-    let Registry {
-        target,
-        content,
-        mut rigs,
-    } = serde_json::from_slice(bytes).context("invalid actor registry")?;
     ensure!(
-        target == Target::Java26_4_1.profile(),
-        "unexpected actor target"
+        release == content.release,
+        "actor release differs from assignment"
     );
-    let entry = content.entry(id).context("missing or retired actor rig")?;
-    let Definition::Rig(source) = &entry.definition else {
-        anyhow::bail!("actor requires a rig definition");
-    };
-    let asset = &source.model;
-    ensure!(
-        content.assets.get(&asset.path) == Some(&asset.hash),
-        "unbound actor model"
-    );
-    let bytes = view
-        .artifact(asset.path.as_str())
-        .context("missing actor model")?;
-    ensure!(
-        BlobId::digest(bytes) == asset.hash.to_string().parse::<BlobId>()?,
-        "actor model mismatch"
-    );
-    let graph = rigs.remove(&id).context("missing actor display graph")?;
-    let rig = Rig::new(graph).context("invalid actor display graph")?;
-    // Textures have already been resolved by the pack compiler.
-    let clips = import_bbmodel(bytes, |_| None)
-        .context("invalid actor model")?
-        .model
-        .animations;
-    let mut spec = ActorSpec::new(Arc::new(rig), clips, position);
+    ensure!(digest == content.digest, "actor registry mismatch");
+    let rig = content.mobs.rigs.get(&id).context("missing actor rig")?;
+    let graph = Rig::new(rig.graph.clone()).context("invalid actor display graph")?;
+    let mut spec = ActorSpec::new(Arc::new(graph), rig.motion.clips.clone(), position);
     spec.release = Some(release);
     Ok(spec)
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

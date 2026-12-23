@@ -323,7 +323,7 @@ contracts! {
     }
     Write, register_mutation, Change, Write {
         InstallBuiltins => "schema.install_builtins", REVIEW, "Install the five default presentation schemas as staff";
-        InstallPackSchemas => "schema.install_packs", REVIEW, "Install item, block, font, HUD, mob and sound schemas as staff";
+        InstallPackSchemas => "schema.install_packs", REVIEW, "Install item, block, font, HUD, rig, mob and sound schemas as staff";
         InstallInteractionSchemas => "schema.install_interactions", REVIEW, "Install menu and NPC schemas with the default action catalog as staff";
         InstallGameplaySchemas => "schema.install_gameplay", REVIEW, "Install game, map, kit, reward and network settings schemas as staff";
         RegisterSchema => "schema.register", REVIEW, "Register an immutable custom schema version as staff after checking all live entries";

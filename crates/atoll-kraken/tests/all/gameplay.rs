@@ -4,7 +4,7 @@ use atoll_kraken::{
     DraftEdit, Kraken, Schema,
     builtin::{
         BLOCK, BindingCatalog, FONT, GAME, HUD, ITEM, KIT, MAP, MENU, MESSAGE, MOB, MOTD,
-        NETWORK_SETTINGS, NPC, REWARD, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, TAB_LIST,
+        NETWORK_SETTINGS, NPC, REWARD, RIG, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, TAB_LIST,
     },
 };
 use atoll_store::{ReadTransaction, Storage, Store};
@@ -33,6 +33,7 @@ fn upgrade_preserves_all_existing_definitions_and_rolls_back_a_late_conflict() -
         BLOCK,
         FONT,
         HUD,
+        RIG,
         MOB,
         SOUND,
         SOUND_EMITTER,
@@ -55,7 +56,7 @@ fn upgrade_preserves_all_existing_definitions_and_rolls_back_a_late_conflict() -
     let before = store.read(ReadTransaction::outbox_tail)?;
     cms.register_builtins(&catalog)?;
     cms.register_builtins(&catalog)?;
-    assert_eq!(store.read(ReadTransaction::outbox_tail)?, before + 10);
+    assert_eq!(store.read(ReadTransaction::outbox_tail)?, before + 11);
     for id in expected {
         let schema = schemas.iter().find(|schema| schema.id == id).unwrap();
         assert_eq!(cms.schema(id, schema.version)?.as_ref(), Some(schema));

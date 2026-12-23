@@ -215,8 +215,11 @@ impl CaseData {
             ("failed", None) => (
                 "Assessment refused",
                 match request.refused.as_deref() {
-                    Some("forbidden" | "unauthorized") => {
+                    Some("forbidden") => {
                         "A permission or an approval was withdrawn before the assessment ended. Nothing was stored."
+                    }
+                    Some("unauthorized") => {
+                        "The account that asked was disabled or removed, or its token ended, before the assessment ended. Nothing was stored."
                     }
                     Some("conflict") => {
                         "Triage was turned off or paused, or the provider was replaced, before the assessment ended. Nothing was stored."
@@ -634,6 +637,7 @@ mod tests {
             ),
             ("failed", Some("conflict"), None, "turned off or paused"),
             ("failed", Some("forbidden"), None, "approval was withdrawn"),
+            ("failed", Some("unauthorized"), None, "disabled or removed"),
             ("cancelled", None, None, "Assessment cancelled"),
         ] {
             let html = requested(state, refused, failure);

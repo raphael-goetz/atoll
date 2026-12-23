@@ -8,6 +8,7 @@ pub mod games;
 mod hud;
 mod items;
 mod menus;
+mod mobs;
 mod network;
 mod observe;
 pub mod packs;
@@ -180,8 +181,10 @@ async fn reload(args: &Args, engine: &RunningEngine) -> Result<()> {
 }
 
 /// `say` answers through a log event of its command, not through the console
-/// output like other commands. Without it an operator sees no result.
-const DEFAULT_LOG: &str = "warn,atoll_server=info,pumpkin_core::command::commands::say=info";
+/// output like other commands. Without it an operator sees no result. The mobs
+/// log why a spawn rule places nothing, which an operator cannot see elsewhere.
+const DEFAULT_LOG: &str =
+    "warn,atoll_server=info,atoll_pumpkin::mobs=info,pumpkin_core::command::commands::say=info";
 
 fn init_tracing() -> Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG));
