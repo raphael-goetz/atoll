@@ -173,15 +173,21 @@ pub(crate) fn expire(
     };
     if let Some(recovery) = &gate.recovery {
         let draft = match recovery.draft {
-            Some(draft) => draft,
-            None => publish::candidate(tx, scope.0, recovery.candidate)?.draft,
+            Some(draft) => Some(draft),
+            // A gate from before drafts were recorded. Retention may have
+            // collected its candidate, and then nothing is left to guard.
+            None => tx
+                .get(publish::CANDIDATES, &(scope.0, recovery.candidate))?
+                .map(|row| row.value.draft),
         };
-        // A draft that was discarded under its open gate needs no guard.
-        let open = tx
-            .get(DRAFTS, &(scope.0, draft))?
-            .is_some_and(|row| row.value.status != DraftStatus::Discarded);
-        if open {
-            policy.expired.insert(draft);
+        if let Some(draft) = draft {
+            // A draft that was discarded under its open gate needs no guard.
+            let open = tx
+                .get(DRAFTS, &(scope.0, draft))?
+                .is_some_and(|row| row.value.status != DraftStatus::Discarded);
+            if open {
+                policy.expired.insert(draft);
+            }
         }
     }
     let settled = Settled {

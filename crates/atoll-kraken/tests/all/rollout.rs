@@ -15,7 +15,7 @@ use atoll_kraken::{
         ScheduleRollout,
     },
 };
-use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, Timestamp};
 use serde_json::json;
 use tokio::time::timeout;
@@ -708,6 +708,39 @@ async fn a_gate_without_a_date_counts_from_the_first_pass() -> TestResult {
         bench.pass_at(&mut controller, 1, hours(25))?[0].reason,
         SettleReason::NotPublished
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_old_gate_ends_although_its_candidate_was_collected() -> TestResult {
+    const CANDIDATES: Table<(NetworkId, BlobId), serde_json::Value> =
+        Table::new("kraken.candidates", 1);
+    for collected in [false, true] {
+        let bench = Bench::new()?;
+        let next = bench.guard("second", None)?;
+        // Gates from an earlier version do not name their draft.
+        bench.edit_gate(|row| {
+            let recovery = row["rollout"]["recovery"].as_object_mut().unwrap();
+            assert!(recovery.remove("draft").is_some());
+        })?;
+        if collected {
+            let key = (bench.network, next.digest);
+            bench.store.write(|tx| {
+                assert!(tx.get(CANDIDATES, &key)?.is_some());
+                tx.delete(CANDIDATES, &key, None)?;
+                Ok(())
+            })?;
+        }
+        let ended = bench.pass_at(&mut Controller::new(), 0, hours(25))?;
+        assert_eq!(ended[0].reason, SettleReason::NotPublished);
+        let expired = if collected {
+            json!([])
+        } else {
+            json!([next.draft])
+        };
+        assert_eq!(bench.state()?["expired"], expired);
+        bench.publish("third")?;
+    }
     Ok(())
 }
 
