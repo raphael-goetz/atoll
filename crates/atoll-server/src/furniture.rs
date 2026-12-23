@@ -345,6 +345,8 @@ mod tests {
         assert_eq!(engine.loaded_block_state(cell), Some(barrier));
 
         // Somebody else can neither take it nor walk through it.
+        let [x, y, z] = owner.position();
+        guest.move_to(x, y, z).await?;
         aim(&mut guest, cell).await?;
         guest.attack(shown).await?;
         guest
@@ -354,27 +356,23 @@ mod tests {
             )
             .await?;
         assert_eq!(engine.placed_furniture().len(), 1);
-        let [gx, gy, gz] = guest.position();
-        let (tx, tz) = (f64::from(cell[0]) + 0.5, f64::from(cell[2]) + 0.5);
-        let walk = guest.move_to(tx, gy, tz).await;
-        // The server corrects the first step into the cell. The walk either
-        // notices this itself or ends with the correction still unread.
-        guest
-            .wait_for(|e| matches!(e, BotEvent::PositionSync { .. }), WAIT)
-            .await?;
-        let stands = engine
-            .online_players()
-            .into_iter()
-            .find(|player| player.name == "Guest")
-            .context("the guest left")?;
-        let inside =
-            |at: f64, cell: i32| at + 0.3 > f64::from(cell) && at - 0.3 < f64::from(cell + 1);
-        assert!(
-            !(inside(stands.x, cell[0]) && inside(stands.z, cell[2])),
-            "walked from {gx} {gz} to {} {}: {walk:?}",
-            stands.x,
-            stands.z
-        );
+        let inside = |x: f64, z: f64| {
+            let over = |at: f64, cell: i32| {
+                at + 0.299 > f64::from(cell) && at - 0.299 < f64::from(cell + 1)
+            };
+            over(x, cell[0]) && over(z, cell[2])
+        };
+        let (x, y, z) = (f64::from(cell[0]), guest.position()[1], f64::from(cell[2]));
+        // A correction interrupts the walk or arrives after it.
+        let _ = guest.move_to(x + 0.5, y, z + 0.5).await;
+        while inside(guest.position()[0], guest.position()[2]) {
+            guest
+                .wait_for(|e| matches!(e, BotEvent::PositionSync { .. }), WAIT)
+                .await
+                .context("the guest walked into the piece")?;
+        }
+        let players = engine.online_players();
+        assert!(players.iter().all(|p| !inside(p.x, p.z)));
 
         // The owner takes it back and has the item once.
         aim(&mut owner, cell).await?;

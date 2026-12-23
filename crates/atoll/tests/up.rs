@@ -2173,7 +2173,10 @@ async fn publish_entries(
     let draft = &created["draft_id"];
     let mut ids = Vec::new();
     for (key, schema, payload) in entries {
-        let version = if *schema == "atoll.menu" { 2 } else { 1 };
+        let version = match *schema {
+            "atoll.menu" | "atoll.furniture" => 2,
+            _ => 1,
+        };
         let added = change(
             staff,
             "kraken.draft.add",
@@ -2476,6 +2479,319 @@ async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Resu
     }
     other.disconnect().await?;
     bot.disconnect().await?;
+    network.shutdown().await
+}
+
+/// Open the network menu for a player in the lobby and click its first slot
+/// until the player is on the group's server.
+async fn travel(
+    staff: &Client,
+    lobby: &Ready,
+    menu: &Value,
+    to: &Value,
+    bot: &mut Bot,
+    name: &str,
+) -> Result<()> {
+    use atoll_wire::menus::ClickMode;
+
+    let row = lobby
+        .until(staff, "a lobby with players", |row, _| {
+            row["phase"] == "allocated"
+        })
+        .await?;
+    ensure!(located(staff, name).await?["server"] == row["id"], "{row}");
+    let mut open = lobby.group();
+    open["instance_id"] = row["id"].clone();
+    open["generation"] = row["generation"].clone();
+    open["player"] = json!(bot.uuid());
+    open["menu"] = menu.clone();
+    change(staff, "menu.open", open).await?;
+    let (window, state, _) = page(bot).await?;
+    // The proxy learns about a ready server a moment later than the staff API.
+    let deadline = Instant::now() + WAIT;
+    while located(staff, name).await?["server"] != *to {
+        ensure!(Instant::now() < deadline, "{name} never arrived");
+        bot.click_window(window, state, 0, 0, ClickMode::Pickup)
+            .await?;
+        sleep(Duration::from_secs(3)).await;
+    }
+    Ok(())
+}
+
+/// The clickable box of the only piece in view.
+async fn piece(bot: &mut Bot) -> Result<i32> {
+    use atoll_testkit::InteractionChange::{Sized, Spawned};
+
+    let seen = until(bot, |seen| {
+        matches!(seen.last(), Some(BotEvent::Interaction(Sized(..))))
+    })
+    .await?;
+    let ids: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            BotEvent::Interaction(Spawned(id, _)) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    ensure!(ids.len() == 1, "{ids:?}");
+    Ok(ids[0])
+}
+
+/// Look at the middle of a block.
+async fn aim(bot: &mut Bot, block: [i32; 3]) -> Result<()> {
+    let eye = bot.position();
+    let to = |axis: usize| f64::from(block[axis]) + 0.5 - eye[axis];
+    let (x, y, z) = (to(0), to(1) - 1.62, to(2));
+    let yaw = (-x).atan2(z).to_degrees();
+    let pitch = -y.atan2(x.hypot(z)).to_degrees();
+    bot.look(yaw as f32, pitch as f32).await?;
+    Ok(())
+}
+
+// Step 38 (CT-030, CT-031): publish a stool, place it on a survival server,
+// kill that server and find the piece there once.
+#[tokio::test]
+async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
+    use atoll_wire::{items::ItemPacket, menus::WindowPacket};
+
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let password = bootstrap(data, true).await?;
+    let first = (23_000_u16..23_100)
+        .step_by(5)
+        .find(|first| {
+            (*first..first + 5)
+                .all(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
+        })
+        .context("no free block of ports")?;
+    let range = format!("{first}-{}", first + 4);
+    let (network, ready) = Network::start_with_args(data, true, &["--game-ports", &range]).await?;
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
+    let id = json!({"network_id": ready.network_id});
+    for schemas in ["install_packs", "install_interactions", "install_gameplay"] {
+        change(&staff, &format!("kraken.schema.{schemas}"), json!({})).await?;
+    }
+
+    // The lobby's runtime also runs the survival profile. Its worlds persist.
+    let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
+    let mut manifest = templates[0]["revisions"]["1"].clone();
+    manifest["distro"] = json!("survival");
+    manifest["world"] = json!("writable");
+    let template = replanned(
+        &staff,
+        "template.create",
+        json!({"network_id": ready.network_id, "name": "survival"}),
+    )
+    .await?;
+    replanned(
+        &staff,
+        "template.publish",
+        json!({"network_id": ready.network_id, "template_id": template["id"], "manifest": manifest}),
+    )
+    .await?;
+    let group = replanned(
+        &staff,
+        "group.create",
+        json!({
+            "network_id": ready.network_id, "name": "survival", "environment": "dev",
+            "kind": "survival", "template_id": template["id"], "revision": 1,
+            "policy": {"fixed": {"replicas": 1}},
+        }),
+    )
+    .await?;
+    let world = Ready {
+        group_id: serde_json::from_value(group["id"].clone())?,
+        ..ready.clone()
+    };
+    let mut follow = world.group();
+    follow["follow"] = json!("dev");
+    follow["accept_replacement"] = json!(true);
+    replanned(&staff, "group.content.set", follow).await?;
+
+    let sides = json!({"texture": 0, "uv": [0, 0, 16, 16]});
+    let mut texture = Vec::new();
+    let mut encoder = png::Encoder::new(&mut texture, 16, 16);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&[180; 16 * 16 * 4])?;
+    writer.finish()?;
+    register(&staff, "demo:textures/wood.png", "texture", texture).await?;
+    let project = serde_json::to_vec(&json!({
+        "meta": {"format_version": "5.0"}, "resolution": {"width": 16, "height": 16},
+        "textures": [{"id": "skin", "name": "wood.png", "relative_path": "textures/wood.png",
+                      "uv_width": 16, "uv_height": 16}],
+        "outliner": [{"uuid": "base", "name": "base", "origin": [8, 0, 8], "children": ["cube"]}],
+        "elements": [{"uuid": "cube", "from": [0, 0, 0], "to": [16, 16, 16], "origin": [8, 0, 8],
+                      "faces": {"north": sides, "south": sides}}],
+    }))?;
+    let model = register(&staff, "demo:stool.bbmodel", "blockbench", project).await?;
+    let text = |text: &str| json!({"translations": {}, "packaged": text});
+    let target = group["id"].clone();
+    let settings = |_: &[Value]| json!({"routes": {"survival": target}});
+    let item = |_: &[Value]| {
+        json!({"display_name": [{"text": "Stool"}], "material": "minecraft:paper",
+            "components": {"max_stack_size": 16}})
+    };
+    let menu = |title: &str, ids: &[Value], action: Value| {
+        json!({"locales": {"network_default": "en", "required": []},
+            "pages": [{"title": text(title), "rows": 1, "slots": [
+                {"index": 0, "item": ids[1], "label": text("Stool"), "action": action}]}]})
+    };
+    let network_menu = |ids: &[Value]| {
+        let action = json!({"kind": "transfer", "network": ids[0], "route": "survival"});
+        menu("Network", ids, action)
+    };
+    let board = |ids: &[Value]| menu("Board", ids, Value::Null);
+    let stool = |ids: &[Value]| {
+        json!({"item": ids[1], "on_use": {"kind": "open_menu", "menu": ids[3]}, "shape": {
+            "model": {"path": model["path"], "hash": model["hash"]}, "rotation": "cardinal",
+            "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [0.5, 1, 0.5]}]}})
+    };
+    let (release, ids) = publish_entries(
+        &staff,
+        &[
+            ("hub:network", "atoll.network_settings", &settings),
+            ("demo:stool_item", "atoll.item", &item),
+            ("hub:menu", "atoll.menu", &network_menu),
+            ("hub:board", "atoll.menu", &board),
+            ("demo:stool", "atoll.furniture", &stool),
+        ],
+    )
+    .await?;
+    ready.serving_release(&staff, &release).await?;
+    let server = world.serving_release(&staff, &release).await?;
+    ensure!(capable(&server, "distro.survival"), "{server}");
+
+    let mut builder = Bot::connect(ready.public, collector("Builder")).await?;
+    travel(
+        &staff,
+        &ready,
+        &ids[2],
+        &server["id"],
+        &mut builder,
+        "Builder",
+    )
+    .await?;
+    let mut guest = Bot::connect(ready.public, collector("Guest")).await?;
+    travel(&staff, &ready, &ids[2], &server["id"], &mut guest, "Guest").await?;
+    // Everything happens in the protected spawn, where operators build.
+    let mut command = world.group();
+    command["instance_id"] = server["id"].clone();
+    command["generation"] = server["generation"].clone();
+    command["command"] = json!("op Builder");
+    change(&owner, "instance.console.send", command).await?;
+    let stools = |event: &BotEvent, count: u8| {
+        let custom = |stack: &atoll_wire::items::SlotStack| {
+            stack.count == count
+                && stack
+                    .component("minecraft:custom_data")
+                    .is_some_and(|data| ids[1].as_str().is_some_and(|id| data.contains(id)))
+        };
+        match event {
+            BotEvent::Item(ItemPacket::Slot {
+                window: 0,
+                stack: Some(stack),
+                ..
+            }) => custom(stack),
+            BotEvent::Item(ItemPacket::Content { window: 0, slots }) => {
+                slots.iter().flatten().any(custom)
+            }
+            _ => false,
+        }
+    };
+    let mut give = engine(&world, &server, &release);
+    give["player"] = json!(builder.uuid());
+    give["id"] = ids[1].clone();
+    give["count"] = json!(1);
+    change(&staff, "item.deliver", give).await?;
+    builder
+        .wait_for(|event| stools(event, 1), WAIT)
+        .await
+        .context("waiting for the item")?;
+
+    let [x, y, z] = builder.position().map(|v| v.floor() as i32);
+    let cell = [x + 2, y, z];
+    aim(&mut builder, [x + 2, y - 1, z]).await?;
+    builder.use_item_on([x + 2, y - 1, z], 1).await?;
+    let shown = piece(&mut builder).await.context("placing the stool")?;
+    aim(&mut builder, cell).await?;
+    builder.interact(shown).await?;
+    builder
+        .wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Open { title, .. }) if title == "Board"),
+            WAIT,
+        )
+        .await
+        .context("waiting for the menu of the stool")?;
+
+    // The guest gets neither the piece nor through it.
+    let target = piece(&mut guest).await?;
+    aim(&mut guest, cell).await?;
+    guest.attack(target).await?;
+    guest
+        .wait_for(
+            |e| matches!(e, BotEvent::SystemMessage(text) if text == "This belongs to another player."),
+            WAIT,
+        )
+        .await?;
+    let _ = guest
+        .move_to(f64::from(cell[0]) + 0.5, f64::from(y), f64::from(z) + 0.5)
+        .await;
+    while guest.position()[0] + 0.3 > f64::from(cell[0]) + 0.001 {
+        guest
+            .wait_for(|e| matches!(e, BotEvent::PositionSync { .. }), WAIT)
+            .await
+            .context("the guest walked into the stool")?;
+    }
+
+    // Kill the server while both are on it. Nothing gets a chance to save.
+    let record = data
+        .join("node/dev/instances")
+        .join(server["id"].as_str().context("instance")?)
+        .join(
+            server["generation"]
+                .as_u64()
+                .context("generation")?
+                .to_string(),
+        );
+    let status: Value = serde_json::from_slice(&fs::read(record.join("status.json"))?)?;
+    let pid = u32::try_from(status["pid"].as_u64().context("missing PID")?)?;
+    signal(Pid::from_u32(pid), Signal::Kill)?;
+    let _ = builder.disconnect().await;
+    let _ = guest.disconnect().await;
+    let restarted = world
+        .until(&staff, "the restarted server", |next, _| {
+            next["phase"] == "ready"
+                && next["runtime"]["release"] == release.as_str()
+                && (&next["generation"], &next["restarts"])
+                    != (&server["generation"], &server["restarts"])
+        })
+        .await?;
+    ensure!(restarted["id"] == server["id"], "{restarted}");
+
+    let mut builder = Bot::connect(ready.public, collector("Builder")).await?;
+    travel(
+        &staff,
+        &ready,
+        &ids[2],
+        &server["id"],
+        &mut builder,
+        "Builder",
+    )
+    .await?;
+    let shown = piece(&mut builder).await.context("after the hard stop")?;
+    aim(&mut builder, cell).await?;
+    builder.attack(shown).await?;
+    let seen = until(&mut builder, |seen| {
+        let gone =
+            |e: &BotEvent| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&shown));
+        seen.iter().any(gone) && seen.iter().any(|event| stools(event, 1))
+    })
+    .await
+    .context("removing the stool")?;
+    ensure!(!seen.iter().any(|event| stools(event, 2)), "two items");
+    builder.disconnect().await?;
     network.shutdown().await
 }
 
