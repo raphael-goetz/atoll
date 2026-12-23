@@ -108,28 +108,27 @@ fn explain(root: &Value, path: &Path, message: &str) -> ApiError {
 }
 
 /// The required fields of the object that lacks `name`, each with its type in
-/// place of a value.
+/// place of a value. None if the variants that require `name` differ, because
+/// the schemas alone do not tell which one the caller meant.
 fn form(root: &Value, schemas: &[&Value], name: &str) -> Option<Value> {
-    let (properties, required) = schemas.iter().find_map(|schema| {
+    let mut forms = schemas.iter().filter_map(|schema| {
         let required = schema["required"].as_array()?;
         let properties = schema["properties"].as_object()?;
+        let fields = required.iter().filter_map(Value::as_str);
+        let form = fields.filter_map(|field| {
+            let types = types(&expand(root, [properties.get(field)?]));
+            let kind = if types.is_empty() {
+                "value".to_owned()
+            } else {
+                types.join(" or ")
+            };
+            Some((field.to_owned(), json!(format!("<{kind}>"))))
+        });
         let named = required.iter().any(|field| field == name);
-        named.then_some((properties, required))
-    })?;
-    let fields = required.iter().filter_map(Value::as_str).take(LISTED);
-    Some(
-        fields
-            .filter_map(|field| {
-                let types = types(&expand(root, [properties.get(field)?]));
-                let kind = if types.is_empty() {
-                    "value".to_owned()
-                } else {
-                    types.join(" or ")
-                };
-                Some((field.to_owned(), json!(format!("<{kind}>"))))
-            })
-            .collect(),
-    )
+        named.then(|| form.collect::<Value>())
+    });
+    let first = forms.next()?;
+    forms.all(|form| form == first).then_some(first)
 }
 
 fn list(names: &[&str]) -> String {
@@ -402,6 +401,46 @@ mod tests {
         ] {
             assert_eq!(reject(input).guidance(), Some(form));
         }
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+    #[allow(dead_code)]
+    enum Review {
+        Start { dimension: String, text: String },
+        Reply { thread: u32, text: String },
+        Resolve { thread: u32 },
+        Reopen { thread: u32 },
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[allow(dead_code)]
+    struct Comment {
+        change: Review,
+    }
+
+    #[test]
+    fn a_missing_field_never_shows_the_form_of_another_variant() {
+        let schema = schemars::schema_for!(Comment).into();
+        let reject =
+            |change: Value| decode::<Comment>(&schema, &json!({ "change": change })).unwrap_err();
+        // As in map.comment: two variants need a text, and their forms differ.
+        for change in [
+            json!({"action":"start","dimension":"overworld"}),
+            json!({"action":"reply","thread":1}),
+        ] {
+            let error = reject(change);
+            assert_eq!(error.message, "Missing required field `change.text`");
+            assert_eq!(error.guidance(), None);
+        }
+        // Only one variant has a dimension.
+        let error = reject(json!({"action":"start","text":"a"}));
+        assert_eq!(
+            error.guidance(),
+            Some(
+                r#"Send `change` in this form: {"action":"<string>","dimension":"<string>","text":"<string>"}"#
+            )
+        );
     }
 
     #[test]
