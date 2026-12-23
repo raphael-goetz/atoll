@@ -139,7 +139,8 @@ map saves nothing.
 
 The plan of `mob.clear` shows how many mobs the server last reported, in the
 world and saved. A plan is valid for that number: if it changes before the
-approval, plan again. The operation counts as destructive.
+approval, plan again. The operation counts as destructive, so its
+approval also needs `ops.production`.
 
 Both need `instance.console` and use the queue of the
 [actor operations](actor-runtime.md#testing-a-released-actor). A receipt means

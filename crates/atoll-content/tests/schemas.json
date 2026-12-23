@@ -1559,7 +1559,8 @@
                 "description": "Positive radius in blocks.",
                 "type": "number",
                 "format": "float",
-                "exclusiveMinimum": 0
+                "exclusiveMinimum": 0,
+                "maximum": 64
               }
             },
             "additionalProperties": false,
@@ -1580,7 +1581,8 @@
                 "description": "Positive maximum distance in blocks.",
                 "type": "number",
                 "format": "float",
-                "exclusiveMinimum": 0
+                "exclusiveMinimum": 0,
+                "maximum": 64
               }
             },
             "additionalProperties": false,
@@ -1615,7 +1617,8 @@
                 "description": "Positive attack reach in blocks.",
                 "type": "number",
                 "format": "float",
-                "exclusiveMinimum": 0
+                "exclusiveMinimum": 0,
+                "maximum": 16
               }
             },
             "additionalProperties": false,
@@ -2452,23 +2455,25 @@
             }
           },
           "drops": {
-            "description": "Independent rolls on death.",
+            "description": "Independent rolls on death, at most 16. Together they can drop at most\n64 stacks.",
             "type": "array",
             "default": [],
             "items": {
               "$ref": "#/$defs/DropEntry"
-            }
+            },
+            "maxItems": 16
           },
           "goals": {
-            "description": "Highest priority first.",
+            "description": "Highest priority first, at most 8.",
             "type": "array",
             "default": [],
             "items": {
               "$ref": "#/$defs/Goal"
-            }
+            },
+            "maxItems": 8
           },
           "hitboxes": {
-            "description": "Damage targets relative to the actor, at most 64. Walls do not protect a\ntarget: a click within reach counts even through a block. A game that cares\nmust check the line of sight itself.",
+            "description": "Damage targets relative to the actor, at most 64, each at most 16\nblocks long. A block between the player and a target protects it.",
             "type": "array",
             "items": {
               "$ref": "#/$defs/Hitbox"
@@ -2479,12 +2484,13 @@
             "$ref": "#/$defs/ContentId"
           },
           "spawn_rules": {
-            "description": "Empty for manually spawned actors.",
+            "description": "Empty for manually spawned actors, at most 16.",
             "type": "array",
             "default": [],
             "items": {
               "$ref": "#/$defs/SpawnRule"
-            }
+            },
+            "maxItems": 16
           },
           "stats": {
             "description": "Base statistics.",
@@ -2552,6 +2558,7 @@
             "description": "Base attack strength in hit points.",
             "type": "number",
             "format": "float",
+            "maximum": 1024,
             "minimum": 0
           },
           "hurt_cooldown_ticks": {
@@ -2566,7 +2573,8 @@
             "description": "Maximum health in hit points.",
             "type": "number",
             "format": "float",
-            "exclusiveMinimum": 0
+            "exclusiveMinimum": 0,
+            "maximum": 1024
           },
           "movement_speed": {
             "description": "Movement speed in blocks per tick.",

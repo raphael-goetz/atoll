@@ -195,14 +195,23 @@ async fn mobs_require_a_published_definition_and_reach_the_node_once_approved() 
     let release =
         serde_json::from_value(f.template["manifest"]["content_release"].clone()).unwrap();
     let (rig, mob) = stage_rig(&host.store, release);
-    let staff = host.client(Principal::new("tester", [CONSOLE_GRANT]).authenticated(
-        PrincipalKind::Staff,
-        TokenId::generate(),
-        TestAuthority,
-    ));
+    let client = |grants: &[&str]| {
+        let principal = Principal::new("tester", grants.iter().copied());
+        host.client(principal.authenticated(
+            PrincipalKind::Staff,
+            TokenId::generate(),
+            TestAuthority,
+        ))
+    };
+    let staff = client(&[CONSOLE_GRANT, "ops.production"]);
     let mut target = f.group.clone();
     target["instance_id"] = json!(replica.replica);
     target["generation"] = json!(replica.generation);
+    // The final removal needs more than the console.
+    let console = client(&[CONSOLE_GRANT]);
+    let plan = console.plan("mob.clear", &target).await;
+    let refused = console.apply("mob.clear", target.clone(), &plan).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
     let mut spawn = target.clone();
     spawn["release"] = json!(release);
     spawn["mob"] = json!(mob);

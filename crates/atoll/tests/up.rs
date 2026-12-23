@@ -1763,7 +1763,7 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -
     spawn["mob"] = mob["entry_id"].clone();
     spawn["position"] = json!([x, y, z + 2.]);
     spawn["yaw"] = json!(180);
-    let _receipt = change(&staff, "mob.spawn", spawn).await?;
+    let _receipt = change(&staff, "mob.spawn", spawn.clone()).await?;
     let mut boxes = Vec::new();
     let mut display = None;
     while boxes.len() < 2 || display.is_none() {
@@ -1787,6 +1787,13 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -
         }
     }
     println!("the player sees the mob: display {display:?}, boxes {boxes:?}");
+    let kind = mob["entry_id"].as_str().context("mob identity")?;
+    let one = json!({"live": 1, "saved": 0});
+    ready
+        .until(&staff, "the mob in the server's report", |row, _| {
+            row["runtime"]["mobs"][kind] == one
+        })
+        .await?;
     // Two points for the head and one for the body, each with a full charge.
     // The mob has three.
     for pitch in [0., 30.] {
@@ -1794,6 +1801,54 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -
         sleep(Duration::from_secs(1)).await;
         bot.attack(boxes[0]).await?;
     }
+    let (mut gone, mut dropped) = (false, false);
+    let mut moved = None;
+    while !gone || !dropped {
+        let event = bot
+            .wait_for(
+                |event| {
+                    matches!(
+                        event,
+                        BotEvent::EntitiesRemoved(..)
+                            | BotEvent::Interaction(InteractionChange::Moved(..))
+                            | BotEvent::OtherSpawned { kind: "item", .. }
+                    )
+                },
+                WAIT,
+            )
+            .await
+            .with_context(|| format!("waiting for the death {gone} and the drop {dropped}"))?;
+        match event {
+            BotEvent::Interaction(InteractionChange::Moved(_, at)) => moved = Some(at),
+            BotEvent::EntitiesRemoved(ids) => gone |= boxes.iter().all(|id| ids.contains(id)),
+            // The bundled lobby has no floor where a player could stand to
+            // pick the item up.
+            _ => dropped = true,
+        }
+    }
+    println!("two hits on two boxes killed the mob, and an item appeared, last move {moved:?}");
+
+    // A second one goes without a fight.
+    let _receipt = change(&staff, "mob.spawn", spawn).await?;
+    let mut boxes = Vec::new();
+    while boxes.len() < 2 {
+        let event = bot
+            .wait_for(
+                |event| matches!(event, BotEvent::Interaction(InteractionChange::Spawned(..))),
+                WAIT,
+            )
+            .await
+            .context("waiting for the second mob")?;
+        if let BotEvent::Interaction(InteractionChange::Spawned(id, _)) = event {
+            boxes.push(id);
+        }
+    }
+    let mut clear = json!({
+        "network_id": ready.network_id, "group_id": ready.group_id,
+        "instance_id": row["id"], "generation": row["generation"],
+    });
+    clear["mob"] = json!(kind);
+    replanned(&staff, "mob.clear", clear).await?;
     bot.wait_for(
         |event| {
             matches!(event, BotEvent::EntitiesRemoved(gone)
@@ -1802,20 +1857,7 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -
         WAIT,
     )
     .await
-    .context("waiting for the death")?;
-    println!("two hits on two boxes killed the mob");
-    bot.move_to(x, y, z + 2.).await?;
-    bot.wait_for(
-        |event| {
-            use atoll_wire::items::ItemPacket;
-            matches!(event, BotEvent::Item(ItemPacket::Slot { window: 0, stack: Some(stack), .. })
-                if stack.material == "minecraft:bone" && stack.count == 2)
-        },
-        WAIT,
-    )
-    .await
-    .context("waiting for the drop")?;
-    println!("the player picked the drop up");
+    .context("waiting for the removal")?;
 
     // The lobby never spawns mobs by itself, and its log tells an operator.
     let target = json!({

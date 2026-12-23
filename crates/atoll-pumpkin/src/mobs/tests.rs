@@ -331,7 +331,7 @@ async fn a_strike_follows_the_difficulty_of_the_world() -> Result {
     ] {
         let inner = Arc::clone(&mobs.inner);
         let (world, victim) = (Arc::clone(&world), Arc::clone(player.player()));
-        let measured = engine
+        let (_, measured) = engine
             .commands()
             .try_enqueue(move |_| {
                 world.level_info.rcu(|info| {
@@ -438,13 +438,20 @@ async fn a_mob_among_many_players_looks_only_as_far_as_it_must() -> Result {
     let at = crowd[0].player().get_entity().pos.load();
     keep_loaded(&engine, at).await?;
     mobs.spawn(id(1), [at.x + 3., at.y, at.z], 0.)?;
-    ticks(&engine, 80).await?;
+    // It acts once the terrain around it is ready, and turns to the players,
+    // who stand to its west.
+    let mut passed = 0_u64;
+    while (mobs.list()[0].yaw.rem_euclid(360.) - 90.).abs() > 5. {
+        assert!(passed < 400, "looks towards {}", mobs.list()[0].yaw);
+        ticks(&engine, 1).await?;
+        passed += 1;
+    }
+    let start = mobs.totals().looks;
+    assert!((1..=passed / 4 + 1).contains(&start), "{start} in {passed}");
+    ticks(&engine, 40).await?;
     // All four are in view. The nearest one is enough, every fourth tick.
-    let looks = mobs.totals().looks;
-    assert!((10..=21).contains(&looks), "{looks} looks");
-    // It did find somebody: they stand to its west.
-    let yaw = mobs.list()[0].yaw.rem_euclid(360.);
-    assert!((yaw - 90.).abs() < 5., "looks towards {yaw}");
+    let looks = mobs.totals().looks - start;
+    assert!(looks <= 11, "{looks} looks");
     for player in crowd {
         player.disconnect().await?;
     }
