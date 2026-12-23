@@ -198,7 +198,7 @@ commands. Scripts on a machine or account where somebody signed in see this:
 | Command | Before | Now |
 | --- | --- | --- |
 | `atoll system info`, `atoll ops list`, `atoll ops describe` after a sign-in | Answered from this machine with exit code 0 | Ask the host of the sign-in. Exit code 3 if the session has ended, 6 if the host does not answer. The message names the host. |
-| The same commands if `~/.atoll/sessions.json` is damaged or other users can read it | Did not read a file | Exit code 7 until you sign in again or remove the file |
+| The same commands if `~/.atoll/sessions.json` is damaged or other users can read it | Did not read a file | Exit code 7 until you sign in again or remove the file. If the file is damaged, or other users can change it or its directory, `atoll auth login` needs `--server` or `ATOLL_SERVER` |
 | `atoll system info` with `ATOLL_SERVER` set | Answered from this machine | Asks that server |
 | `atoll ops call plan.list` | Did not exist | Returns an object with `plans` and `more` |
 | A plan without `--json` | Printed the plan | Prints one more line on standard output with the next step. `--json` output is unchanged. |

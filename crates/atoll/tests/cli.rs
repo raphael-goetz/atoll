@@ -1299,3 +1299,52 @@ fn a_list_without_a_network_says_what_it_leaves_out() {
     let form = error.details["guidance"].as_str().unwrap();
     assert!(form.contains(r#"{"network_id":"<string>"}"#), "{form}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_password_never_goes_to_a_server_that_others_could_have_named() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let password = owner(data.path());
+    let (_server, base) = start_server(data.path(), false);
+    let other = Listener::start();
+    let dir = home.path().join(".atoll");
+    let path = dir.join("sessions.json");
+    let mode = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let login = |args: &[&str]| {
+        let args = [&["auth", "login"][..], args].concat();
+        person(home.path(), &format!("{password}\n"), &args)
+    };
+    std::fs::create_dir(&dir).unwrap();
+    let planted = json!({"current": other.base, "sessions": {}}).to_string();
+    for (of_dir, of_file) in [
+        (0o700, 0o666),
+        (0o700, 0o620),
+        (0o777, 0o600),
+        (0o770, 0o644),
+    ] {
+        std::fs::write(&path, &planted).unwrap();
+        mode(&path, of_file);
+        mode(&dir, of_dir);
+        let error = refused(&login(&[]), 7);
+        assert!(error.message.contains("Other users can change"), "{error}");
+        assert!(error.message.contains("--server"), "{error}");
+        assert!(error.message.contains("ATOLL_SERVER"), "{error}");
+    }
+    // Somebody may also have removed the file.
+    std::fs::remove_file(&path).unwrap();
+    refused(&login(&[]), 7);
+    assert!(other.seen().is_empty());
+
+    mode(&dir, 0o700);
+    std::fs::write(&path, &planted).unwrap();
+    mode(&path, 0o666);
+    assert_eq!(printed(&login(&["--server", &base]))["server"], json!(base));
+    // The new file is private, so its server counts again.
+    assert_eq!(printed(&login(&[]))["server"], json!(base));
+    assert!(other.seen().is_empty());
+}
