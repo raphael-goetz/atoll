@@ -135,6 +135,20 @@ pub trait AdmissionPolicy: Send + Sync {
     }
 }
 
+/// Commands that the process around this listener answers itself, such as
+/// those of its build worlds. They never reach a backend.
+pub trait LocalCommands: Send + Sync + 'static {
+    /// Answer a command, given without its slash. `None` leaves it to the
+    /// other handlers. Answer quickly: the player's connection waits. Send
+    /// later news with [`SwitchHandle::tell`], and never await a move of the
+    /// same player here.
+    fn run<'a>(
+        &'a self,
+        player: Uuid,
+        command: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>>;
+}
+
 type MatchContext = dyn Fn(Uuid) -> atoll_routing::matchmaking::Facts + Send + Sync;
 
 type RoutingContext = dyn Fn(Uuid) -> RouteRequest + Send + Sync;
@@ -158,6 +172,9 @@ pub struct Proxy {
     waiting: AtomicU32,
     waiters: waiting::Waiters,
     seats: Seats,
+    /// Seats on engines inside this process, apart from the network's.
+    hosted: Seats,
+    commands: Option<Arc<dyn LocalCommands>>,
     chunks: atoll_wire::ChunkCache,
 }
 
@@ -205,6 +222,8 @@ impl Proxy {
             waiting: AtomicU32::default(),
             waiters: waiting::Waiters::default(),
             seats,
+            hosted: Seats::hosted(),
+            commands: None,
             chunks: atoll_wire::ChunkCache::default(),
         })
     }
@@ -217,6 +236,13 @@ impl Proxy {
         context: impl Fn(Uuid) -> atoll_routing::matchmaking::Facts + Send + Sync + 'static,
     ) -> Self {
         self.match_context = Some(Arc::new(context));
+        self
+    }
+
+    /// Answer some commands in this process instead of on a backend.
+    #[must_use]
+    pub fn with_local_commands(mut self, commands: Arc<dyn LocalCommands>) -> Self {
+        self.commands = Some(commands);
         self
     }
 
@@ -260,6 +286,9 @@ impl Proxy {
                 proxy.switches.evacuate(&proxy.directory.snapshot());
                 if let Err(reason) = proxy.seats.refresh(proxy.switches()).await {
                     tracing::debug!(?reason, "Seat authority refresh or recovery deferred");
+                }
+                if let Err(reason) = proxy.hosted.refresh(proxy.switches()).await {
+                    tracing::debug!(?reason, "Hosted seat recovery deferred");
                 }
             }
         };
@@ -402,6 +431,7 @@ impl Proxy {
             }
             let member = registration.member()?;
             self.seats.settled(member.player).await?;
+            self.hosted.settled(member.player).await?;
             let grant = self
                 .seats
                 .request(

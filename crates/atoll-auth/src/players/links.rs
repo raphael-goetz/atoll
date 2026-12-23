@@ -5,6 +5,7 @@
 use std::{sync::Arc, time::Duration};
 
 mod authority;
+mod staff;
 pub(crate) use authority::verify_request;
 
 use atoll_ops::{

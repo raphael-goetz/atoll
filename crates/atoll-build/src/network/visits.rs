@@ -1,0 +1,702 @@
+//! Builders in the game: `/build`, the wand and the way in and out.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use atoll_ops::{Principal, build::ProjectRef};
+use atoll_pumpkin::WandClick;
+use atoll_types::{ApiError, OperationId};
+use atoll_world::{MapRecord, MapStore};
+use tokio::{task::spawn_blocking, time::sleep};
+use uuid::Uuid;
+
+use super::{
+    BuildNetwork, Key, api_error, locked,
+    runs::{self, Wanted},
+};
+use crate::{
+    Edit, Error, Visit,
+    apply::Progress,
+    edit::{EditError, Mask, Operation, Prepared, Revision, Selection},
+    tools::{self, CONFIRM_ABOVE, Command, Direction, HELP, Marks, NO_AREA, REACH, grouped},
+};
+
+/// Time between the arrival and the entry in the world's player list.
+const ARRIVAL: Duration = Duration::from_secs(10);
+/// Lines of `/build history`.
+const LISTED: usize = 10;
+
+const OUTSIDE: &str = "Open a project first: /build open <project>";
+const BUSY: &str = "Your last command is still running. /build cancel stops an edit";
+
+/// A player in a build world, or on the way there.
+pub(super) struct Guest {
+    key: Key,
+    name: String,
+    visit: Option<Arc<Visit>>,
+    since: Instant,
+    marks: Marks,
+    /// An edit that needs `/build confirm`.
+    pending: Option<OperationId>,
+    work: Option<Work>,
+}
+
+/// The one command of a builder that takes time.
+struct Work {
+    progress: Arc<Progress>,
+    run: Option<OperationId>,
+}
+
+/// What a finished command leaves behind.
+#[derive(Default)]
+struct Left {
+    text: String,
+    clipboard: Option<Arc<crate::edit::Clipboard>>,
+    pending: Option<OperationId>,
+}
+
+impl Left {
+    fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A failure as an answer to a builder.
+fn failed(error: Error) -> String {
+    match error {
+        Error::Forbidden => "You may look around here, but not build".into(),
+        Error::Edit(EditError::Forbidden) => {
+            "A region in this area is closed to you. Nothing was changed".into()
+        }
+        Error::Busy => "You are still leaving this project. Try again in a moment".into(),
+        error => api_error(error).message,
+    }
+}
+
+fn refused(error: &ApiError) -> String {
+    tracing::debug!(code = %error.code, "a player without an account asked for a build command");
+    "Link your staff account first: ask in Studio for a link and type its command here".into()
+}
+
+impl BuildNetwork {
+    /// Answer `/build`, given without that word, from an authenticated player.
+    /// Returns at once. Work goes on in a task and reports through
+    /// [`super::Players::tell`].
+    pub async fn command(&self, player: Uuid, text: &str) -> String {
+        let command = match Command::parse(text) {
+            Ok(Command::Help) => return HELP.into(),
+            Ok(command) => command,
+            Err(error) => return error,
+        };
+        let result = match command {
+            Command::List => self.list(player).await,
+            Command::Open { project, branch } => self.open(player, project, branch).await,
+            Command::Leave => self.leave(player),
+            command => self.build(player, command),
+        };
+        result.unwrap_or_else(|error| error)
+    }
+
+    async fn builder(&self, player: Uuid) -> Result<Principal, String> {
+        let players = self.players.clone();
+        spawn_blocking(move || players.builder(player))
+            .await
+            .map_err(|_| "Try again in a moment".to_owned())?
+            .map_err(|error| refused(&error))
+    }
+
+    async fn maps(&self, builder: &Principal) -> Result<Vec<MapRecord>, String> {
+        if !builder.allows("maps.read") {
+            return Err("Your account may not open build projects".into());
+        }
+        let (maps, builder) = (MapStore::new(self.store.clone()), builder.clone());
+        spawn_blocking(move || maps.list_visible(&builder.scope, &builder.id, false))
+            .await
+            .map_err(Error::from)
+            .and_then(|maps| Ok(maps?))
+            .map_err(failed)
+    }
+
+    async fn list(&self, player: Uuid) -> Result<String, String> {
+        let builder = self.builder(player).await?;
+        let maps = self.maps(&builder).await?;
+        if maps.is_empty() {
+            return Ok("There is no project yet. Create a map in Studio".into());
+        }
+        let mut lines = vec!["Projects:".to_owned()];
+        for map in maps.iter().take(20) {
+            let branches: Vec<_> = map.branches.keys().map(String::as_str).collect();
+            lines.push(format!("{} ({})", map.name, branches.join(", ")));
+        }
+        if maps.len() > 20 {
+            lines.push(format!("and {} more, see Studio", maps.len() - 20));
+        }
+        Ok(lines.join("\n"))
+    }
+
+    async fn open(&self, player: Uuid, project: String, branch: String) -> Result<String, String> {
+        let builder = self.builder(player).await?;
+        let mut found = self.maps(&builder).await?;
+        found.retain(|map| map.name == project || map.id.to_string() == project);
+        let map = match found.as_slice() {
+            [map] => map,
+            [] => {
+                return Err(format!(
+                    "There is no project \"{project}\". Try /build list"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "Several projects are called \"{project}\". Use the ID from Studio"
+                ));
+            }
+        };
+        if !map.branches.contains_key(&branch) {
+            return Err(format!("\"{}\" has no branch \"{branch}\"", map.name));
+        }
+        let key = Key {
+            scope: builder.scope.clone(),
+            project: ProjectRef {
+                map: map.id,
+                branch,
+            },
+        };
+        let name = map.name.clone();
+        let before = {
+            let mut guests = locked(&self.guests);
+            if let Some(guest) = guests.get(&player) {
+                let Some(visit) = &guest.visit else {
+                    return Err("You are already on the way".into());
+                };
+                if guest.work.is_some() {
+                    return Err(BUSY.into());
+                }
+                if guest.key == key && visit.is_online() {
+                    return Err("You are already in this project".into());
+                }
+            }
+            guests.insert(
+                player,
+                Guest {
+                    key: key.clone(),
+                    name: name.clone(),
+                    visit: None,
+                    since: Instant::now(),
+                    marks: Marks::default(),
+                    pending: None,
+                    work: None,
+                },
+            )
+        };
+        let host = self.own.upgrade().ok_or(OUTSIDE)?;
+        let opening = format!("Opening {name}. This can take a moment");
+        tokio::spawn(async move {
+            // The old world lets go of the player only when they have left it,
+            // so a visit to the same project starts after this one has ended.
+            let before = before.filter(|guest| guest.key != key);
+            match host.enter_world(player, builder, &key).await {
+                Ok(text) => {
+                    drop(before);
+                    host.players.tell(player, text);
+                }
+                Err(text) => {
+                    let mut guests = locked(&host.guests);
+                    match before {
+                        Some(guest) => guests.insert(player, guest),
+                        None => guests.remove(&player),
+                    };
+                    drop(guests);
+                    host.players.tell(player, text);
+                }
+            }
+        });
+        Ok(opening)
+    }
+
+    async fn enter_world(
+        &self,
+        player: Uuid,
+        builder: Principal,
+        key: &Key,
+    ) -> Result<String, String> {
+        let project = {
+            let (host, builder, project) = (
+                self.own.upgrade().ok_or(OUTSIDE)?,
+                builder.clone(),
+                key.project.clone(),
+            );
+            spawn_blocking(move || host.project(&builder, &project))
+                .await
+                .map_err(Error::from)
+                .and_then(|project| project)
+                .map_err(failed)?
+        };
+        let mut tries = 0;
+        let visit = loop {
+            match project.visit(builder.clone(), player).await {
+                // The engine still says goodbye to an earlier connection.
+                Err(Error::Busy) if tries < 20 => {
+                    tries += 1;
+                    sleep(Duration::from_millis(250)).await;
+                }
+                result => break result.map_err(failed)?,
+            }
+        };
+        let server = self.opened(key, visit.address()).ok_or(OUTSIDE)?;
+        if !self.players.send(player, server).await {
+            return Err("The project is open, but you could not be moved there. Try again".into());
+        }
+        let may_build = visit.begin_edit().is_ok();
+        let mut guests = locked(&self.guests);
+        let guest = guests.get_mut(&player).ok_or(OUTSIDE)?;
+        guest.visit = Some(Arc::new(visit));
+        guest.since = Instant::now();
+        let name = &guest.name;
+        Ok(if may_build {
+            format!("You are in {name}. /build wand selects an area, /build help lists the rest")
+        } else {
+            format!("You are in {name} as a visitor")
+        })
+    }
+
+    fn leave(&self, player: Uuid) -> Result<String, String> {
+        let host = self.own.upgrade().ok_or(OUTSIDE)?;
+        match locked(&self.guests).get(&player) {
+            None => return Err("You are in no project".into()),
+            Some(guest) if guest.visit.is_none() => {
+                return Err("You are still on the way".into());
+            }
+            Some(_) => {}
+        }
+        tokio::spawn(async move {
+            if host.players.home(player).await {
+                host.abandon(player);
+            } else {
+                host.players
+                    .tell(player, "No lobby takes you at the moment. Try again".into());
+            }
+        });
+        Ok("Back to the lobby. Your work is saved when the last builder has left".into())
+    }
+
+    /// End a visit. An edit that already runs goes on to its end.
+    fn abandon(&self, player: Uuid) {
+        let guest = locked(&self.guests).remove(&player);
+        if let Some(run) = guest.and_then(|guest| guest.pending) {
+            self.stop(run);
+        }
+    }
+
+    /// Let go of players who left by themselves.
+    pub(super) fn dismiss(&self) {
+        let gone: Vec<_> = locked(&self.guests)
+            .iter()
+            .filter(|(_, guest)| {
+                guest
+                    .visit
+                    .as_ref()
+                    .is_some_and(|visit| !visit.is_online() && guest.since.elapsed() > ARRIVAL)
+            })
+            .map(|(player, _)| *player)
+            .collect();
+        for player in gone {
+            self.abandon(player);
+        }
+    }
+
+    /// A click with the wand, on the engine's packet task.
+    pub(super) fn clicked(&self, click: WandClick) {
+        let text = {
+            let mut guests = locked(&self.guests);
+            let Some(guest) = guests.get_mut(&click.player) else {
+                return;
+            };
+            guest.marks.corner(click.first, click.block)
+        };
+        self.players.tell(click.player, text);
+    }
+
+    /// The commands inside a project.
+    fn build(&self, player: Uuid, command: Command) -> Result<String, String> {
+        let host = self.own.upgrade().ok_or(OUTSIDE)?;
+        let mut guests = locked(&self.guests);
+        let guest = guests.get_mut(&player).ok_or(OUTSIDE)?;
+        let visit = guest.visit.clone().ok_or("You are still on the way")?;
+        let pose = || {
+            visit
+                .engine
+                .builder_pose(player)
+                .ok_or_else(|| "You are not in the world yet".to_owned())
+        };
+        let facing = |side: Option<Direction>| match side {
+            Some(side) => Ok(side),
+            None => pose().map(|pose| Direction::of_view(pose.yaw, pose.pitch)),
+        };
+        // Commands that only touch the selection answer at once.
+        match command {
+            Command::Corner { first, at } => {
+                let at = match at {
+                    Some(at) => at,
+                    None => pose()?.block,
+                };
+                return Ok(guest.marks.corner(first, at));
+            }
+            Command::Area => {
+                return Ok(guest
+                    .marks
+                    .area()
+                    .map_or_else(|| NO_AREA.into(), |area| tools::describe(&area)));
+            }
+            Command::Grow { by, side } => return guest.marks.grow(by, side),
+            Command::Shift { by, to } => return guest.marks.shift(by, facing(to)?),
+            Command::Cancel => {
+                if let Some(work) = &guest.work {
+                    work.progress.cancel();
+                    if let Some(run) = work.run {
+                        self.stop(run);
+                    }
+                    return Ok("Cancelling. What was written is taken back".into());
+                }
+                return match guest.pending.take() {
+                    Some(run) => {
+                        self.stop(run);
+                        Ok("Forgotten. Nothing was changed".into())
+                    }
+                    None => Err("No edit is running".into()),
+                };
+            }
+            _ => {}
+        }
+        if guest.work.is_some() {
+            return Err(BUSY.into());
+        }
+        let area = guest.marks.area();
+        let selected = || area.ok_or_else(|| NO_AREA.to_owned());
+        let edit = visit.begin_edit().map_err(failed)?;
+        let builder = visit.access.principal.clone();
+        let progress = Arc::<Progress>::default();
+        // Everything that depends on the moment is read here, the rest runs
+        // in the task.
+        let task = match command {
+            Command::Wand => Task::Wand,
+            Command::History => Task::History,
+            Command::Undo(number) => Task::Reverse { number, undo: true },
+            Command::Redo(number) => Task::Reverse {
+                number,
+                undo: false,
+            },
+            Command::Confirm => {
+                Task::Run(guest.pending.take().ok_or("There is nothing to confirm")?)
+            }
+            Command::Edit { operation, mask } => Task::Edit(Wanted {
+                selection: selected()?,
+                mask,
+                operation,
+                seed: seed(),
+            }),
+            Command::Shape {
+                radius,
+                height,
+                pattern,
+                mask,
+            } => {
+                let at = visit
+                    .engine
+                    .builder_target(player, REACH)
+                    .ok_or("Look at a block that is not too far away")?;
+                let (selection, near) =
+                    tools::shape(at, radius, height).ok_or("The world ends there")?;
+                Task::Edit(Wanted {
+                    selection,
+                    mask: Mask::All(vec![near, mask]),
+                    operation: Operation::Fill(pattern),
+                    seed: seed(),
+                })
+            }
+            Command::Copy { cut } => Task::Copy {
+                area: selected()?,
+                origin: pose()?.block,
+                cut,
+            },
+            Command::Load(path) => Task::Load(path),
+            Command::Paste { transform, air } => {
+                let origin = pose()?.block;
+                Task::Edit(Wanted {
+                    selection: Selection::new(origin, origin),
+                    mask: Mask::Any,
+                    operation: Operation::Paste {
+                        clipboard: guest
+                            .marks
+                            .clipboard
+                            .clone()
+                            .ok_or("Copy an area or load a schematic first")?,
+                        origin,
+                        transform,
+                        air,
+                    },
+                    seed: 0,
+                })
+            }
+            Command::Help
+            | Command::List
+            | Command::Open { .. }
+            | Command::Leave
+            | Command::Corner { .. }
+            | Command::Area
+            | Command::Grow { .. }
+            | Command::Shift { .. }
+            | Command::Cancel => return Err("Try /build help".into()),
+        };
+        // A new edit replaces one that nobody confirmed.
+        if let Some(run) = guest.pending.take() {
+            self.stop(run);
+        }
+        guest.work = Some(Work {
+            progress: progress.clone(),
+            run: match task {
+                Task::Run(run) => Some(run),
+                _ => None,
+            },
+        });
+        drop(guests);
+        tokio::spawn(async move {
+            let left = host.work(player, edit, builder, progress, task).await;
+            let left = left.unwrap_or_else(Left::text);
+            {
+                let mut guests = locked(&host.guests);
+                // They may have left, or be in another project by now.
+                if let Some(guest) = guests
+                    .get_mut(&player)
+                    .filter(|guest| guest.visit.as_ref().is_some_and(|v| Arc::ptr_eq(v, &visit)))
+                {
+                    guest.work = None;
+                    guest.pending = left.pending;
+                    if left.clipboard.is_some() {
+                        guest.marks.clipboard = left.clipboard;
+                    }
+                } else if let Some(run) = left.pending {
+                    host.stop(run);
+                }
+            }
+            drop(visit);
+            host.players.tell(player, left.text);
+        });
+        Ok(String::new())
+    }
+
+    async fn work(
+        &self,
+        player: Uuid,
+        edit: Edit,
+        builder: Principal,
+        progress: Arc<Progress>,
+        task: Task,
+    ) -> Result<Left, String> {
+        match task {
+            Task::Wand => {
+                let given = edit.engine.give_wand(player).await;
+                Ok(Left::text(match given {
+                    Ok(true) => "Left click sets corner 1, right click corner 2",
+                    Ok(false) => "Make room in your inventory first",
+                    Err(_) => "The wand could not be given. Try again",
+                }))
+            }
+            Task::History => {
+                let rows = edit.history().await.map_err(failed)?;
+                if rows.is_empty() {
+                    return Ok(Left::text("You have no edits in this project"));
+                }
+                let mut lines = vec!["Your last edits:".to_owned()];
+                for entry in rows.into_iter().rev().take(LISTED).map(runs::entry) {
+                    lines.push(format!(
+                        "{}: {} blocks, {} displays{}",
+                        entry.number,
+                        grouped(entry.blocks),
+                        grouped(entry.displays),
+                        if entry.undone { ", undone" } else { "" }
+                    ));
+                }
+                Ok(Left::text(lines.join("\n")))
+            }
+            Task::Reverse { number, undo } => {
+                let number = match number {
+                    Some(number) => number,
+                    None => {
+                        let rows = edit.history().await.map_err(failed)?;
+                        let history: Vec<_> = rows.into_iter().map(runs::entry).collect();
+                        let [done, undone] = runs::latest(&history);
+                        if undo {
+                            done.ok_or("There is nothing to undo")?
+                        } else {
+                            undone.ok_or("There is nothing to redo. /build history lists all")?
+                        }
+                    }
+                };
+                let result = if undo {
+                    edit.undo(number, progress).await
+                } else {
+                    edit.redo(number, progress).await
+                };
+                let outcome = result.map_err(failed)?;
+                let mut text = format!(
+                    "Edit {number} {}: {}",
+                    if undo { "undone" } else { "repeated" },
+                    tools::changes(outcome.changed)
+                );
+                if !outcome.conflicts.is_empty() {
+                    let left = grouped(outcome.conflicts.len() as u64);
+                    text += &format!(". {left} places stay, somebody changed them since");
+                }
+                Ok(Left::text(text))
+            }
+            Task::Run(run) => self.finished(run).await,
+            Task::Edit(wanted) => self.change(edit, builder, progress, wanted, None).await,
+            Task::Copy { area, origin, cut } => {
+                // Another bulk edit between copying and clearing is refused.
+                let base = edit.revision().await.map_err(failed)?;
+                let copied = edit
+                    .copy(area, Mask::Any, origin, progress.clone())
+                    .await
+                    .map_err(failed)?;
+                let mut text = format!("Copied {} blocks", grouped(area.volume()));
+                for note in runs::notes(copied.omitted(), &[]) {
+                    text += &format!("\n{note}");
+                }
+                let mut left = if cut {
+                    let clear = Wanted {
+                        selection: area,
+                        mask: Mask::Any,
+                        operation: Operation::Clear,
+                        seed: 0,
+                    };
+                    self.change(edit, builder, progress, clear, Some(base))
+                        .await?
+                } else {
+                    Left::default()
+                };
+                left.clipboard = Some(Arc::new(copied));
+                if !left.text.is_empty() {
+                    text += "\n";
+                }
+                left.text.insert_str(0, &text);
+                Ok(left)
+            }
+            Task::Load(path) => {
+                if !builder.allows("content.read") {
+                    return Err("Your account may not read the asset library".into());
+                }
+                let store = self.store.clone();
+                let (_, bytes) = spawn_blocking(move || {
+                    atoll_ops::assets::schematic(&store, &builder.scope, &path)
+                })
+                .await
+                .map_err(|_| "Try again in a moment".to_owned())?
+                .map_err(|error| error.message)?;
+                let clipboard = edit.load_file(Arc::new(bytes)).await.map_err(failed)?;
+                let [w, h, l] = clipboard.size();
+                let mut text =
+                    format!("Loaded: {w} x {h} x {l}. /build paste places it at your feet");
+                for note in runs::notes(clipboard.omitted(), &[]) {
+                    text += &format!("\n{note}");
+                }
+                Ok(Left {
+                    clipboard: Some(Arc::new(clipboard)),
+                    ..Left::text(text)
+                })
+            }
+        }
+    }
+
+    /// Check an edit and write it, or ask for a confirmation if it is large.
+    async fn change(
+        &self,
+        edit: Edit,
+        builder: Principal,
+        progress: Arc<Progress>,
+        wanted: Wanted,
+        base: Option<Revision>,
+    ) -> Result<Left, String> {
+        let prepared = edit
+            .checked(wanted, base, progress.clone())
+            .await
+            .map_err(failed)?;
+        let (large, mut text) = summary(&prepared);
+        for note in runs::notes(&prepared.preview().omitted, &prepared.preview().left) {
+            text += &format!("\n{note}");
+        }
+        let run = self.wait(&builder, edit, prepared);
+        if progress.is_cancelled() {
+            self.stop(run);
+        }
+        if large {
+            return Ok(Left {
+                pending: Some(run),
+                ..Left::text(format!(
+                    "{text}\n/build confirm writes it, /build cancel drops it"
+                ))
+            });
+        }
+        // From here on `/build cancel` reaches the run itself.
+        for guest in locked(&self.guests).values_mut() {
+            if let Some(work) = &mut guest.work
+                && Arc::ptr_eq(&work.progress, &progress)
+            {
+                work.run = Some(run);
+            }
+        }
+        if progress.is_cancelled() {
+            self.stop(run);
+        }
+        self.finished(run).await
+    }
+
+    async fn finished(&self, run: OperationId) -> Result<Left, String> {
+        let state = self
+            .finish(run)
+            .await
+            .ok_or("This edit waited too long. Give the command again")?;
+        Ok(Left::text(runs::told(&state)))
+    }
+}
+
+/// What a builder reads before a large edit, and whether it is one.
+fn summary(prepared: &Prepared) -> (bool, String) {
+    let preview = prepared.preview();
+    let volume = preview.area.volume();
+    let text = format!(
+        "This covers {} blocks and changes {} of them and {} displays, in {} chunks",
+        grouped(volume),
+        grouped(preview.blocks),
+        grouped(preview.displays),
+        grouped(preview.chunks.len() as u64),
+    );
+    (volume > CONFIRM_ABOVE, text)
+}
+
+/// A seed for the random patterns of one edit.
+fn seed() -> u64 {
+    // The low half of a new identifier is random.
+    OperationId::generate().into_ulid().0 as u64
+}
+
+enum Task {
+    Wand,
+    History,
+    Reverse {
+        number: Option<u64>,
+        undo: bool,
+    },
+    Run(OperationId),
+    Edit(Wanted),
+    Copy {
+        area: Selection,
+        origin: [i32; 3],
+        cut: bool,
+    },
+    Load(String),
+}

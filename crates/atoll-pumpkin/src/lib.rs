@@ -27,6 +27,7 @@ mod tick;
 #[cfg(test)]
 mod tracking_tests;
 mod transport;
+mod wand;
 mod world;
 
 use std::{
@@ -61,8 +62,8 @@ pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
 pub use edits::{
     BlockWrite, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions, EditSkipped,
-    EditWriteError, block_of_state, canonical_entity, import_display, same_block, same_display,
-    state_from_name, turn_state,
+    EditWriteError, UnknownBlock, block_of_state, canonical_entity, export_display, import_display,
+    same_block, same_display, state_from_name, state_name, state_with, states_with, turn_state,
 };
 pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
 pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
@@ -75,6 +76,7 @@ pub use settings::{RestartReason, SettingsReport};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
 pub use tick::{CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics};
 pub use transport::{AdmissionGate, ManagedArrival};
+pub use wand::{BuilderPose, WandClick, WandListener};
 
 /// Configuration, initialization or shutdown failure.
 #[derive(Debug, thiserror::Error)]

@@ -7,18 +7,36 @@ use std::{
 };
 
 use atoll_ops::Principal;
-use atoll_pumpkin::{Distro, Engine, EngineConfig, RunningEngine, SaveOutcome, WorldKind};
+use atoll_pumpkin::{
+    Distro, Engine, EngineConfig, ForwardingConfig, RunningEngine, SaveOutcome, WandListener,
+    WorldKind,
+};
 use atoll_store::{BlobId, Storage, Store, edits::EditHistory};
 use atoll_world::{Generator, MapAction, MapId, MapStore, Workspace};
 use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
 use uuid::Uuid;
 
-use crate::{Access, Error, Physics, Result, Visit, bulk::Bulk, edit::Limits, journal};
+use crate::{Access, Edit, Error, Physics, Result, Visit, bulk::Bulk, edit::Limits, journal};
 
 pub(super) type Roster = Mutex<HashMap<Uuid, Arc<Access>>>;
 
 pub(super) fn lock(roster: &Roster) -> MutexGuard<'_, HashMap<Uuid, Arc<Access>>> {
     roster.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How the players of a project reach it.
+#[derive(Clone, Default)]
+pub struct Hosting {
+    /// Accept only logins that the proxy forwards. Without it, the engine
+    /// authenticates players itself.
+    pub forwarding: Option<ForwardingConfig>,
+    /// Receives the clicks with the selection wand.
+    pub wand: Option<Arc<WandListener>>,
+    /// This process is the only host of the store. A world that is still
+    /// claimed when it opens here was left by a host that has stopped. The
+    /// claim is taken over, and the project continues from its last saved
+    /// revision. The files of the lost session stay in its folder.
+    pub sole: bool,
 }
 
 /// One project branch owned by this host. Share clones between visitors.
@@ -37,6 +55,7 @@ struct Config {
     branch: String,
     grace: Duration,
     physics: Physics,
+    hosting: Hosting,
 }
 
 enum State {
@@ -65,6 +84,22 @@ impl Project {
         physics: Physics,
         grace: Duration,
     ) -> Self {
+        let hosting = Hosting::default();
+        Self::hosted(store, root, scope, map, branch, physics, grace, hosting)
+    }
+
+    /// Configure an existing branch for players who come through a proxy.
+    #[expect(clippy::too_many_arguments, reason = "one more than `new`")]
+    pub fn hosted(
+        store: Store,
+        root: PathBuf,
+        scope: String,
+        map: MapId,
+        branch: String,
+        physics: Physics,
+        grace: Duration,
+        hosting: Hosting,
+    ) -> Self {
         Self {
             config: Arc::new(Config {
                 store,
@@ -74,6 +109,7 @@ impl Project {
                 branch,
                 physics,
                 grace,
+                hosting,
             }),
             state: Arc::new(AsyncMutex::new(State::Cold)),
         }
@@ -87,7 +123,50 @@ impl Project {
         tokio::spawn(async move { project.join(principal, id).await }).await?
     }
 
+    /// Edit without a visit, for a caller who is not in the world. The world
+    /// stays open until the handle is dropped.
+    pub async fn edit(&self, principal: Principal) -> Result<Edit> {
+        let project = self.clone();
+        tokio::spawn(async move {
+            let mut state = project.state.clone().lock_owned().await;
+            let (session, access) = project.admit(&mut state, principal).await?;
+            access.edit()?;
+            session.idle = None;
+            Ok(Edit {
+                engine: session.engine.clone(),
+                access,
+                bulk: session.bulk.clone(),
+            })
+        })
+        .await?
+    }
+
     async fn join(self, principal: Principal, id: Uuid) -> Result<Visit> {
+        let mut state = self.state.lock().await;
+        let (session, access) = self.admit(&mut state, principal).await?;
+        let mut roster = lock(&session.roster);
+        if roster.contains_key(&id) || session.engine.online_players().iter().any(|p| p.uuid == id)
+        {
+            return Err(Error::Busy);
+        }
+        roster.insert(id, access.clone());
+        session.idle = None;
+        Ok(Visit {
+            engine: session.engine.clone(),
+            id,
+            roster: session.roster.clone(),
+            access,
+            bulk: session.bulk.clone(),
+        })
+    }
+
+    /// Check the actor's right to read the branch, open it if it is closed and
+    /// resolve what they may do in it.
+    async fn admit<'a>(
+        &self,
+        state: &'a mut State,
+        principal: Principal,
+    ) -> Result<(&'a mut Loaded, Arc<Access>)> {
         let config = self.config.clone();
         let principal = spawn_blocking(move || {
             if principal.scope != config.scope || !principal.allows("maps.read") {
@@ -110,16 +189,25 @@ impl Project {
             Ok(principal)
         })
         .await??;
-        let mut state = self.state.lock().await;
         if matches!(*state, State::Cold) {
             *state = State::Failed;
-            *state = State::Live(Box::new(self.config.open().await?));
+            match self.config.open().await {
+                Ok(session) => *state = State::Live(Box::new(session)),
+                Err(error) => {
+                    // Nothing was changed yet, so a host that takes over
+                    // claims can try again.
+                    if self.config.hosting.sole {
+                        *state = State::Cold;
+                    }
+                    return Err(error);
+                }
+            }
         }
-        let State::Live(session) = &mut *state else {
+        let State::Live(session) = state else {
             return Err(Error::Unavailable);
         };
         let workspace = session.workspace.clone();
-        let config = self.config;
+        let config = self.config.clone();
         let access = spawn_blocking(move || {
             let maps = MapStore::new(config.store.clone());
             let grant = maps.workspace_grant(&workspace, &principal.id)?;
@@ -133,20 +221,12 @@ impl Project {
             Ok::<_, Error>(access)
         })
         .await??;
-        let mut roster = lock(&session.roster);
-        if roster.contains_key(&id) || session.engine.online_players().iter().any(|p| p.uuid == id)
-        {
-            return Err(Error::Busy);
-        }
-        roster.insert(id, access.clone());
-        session.idle = None;
-        Ok(Visit {
-            engine: session.engine.clone(),
-            id,
-            roster: session.roster.clone(),
-            access,
-            bulk: session.bulk.clone(),
-        })
+        Ok((&mut **session, access))
+    }
+
+    /// Whether the world is loaded. Waits for an opening or a save.
+    pub async fn is_open(&self) -> bool {
+        matches!(*self.state.lock().await, State::Live(_))
     }
 
     /// Poll the host's monotonic clock. The grace period begins after the
@@ -195,9 +275,22 @@ impl Config {
         let maps = MapStore::new(self.store.clone());
         let config = self.clone();
         let claim = maps.clone();
-        let workspace =
-            spawn_blocking(move || claim.open_workspace(&config.scope, config.map, &config.branch))
-                .await??;
+        let workspace = spawn_blocking(move || {
+            let (scope, map, branch) = (&config.scope, config.map, &config.branch);
+            if config.hosting.sole
+                && let Some(generation) = claim.writer_generation(scope, map, branch)?
+            {
+                tracing::warn!(
+                    %map,
+                    branch,
+                    generation,
+                    "an earlier host did not save this build world, continuing from its last revision"
+                );
+                claim.recover_workspace(scope, map, branch, generation)?;
+            }
+            Ok::<_, Error>(claim.open_workspace(scope, map, branch)?)
+        })
+        .await??;
         let result = self.start(&workspace).await;
         if result.is_err() {
             spawn_blocking(move || maps.close_workspace(&workspace)).await??;
@@ -220,6 +313,7 @@ impl Config {
                 port: 0,
                 // Only the local, isolated unit-test host uses offline UUIDs.
                 online_mode: !cfg!(test),
+                forwarding: config.hosting.forwarding.clone(),
                 ..Distro::Build.settings()
             };
             let caps = &mut settings.capabilities;
@@ -256,6 +350,12 @@ impl Config {
         )
         .await?;
         if let Err(error) = engine.load_build_spawn().await {
+            engine.shutdown().await?;
+            return Err(error.into());
+        }
+        if let Some(listener) = &self.hosting.wand
+            && let Err(error) = engine.on_wand(listener.clone())
+        {
             engine.shutdown().await?;
             return Err(error.into());
         }

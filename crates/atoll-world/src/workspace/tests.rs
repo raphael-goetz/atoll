@@ -7,7 +7,11 @@ use std::{
     thread,
 };
 
-use atoll_store::{BlobId, Storage, Store};
+use atoll_store::{
+    BlobId, Storage, Store,
+    edits::{self, EditKind, EditRow, EditState},
+};
+use atoll_types::{OperationId, Timestamp};
 use xxhash_rust::xxh64::xxh64;
 
 use crate::{
@@ -193,7 +197,29 @@ fn native_frames_are_preserved_only_from_verified_saves() -> Result {
     assert!(maps.stage_directory(&input).is_err());
     let writable = root.join("writable");
     let digest = write_save(&writable, &workspace, &input)?;
+    // An edit of this session belongs to the history from now on.
+    let branch = (SCOPE.to_owned(), map.id.to_string(), "main".to_owned());
+    let number = maps.store.write(|tx| {
+        let row = EditRow {
+            id: OperationId::generate(),
+            actor: "builder".into(),
+            at: Timestamp::now(),
+            generation: workspace.generation(),
+            published: false,
+            switched: None,
+            kind: EditKind::Edit,
+            state: EditState::Done,
+            plan: serde_json::Value::Null,
+            total: 0,
+            batches: Vec::new(),
+            skipped: None,
+            bytes: 0,
+        };
+        edits::start(tx, &branch, first.id(), &row)
+    })?;
     let id = maps.checkpoint_writable(&workspace, first.id(), &writable, digest)?;
+    let row = maps.store.read(|tx| edits::get(tx, &branch, number))?;
+    assert!(row.ok_or("the edit is gone")?.published);
     assert!(matches!(
         maps.chunk(id, "minecraft:overworld", ChunkKind::Terrain, 0, 0)?,
         Chunk::Unsupported(_)

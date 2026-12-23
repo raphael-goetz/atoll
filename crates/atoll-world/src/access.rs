@@ -241,6 +241,34 @@ impl MapStore {
         Ok(())
     }
 
+    /// Whether the actor may edit the world at all, and the regions of this
+    /// revision that do not let them.
+    pub(crate) fn edit_grants(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        map: MapId,
+        actor: &str,
+        revision: BlobId,
+    ) -> Result<(bool, Vec<ProtectedRegion>)> {
+        let Some(acl) = policy(tx, scope, map)?.policy else {
+            return Ok((true, Vec::new()));
+        };
+        if !granted(&acl.world, actor, MapAction::Edit) {
+            return Ok((false, Vec::new()));
+        }
+        if acl.regions.is_empty() {
+            return Ok((true, Vec::new()));
+        }
+        let mut regions = self.metadata(revision)?.regions;
+        regions.retain(|id, _| {
+            acl.regions
+                .get(id)
+                .is_some_and(|list| !granted(list, actor, MapAction::Edit))
+        });
+        Ok((true, regions.into_values().collect()))
+    }
+
     /// Filter the catalog and its branch summaries under a single snapshot.
     pub fn list_visible(
         &self,
@@ -609,6 +637,58 @@ impl ProtectedRegion {
         }
         inside
     }
+
+    /// Whether any block between two corners, both included, belongs to the
+    /// region. May say yes for a box that only touches a slanted edge, never
+    /// no for one that reaches inside.
+    pub fn reaches(&self, dimension: &str, min: [i32; 3], max: [i32; 3]) -> bool {
+        if self.dimension != dimension {
+            return false;
+        }
+        let overlaps = |axis: usize, low: i32, high: i32| min[axis] <= high && low <= max[axis];
+        let (vertices, min_y, max_y) = match &self.shape {
+            RegionShape::Cuboid { bounds } => {
+                return (0..3).all(|axis| overlaps(axis, bounds.min[axis], bounds.max[axis]));
+            }
+            RegionShape::Polygon {
+                vertices,
+                min_y,
+                max_y,
+            } => (vertices, *min_y, *max_y),
+        };
+        if !overlaps(1, min_y, max_y) {
+            return false;
+        }
+        let corners = [
+            [min[0], min[2]],
+            [min[0], max[2]],
+            [max[0], min[2]],
+            [max[0], max[2]],
+        ];
+        // An edge meets the box unless one side of the box or the edge's own
+        // line separates the two.
+        let crosses = |a: [i32; 2], b: [i32; 2]| {
+            if !overlaps(0, a[0].min(b[0]), a[0].max(b[0]))
+                || !overlaps(2, a[1].min(b[1]), a[1].max(b[1]))
+            {
+                return false;
+            }
+            let [ax, az, bx, bz] = [a[0], a[1], b[0], b[1]].map(i128::from);
+            let sides = corners.map(|[x, z]| {
+                ((bx - ax) * (i128::from(z) - az) - (bz - az) * (i128::from(x) - ax)).signum()
+            });
+            !(sides.iter().all(|side| *side > 0) || sides.iter().all(|side| *side < 0))
+        };
+        vertices
+            .iter()
+            .zip(vertices.iter().cycle().skip(1))
+            .any(|(a, b)| crosses(*a, *b))
+            // No edge meets the box: it lies inside as a whole or not at all.
+            || self.contains(&Position {
+                dimension: dimension.into(),
+                xyz: [min[0], min[1].max(min_y), min[2]].map(f64::from),
+            })
+    }
 }
 
 fn touches(id: &str, before: &MapMetadata, after: &MapMetadata) -> Result<bool> {
@@ -716,6 +796,17 @@ mod tests {
             dimension: "other:area".into(),
             ..point(0., 0.)
         }));
+        // A box reaches the triangle by a corner, across it, and from inside.
+        let reaches =
+            |min: [i32; 3], max: [i32; 3]| region.reaches("minecraft:overworld", min, max);
+        assert!(reaches([-9, 0, -9], [-2, 0, -2]));
+        assert!(reaches([-9, 2, -1], [9, 9, -1]));
+        assert!(reaches([-9, 0, -9], [9, 0, 9]));
+        assert!(reaches([-1, 0, -1], [-1, 0, -1]));
+        assert!(!reaches([-9, 0, -9], [-3, 0, 9]), "beside");
+        assert!(!reaches([1, 0, 1], [9, 0, 9]), "beyond the slanted edge");
+        assert!(!reaches([-1, 4, -1], [-1, 9, -1]), "above");
+        assert!(!region.reaches("other:area", [-9; 3], [9; 3]));
         let mut new = old.clone();
         let marker = Marker {
             label: "Inside".into(),

@@ -1,0 +1,432 @@
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
+};
+
+use atoll_store::{EventStream, Store};
+use atoll_types::{Mode, Plan};
+use serde_json::Value;
+
+use super::*;
+use crate::{
+    AuditEvent, AuditSink, Call, Principal,
+    build::{Effect, ExportedArea},
+    uploads::{UploadKind, Uploads},
+};
+
+const SCOPE: &str = "network:01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const ALL: [&str; 4] = ["maps.read", "maps.write", "content.read", "content.write"];
+
+#[derive(Default)]
+struct Fake {
+    revision: AtomicU64,
+    refuse: AtomicBool,
+    prepared: Mutex<Vec<(OperationId, BuildAction)>>,
+    cancelled: Mutex<Vec<OperationId>>,
+    file: Mutex<Vec<u8>>,
+}
+
+impl BuildHost for Fake {
+    fn prepare(
+        &self,
+        _: &Principal,
+        _: &ProjectRef,
+        action: BuildAction,
+    ) -> Result<PreparedRun, ApiError> {
+        if self.refuse.load(SeqCst) {
+            return Err(ApiError::new(ErrorCode::Forbidden, "Region is protected"));
+        }
+        let run = OperationId::generate();
+        self.prepared.lock().unwrap().push((run, action));
+        Ok(PreparedRun {
+            run,
+            revision: self.revision.load(SeqCst).to_string(),
+            effect: Effect {
+                area: Some([[0; 3], [1; 3]]),
+                volume: 8,
+                blocks: 8,
+                displays: 0,
+                chunks: 1,
+                notes: vec!["One note".into()],
+            },
+        })
+    }
+
+    fn export(
+        &self,
+        _: &Principal,
+        _: &ProjectRef,
+        _: Area,
+        _: [i32; 3],
+    ) -> Result<ExportedArea, ApiError> {
+        Ok(ExportedArea {
+            bytes: self.file.lock().unwrap().clone(),
+            notes: Vec::new(),
+        })
+    }
+
+    fn history(&self, _: &Principal, _: &ProjectRef) -> Result<Vec<HistoryEntry>, ApiError> {
+        Ok(vec![HistoryEntry {
+            number: 7,
+            at: atoll_types::Timestamp::now(),
+            blocks: 8,
+            displays: 0,
+            undone: false,
+        }])
+    }
+
+    fn run(&self, _: &Principal, run: OperationId) -> Result<RunState, ApiError> {
+        if self.cancelled.lock().unwrap().contains(&run) {
+            return Ok(RunState::Cancelled);
+        }
+        Ok(RunState::Running {
+            done: self.revision.fetch_add(1, SeqCst),
+            total: 100,
+        })
+    }
+
+    fn cancel(&self, _: &Principal, run: OperationId) -> Result<(), ApiError> {
+        self.cancelled.lock().unwrap().push(run);
+        Ok(())
+    }
+}
+
+struct Audit(Arc<AtomicBool>);
+
+impl AuditSink for Audit {
+    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+        if self.0.load(SeqCst) {
+            return Err(ApiError::new(ErrorCode::Unavailable, "Audit failed"));
+        }
+        Ok(())
+    }
+}
+
+struct Fixture {
+    registry: Registry,
+    store: Store,
+    fake: Arc<Fake>,
+    fail_audit: Arc<AtomicBool>,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        Self {
+            registry: Registry::standard().unwrap(),
+            store: Store::open(dir.path()).unwrap(),
+            fake: Arc::default(),
+            fail_audit: Arc::default(),
+            _dir: dir,
+        }
+    }
+
+    fn ctx(&self, scope: &str, grants: &[&str]) -> Context {
+        let mut principal = Principal::new("builder", grants.iter().copied());
+        principal.scope = scope.into();
+        Context::new(principal)
+            .with_service(WriteServices::new(
+                self.store.clone(),
+                Audit(self.fail_audit.clone()),
+            ))
+            .with_service(Builds(self.fake.clone()))
+    }
+
+    fn user(&self) -> Context {
+        self.ctx(SCOPE, &ALL)
+    }
+
+    async fn plan(&self, ctx: &Context, name: &str, input: &Value) -> Result<Call, ApiError> {
+        let mut call = Call {
+            input: input.clone(),
+            mode: Mode::Plan,
+            plan_id: None,
+        };
+        let plan = self.registry.dispatch(ctx, name, call.clone()).await?;
+        let plan: Plan = serde_json::from_value(plan).unwrap();
+        call.mode = Mode::Apply;
+        call.plan_id = Some(plan.plan_id);
+        Ok(call)
+    }
+
+    async fn change(&self, ctx: &Context, name: &str, input: &Value) -> Result<Value, ApiError> {
+        let call = self.plan(ctx, name, input).await?;
+        self.registry.dispatch(ctx, name, call).await
+    }
+
+    /// Every run that was asked to start so far.
+    async fn started(&self) -> Vec<OperationId> {
+        let mut events = self.store.subscribe_from(0);
+        let end = self.store.write(|tx| tx.append("test.end", ())).unwrap();
+        let mut runs = Vec::new();
+        while let Some(event) = events.recv().await.unwrap() {
+            if event.topic == RUN_TOPIC {
+                runs.push(
+                    serde_json::from_value::<RunRequest>(event.payload)
+                        .unwrap()
+                        .run,
+                );
+            }
+            if event.seq == end {
+                break;
+            }
+        }
+        runs
+    }
+}
+
+fn fill() -> Value {
+    json!({
+        "map": MapId::generate(),
+        "edit": {
+            "action": "fill",
+            "area": {"from": [0, 0, 0], "to": [1, 1, 1]},
+            "pattern": "stone",
+        },
+    })
+}
+
+/// A gzip stream with one stored block around a schematic without blocks.
+fn schem(width: u16) -> Vec<u8> {
+    fn tag(doc: &mut Vec<u8>, kind: u8, name: &str) {
+        doc.push(kind);
+        doc.extend((name.len() as u16).to_be_bytes());
+        doc.extend(name.as_bytes());
+    }
+    let mut doc = vec![10, 0, 0];
+    tag(&mut doc, 10, "Schematic");
+    for (name, value) in [
+        ("Version", 3_i32),
+        ("DataVersion", atoll_world::DATA_VERSION),
+    ] {
+        tag(&mut doc, 3, name);
+        doc.extend(value.to_be_bytes());
+    }
+    for (name, value) in [("Width", width), ("Height", 2), ("Length", 3)] {
+        tag(&mut doc, 2, name);
+        doc.extend(value.to_be_bytes());
+    }
+    doc.extend([0, 0]);
+
+    let mut crc = u32::MAX;
+    for byte in &doc {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    let len = doc.len() as u16;
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255, 1];
+    out.extend(len.to_le_bytes());
+    out.extend((!len).to_le_bytes());
+    out.extend(&doc);
+    out.extend((!crc).to_le_bytes());
+    out.extend(u32::from(len).to_le_bytes());
+    out
+}
+
+#[tokio::test]
+async fn an_applied_plan_starts_one_run_and_a_replay_returns_its_receipt() {
+    let f = Fixture::new();
+    let user = f.user();
+    let call = f.plan(&user, "build.edit", &fill()).await.unwrap();
+    assert!(f.started().await.is_empty(), "a plan starts nothing");
+
+    let output = f
+        .registry
+        .dispatch(&user, "build.edit", call.clone())
+        .await
+        .unwrap();
+    let run: OperationId = serde_json::from_value(output["run"].clone()).unwrap();
+    assert_eq!(f.started().await, [run]);
+    assert_eq!(f.fake.prepared.lock().unwrap().last().unwrap().0, run);
+
+    // The host refuses by now. The request still finds what it did.
+    f.fake.refuse.store(true, SeqCst);
+    let again = f.registry.dispatch(&user, "build.edit", call).await;
+    assert_eq!(again.unwrap(), output);
+    assert_eq!(f.started().await, [run]);
+}
+
+#[tokio::test]
+async fn a_changed_world_or_a_failed_commit_starts_nothing() {
+    let f = Fixture::new();
+    let user = f.user();
+    let call = f.plan(&user, "build.edit", &fill()).await.unwrap();
+    f.fake.revision.store(1, SeqCst);
+    let error = f
+        .registry
+        .dispatch(&user, "build.edit", call)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+
+    let call = f.plan(&user, "build.edit", &fill()).await.unwrap();
+    f.fake.refuse.store(true, SeqCst);
+    let error = f
+        .registry
+        .dispatch(&user, "build.edit", call)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    f.fake.refuse.store(false, SeqCst);
+
+    let call = f.plan(&user, "build.edit", &fill()).await.unwrap();
+    f.fail_audit.store(true, SeqCst);
+    let result = f.registry.dispatch(&user, "build.edit", call).await;
+    assert!(result.is_err());
+    f.fail_audit.store(false, SeqCst);
+    assert!(f.started().await.is_empty());
+}
+
+#[tokio::test]
+async fn undo_redo_history_and_cancel_reach_the_host() {
+    let f = Fixture::new();
+    let user = f.user();
+    let map = MapId::generate();
+    for (name, action) in [
+        ("build.undo", BuildAction::Undo(7)),
+        ("build.redo", BuildAction::Redo(7)),
+    ] {
+        f.change(&user.fresh(), name, &json!({"map": map, "number": 7}))
+            .await
+            .unwrap();
+        assert_eq!(f.fake.prepared.lock().unwrap().last().unwrap().1, action);
+    }
+    let runs = f.started().await;
+    assert_eq!(runs.len(), 2);
+
+    let read = async |name: &str, input: Value| {
+        f.registry
+            .dispatch(
+                &user.fresh(),
+                name,
+                Call {
+                    input,
+                    ..Call::default()
+                },
+            )
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        read("build.history", json!({"map": map})).await[0]["number"],
+        7
+    );
+    let run = json!({"run": runs[0]});
+    assert_eq!(read("build.run", run.clone()).await["state"], "running");
+    // The progress moves between the plan and the apply.
+    f.change(&user.fresh(), "build.cancel", &run).await.unwrap();
+    assert_eq!(read("build.run", run.clone()).await["state"], "cancelled");
+    let error = f
+        .change(&user.fresh(), "build.cancel", &run)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+}
+
+#[tokio::test]
+async fn grants_and_a_network_are_required() {
+    let f = Fixture::new();
+    let area = json!({"from": [0, 0, 0], "to": [1, 1, 1]});
+    let export = json!({
+        "map": MapId::generate(), "area": area, "asset": "demo:schematics/a.schem",
+    });
+    *f.fake.file.lock().unwrap() = schem(1);
+    for (ctx, name, input) in [
+        (f.ctx(SCOPE, &["maps.read"]), "build.edit", fill()),
+        (f.ctx("local", &ALL), "build.edit", fill()),
+        (f.ctx("local", &ALL), "build.export", export.clone()),
+        (
+            f.ctx(SCOPE, &["maps.read", "maps.write"]),
+            "build.export",
+            export,
+        ),
+    ] {
+        let error = f.plan(&ctx, name, &input).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden, "{name}");
+    }
+    assert!(f.fake.prepared.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_export_enters_the_library_and_can_be_pasted() {
+    let f = Fixture::new();
+    let user = f.user();
+    let path = "demo:schematics/tower.schem";
+    *f.fake.file.lock().unwrap() = schem(4);
+    let mut input = json!({
+        "map": MapId::generate(),
+        "area": {"from": [0, 0, 0], "to": [3, 1, 2]},
+        "asset": path,
+    });
+    let entry = f
+        .change(&user.fresh(), "build.export", &input)
+        .await
+        .unwrap();
+    assert_eq!(entry["kind"], "schematic");
+    assert_eq!(entry["metadata"]["schematic"]["size"], json!([4, 2, 3]));
+    let (hash, bytes) = assets::schematic(&f.store, SCOPE, path).unwrap();
+    assert_eq!(bytes, schem(4));
+    assert_eq!(entry["hash"], hash.to_string());
+    assert!(assets::schematic(&f.store, "network:other", path).is_err());
+    // It is no input of a resource pack.
+    assert!(
+        f.store
+            .read(|tx| assets::bindings(tx, SCOPE))
+            .unwrap()
+            .is_empty()
+    );
+
+    let taken = f.plan(&user.fresh(), "build.export", &input).await;
+    assert_eq!(taken.unwrap_err().code, ErrorCode::Conflict);
+    input["replace"] = json!(true);
+    *f.fake.file.lock().unwrap() = schem(5);
+    f.change(&user.fresh(), "build.export", &input)
+        .await
+        .unwrap();
+    assert_eq!(
+        assets::schematic(&f.store, SCOPE, path).unwrap().1,
+        schem(5)
+    );
+
+    let mut paste = fill();
+    paste["edit"] = json!({"action": "schematic", "asset": path, "to": [0, 64, 0]});
+    f.change(&user.fresh(), "build.edit", &paste).await.unwrap();
+    let last = f.fake.prepared.lock().unwrap().last().cloned().unwrap().1;
+    assert!(
+        matches!(last, BuildAction::Edit { file: Some(file), .. } if *file == schem(5)),
+        "the host gets the bytes of the library"
+    );
+}
+
+#[tokio::test]
+async fn an_uploaded_schematic_is_checked_before_it_enters_the_library() {
+    let f = Fixture::new();
+    let user = f.user();
+    let mut damaged = schem(2);
+    damaged.truncate(40);
+    for (bytes, valid) in [(damaged, false), (schem(2), true)] {
+        let receipt = Uploads::default()
+            .receive(
+                &f.store,
+                &user.principal,
+                UploadKind::Asset,
+                Some("a.schem".into()),
+                bytes.as_slice(),
+            )
+            .unwrap();
+        let input = json!({
+            "upload": receipt.upload,
+            "path": "demo:schematics/a.schem",
+            "used_as": "schematic",
+        });
+        let result = f.change(&user.fresh(), "asset.register", &input).await;
+        assert_eq!(result.is_ok(), valid, "{result:?}");
+        assert_eq!(
+            assets::schematic(&f.store, SCOPE, "demo:schematics/a.schem").is_ok(),
+            valid
+        );
+    }
+}

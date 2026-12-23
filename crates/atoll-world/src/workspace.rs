@@ -1,11 +1,11 @@
 //! Fenced build leases and the step 22 checkpoint handoff.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use atoll_store::{BlobId, ReadTransaction, Storage, Table, WriteTransaction};
 use serde::Deserialize;
 
-use crate::{MapId, MapStore, Result, WorldError, catalog, invalid, tree};
+use crate::{MapId, MapStore, ProtectedRegion, Result, WorldError, catalog, invalid, tree};
 
 type Branch = (String, MapId, String);
 // Table revisions stay unique even when an owner closes and reopens a branch.
@@ -57,13 +57,30 @@ pub struct WorkspaceGrant {
     workspace: Workspace,
     version: u64,
     head: BlobId,
-    editor: bool,
+    world: bool,
+    barred: Arc<[ProtectedRegion]>,
 }
 
 impl WorkspaceGrant {
-    /// Whether a checked visitor has edit authority for every affected region.
+    /// Whether the visitor may edit the whole world, with every region in it.
     pub fn editor(&self) -> bool {
-        self.editor
+        self.world && self.barred.is_empty()
+    }
+
+    /// Whether the visitor may edit the world outside the regions that name
+    /// other builders. Ask [`Self::permits`] for the place.
+    pub fn builder(&self) -> bool {
+        self.world
+    }
+
+    /// Whether the visitor may edit every block between two corners, both
+    /// included. One block inside a barred region refuses the whole area.
+    pub fn permits(&self, dimension: &str, min: [i32; 3], max: [i32; 3]) -> bool {
+        self.world
+            && !self
+                .barred
+                .iter()
+                .any(|region| region.reaches(dimension, min, max))
     }
 
     /// Check for a retired writer, changed terrain or revoked world policy.
@@ -81,25 +98,22 @@ impl WorkspaceGrant {
 
 impl MapStore {
     /// Resolve the authenticated actor's role for this branch. Vanilla edits
-    /// can affect neighboring blocks, so a restricted region makes the entire
-    /// visit read-only unless every applicable region permits edits.
+    /// can affect neighboring blocks, so only an actor whom every region
+    /// permits is an editor. Anybody else with the world's grant edits
+    /// through a host that checks [`WorkspaceGrant::permits`].
     pub fn workspace_grant(&self, workspace: &Workspace, actor: &str) -> Result<WorkspaceGrant> {
         let (scope, map, branch) = &workspace.key;
         Ok(self.store.read(|tx| {
             workspace.check(tx)?;
             let head = catalog::head(tx, scope, *map, branch)?;
             self.authorize_map(tx, scope, *map, actor, crate::MapAction::Read, head)?;
-            let editor =
-                match self.authorize_map(tx, scope, *map, actor, crate::MapAction::Edit, head) {
-                    Ok(()) => true,
-                    Err(WorldError::Forbidden) => false,
-                    Err(error) => return Err(error.into()),
-                };
+            let (world, barred) = self.edit_grants(tx, scope, *map, actor, head)?;
             Ok(WorkspaceGrant {
                 workspace: workspace.clone(),
                 head,
                 version: crate::access::policy_version(tx, scope, *map)?,
-                editor,
+                world,
+                barred: barred.into(),
             })
         })?)
     }
@@ -188,6 +202,10 @@ impl MapStore {
     /// the digest from that save, never a guess based on the mutable overlay.
     /// A COW save must bind to the exact exported base, even when no region
     /// changed. Use [Self::checkpoint_writable] for a complete writable save.
+    ///
+    /// No bulk edit may finish between that save and this call: the finished
+    /// edits of the session are marked as published here, also one that the
+    /// save does not hold.
     pub fn checkpoint(
         &self,
         workspace: &Workspace,
@@ -200,6 +218,7 @@ impl MapStore {
 
     /// Record a complete writable world, such as a generator's first save or
     /// an explicitly converted private copy. Never accept a partial overlay.
+    /// As for [Self::checkpoint], no bulk edit may finish after the save.
     pub fn checkpoint_writable(
         &self,
         workspace: &Workspace,

@@ -23,6 +23,8 @@ use crate::{
     state_from_name,
 };
 
+mod network;
+
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const GRACE: Duration = Duration::from_secs(10);
 const WAIT: Duration = Duration::from_secs(25);
@@ -299,10 +301,38 @@ async fn branch_grants_and_physics_are_local_and_revocable() -> Result {
             .await,
         Err(Error::Forbidden)
     ));
-    let reader = host.visit(writer(), id("Visitor")).await?;
-    assert!(matches!(reader.begin_edit(), Err(Error::Forbidden)));
+    // Barred from one region: a visitor with tools in hand, whose neighbor
+    // updates could cross the border, but a builder with bulk edits elsewhere.
+    let barred = host.visit(writer(), id("Visitor")).await?;
+    assert_eq!(barred.access.role(), Some(crate::BuildRole::Visitor));
+    let edit = barred.begin_edit()?;
+    for beside in [[5, 0, 0], [6, 0, 0]] {
+        assert!(matches!(
+            edit.set_block(beside, STONE).await,
+            Err(Error::Forbidden)
+        ));
+    }
+    edit.set_block([20, 0, 0], STONE).await?;
+    let crossing = Selection::new([5, 0, 0], [9, 0, 0]);
+    let wish = plan(&edit, crossing, fill("minecraft:stone")).await?;
+    assert!(matches!(
+        edit.prepare(wish, Arc::default()).await,
+        Err(Error::Edit(crate::edit::EditError::Forbidden))
+    ));
+    let seen = edit
+        .copy(crossing, Mask::Any, crossing.min(), Arc::default())
+        .await?;
+    assert!((0..5).all(|x| seen.get([x, 0, 0]).is_some_and(|cell| cell.state == 0)));
+    let outside = Selection::new([8, 0, 0], [12, 0, 0]);
+    let wish = plan(&edit, outside, fill("minecraft:stone")).await?;
+    let allowed = edit.prepare(wish, Arc::default()).await?;
+    let done = edit.apply(allowed, Arc::default()).await?;
+    assert_eq!(done.changed, outside.volume());
+    let number = done.number.ok_or("no number")?;
+    assert_eq!(edit.undo(number, Arc::default()).await?.changed, 5);
+    drop((edit, barred));
     assert!(second.begin_edit().is_ok());
-    drop((pending, first, reader, second));
+    drop((pending, first, second));
     for host in [host, other] {
         let now = Instant::now();
         assert!(host.evict_idle(now).await?.is_none());

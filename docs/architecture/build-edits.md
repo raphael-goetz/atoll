@@ -1,8 +1,8 @@
 # Bulk edits of build worlds
 
 `atoll-build` plans, journals and undoes bulk edits. `atoll-pumpkin` reads the
-world and writes the blocks. Commands, operations, the wand and Studio are
-adapters on top and are not part of this page.
+world and writes the blocks. Commands, the wand and the operations are thin
+adapters on top, see [How builders reach it](#how-builders-reach-it).
 
 ## Parts
 
@@ -21,8 +21,9 @@ finished edit, undo and redo raises. Changes come out in a fixed order that
 depends only on the plan and the world, so the preview and the edit agree.
 
 Limits, chunks, memory and permission are checked before a chunk is loaded and
-long before the first write. Permission is asked for the whole affected volume
-and again in every tick that writes. A plan that asks for the physics policy
+long before the first write. Permission is asked for the whole affected volume,
+then for every changed place before the journal starts, and again in every tick
+that writes. A plan that asks for the physics policy
 `Neighbors` is refused: it is not available yet.
 
 A chunk that an edit reads or writes is held loaded. Its saved displays are
@@ -230,7 +231,77 @@ left. The engine also never lets a command block land: it accepts one only from
 a player in creative mode, so the falling block drops as an item. A command
 block could otherwise start by itself, if its place has redstone power.
 
+## How builders reach it
+
+`atoll up` hosts the build worlds in its own process, because only that process
+owns the store. `BuildNetwork` in `crates/atoll-build/src/network.rs` keeps
+them:
+
+- A world opens on the first visit or operation. It is saved and closed 60
+  seconds after the last visit, edit and checked plan. The host looks every
+  five seconds.
+- An open world is a server of its own in the proxy's directory, marked as
+  hosted. It takes no lobby traffic and is named only by `/build open`. The
+  engine accepts only logins that the proxy forwards.
+- `/build` is answered in the proxy's process. No game server sees it. The
+  player acts as the staff account linked to the character, and every check
+  reads the link, the account and its roles again.
+- `crates/atoll/src/up/build.rs` joins the three. `atoll-build` does not know
+  the proxy or the account system.
+- The host is the only one of its store. A branch that is still claimed when it
+  opens was left by a host that has stopped. The host takes the claim over and
+  continues from the last saved revision. The files of the lost session stay
+  under `build/` in the data directory.
+
+An operation prepares the edit, which gives the plan, and prepares it again to
+apply it. The transaction that writes the audit record also puts the start of
+the run into the outbox. The host starts a run only from there, so no edit
+changes a block without a record. A checked edit that nobody starts is dropped
+after 60 seconds, and each caller has at most two.
+
+A command in the game takes the same way without a stored plan. If the edit
+covers more than 32,768 blocks, the builder reads volume, changes, displays and
+chunks and has to type `/build confirm`. The number is a cube of 32 blocks:
+larger than what one places by eye, small enough that a slip with a corner is
+noticed. An undo does not ask. An edit through the API always has its plan.
+Edits in the game are in the edit history, not in the audit log.
+
+The [builder's guide](../guide/building.md) has the commands and the grammar of
+patterns and masks. `crates/atoll-build/src/syntax.rs` reads both.
+
+A ball or a column is a fill of its bounding box with a mask for the shape. So
+it is one edit, one undo, and subject to the same checks.
+
+## Regions
+
+The map's access policy can bar an account from single protected regions. The
+grant of a build session holds the regions that bar its actor. The regions are
+those of the revision that is open. A new policy ends every open grant, so the
+builder has to enter again.
+
+An edit is refused if its volume shares a block with a region that bars the
+builder, even if a mask would leave that block alone. An undo and a redo ask
+for each changed block and display, because the policy may be newer than the
+edit. Nothing is written in either case.
+
+Somebody barred from any region has the role of a visitor for everything done
+by hand. A block placed by hand updates its neighbors, and an update does not
+stop at a border.
+
+## Export
+
+`build.export` copies an area and writes it as a Sponge v3 schematic with block
+entities and displays. The file is checked by the same reader that imports it.
+A custom block is saved as the plain block that shows it, and the plan says so.
+Air inside the area is written as air.
+
 ## Known limits
+
+- An error while the last save sets the published mark stops the publication.
+  The save then stays in its directory, which no host opens again. The next
+  visit continues from the revision before.
+- One world has one bulk edit at a time. Others wait.
+- After an edit, map previews are not drawn again until the world is saved.
 
 - The largest edit is 2,097,152 blocks and 1,024 chunks. A host can only lower
   that.

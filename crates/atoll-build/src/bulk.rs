@@ -232,6 +232,25 @@ impl States for Live {
 }
 
 impl Target for Live {
+    fn permits(&self, changes: &Changes) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let access = &session.access;
+        // Nearly everybody may build everywhere, so ask for the world first.
+        access.edit().is_ok()
+            && (access.grant.editor()
+                || changes
+                    .blocks
+                    .iter()
+                    .map(|change| change.pos)
+                    .chain(changes.displays.iter().map(|change| {
+                        let position = change.display().position;
+                        position.map(|n| n.floor() as i32)
+                    }))
+                    .all(|pos| access.reaches(pos, pos)))
+    }
+
     fn hold(&mut self, chunks: &[[i32; 2]], authority: Authority) -> Result<()> {
         self.held.retain(|chunk, _| chunks.contains(chunk));
         for &[x, z] in chunks {
@@ -325,11 +344,11 @@ impl Target for Live {
     }
 }
 
-/// Whether the builder may change everything in a volume. The one place to
-/// ask per region later: today a build session belongs to editors of the
-/// whole map, and everybody else is a visitor.
-fn permits(access: &Access, _area: &Selection) -> bool {
-    access.edit().is_ok()
+/// Whether the builder may change everything in a volume. One block of it in
+/// a region that bars them refuses the whole volume, so that nothing of the
+/// edit is written.
+fn permits(access: &Access, area: &Selection) -> bool {
+    access.edit().is_ok() && access.reaches(area.min(), area.max())
 }
 
 impl Edit {

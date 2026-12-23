@@ -395,15 +395,21 @@ struct LinkCode {
     expires_at: Timestamp,
 }
 
-struct LinkCharacter;
+/// Builders need their character linked for `/build`, but not the right to
+/// observe players. So the same code has a second name and grant.
+struct LinkCharacter<const BUILDER: bool>;
 
-impl Operation for LinkCharacter {
+impl<const BUILDER: bool> Operation for LinkCharacter<BUILDER> {
     type Input = Empty;
     type Output = LinkCode;
-    const NAME: &'static str = "observe.link";
+    const NAME: &'static str = if BUILDER {
+        "build.link"
+    } else {
+        "observe.link"
+    };
     const SUMMARY: &'static str = "Create a code that links your staff character";
-    const DESCRIPTION: &'static str = "Returns a command to type in the game with the character you want to use for spectate and teleport. The game then names your account and asks that player to confirm. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.";
-    const CAPABILITY: &'static str = OBSERVE_GRANT;
+    const DESCRIPTION: &'static str = "Returns a command to type in the game with the character you want to use for spectate, teleport and build commands. The game then names your account and asks that player to confirm. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.";
+    const CAPABILITY: &'static str = if BUILDER { "maps.write" } else { OBSERVE_GRANT };
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
 }
@@ -423,7 +429,7 @@ fn link_owner(
     Ok((network, account, staff))
 }
 
-impl Mutation for LinkCharacter {
+impl<const BUILDER: bool> Mutation for LinkCharacter<BUILDER> {
     const ONE_TIME_OUTPUT: bool = true;
 
     fn preview(
@@ -982,7 +988,8 @@ impl Authenticator {
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(List)?;
     registry.register_read(GetObservation)?;
-    registry.register_mutation(LinkCharacter)?;
+    registry.register_mutation(LinkCharacter::<false>)?;
+    registry.register_mutation(LinkCharacter::<true>)?;
     registry.register_mutation(StartObservation)?;
     registry.register_mutation(StopObservation)?;
     atoll_ops::chat::register_stream::<Service>(registry)

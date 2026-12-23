@@ -32,6 +32,8 @@ struct World {
     held: usize,
     /// Stop after the step of a save instead of before it.
     late: bool,
+    /// A region the builder may not change.
+    barred: Option<Selection>,
 }
 
 impl World {
@@ -66,6 +68,11 @@ impl View for World {
 }
 
 impl Target for World {
+    fn permits(&self, changes: &Changes) -> bool {
+        self.barred
+            .is_none_or(|barred| changes.blocks.iter().all(|c| !barred.contains(c.pos)))
+    }
+
     fn hold(&mut self, chunks: &[[i32; 2]], _: Authority) -> Result<()> {
         self.alive()?;
         self.held = self.held.max(chunks.len());
@@ -523,6 +530,29 @@ fn cancelling_and_losing_the_permission_restore_the_world() -> TestResult {
     let result = apply(&journal, &mut world, "one", edit, &Progress::default());
     assert!(matches!(result, Err(Error::Forbidden)));
     assert_eq!(world.grid.writes, 0);
+    Ok(())
+}
+
+#[test]
+fn an_undo_across_a_new_border_writes_nothing() -> TestResult {
+    let fixture = Fixture::new()?;
+    let journal = fixture.journal();
+    let mut world = World::new(Grid::default());
+    let area = Selection::new([0, 0, 0], [9, 0, 0]);
+    let prepared = prepare(&journal, &world, area, stone())?;
+    let progress = Progress::default();
+    let number = apply(&journal, &mut world, "builder", prepared, &progress)?
+        .number
+        .ok_or("no number")?;
+    let (before, writes) = (world.grid.clone(), world.written);
+    // One of the ten blocks lies in a region that was closed since.
+    world.barred = Some(Selection::new([9, 0, 0], [20, 9, 9]));
+    let refused = undo(&journal, &mut world, "builder", number, &progress);
+    assert!(matches!(refused, Err(Error::Edit(EditError::Forbidden))));
+    assert_eq!((&world.grid, world.written), (&before, writes));
+    world.barred = None;
+    undo(&journal, &mut world, "builder", number, &progress)?;
+    assert_eq!(world.grid, Grid::default());
     Ok(())
 }
 

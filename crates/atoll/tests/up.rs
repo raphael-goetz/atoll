@@ -1865,3 +1865,258 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
     );
     Ok(())
 }
+
+/// Give a command and read until the answer holds this text.
+async fn answer(bot: &mut Bot, command: &str, text: &str) -> Result<String> {
+    bot.command(command).await?;
+    let seen = until(bot, |seen| {
+        seen.last().is_some_and(
+            |event| matches!(event, BotEvent::SystemMessage(line) if line.contains(text)),
+        )
+    })
+    .await
+    .with_context(|| format!("/{command}"))?;
+    match seen.last() {
+        Some(BotEvent::SystemMessage(line)) => Ok(line.clone()),
+        _ => anyhow::bail!("/{command} was not answered"),
+    }
+}
+
+/// Read until the client was told that every one of these blocks has a state
+/// that `wanted` accepts.
+async fn blocks(bot: &mut Bot, area: [[i32; 3]; 2], wanted: impl Fn(u16) -> bool) -> Result<()> {
+    let [min, max] = area;
+    let mut left: std::collections::HashSet<[i32; 3]> = (min[0]..=max[0])
+        .flat_map(|x| (min[1]..=max[1]).map(move |y| [x, y]))
+        .flat_map(|[x, y]| (min[2]..=max[2]).map(move |z| [x, y, z]))
+        .collect();
+    timeout(WAIT, async {
+        while !left.is_empty() {
+            if let BotEvent::BlocksChanged { states, .. } = bot.events().recv().await? {
+                for (pos, state) in states {
+                    if wanted(state) {
+                        left.remove(&pos);
+                    }
+                }
+            }
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .with_context(|| format!("still waiting for {left:?}"))?
+}
+
+/// The final state of a build run.
+async fn build_run(staff: &Client, run: &Value) -> Result<Value> {
+    timeout(WAIT, async {
+        loop {
+            let state = staff.read::<Value>("build.run", run).await?.output;
+            if !matches!(state["state"].as_str(), Some("waiting" | "running")) {
+                return anyhow::Ok(state);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .context("waiting for a build run")?
+}
+
+// MP-005, MP-010, MP-013, MP-015: what a builder can do on a network that
+// `atoll up` started, with nothing but a client and an account.
+#[tokio::test]
+async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let owner = ready.studio(&password).await?;
+    let scope = Scope::Network(ready.network_id);
+    let staff = owner.clone().with_scope(scope.clone());
+
+    let mut builders = Vec::new();
+    for handle in ["mason", "carver"] {
+        let secret = OperationId::generate().to_string();
+        let account = change(
+            &owner,
+            "account.create",
+            json!({"handle": handle, "display_name": handle, "password": secret}),
+        )
+        .await?;
+        let role = json!({"account_id": account, "scope": scope, "role": "builder"});
+        change(&owner, "role.assign", role).await?;
+        builders.push((account, staff_login(&ready, handle, &secret).await?));
+    }
+    let map = change(
+        &staff,
+        "map.create",
+        json!({"name": "Castle", "generator": "flat"}),
+    )
+    .await?["id"]
+        .clone();
+
+    // A character without an account gets no further than the command.
+    let mut stranger = Bot::connect(ready.public, BotOptions::named("Stranger")).await?;
+    answer(
+        &mut stranger,
+        "build open Castle",
+        "Link your staff account",
+    )
+    .await?;
+    answer(&mut stranger, "build fill stone", "Open a project first").await?;
+
+    let mut bots = Vec::new();
+    for (name, (_, client)) in ["Mason", "Carver"].into_iter().zip(&builders) {
+        let options = BotOptions {
+            observe_chunks: true,
+            ..BotOptions::named(name)
+        };
+        let mut bot = Bot::connect(ready.public, options).await?;
+        located(&staff, name).await?;
+        let code = change(client, "build.link", json!({})).await?;
+        let command = code["command"].as_str().context("no link command")?;
+        answer(&mut bot, command.trim_start_matches('/'), "/link confirm").await?;
+        answer(&mut bot, "link confirm", "now linked").await?;
+        answer(&mut bot, "build open Castle", "You are in Castle.").await?;
+        bots.push(bot);
+    }
+    let [mason, carver] = &mut bots[..] else {
+        anyhow::bail!("two builders");
+    };
+
+    // Two clicks with the wand select three blocks of the ground. The fill
+    // happens three blocks higher, where the world is empty.
+    answer(mason, "build wand", "Left click sets corner 1").await?;
+    let [x, y, z] = mason.position().map(|n| n.floor() as i32);
+    mason.dig([x + 2, y - 1, z], 1).await?;
+    until(mason, |seen| told(seen, "Corner 1: ")).await?;
+    mason.use_item_on([x + 4, y - 1, z], 1).await?;
+    until(mason, |seen| told(seen, "3 x 1 x 1, 3 blocks")).await?;
+    answer(mason, "build shift 4 up", "3 blocks").await?;
+    let area = [[x + 2, y + 3, z], [x + 4, y + 3, z]];
+    answer(mason, "build fill white_wool", "Done: 3 changes, edit 1").await?;
+    blocks(carver, area, |state| state != 0).await?;
+    answer(mason, "build undo", "Edit 1 undone: 3 changes").await?;
+    blocks(carver, area, |state| state == 0).await?;
+
+    // The same project through the API, with the same history.
+    let mason_api = &builders[0].1;
+    let edit = json!({"map": map, "edit": {"action": "fill", "pattern": "stone",
+        "area": {"from": area[0], "to": area[1]}}});
+    let run = change(mason_api, "build.edit", edit).await?;
+    let done = build_run(mason_api, &run).await?;
+    assert_eq!(
+        (&done["state"], &done["changed"]),
+        (&json!("done"), &json!(3))
+    );
+    blocks(carver, area, |state| state != 0).await?;
+    let history = mason_api
+        .read::<Vec<Value>>("build.history", &json!({"map": map}))
+        .await?
+        .output;
+    let undone: Vec<_> = history.iter().map(|edit| edit["undone"].clone()).collect();
+    assert_eq!(undone, [json!(true), json!(false)]);
+
+    // Into the library, and from there back into the world.
+    let asset = "castle:schematics/beam.schem";
+    let export = json!({"map": map, "asset": asset,
+        "area": {"from": area[0], "to": area[1]}});
+    let saved = change(mason_api, "build.export", export).await?;
+    assert_eq!(saved["path"], asset);
+    answer(carver, &format!("build load {asset}"), "Loaded: 3 x 1 x 1").await?;
+    let pasted = answer(carver, "build paste turn 1", "Done: ").await?;
+    ensure!(pasted.contains("Done: 3 changes"), "{pasted}");
+    answer(carver, "build undo", "3 changes").await?;
+
+    // Everybody leaves, the world is saved, and the owner closes a region.
+    for bot in [&mut *mason, &mut *carver] {
+        answer(bot, "build leave", "Back to the lobby").await?;
+    }
+    let shown = timeout(Duration::from_secs(150), async {
+        loop {
+            let shown = staff
+                .read::<Value>("map.metadata", &json!({"map": map, "branch": "main"}))
+                .await?
+                .output;
+            // The first revision came from the generator.
+            let mut metadata = shown["metadata"].clone();
+            metadata["regions"]["keep"] = json!({
+                "dimension": "minecraft:overworld", "priority": 1, "rules": {},
+                "shape": {"kind": "cuboid", "bounds": {
+                    "min": [x + 4, y, z], "max": [x + 9, y + 9, z + 5]}},
+            });
+            let input = json!({"map": map, "branch": "main",
+                "revision": shown["revision"], "metadata": metadata});
+            match change(&staff, "map.metadata.update", input).await {
+                Ok(saved) => return anyhow::Ok(saved),
+                // The build world still holds the branch.
+                Err(_) => sleep(Duration::from_secs(1)).await,
+            }
+        }
+    })
+    .await
+    .context("waiting for the build world to be saved")??;
+    ensure!(shown["revision"].is_string(), "{shown}");
+    let accounts = owner
+        .read::<Value>("account.list", &json!({}))
+        .await?
+        .output;
+    let admin = accounts
+        .as_array()
+        .or_else(|| accounts["accounts"].as_array())
+        .and_then(|rows| rows.iter().find(|row| row["handle"] == "owner"))
+        .and_then(|row| row["id"].as_str())
+        .with_context(|| format!("no owner in {accounts}"))?;
+    let ids: Vec<_> = builders
+        .iter()
+        .map(|(id, _)| id.as_str().context("no account ID"))
+        .collect::<Result<_>>()?;
+    let world = json!({admin: ["admin"], ids[0]: ["read", "edit"], ids[1]: ["read", "edit"]});
+    let keep = json!({admin: ["admin"], ids[0]: ["read"], ids[1]: ["read", "edit"]});
+    let policy = json!({"map": map, "version": 0,
+        "policy": {"world": world, "regions": {"keep": keep}}});
+    change(&staff, "map.access.set", policy).await?;
+
+    for bot in [&mut *mason, &mut *carver] {
+        answer(bot, "build open Castle", "You are in Castle.").await?;
+    }
+    // One of these three blocks lies in the region, so none may change. The
+    // blocks beside it may.
+    let corners = |[a, b]: [[i32; 3]; 2]| {
+        [(1, a), (2, b)].map(|(n, [x, y, z])| format!("build corner {n} {x} {y} {z}"))
+    };
+    let high = [[x + 2, y + 5, z], [x + 4, y + 5, z]];
+    for corner in corners(high) {
+        answer(mason, &corner, "Corner").await?;
+    }
+    answer(mason, "build fill glass", "closed to you").await?;
+    answer(mason, "build shrink 1 east", "2 blocks").await?;
+    answer(mason, "build fill glass", "Done: 2 changes").await?;
+    // The other builder saw the two and not the third, and may finish it.
+    let two = [high[0], [high[1][0] - 1, high[1][1], high[1][2]]];
+    let mut seen = Vec::new();
+    timeout(WAIT, async {
+        while !(two[0][0]..=two[1][0]).all(|x| seen.contains(&[x, two[0][1], two[0][2]])) {
+            if let BotEvent::BlocksChanged { states, .. } = carver.events().recv().await? {
+                seen.extend(
+                    states
+                        .into_iter()
+                        .filter(|(_, s)| *s != 0)
+                        .map(|(pos, _)| pos),
+                );
+            }
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("waiting for the allowed blocks")??;
+    ensure!(!seen.contains(&high[1]), "a closed block changed: {seen:?}");
+    for corner in corners(high) {
+        answer(carver, &corner, "Corner").await?;
+    }
+    answer(carver, "build fill glass", "Done: 1 change,").await?;
+
+    for bot in bots {
+        bot.disconnect().await?;
+    }
+    stranger.disconnect().await?;
+    network.shutdown().await
+}

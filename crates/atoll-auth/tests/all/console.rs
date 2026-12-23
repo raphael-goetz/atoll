@@ -535,6 +535,17 @@ async fn a_code_from_studio_links_the_character_that_types_it_once() {
 
     let owner = f.host.auth.login("owner", &f.password, "fixture").unwrap();
     let admin = f.host.scoped(&owner, None);
+    // A builder links a character without the right to observe players.
+    let mason = f.host.account(&admin, "mason", "builder").await;
+    let mason = f.host.staff(&mason);
+    let refused = f.host.plan(&mason, "observe.link", &json!({})).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+    let own = f
+        .host
+        .change(&mason, "build.link", json!({}))
+        .await
+        .unwrap();
+    assert!(own["command"].as_str().unwrap().starts_with("/link "));
     let scout = f.host.account(&admin, "scout", "moderator").await;
     let staff = f.host.staff(&scout);
     let game = f
