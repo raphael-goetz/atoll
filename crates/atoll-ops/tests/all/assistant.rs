@@ -1526,6 +1526,13 @@ async fn verify_reports_a_reference_to_an_entry_that_was_retired() {
     user.configure(local(&fake)).await;
     let opened = open_draft(&user).await;
     let draft = &opened["draft_id"];
+    let empty = user
+        .turn(json!({"mode":"verify","draft_id":draft}))
+        .await
+        .unwrap();
+    let findings = empty["verification"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{empty}");
+    assert_eq!(findings[0]["check"], "kraken.review.request");
     user.change(
         "kraken.draft.add",
         json!({"draft_id":draft,"expected":opened["edit_version"],"key":"demo:shop",

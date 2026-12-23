@@ -24,7 +24,7 @@ use atoll_ai::{
     OpenAiCompatible, OperationProposal, Pricing, ProviderKind, ProviderSettings, Rejection,
     Reservation, Role, Step, StepResult, TurnError, Usage,
 };
-use atoll_kraken::{DiffTarget, DraftId, Kraken, ListFilter, Schema, builtin};
+use atoll_kraken::{DiffTarget, DraftId, Kraken, ListFilter, ReleaseKind, Schema, builtin};
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, Impact, OperationId};
 use schemars::JsonSchema;
@@ -944,7 +944,7 @@ pub struct DraftFinding {
     /// JSON Pointer of the field in the entry's payload. Empty for the whole
     /// entry.
     pub field: String,
-    /// Operation that found it.
+    /// Operation that found it, or that refuses the draft for it.
     pub check: String,
 }
 
@@ -1592,6 +1592,10 @@ async fn verify(
     let version = draft.edit_version;
     // (check, entry, path, message)
     let mut problems: Vec<(&str, Option<ContentId>, String, String)> = Vec::new();
+    if draft.kind == ReleaseKind::Changes && draft.changes.is_empty() {
+        let message = "It has no changes yet, so nobody can review it";
+        problems.push(("kraken.review.request", None, String::new(), message.into()));
+    }
     for check in CHECKS {
         let input = match check {
             "pack.check" => json!({"source": {"draft": draft_id}}),
@@ -1630,7 +1634,6 @@ async fn verify(
         .unwrap_or_default();
     // A check names an entry that is not there. The mistake is in the entry
     // that refers to it.
-    let mut problems = problems;
     for (_, entry, path, message) in &mut problems {
         let Some(missing) = entry.filter(|id| !entries.contains_key(id)) else {
             continue;
