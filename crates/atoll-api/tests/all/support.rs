@@ -83,7 +83,14 @@ async fn staff_hear_about_messages_and_no_token_answers_a_player() {
     let claim = json!({"id": id, "expected_revision": 1});
     change(&staff, "support.claim", claim).await;
     let input = json!({"id": id, "key": OperationId::generate(), "body": "From a machine"});
-    let grants = ["support.read", "support.respond", "support.assign"];
+    let note = json!({"id": id, "key": OperationId::generate(), "body": "Known problem"});
+    change(&staff, "support.note.add", note.clone()).await;
+    let grants = [
+        "support.read",
+        "support.respond",
+        "support.assign",
+        "support.notes",
+    ];
     let token = async |kind: &str| {
         let request = json!({
             "kind": kind, "label": "test", "scope": scope, "capabilities": grants,
@@ -100,7 +107,17 @@ async fn staff_hear_about_messages_and_no_token_answers_a_player() {
         .with_scope(scope.clone());
     let get = json!({"id": id, "limit": 10});
     let read = script.read::<Value>("support.get", &get).await.unwrap();
-    assert_eq!(read.output["messages"][0]["body"], "I lost my items");
+    let withheld = |read: &str| {
+        assert!(read.contains("needs a staff session"), "{read}");
+        assert!(!read.contains("I lost my items"), "{read}");
+    };
+    withheld(&read.output.to_string());
+    assert_eq!(read.output["ticket"]["state"], "assigned");
+    let refused = script.plan("support.note.add", &note).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden);
+    let notes = json!({"id": id});
+    let refused = script.read::<Value>("support.note.list", &notes).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
     let refused = script.plan("support.reply", &input).await.unwrap_err();
     assert_eq!(refused.code, ErrorCode::Forbidden);
     // A plan of the staff session does not help the token.
@@ -141,19 +158,32 @@ async fn staff_hear_about_messages_and_no_token_answers_a_player() {
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     assert!(tools.contains(&"support_get"), "{tools:?}");
-    for hidden in ["support_reply", "support_send", "support_note_add"] {
+    for hidden in ["support_reply", "support_send", "support_note"] {
         let offered = tools.iter().any(|tool| tool.starts_with(hidden));
         assert!(!offered, "{tools:?}");
     }
-    let call = json!({"name": "support_reply_plan", "arguments": input});
-    let answer = rpc("tools/call", call).await;
-    assert!(
-        answer.get("error").is_some() || answer["result"]["isError"] == true,
-        "{answer}"
-    );
+    let call = json!({"name": "support_get", "arguments": get});
+    let read = rpc("tools/call", call).await;
+    assert!(read["result"]["isError"] != true, "{read}");
+    withheld(&read.to_string());
+    for (tool, arguments) in [
+        ("support_reply_plan", &input),
+        ("support_note_add_plan", &note),
+        ("support_note_list", &notes),
+    ] {
+        let call = json!({"name": tool, "arguments": arguments});
+        let answer = rpc("tools/call", call).await;
+        assert!(
+            answer.get("error").is_some() || answer["result"]["isError"] == true,
+            "{tool}: {answer}"
+        );
+    }
 
     let thread = staff.read::<Value>("support.get", &get).await.unwrap();
     assert_eq!(thread.output["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(thread.output["messages"][0]["body"], "I lost my items");
+    let kept = staff.read::<Value>("support.note.list", &notes).await;
+    assert_eq!(kept.unwrap().output.as_array().unwrap().len(), 1);
     // The person whose conversation it is can still answer.
     change(&staff, "support.reply", input).await;
     let thread = staff.read::<Value>("support.get", &get).await.unwrap();

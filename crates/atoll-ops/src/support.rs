@@ -28,10 +28,12 @@ use crate::{
 
 const READ: &str = "support.read";
 const RESPOND: &str = "support.respond";
-/// Give conversations to others, escalate, and act on those of others.
+/// Give conversations to others, and escalate or act on those of others.
 const ASSIGN: &str = "support.assign";
 /// Read and write private staff notes.
 const NOTES: &str = "support.notes";
+/// Stands in for message text that the caller may not read.
+const WITHHELD: &str = "[Message text needs a staff session]";
 /// Inbox query. A live subscription to it reports every change to a
 /// conversation of the network, without saying which.
 pub const LIST: &str = "support.list";
@@ -145,7 +147,7 @@ impl Operation for Get {
     type Output = Thread;
     const NAME: &'static str = "support.get";
     const SUMMARY: &'static str = "Read one support conversation";
-    const DESCRIPTION: &'static str = "Returns the state, its history and the messages in order. Fetching it from a staff session marks the player's messages as delivered to staff. Staff notes are not included. Read them with support.note.list.";
+    const DESCRIPTION: &'static str = "Returns the state, its history and the messages in order. Fetching it from a staff session marks the player's messages as delivered to staff. API tokens, agents and the assistant get every message without its text, which needs a staff session. Staff notes are not included.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = READ;
     const IDEMPOTENT: bool = true;
@@ -168,14 +170,19 @@ impl ReadOperation for Get {
             )?)
         })?;
         thread.actions.retain(|action| match action {
-            Action::Assign | Action::Escalate => viewer.assigns,
+            Action::Assign => viewer.assigns,
+            Action::Escalate => viewer.assigns || ctx.principal.allows(RESPOND),
             Action::Reply => ctx.principal.allows(RESPOND) && person(ctx),
             _ => ctx.principal.allows(RESPOND),
         });
-        // An agent that summarizes a conversation is not staff reading it.
-        if let Some(newest) = thread.messages.last()
+        // What a player wrote to staff is not for machines, and a machine that
+        // fetches it is not staff reading it.
+        if !person(ctx) {
+            for message in &mut thread.messages {
+                WITHHELD.clone_into(&mut message.body);
+            }
+        } else if let Some(newest) = thread.messages.last()
             && newest.seq > thread.ticket.staff_delivered
-            && person(ctx)
         {
             let seq = newest.seq;
             store.write(|tx| Ok(support::fetched(tx, network, input.id, seq)?))?;
@@ -263,6 +270,18 @@ impl StepInput for Wait {
     }
 }
 
+// Two duties can escalate: the owner who answers, and whoever assigns. One
+// capability cannot name both. Whose conversation it is, the domain checks.
+fn escalates(ctx: &Context, step: Step) -> Result<(), ApiError> {
+    if step == Step::Escalate && !ctx.principal.allows(RESPOND) && !ctx.principal.allows(ASSIGN) {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Escalating needs support.respond or support.assign",
+        ));
+    }
+    Ok(())
+}
+
 fn plan_step(
     ctx: &Context,
     input: &impl StepInput,
@@ -270,6 +289,7 @@ fn plan_step(
     tx: &impl ReadTransaction,
 ) -> Result<Preview, ApiError> {
     let (network, account) = staff(ctx)?;
+    escalates(ctx, step)?;
     let (id, revision) = input.target();
     let ticket = support::inspect(tx, network, id, revision, actor(ctx, account), step)?;
     if let Step::Assign(assignee) = step
@@ -300,6 +320,7 @@ fn apply_step(
     tx: &mut WriteTx,
 ) -> Result<Receipt, ApiError> {
     let (network, account) = staff(ctx)?;
+    escalates(ctx, step)?;
     let (id, revision) = input.target();
     let actor = actor(ctx, account);
     let ticket = support::change(tx, network, id, revision, actor, step, Timestamp::now())?;
@@ -398,11 +419,11 @@ step!(
 step!(
     Escalate,
     "support.escalate",
-    ASSIGN,
+    READ,
     Change,
     |_| Step::Escalate,
     "Escalate a support conversation",
-    "Removes the owner. Only someone with support.assign can take or assign an escalated conversation."
+    "Removes the owner. The owner needs support.respond for this, everyone else support.assign. Only someone with support.assign can take or assign an escalated conversation."
 );
 step!(
     Resolve,
@@ -457,13 +478,14 @@ impl Operation for Reply {
     const IDEMPOTENT: bool = true;
 }
 
-fn writer(ctx: &Context) -> Result<(atoll_types::NetworkId, AccountId), ApiError> {
+// Replies and notes belong to people, at both ends.
+fn human(ctx: &Context) -> Result<(atoll_types::NetworkId, AccountId), ApiError> {
     if !person(ctx) {
         return Err(ApiError::new(
             ErrorCode::Forbidden,
-            "Only a staff member can write to a player",
+            "Only a staff member in a session of their own can do this",
         )
-        .with_guidance("Send the reply yourself from a staff session, for example in Studio."));
+        .with_guidance("Do it yourself from a staff session, for example in Studio."));
     }
     staff(ctx)
 }
@@ -483,7 +505,7 @@ impl Mutation for Reply {
         input: &ReplyInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let (network, account) = writer(ctx)?;
+        let (network, account) = human(ctx)?;
         // Not bound to the revision: a player who writes meanwhile must not
         // block the answer. Ownership is checked again on commit.
         support::inspect_reply(tx, network, input.id, account, input.key, &input.body)?;
@@ -494,7 +516,7 @@ impl Mutation for Reply {
     }
 
     fn apply(&self, ctx: &Context, input: ReplyInput, tx: &mut WriteTx) -> Result<Sent, ApiError> {
-        let (network, account) = writer(ctx)?;
+        let (network, account) = human(ctx)?;
         support::reply(
             tx,
             network,
@@ -533,7 +555,7 @@ impl Operation for AddNote {
     type Output = NoteReceipt;
     const NAME: &'static str = "support.note.add";
     const SUMMARY: &'static str = "Add a private staff note to a support conversation";
-    const DESCRIPTION: &'static str = "Players never see notes. They are stored apart from the messages and no player operation can read them.";
+    const DESCRIPTION: &'static str = "Needs a staff session. Players never see notes. They are stored apart from the messages and no player operation can read them.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = NOTES;
     const IDEMPOTENT: bool = true;
@@ -552,7 +574,7 @@ impl Mutation for AddNote {
         input: &NoteInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let (network, _) = staff(ctx)?;
+        let (network, _) = human(ctx)?;
         support::inspect_note(tx, network, input.id, &input.body)?;
         Ok(Preview {
             observed: json!(input.id),
@@ -569,7 +591,7 @@ impl Mutation for AddNote {
         input: NoteInput,
         tx: &mut WriteTx,
     ) -> Result<NoteReceipt, ApiError> {
-        let (network, account) = staff(ctx)?;
+        let (network, account) = human(ctx)?;
         let note = support::note(
             tx,
             network,
@@ -600,7 +622,7 @@ impl Operation for ListNotes {
     const NAME: &'static str = "support.note.list";
     const SUMMARY: &'static str = "Read the staff notes of a support conversation";
     const DESCRIPTION: &'static str =
-        "Private to staff, oldest first. Never repeat a note to the player.";
+        "Needs a staff session. Private to staff, oldest first. Never repeat a note to the player.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = NOTES;
     const IDEMPOTENT: bool = true;
@@ -608,7 +630,7 @@ impl Operation for ListNotes {
 
 impl ReadOperation for ListNotes {
     async fn execute(&self, ctx: &Context, input: NoteLookup) -> Result<Vec<Note>, ApiError> {
-        let (network, _) = staff(ctx)?;
+        let (network, _) = human(ctx)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
         Ok(store.read(|tx| Ok(support::notes(tx, network, input.id)?))?)
     }
@@ -632,7 +654,7 @@ impl Operation for SendMessage {
     type Output = Sent;
     const NAME: &'static str = "support.send";
     const SUMMARY: &'static str = "Write to the network's staff";
-    const DESCRIPTION: &'static str = "Linked players only, including while banned. Continues your conversation, opens it again within 14 days after it ended, or starts a new one. One message per 3 seconds and 20 in 10 minutes.";
+    const DESCRIPTION: &'static str = "Linked players only, including while banned. Continues your conversation, opens it again within 14 days after it ended, or starts a new one. One message per 3 seconds, 20 in 10 minutes and 30 without an answer.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = "social.write";
     const IDEMPOTENT: bool = true;
@@ -689,7 +711,7 @@ impl Operation for Mine {
     type Output = Option<PlayerTicket>;
     const NAME: &'static str = "support.mine";
     const SUMMARY: &'static str = "Read your own support conversation";
-    const DESCRIPTION: &'static str = "Linked players only, including while banned. Returns the state, the newest 50 messages and any earlier one you have not received yet, and marks them as read. Never shows staff identities or notes.";
+    const DESCRIPTION: &'static str = "Linked players only, including while banned. Returns the state and the newest messages, at most 50, and marks them as read. If older staff replies are unread it starts at the oldest of them and says whether more follow. Never shows staff identities or notes.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = "social.read";
     const IDEMPOTENT: bool = true;
@@ -717,6 +739,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(Reply)?;
     registry.register_mutation(AddNote)?;
     registry.register_read(ListNotes)?;
+    registry.hide_from_models(ListNotes::NAME);
     registry.register_mutation(SendMessage)?;
     registry.register_read(Mine)
 }

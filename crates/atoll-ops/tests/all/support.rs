@@ -270,7 +270,12 @@ async fn only_a_person_replies() {
     let id = host.open(&host.player(), "Help").await;
     host.step(&owner, "support.claim", &id).await.unwrap();
     // Models are never offered the operations that carry text.
-    for op in ["support.reply", "support.send", "support.note.add"] {
+    for op in [
+        "support.reply",
+        "support.send",
+        "support.note.add",
+        "support.note.list",
+    ] {
         assert!(!host.registry.mcp_allowed(op), "{op}");
     }
     assert!(host.registry.mcp_allowed("support.get"));
@@ -284,6 +289,13 @@ async fn only_a_person_replies() {
             code(host.plan(ctx, "support.reply", &input).await),
             ErrorCode::Forbidden
         );
+        let note = json!({"id": id, "key": OperationId::generate(), "body": "From a machine"});
+        assert_eq!(
+            code(host.plan(ctx, "support.note.add", &note).await),
+            ErrorCode::Forbidden
+        );
+        let notes = host.read(ctx, "support.note.list", json!({"id": id}));
+        assert_eq!(code(notes.await), ErrorCode::Forbidden);
         // A plan that a person made does not carry over either.
         let plan = host.plan(&owner, "support.reply", &input).await.unwrap();
         let call = Call {
@@ -306,16 +318,21 @@ async fn only_a_person_replies() {
     let bare = owner.fresh();
     let result = host.registry.dispatch(&bare, "support.reply", call);
     assert_eq!(code(result.await), ErrorCode::Forbidden);
-    // An agent with the grant reads. Only staff reading it is delivery.
+    // Machines read the state, not the text. Only staff reading is delivery.
     let get = json!({"id": host.open(&host.player(), "New").await, "limit": 10});
     for (ctx, state) in [
         (&agent, "queued"),
-        (&agent, "queued"),
+        (&api, "queued"),
+        (&tern, "queued"),
         (&owner, "queued"),
         (&agent, "delivered"),
     ] {
         let read = host.read(ctx, "support.get", get.clone()).await.unwrap();
         assert_eq!(read["messages"][0]["delivery"], state);
+        let body = read["messages"][0]["body"].as_str().unwrap();
+        let person = ctx.principal.kind() == PrincipalKind::Staff && ctx.agent_surface().is_none();
+        assert_eq!(body == "New", person, "{body}");
+        assert!(person || body.contains("needs a staff session"));
         assert!(
             !read["actions"]
                 .as_array()
@@ -337,7 +354,6 @@ async fn planned_claims_have_one_winner_and_leads_assign() {
     let host = Host::new();
     let staff = [AccountId::generate(), AccountId::generate()];
     let [one, two] = staff.map(|id| host.staff(id, SUPPORTER));
-    let lead = host.staff(AccountId::generate(), LEAD);
     let id = host.open(&host.player(), "Help").await;
     let claim = json!({"id": id, "expected_revision": 1});
     // Both reviewed the same free conversation before either applied.
@@ -353,14 +369,22 @@ async fn planned_claims_have_one_winner_and_leads_assign() {
     assert_eq!(lost.code, ErrorCode::Conflict);
     assert!(lost.message.contains(&staff[0].to_string()), "{lost:?}");
 
-    for op in ["support.escalate", "support.assign"] {
+    // A colleague cannot escalate it, a moderator without support.respond can
+    // assign and escalate but neither claim nor answer.
+    let escalate = json!({"id": id, "expected_revision": 2});
+    let refused = host.run(&two, "support.escalate", escalate).await;
+    assert_eq!(code(refused), ErrorCode::Forbidden);
+    let assign = json!({"id": id, "expected_revision": 2, "assignee": staff[1]});
+    let refused = host.run(&one, "support.assign", assign.clone()).await;
+    assert_eq!(code(refused), ErrorCode::Forbidden);
+    let lead = host.staff(AccountId::generate(), &["support.read", "support.assign"]);
+    for op in ["support.claim", "support.close"] {
         assert_eq!(
-            code(host.step(&one, op, &id).await),
+            code(host.step(&lead, op, &id).await),
             ErrorCode::Forbidden,
             "{op}"
         );
     }
-    let assign = json!({"id": id, "expected_revision": 2, "assignee": staff[1]});
     let moved = host.run(&lead, "support.assign", assign).await.unwrap();
     assert_eq!(moved["assignee"], json!(staff[1]));
     assert_eq!(
@@ -375,4 +399,11 @@ async fn planned_claims_have_one_winner_and_leads_assign() {
         code(host.run(&two, "support.resolve", stale).await),
         ErrorCode::Conflict
     );
+    // The owner escalates their own, the moderator hands it on.
+    let escalated = host.step(&two, "support.escalate", &id).await.unwrap();
+    assert_eq!(escalated["state"], "escalated");
+    let assign = json!({"id": id, "expected_revision": escalated["revision"],
+        "assignee": staff[0]});
+    host.run(&lead, "support.assign", assign).await.unwrap();
+    host.step(&lead, "support.escalate", &id).await.unwrap();
 }
