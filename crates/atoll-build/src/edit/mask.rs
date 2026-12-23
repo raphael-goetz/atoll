@@ -19,6 +19,16 @@ pub enum Mask {
     Air,
     /// Only inside this selection, such as the builder's own while pasting.
     Inside(Selection),
+    /// Only inside this shape around a block, such as the tip of a brush.
+    Near {
+        /// The middle.
+        center: Pos,
+        /// Distance from the middle of `center` to the last block's middle.
+        /// Half a block more counts too, which makes small shapes round.
+        radius: u32,
+        /// Ignore the height: a vertical column instead of a ball.
+        column: bool,
+    },
     /// Everything the inner mask does not match.
     Not(Box<Mask>),
     /// Blocks that match every inner mask.
@@ -60,6 +70,19 @@ impl Mask {
             Self::States(set) => set.contains(&cell.state),
             Self::Air => cell.state == AIR,
             Self::Inside(selection) => selection.contains(pos),
+            Self::Near {
+                center,
+                radius,
+                column,
+            } => {
+                let square: i128 = (0..3)
+                    .filter(|axis| *axis != 1 || !column)
+                    .map(|axis| (i128::from(pos[axis]) - i128::from(center[axis])).pow(2))
+                    .sum();
+                // (radius + 1/2)² without a fraction, rounded down.
+                let radius = i128::from(*radius);
+                square <= radius * radius + radius
+            }
             Self::Not(inner) => !inner.matches(states, pos, cell),
             Self::All(inner) => inner.iter().all(|mask| mask.matches(states, pos, cell)),
         }

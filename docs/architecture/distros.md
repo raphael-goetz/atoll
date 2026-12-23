@@ -375,16 +375,18 @@ Use the authenticated principal and its verified Java UUID when requesting a
 visit. Keep the visit handle until the player leaves. The host checks
 `maps.read` and the [branch policy](../../crates/atoll-world/src/access.rs)
 before loading a world. Editing also needs `maps.write` and edit grants for
-the world and every applicable protected region. A block change can update
-neighbors, so restricted builders can observe the branch but cannot change
-it with vanilla tools. The engine restores a player's saved data before
+the world. A block change can update neighbors, so a builder whom one
+protected region bars can observe the branch but cannot change it with vanilla
+tools. [Bulk edits](build-edits.md#regions) stay open to them outside that
+region. The engine restores a player's saved data before
 applying the project role. The interaction gate follows mutable packet
 handlers, and checks for revocation also run on keepalive.
 
 The first visit acquires the branch writer and loads the spawn. Other
 visitors share that load or its error. New flat and void branches use their
 generator. Materialized worlds import from a private export. Conversion
-runs only on the copy. A failed open requires a fresh host. A session
+runs only on the copy. A failed open requires a fresh host, except in a host
+that owns the store alone, which may try again. A session
 selects creative flight and damage, environmental cycles, automatic
 spawning, block ticks, redstone and fluids. Redstone requires block ticks.
 Select a new profile between sessions. Changing one project's settings
@@ -401,8 +403,10 @@ the host retains the checkpoint for explicit recovery.
 
 The [session tests](../../crates/atoll-build/src/tests.rs) use a private
 loopback server. This API is for an embedded host with access to the
-catalog. Managed visit routing, editor commands and Studio controls are
-separate integration work.
+catalog. `atoll up` is one: it hosts the projects of its network in its own
+process, routes `/build open` to them and offers the edits as operations. See
+[How builders reach it](build-edits.md#how-builders-reach-it). A deployed Build
+instance on a node has no project provider. Studio has no page for builds yet.
 
 ## Revisions and live changes
 

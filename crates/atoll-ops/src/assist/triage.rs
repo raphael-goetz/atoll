@@ -448,6 +448,9 @@ async fn ask(ask: Ask) -> Finding {
         |answer| triage::parse(answer, ask.excerpts.len()),
     );
     let outcome = tokio::select! {
+        // An answer that is there is settled with its real usage, even if
+        // the job has ended.
+        biased;
         outcome = turn => outcome,
         () = ask.ended() => return Finding::Refused(ErrorCode::Conflict),
     };
@@ -596,6 +599,8 @@ impl Operation for Triage {
 
 impl JobOperation for Triage {
     const RELATED_GRANTS: &'static [&'static str] = &[READ];
+    // Whoever asks and closes the browser finds the assessment later.
+    const OUTLIVES_SESSION: bool = true;
 
     fn preview(
         &self,

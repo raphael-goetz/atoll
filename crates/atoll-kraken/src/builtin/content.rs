@@ -8,7 +8,9 @@ use atoll_store::{BlobId, Storage};
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;
 
-use super::{BLOCK, FONT, HUD, ITEM, NPC, NPC_VERSION, Npc, SOUND, SOUND_EMITTER, in_pack};
+use super::{
+    BLOCK, FONT, HUD, ITEM, MOB, NPC, NPC_VERSION, Npc, RIG, SOUND, SOUND_EMITTER, in_pack,
+};
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
 fn key(row: &RevisionMetadata) -> Result<Key> {
@@ -22,7 +24,7 @@ fn key(row: &RevisionMetadata) -> Result<Key> {
 pub(crate) fn check_key(row: &RevisionMetadata) -> Result<()> {
     if matches!(
         row.schema.as_str(),
-        ITEM | BLOCK | FONT | HUD | SOUND | SOUND_EMITTER
+        ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND | SOUND_EMITTER
     ) || in_pack(&row.schema, row.schema_version)
     {
         key(row)?;
@@ -49,6 +51,7 @@ pub(super) fn dependencies(
                 Kind::Item => ITEM,
                 Kind::Font => FONT,
                 Kind::Sound => SOUND,
+                Kind::Rig => RIG,
                 _ => {
                     return Err(field_error(
                         id,
@@ -134,6 +137,8 @@ impl<S: Storage> Kraken<S> {
                 BLOCK => serde_json::from_slice(&bytes).map(Definition::Block),
                 FONT => serde_json::from_slice(&bytes).map(Definition::Font),
                 HUD => serde_json::from_slice(&bytes).map(Definition::Hud),
+                RIG => serde_json::from_slice(&bytes).map(Definition::Rig),
+                MOB => serde_json::from_slice(&bytes).map(Definition::Mob),
                 SOUND => serde_json::from_slice(&bytes).map(Definition::Sound),
                 SOUND_EMITTER => serde_json::from_slice(&bytes).map(Definition::SoundEmitter),
                 NPC => figure(&bytes),

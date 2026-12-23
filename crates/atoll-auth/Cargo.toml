@@ -26,13 +26,14 @@ serde.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 zip.workspace = true
 
 [dev-dependencies]
-atoll-ai.workspace = true
+atoll-ai = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [lints]
 workspace = true

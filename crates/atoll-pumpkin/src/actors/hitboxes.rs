@@ -49,7 +49,7 @@ pub struct HitboxId {
 ///
 /// Obstacles are not checked. A click can come through a wall within reach, as
 /// it can for entities in the plain game. A game that cares must check the
-/// line of sight itself.
+/// blocks along [`Self::ray`] itself, as [`crate::mobs`] does.
 ///
 /// There is no cooldown either. The only limit is one attack per player, actor
 /// and tick, so a modified client can cause 20 per second. Attack charge and
@@ -66,6 +66,8 @@ pub struct ActorHit {
     pub action: Interaction,
     /// Blocks from the player's eye to the box.
     pub distance: f64,
+    /// The player's eye and the point on the box, in world blocks.
+    pub ray: [[f64; 3]; 2],
 }
 
 /// Lifecycle and input of interaction children, in observation order.
@@ -388,6 +390,7 @@ fn decide(
         },
         action: click.action,
         distance: hit.distance,
+        ray: hit.ray(),
     }))
 }
 
@@ -447,6 +450,7 @@ mod tests {
                 },
                 action,
                 distance: hit.distance,
+                ray: hit.ray(),
             }))
         });
         (events, counts)

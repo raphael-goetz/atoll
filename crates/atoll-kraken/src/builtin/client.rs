@@ -2,10 +2,10 @@ use atoll_types::{ApiError, ContentId, ErrorCode};
 
 use super::{
     BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, GAME, Game, HOLOGRAM, HUD,
-    Hologram, INTERACTION_VERSION, ITEM, KIT, Kit, MAP, MENU, MESSAGE, MOTD, Map, Menu, Message,
-    Motd, NETWORK_SETTINGS, NPC, NPC_VERSION, NetworkSettings, Npc, Problem, REWARD, Rendered,
-    Reward, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, ServerList, Sidebar, SidebarPreview,
-    TAB_LIST, TabList, VERSION, Values,
+    Hologram, INTERACTION_VERSION, ITEM, KIT, Kit, MAP, MENU, MESSAGE, MOB, MOTD, Map, Menu,
+    Message, Motd, NETWORK_SETTINGS, NPC, NPC_VERSION, NetworkSettings, Npc, Problem, REWARD, RIG,
+    Rendered, Reward, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, ServerList, Sidebar,
+    SidebarPreview, TAB_LIST, TabList, VERSION, Values,
 };
 use crate::{
     Result,
@@ -74,6 +74,8 @@ impl Compiler {
         self.register::<atoll_content::Block>(BLOCK, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Font>(FONT, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Hud>(HUD, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Rig>(RIG, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Mob>(MOB, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Sound>(SOUND, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::SoundEmitter>(SOUND_EMITTER, VERSION, Boundary::PackReady)?;
         self.gameplay_schemas = schemas

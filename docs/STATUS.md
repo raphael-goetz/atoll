@@ -1,12 +1,37 @@
 # Project status
 
-_Last updated 23 December 2026, early morning. It describes `main`; work on open branches is not included._
+_Last updated 23 December 2026, morning. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
 
 ## Landed on 23 December
 
+- **AI moderation assist (89)**. It is optional and off until someone turns it on. A moderator asks for a
+  [triage](architecture/moderation-integrations.md#ai-moderation-assist) of one case. It runs as a
+  background job against the provider that Tern uses, and its answer is advice only: a score, labels, a
+  short summary and its sources. It never sanctions, replies or changes a case. Names are replaced by
+  placeholders before anything is sent. Reading a result needs `moderation.read`, and a result that was
+  made from preserved chat needs `moderation.evidence` as well. On a network started with `atoll up`,
+  with two bots and a scripted local endpoint: a report became a case, the triage came back with one
+  advisory note, the endpoint had received "Player A" and neither player's name, and the review was
+  recorded. An unusable answer failed that case only. A provider error paused the assist for the
+  network until it was turned on again. The role with only the evidence duty was refused with a text
+  that says why. After a hard stop in the middle of a request nothing stayed reserved and nothing was
+  sent twice. A result that is withheld for lack of the evidence grant is covered by tests only: every
+  built-in role that reads cases holds that grant. No test used a real provider or a real key.
+- **Build in the game (76)**. A builder links a character to their staff account, opens a map as a build
+  world with `/build open` and changes many blocks at once: a selection by wand or corners, fill and
+  replace with lists of blocks to write and to change, outline, hollow and clear, balls and columns at
+  the block they look at, copy, cut and paste with turns and mirrors, schematics from the asset library,
+  undo and redo, and a save that becomes the map's newest revision
+  ([guide](guide/building.md)). The same edits are operations (`build.*`) for the
+  command line, REST and agents. On a network started with `atoll up`, a bot linked, opened a map,
+  filled, undid, repeated and saved. The map could not be archived while the bot was inside. A backup
+  taken with the bot inside passed its check. After a clean restart the saved fill was there; after a
+  hard stop the saved fill was there and an unsaved one was not. Replace, outline, hollow, the shapes,
+  copy and paste and schematics are covered by tests and were not tried there. There is no Studio page
+  for it yet.
 - **Tern, second part (96)**. Admins and owners set the provider up on the
   [Tern settings](architecture/ai.md#the-provider-form-in-studio) page and test the connection there. A
   saved key never moves to another address. Only an owner of the whole installation can save a loopback
@@ -59,7 +84,8 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   (46) will be the first content that uses them.
 - **Edit core for build worlds (76 part)**. The library for
   [bulk edits](architecture/build-edits.md) of a build project's world is on main, with a journal, undo
-  and schematics. No command or operation reaches it yet.
+  and schematics. The commands and operations that use it came later the same day (see "Build in the
+  game" above).
 - **Sign-in and clearer answers on the command line (10, 13, 95)**. `atoll auth login` signs in at a
   hidden prompt or with a piped password and keeps the session for later commands
   ([quickstart](guide/quickstart.md)); `atoll auth status` and `atoll auth logout` show and end it. A
@@ -289,17 +315,16 @@ an unmodified Java client, and several do not reach a network started with `atol
 
 ## Open roadmap work by area
 
-"In progress" and "not started" follow the [roadmap](ROADMAP.md). Steps 72, 73, 88 and 89 count
+"In progress" and "not started" follow the [roadmap](ROADMAP.md). Steps 72, 73 and 88 count
 as not started there, but a large part of their code is on main (see
 [22 December](#landed-on-22-december)). Read it before you begin one of them.
 
 | Area | In progress | Not started |
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
-| Content creation | 35 custom items (plain replacement for players without the pack), 39 fonts and HUD | 38 furniture, 46 custom mobs, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | 39 fonts and HUD | 38 furniture, 46 custom mobs, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
-| Maps and building | 76 build tooling (the edit core is on main; commands and operations are not) | |
-| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main), 89 AI moderation assist (code on main) |
+| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main) |
 | Games | | 94 scaffolder |
 | AI workflow | 96 Tern (mob drafts wait for custom mobs, 46) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
@@ -317,9 +342,10 @@ the problem.
   Whoever holds such a token and learns a player's code can still bind any Discord account to that
   player. No installation can issue a code yet, so nobody can use this today. Do not treat a link as
   proof of identity.
-- **AI summaries can reveal preserved chat.** `moderation.assist.get` asks only for `moderation.assist`,
-  although a summary can be made from chat that needs `moderation.evidence`. The built-in roles always
-  grant both. Do the same in custom roles.
+- **An erased player who came back before 23 December is not masked for the assist.** Since then a
+  returning player is marked and the assist sends nothing about a case that names one. Players who
+  came back earlier have no mark, and the store cannot tell who they are: their old names in open cases
+  can still reach the model provider. Close such cases before you turn the assist on.
 - **Staff characters are not protected from lower ranks.** Ranks are compared when a sanction hits a
   player character bound to a staff account, but no operation creates that binding. Any moderator can
   therefore sanction another staff member's character.
@@ -370,9 +396,9 @@ built. A point leaves this list once it has been seen working on a running netwo
   that was delivered before is gone.
 - **A second host runs nothing (15, 59).** A node on another machine enrolls, but every instance placed
   on it fails, because no operation publishes a server executable or its configuration.
-- **Maps cannot be edited in the game (26, 76, 77).** No operation opens a map in a build session. An
-  imported world brings terrain, but its way to a published map release has not been tried on a running
-  network.
+- **An imported world's way to a published map was not tried (26, 77).** An imported world brings
+  terrain, and a map can now be [edited in the game](guide/building.md), but the whole way from an
+  import to a published map release has not been tried on a running network.
 - **Game builds cannot be published (54, 91).** No operation brings a game to an arena.
 - **Players have no web session (55, 84, 85, 88).** Appeals and reports over the web, friends and parties
   outside the game and Discord linking need one, and no route creates it. In the game, `/appeal`,
@@ -406,8 +432,23 @@ built. A point leaves this list once it has been seen working on a running netwo
   A menu or NPC that was brought to schema version 2 [blocks](guide/upgrades.md) the restore of a
   whole earlier release and one guarded rollout. Menus in the player's language are covered by tests;
   the bot tool cannot choose a language, so this was not seen on a running network.
-- AI moderation assist: any provider error, an unusable answer included, pauses it for the whole network.
-  Turn it on again with `moderation.assist.configure`.
+- Accepted for v0.1, both requirements are marked SHOULD. A held custom item has no plain replacement
+  for a player without the pack (CT-022): that player sees the item's base material, while menus and
+  HUDs do fall back. A network can require the pack of a published release, and no open step needs the
+  rewrite of inventory packets per viewer that this takes; it is the follow-up. Clans do not exist
+  (NW-052): the `clan` chat channel has no membership source, party leaders manage their party, and
+  clans would be a step of their own after v0.1.
+- AI moderation assist: a provider that cannot be reached, refuses the key or answers with an error
+  pauses it for the whole network until someone turns it on again with `moderation.assist.configure`.
+  An unusable answer, a timeout or a rate limit fails only that case. A triage is lost, and charged in
+  full, when the person who asked signs out before the answer arrives.
+- Build tools: `build.edits`, the list of every builder's edits, cannot be called yet: it is refused
+  with a network selected and finds no map without one. Your own edits are in `build.history`, and
+  every edit is in the audit log. Blocks placed or broken by hand are not recorded, and in a map with a
+  region that is closed to a builder that builder cannot build by hand at all. Build worlds run inside
+  the control process of `atoll up`. A save stops its world for about 0.4 seconds per 100 MiB. A backup
+  does not hold the working copy of an open build world: a restore brings back the last save. If a
+  backup starts while a project's last save runs, the restored project needs `build.abandon` first.
 - Pack builds: building an older release again takes the current version of a library file that the
   release does not list. Keep the old pack instead of rebuilding it.
 - Games: a game cannot allow or refuse damage, building or item use before it happens (GM-005). The

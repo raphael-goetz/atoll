@@ -19,6 +19,7 @@ pub mod items;
 mod lighting;
 mod lobby;
 mod menus;
+pub mod mobs;
 mod packs;
 mod settings;
 mod sounds;
@@ -29,6 +30,7 @@ mod tick;
 #[cfg(test)]
 mod tracking_tests;
 mod transport;
+mod wand;
 mod world;
 
 use std::{
@@ -63,8 +65,8 @@ pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
 pub use edits::{
     BlockWrite, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions, EditSkipped,
-    EditWriteError, block_of_state, canonical_entity, import_display, same_block, same_display,
-    state_from_name, turn_state,
+    EditWriteError, UnknownBlock, block_of_state, canonical_entity, export_display, import_display,
+    same_block, same_display, state_from_name, state_name, state_with, states_with, turn_state,
 };
 pub use figures::{
     Body, Dialogue, DialogueToken, FigureContent, FigureError, FigureEvent, FigureId, FigureSpec,
@@ -82,6 +84,7 @@ pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sound
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
 pub use tick::{CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics};
 pub use transport::{AdmissionGate, ManagedArrival};
+pub use wand::{BuilderPose, WandClick, WandListener};
 
 /// Configuration, initialization or shutdown failure.
 #[derive(Debug, thiserror::Error)]
@@ -258,6 +261,8 @@ impl Engine {
         let active_storage = Arc::downgrade(&storage);
         let blocks = Arc::new(blocks::Slot::default());
         let saved_blocks = Arc::clone(&blocks);
+        let mobs = Arc::new(mobs::Slot::default());
+        let saved_mobs = Arc::clone(&mobs);
         let next_local_client = Arc::new(AtomicU64::new(u64::MAX));
         let local_clients = Arc::clone(&next_local_client);
         let task = tokio::spawn(async move {
@@ -288,6 +293,7 @@ impl Engine {
                 .map_err(|error| EngineError::Shutdown(Box::new(error)))?;
             transport::verify_disconnects(&pumpkin.server, &local_clients)?;
             saved_blocks.save()?;
+            saved_mobs.close()?;
             tokio::task::spawn_blocking(move || {
                 Arc::try_unwrap(storage)
                     .map_err(|_| {
@@ -306,6 +312,7 @@ impl Engine {
             ticks,
             storage: active_storage,
             blocks,
+            mobs,
             arena,
             items,
             outcome: None,
@@ -351,6 +358,7 @@ pub struct RunningEngine {
     ticks: tick::Ticks,
     storage: Weak<storage::Storage>,
     blocks: Arc<blocks::Slot>,
+    mobs: Arc<mobs::Slot>,
     arena: Option<Arc<arena::Arena>>,
     items: Arc<items::ItemRuntime>,
     outcome: Option<SaveOutcome>,
@@ -403,6 +411,7 @@ impl RunningEngine {
         }
         let server = Arc::clone(&self.server);
         let blocks = Arc::clone(&self.blocks);
+        let mobs = Arc::clone(&self.mobs);
         let receipt = self.commands().try_enqueue(move |_| {
             let Some(writer) = &storage.writer else {
                 return Ok(SaveOutcome::Discarded);
@@ -412,6 +421,7 @@ impl RunningEngine {
                 .runtime
                 .block_on(server.checkpoint(|| {
                     blocks.save().map_err(|e| e.to_string())?;
+                    mobs.save().map_err(|e| e.to_string())?;
                     storage.publish().map_err(|e| e.to_string())
                 }))
                 .map_err(EngineError::Checkpoint)

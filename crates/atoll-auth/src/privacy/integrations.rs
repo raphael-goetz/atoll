@@ -163,7 +163,9 @@ mod tests {
         assert_eq!(exported.1[0]["labels"], json!(["spam"]));
         // Made from preserved chat: only that it exists.
         let row = exported.1[1].as_object().unwrap();
-        let fields: Vec<_> = row.keys().map(String::as_str).collect();
+        // Another crate may enable serde_json's preserve_order.
+        let mut fields: Vec<_> = row.keys().map(String::as_str).collect();
+        fields.sort_unstable();
         assert_eq!(fields, ["accepted", "advisory", "at", "evidence", "model"]);
         // A summary retells what other people reported.
         let text = exported.1.to_string();

@@ -1,24 +1,96 @@
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
 use atoll_ops::Principal;
-use atoll_pumpkin::{Distro, Engine, EngineConfig, RunningEngine, SaveOutcome, WorldKind};
+use atoll_pumpkin::{
+    Distro, Engine, EngineConfig, ForwardingConfig, RunningEngine, SaveOutcome, WandListener,
+    WorldKind,
+};
 use atoll_store::{BlobId, Storage, Store, edits::EditHistory};
-use atoll_world::{Generator, MapAction, MapId, MapStore, Workspace};
-use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
+use atoll_world::{
+    Generator, MapAction, MapId, MapStore, UnsavedSession, Workspace, drop_old_checkpoints,
+};
+use tokio::{
+    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore},
+    task::spawn_blocking,
+    time::timeout,
+};
 use uuid::Uuid;
 
-use crate::{Access, Error, Physics, Result, Visit, bulk::Bulk, edit::Limits, journal};
+use crate::{
+    Access, Edit, Error, Physics, Result, Visit,
+    bulk::{Bulk, Pause},
+    edit::Limits,
+    journal,
+};
+
+/// How long a running world may take to write a checkpoint. One of the largest
+/// size takes a part of this.
+const CHECKPOINT: Duration = Duration::from_secs(120);
+
+/// Why this host closed a project without a revision of its last work.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnsavedReason {
+    /// Its last save was tried and failed.
+    SaveFailed,
+    /// Something still used the world when the host stopped, and a save with
+    /// the world open failed too.
+    StillInUse,
+}
 
 pub(super) type Roster = Mutex<HashMap<Uuid, Arc<Access>>>;
 
 pub(super) fn lock(roster: &Roster) -> MutexGuard<'_, HashMap<Uuid, Arc<Access>>> {
     roster.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How the players of a project reach it.
+#[derive(Clone, Default)]
+pub struct Hosting {
+    /// Accept only logins that the proxy forwards. Without it, the engine
+    /// authenticates players itself.
+    pub forwarding: Option<ForwardingConfig>,
+    /// Receives the clicks with the selection wand.
+    pub wand: Option<Arc<WandListener>>,
+    /// This process is the only host of the store. A world that is still
+    /// claimed when it opens here was left by a host that was killed. The
+    /// claim is taken over, and the project continues from its last saved
+    /// revision. The files of the lost session stay in its folder. A session
+    /// whose last save failed is not taken over: the project answers
+    /// [`Error::Unsaved`] until an operator has given that session up.
+    pub sole: bool,
+    /// Worlds that may be open at the same time in this process, shared by its
+    /// projects. Without it, nothing limits them.
+    pub slots: Option<Slots>,
+}
+
+/// How many build worlds may be open at the same time.
+#[derive(Clone)]
+pub struct Slots {
+    limit: usize,
+    free: Arc<Semaphore>,
+}
+
+impl Slots {
+    /// Allow this many open worlds.
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            free: Arc::new(Semaphore::new(limit)),
+        }
+    }
+
+    fn take(&self) -> Result<OwnedSemaphorePermit> {
+        self.free
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Full { limit: self.limit })
+    }
 }
 
 /// One project branch owned by this host. Share clones between visitors.
@@ -37,12 +109,21 @@ struct Config {
     branch: String,
     grace: Duration,
     physics: Physics,
+    hosting: Hosting,
 }
 
 enum State {
     Cold,
     Live(Box<Loaded>),
-    Failed,
+    Failed(UnsavedReason),
+}
+
+/// What keeps a world from closing: handles of visits, edits and prepared
+/// runs, or players that the engine lists.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    handles: usize,
+    players: usize,
 }
 
 struct Loaded {
@@ -52,6 +133,11 @@ struct Loaded {
     roster: Arc<Roster>,
     bulk: Arc<Bulk>,
     idle: Option<Instant>,
+    /// Revision that the last save of this session made, or its base.
+    head: BlobId,
+    /// When it was opened, saved or last tried to.
+    saved: Instant,
+    _slot: Option<OwnedSemaphorePermit>,
 }
 
 impl Project {
@@ -65,6 +151,22 @@ impl Project {
         physics: Physics,
         grace: Duration,
     ) -> Self {
+        let hosting = Hosting::default();
+        Self::hosted(store, root, scope, map, branch, physics, grace, hosting)
+    }
+
+    /// Configure an existing branch for players who come through a proxy.
+    #[expect(clippy::too_many_arguments, reason = "one more than `new`")]
+    pub fn hosted(
+        store: Store,
+        root: PathBuf,
+        scope: String,
+        map: MapId,
+        branch: String,
+        physics: Physics,
+        grace: Duration,
+        hosting: Hosting,
+    ) -> Self {
         Self {
             config: Arc::new(Config {
                 store,
@@ -74,6 +176,7 @@ impl Project {
                 branch,
                 physics,
                 grace,
+                hosting,
             }),
             state: Arc::new(AsyncMutex::new(State::Cold)),
         }
@@ -87,7 +190,50 @@ impl Project {
         tokio::spawn(async move { project.join(principal, id).await }).await?
     }
 
+    /// Edit without a visit, for a caller who is not in the world. The world
+    /// stays open until the handle is dropped.
+    pub async fn edit(&self, principal: Principal) -> Result<Edit> {
+        let project = self.clone();
+        tokio::spawn(async move {
+            let mut state = project.state.clone().lock_owned().await;
+            let (session, access) = project.admit(&mut state, principal).await?;
+            access.edit()?;
+            session.idle = None;
+            Ok(Edit {
+                engine: session.engine.clone(),
+                access,
+                bulk: session.bulk.clone(),
+            })
+        })
+        .await?
+    }
+
     async fn join(self, principal: Principal, id: Uuid) -> Result<Visit> {
+        let mut state = self.state.lock().await;
+        let (session, access) = self.admit(&mut state, principal).await?;
+        let mut roster = lock(&session.roster);
+        if roster.contains_key(&id) || session.engine.online_players().iter().any(|p| p.uuid == id)
+        {
+            return Err(Error::Busy);
+        }
+        roster.insert(id, access.clone());
+        session.idle = None;
+        Ok(Visit {
+            engine: session.engine.clone(),
+            id,
+            roster: session.roster.clone(),
+            access,
+            bulk: session.bulk.clone(),
+        })
+    }
+
+    /// Check the actor's right to read the branch, open it if it is closed and
+    /// resolve what they may do in it.
+    async fn admit<'a>(
+        &self,
+        state: &'a mut State,
+        principal: Principal,
+    ) -> Result<(&'a mut Loaded, Arc<Access>)> {
         let config = self.config.clone();
         let principal = spawn_blocking(move || {
             if principal.scope != config.scope || !principal.allows("maps.read") {
@@ -110,16 +256,31 @@ impl Project {
             Ok(principal)
         })
         .await??;
-        let mut state = self.state.lock().await;
-        if matches!(*state, State::Cold) {
-            *state = State::Failed;
-            *state = State::Live(Box::new(self.config.open().await?));
+        if matches!(*state, State::Failed(_)) && self.config.hosting.sole {
+            // An operator may have given the lost session up meanwhile.
+            self.config.unsaved().await?;
+            *state = State::Cold;
         }
-        let State::Live(session) = &mut *state else {
+        if matches!(*state, State::Cold) {
+            *state = State::Failed(UnsavedReason::SaveFailed);
+            match self.config.open().await {
+                Ok(session) => *state = State::Live(Box::new(session)),
+                Err(error) => {
+                    // Nothing was changed yet, so a host that takes over
+                    // claims can try again. So can every host after a
+                    // refusal for want of room, which claimed nothing.
+                    if self.config.hosting.sole || matches!(error, Error::Full { .. }) {
+                        *state = State::Cold;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        let State::Live(session) = state else {
             return Err(Error::Unavailable);
         };
         let workspace = session.workspace.clone();
-        let config = self.config;
+        let config = self.config.clone();
         let access = spawn_blocking(move || {
             let maps = MapStore::new(config.store.clone());
             let grant = maps.workspace_grant(&workspace, &principal.id)?;
@@ -133,26 +294,28 @@ impl Project {
             Ok::<_, Error>(access)
         })
         .await??;
-        let mut roster = lock(&session.roster);
-        if roster.contains_key(&id) || session.engine.online_players().iter().any(|p| p.uuid == id)
-        {
-            return Err(Error::Busy);
-        }
-        roster.insert(id, access.clone());
-        session.idle = None;
-        Ok(Visit {
-            engine: session.engine.clone(),
-            id,
-            roster: session.roster.clone(),
-            access,
-            bulk: session.bulk.clone(),
-        })
+        Ok((&mut **session, access))
+    }
+
+    /// Whether the world is loaded. Waits for an opening or a save.
+    pub async fn is_open(&self) -> bool {
+        matches!(*self.state.lock().await, State::Live(_))
     }
 
     /// Poll the host's monotonic clock. The grace period begins after the
     /// final player, pending login and outstanding edit have all gone away.
     /// Success returns the published branch revision only after the save.
     pub async fn evict_idle(&self, now: Instant) -> Result<Option<BlobId>> {
+        self.evict(Some(now)).await
+    }
+
+    /// Save and close the world of a host that stops. There is no grace period,
+    /// and players whom only the engine still lists are disconnected.
+    pub(crate) async fn close(&self) -> Result<Option<BlobId>> {
+        self.evict(None).await
+    }
+
+    async fn evict(&self, now: Option<Instant>) -> Result<Option<BlobId>> {
         let project = self.clone();
         tokio::spawn(async move {
             let mut state = project.state.lock().await;
@@ -162,50 +325,253 @@ impl Project {
                     _ => Err(Error::Unavailable),
                 };
             };
-            if Arc::strong_count(&session.engine) != 1
-                || !session.engine.online_players().is_empty()
-            {
+            let held = session.held();
+            if held.handles > 0 || (held.players > 0 && now.is_some()) {
                 session.idle = None;
+                project.config.explain(held, now.is_none());
                 return Ok(None);
             }
-            if now.saturating_duration_since(*session.idle.get_or_insert(now))
-                < project.config.grace
+            if let Some(now) = now
+                && now.saturating_duration_since(*session.idle.get_or_insert(now))
+                    < project.config.grace
             {
                 return Ok(None);
+            }
+            if held.players > 0 {
+                project.config.explain(held, true);
             }
             // An edit whose rollback failed gets another chance before the last
             // save. If that fails too, the session stays for the next poll.
             let (bulk, engine) = (session.bulk.clone(), session.engine.clone());
-            spawn_blocking(move || bulk.repair(engine)).await??;
-            let State::Live(session) = std::mem::replace(&mut *state, State::Failed) else {
+            if let Err(error) = spawn_blocking(move || bulk.repair(engine)).await? {
+                let (map, branch) = (project.config.map, &project.config.branch);
+                tracing::warn!(
+                    %map,
+                    branch,
+                    %error,
+                    "a build world stays open, because an unfinished edit cannot be taken back"
+                );
+                return Err(error);
+            }
+            // Whatever stops the save from here on leaves this note behind.
+            let maps = MapStore::new(project.config.store.clone());
+            let (notes, workspace) = (maps.clone(), session.workspace.clone());
+            let folder = session.folder();
+            spawn_blocking(move || notes.begin_close(&workspace, &folder)).await??;
+            let State::Live(session) =
+                std::mem::replace(&mut *state, State::Failed(UnsavedReason::SaveFailed))
+            else {
                 return Err(Error::Unavailable);
             };
-            let revision = session
-                .save(MapStore::new(project.config.store.clone()))
-                .await?;
+            let revision = session.save(maps).await?;
             *state = State::Cold;
             Ok(Some(revision))
         })
         .await?
     }
+
+    /// Publish what the open world holds and keep it open. Waits for a running
+    /// bulk edit. Returns nothing if the world is closed. After an error the
+    /// session goes on, and a later save has everything.
+    pub async fn save(&self) -> Result<Option<BlobId>> {
+        let bulk = match &*self.state.lock().await {
+            State::Live(session) => session.bulk.clone(),
+            State::Cold => return Ok(None),
+            State::Failed(_) => return Err(Error::Unavailable),
+        };
+        let pause = bulk.pause().await;
+        self.publish(bulk, pause).await
+    }
+
+    /// [`Self::save`], if the last one is older than `interval` and no bulk
+    /// edit runs. A failed one is tried again after the next interval.
+    pub async fn save_if_due(&self, now: Instant, interval: Duration) -> Result<Option<BlobId>> {
+        let bulk = match &*self.state.lock().await {
+            State::Live(session) if now.saturating_duration_since(session.saved) >= interval => {
+                session.bulk.clone()
+            }
+            _ => return Ok(None),
+        };
+        match bulk.try_pause() {
+            Some(pause) => self.publish(bulk, pause).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn publish(&self, bulk: Arc<Bulk>, pause: Pause) -> Result<Option<BlobId>> {
+        let project = self.clone();
+        tokio::spawn(async move {
+            // No bulk edit may finish between the engine's save and the
+            // revision, which marks the finished ones as published.
+            let _pause = pause;
+            let mut state = project.state.lock().await;
+            let State::Live(session) = &mut *state else {
+                return Ok(None);
+            };
+            if !Arc::ptr_eq(&session.bulk, &bulk) {
+                return Ok(None);
+            }
+            session.saved = Instant::now();
+            let engine = session.engine.clone();
+            spawn_blocking(move || bulk.repair(engine)).await??;
+            // After this limit the engine may still write, so nothing is
+            // cleaned up behind it.
+            let outcome = timeout(CHECKPOINT, session.engine.checkpoint())
+                .await
+                .map_err(|_| Error::Slow)?;
+            let maps = MapStore::new(project.config.store.clone());
+            let (workspace, head) = (session.workspace.clone(), session.head);
+            let world = session.world();
+            session.head = spawn_blocking(move || {
+                let revision = outcome
+                    .map_err(Error::from)
+                    .and_then(|saved| publish(&maps, &workspace, head, &world, saved));
+                // Also after a failure, or each one would leave a whole copy.
+                tidy_checkpoints(&world);
+                revision
+            })
+            .await??;
+            session.saved = Instant::now();
+            Ok(Some(session.head))
+        })
+        .await?
+    }
+
+    /// Let go of a world that something still uses while the host stops. It is
+    /// saved as it is, and its claim ends. If that fails, it waits for an
+    /// operator like after a failed last save, and this returns the name of its
+    /// folder. A bulk edit may take `limit` to end first.
+    pub(crate) async fn let_go(&self, limit: Duration) -> Result<Option<String>> {
+        let (bulk, held) = match &*self.state.lock().await {
+            State::Live(session) => (session.bulk.clone(), session.held()),
+            _ => return Ok(None),
+        };
+        self.config.explain(held, true);
+        let saved = match timeout(limit, bulk.pause()).await {
+            Ok(pause) => self.publish(bulk, pause).await,
+            Err(_) => Err(Error::Busy),
+        };
+        let mut state = self.state.lock().await;
+        let State::Live(session) = &*state else {
+            return Ok(None);
+        };
+        let maps = MapStore::new(self.config.store.clone());
+        let (workspace, folder) = (session.workspace.clone(), session.folder());
+        // Whoever holds the engine keeps it from being joined.
+        session.engine.request_stop();
+        let (map, branch) = (self.config.map, &self.config.branch);
+        match saved {
+            Ok(_) => {
+                *state = State::Cold;
+                tracing::warn!(%map, branch, folder, "saved a build world that was still in use, its folder can be deleted");
+                spawn_blocking(move || maps.close_workspace(&workspace)).await??;
+                Ok(None)
+            }
+            Err(error) => {
+                *state = State::Failed(UnsavedReason::StillInUse);
+                tracing::error!(%map, branch, folder, %error, "a build world could neither be closed nor saved");
+                let name = folder.clone();
+                spawn_blocking(move || maps.begin_close(&workspace, &name)).await??;
+                Ok(Some(folder))
+            }
+        }
+    }
+
+    /// Wait for a running save and return the session whose last save failed.
+    pub(crate) async fn unsaved(&self) -> Result<Option<UnsavedSession>> {
+        let state = self.state.lock().await;
+        if matches!(*state, State::Live(_)) {
+            return Ok(None);
+        }
+        self.config.unsaved_session().await
+    }
+
+    /// Whether this host failed to save the last work, and why.
+    pub(crate) async fn failure(&self) -> Option<UnsavedReason> {
+        match *self.state.lock().await {
+            State::Failed(reason) => Some(reason),
+            _ => None,
+        }
+    }
 }
 
 impl Config {
+    /// Log what keeps a world open. While a host stops, that is worth knowing
+    /// at once. Otherwise it is only if no visit and no edit is behind it.
+    fn explain(&self, held: Held, closing: bool) {
+        let (map, branch) = (self.map, &self.branch);
+        let Held { handles, players } = held;
+        if closing {
+            tracing::warn!(%map, branch, handles, players, "a build world is still in use while the host stops");
+        } else if handles == 0 {
+            tracing::info!(%map, branch, handles, players, "a build world stays open, because its engine lists a player");
+        } else {
+            tracing::debug!(%map, branch, handles, players, "a build world stays open");
+        }
+    }
+
+    fn find_unsaved(&self) -> Result<Option<UnsavedSession>> {
+        let maps = MapStore::new(self.store.clone());
+        Ok(self
+            .store
+            .read(|tx| Ok(maps.unsaved_session(tx, &self.scope, self.map, &self.branch)?))?)
+    }
+
+    fn check_unsaved(&self) -> Result<()> {
+        match self.find_unsaved()? {
+            Some(_) => Err(Error::Unsaved),
+            None => Ok(()),
+        }
+    }
+
+    async fn unsaved_session(self: &Arc<Self>) -> Result<Option<UnsavedSession>> {
+        let config = self.clone();
+        spawn_blocking(move || config.find_unsaved()).await?
+    }
+
+    /// Refuse a project whose last save failed.
+    async fn unsaved(self: &Arc<Self>) -> Result<()> {
+        let config = self.clone();
+        spawn_blocking(move || config.check_unsaved()).await?
+    }
+
     async fn open(self: &Arc<Self>) -> Result<Loaded> {
+        let slot = match &self.hosting.slots {
+            Some(slots) => Some(slots.take()?),
+            None => None,
+        };
         let maps = MapStore::new(self.store.clone());
         let config = self.clone();
         let claim = maps.clone();
-        let workspace =
-            spawn_blocking(move || claim.open_workspace(&config.scope, config.map, &config.branch))
-                .await??;
-        let result = self.start(&workspace).await;
+        let workspace = spawn_blocking(move || {
+            let (scope, map, branch) = (&config.scope, config.map, &config.branch);
+            if config.hosting.sole
+                && let Some(generation) = claim.writer_generation(scope, map, branch)?
+            {
+                config.check_unsaved()?;
+                tracing::warn!(
+                    %map,
+                    branch,
+                    generation,
+                    "an earlier host did not save this build world, continuing from its last revision"
+                );
+                claim.recover_workspace(scope, map, branch, generation)?;
+            }
+            Ok::<_, Error>(claim.open_workspace(scope, map, branch)?)
+        })
+        .await??;
+        let result = self.start(&workspace, slot).await;
         if result.is_err() {
             spawn_blocking(move || maps.close_workspace(&workspace)).await??;
         }
         result
     }
 
-    async fn start(self: &Arc<Self>, workspace: &Workspace) -> Result<Loaded> {
+    async fn start(
+        self: &Arc<Self>,
+        workspace: &Workspace,
+        slot: Option<OwnedSemaphorePermit>,
+    ) -> Result<Loaded> {
         let config = self.clone();
         let generation = workspace.generation();
         let base = workspace.base();
@@ -220,6 +586,7 @@ impl Config {
                 port: 0,
                 // Only the local, isolated unit-test host uses offline UUIDs.
                 online_mode: !cfg!(test),
+                forwarding: config.hosting.forwarding.clone(),
                 ..Distro::Build.settings()
             };
             let caps = &mut settings.capabilities;
@@ -256,6 +623,12 @@ impl Config {
         )
         .await?;
         if let Err(error) = engine.load_build_spawn().await {
+            engine.shutdown().await?;
+            return Err(error.into());
+        }
+        if let Some(listener) = &self.hosting.wand
+            && let Err(error) = engine.on_wand(listener.clone())
+        {
             engine.shutdown().await?;
             return Err(error.into());
         }
@@ -300,35 +673,76 @@ impl Config {
             roster,
             bulk,
             idle: None,
+            head: base,
+            saved: Instant::now(),
+            _slot: slot,
         })
     }
 }
 
+/// Keep only the newest checkpoint, which `.atoll/CURRENT` names. The session's
+/// folder is then complete at every moment, also for a backup.
+fn tidy_checkpoints(world: &Path) {
+    if let Err(error) = drop_old_checkpoints(world) {
+        tracing::warn!(%error, "cannot remove the older checkpoints of a build world");
+    }
+}
+
+/// Turn the world's checkpoint into the next revision of the branch.
+fn publish(
+    maps: &MapStore,
+    workspace: &Workspace,
+    head: BlobId,
+    world: &Path,
+    saved: SaveOutcome,
+) -> Result<BlobId> {
+    let SaveOutcome::Saved { generation, digest } = saved else {
+        return Err(Error::Recovery);
+    };
+    if generation != workspace.generation() {
+        return Err(Error::Recovery);
+    }
+    // The catalog drops files it does not know, the journal too. A part of an
+    // edit must never get there.
+    if journal::is_unfinished(world)? {
+        return Err(Error::Recovery);
+    }
+    let receipt = digest.parse().map_err(|_| Error::Recovery)?;
+    Ok(maps.checkpoint_writable(workspace, head, world, receipt)?)
+}
+
 impl Loaded {
-    async fn save(self, maps: MapStore) -> Result<BlobId> {
-        let engine = Arc::try_unwrap(self.engine).map_err(|_| Error::Busy)?;
-        let SaveOutcome::Saved { generation, digest } = engine.drain(Duration::ZERO).await? else {
-            return Err(Error::Recovery);
-        };
-        if generation != self.workspace.generation() {
-            return Err(Error::Recovery);
+    fn held(&self) -> Held {
+        Held {
+            handles: Arc::strong_count(&self.engine) - 1,
+            players: self.engine.online_players().len(),
         }
+    }
+
+    fn world(&self) -> PathBuf {
+        self.root.join("instance/world")
+    }
+
+    /// Name of the session's folder below the host's root.
+    fn folder(&self) -> String {
+        self.root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    async fn save(self, maps: MapStore) -> Result<BlobId> {
+        let world = self.world();
+        let engine = Arc::try_unwrap(self.engine).map_err(|_| Error::Busy)?;
+        let saved = engine.drain(Duration::ZERO).await?;
         // Keep the private checkpoint and lease on failure. Only an explicit
         // recovery may retire this generation or remove its files.
         spawn_blocking(move || {
-            let world = self.root.join("instance/world");
-            // The catalog drops files it does not know, the journal too. A
-            // part of an edit must never get there. The directory and the
-            // lease stay, but no host opens such a directory again yet.
-            if journal::is_unfinished(&world)? {
-                return Err(Error::Recovery);
+            let revision = publish(&maps, &self.workspace, self.head, &world, saved);
+            if revision.is_err() {
+                tidy_checkpoints(&world);
             }
-            let revision = maps.checkpoint_writable(
-                &self.workspace,
-                self.workspace.base(),
-                &world,
-                digest.parse().map_err(|_| Error::Recovery)?,
-            )?;
+            let revision = revision?;
             maps.close_workspace(&self.workspace)?;
             fs::remove_dir_all(self.root)?;
             Ok(revision)

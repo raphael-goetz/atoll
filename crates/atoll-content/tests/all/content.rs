@@ -430,6 +430,81 @@ fn a_hitbox_follows_exactly_one_known_bone() {
 }
 
 #[test]
+fn a_mob_has_limits_and_each_names_its_field() {
+    let mob = "/entries/4/definition/data";
+    let with = |field: &str, value: Value| -> ContentSet {
+        let mut json = serde_json::to_value(release()).unwrap();
+        let mob = json.pointer_mut(mob).unwrap().as_object_mut().unwrap();
+        match field.split_once('/') {
+            Some((outer, inner)) => mob[outer][inner] = value,
+            None => mob[field] = value,
+        }
+        serde_json::from_value(json).unwrap()
+    };
+    let drop = |max: u32| json!({"item": id(1), "min": 1, "max": max, "chance": 1});
+    let hitbox = |side: f32| json!([{"min": [0, 0, 0], "max": [1, side, 1]}]);
+    let wander = json!({"kind": "wander", "radius": 64});
+    let rule = json!({"biome": "minecraft:plains", "min_light": 0, "max_light": 7, "weight": 1});
+    for (field, most, over, path) in [
+        (
+            "drops",
+            json!(vec![drop(1); 16]),
+            json!(vec![drop(1); 17]),
+            "",
+        ),
+        (
+            "goals",
+            json!(vec![wander.clone(); 8]),
+            json!(vec![wander; 9]),
+            "",
+        ),
+        (
+            "spawn_rules",
+            json!(vec![rule.clone(); 16]),
+            json!(vec![rule; 17]),
+            "",
+        ),
+        (
+            "goals",
+            json!([{"kind": "wander", "radius": 64}]),
+            json!([{"kind": "wander", "radius": 65}]),
+            "/0/radius",
+        ),
+        (
+            "goals",
+            json!([{"kind": "look_at_player", "range": 64}]),
+            json!([{"kind": "look_at_player", "range": 65}]),
+            "/0/range",
+        ),
+        (
+            "goals",
+            json!([{"kind": "melee", "reach": 16, "cooldown_ticks": 1}]),
+            json!([{"kind": "melee", "reach": 17, "cooldown_ticks": 1}]),
+            "/0/reach",
+        ),
+        ("stats/max_health", json!(1024), json!(1025), ""),
+        ("stats/attack_damage", json!(1024), json!(1025), ""),
+        ("hitboxes", hitbox(16.), hitbox(16.5), "/0/max/1"),
+    ] {
+        assert!(with(field, most).validate().is_empty(), "{field}");
+        let path = format!("{mob}/{field}{path}");
+        assert_diagnostic(&with(field, over), DiagnosticCode::InvalidRange, &path);
+    }
+
+    // 64 stacks of 64, but a stack of this item is a single piece.
+    assert!(with("drops", json!([drop(64)])).validate().is_empty());
+    let mut json = serde_json::to_value(with("drops", json!([drop(65)]))).unwrap();
+    let entries = json["entries"].as_array_mut().unwrap();
+    let item = entries
+        .iter_mut()
+        .find(|e| e["id"] == json!(id(1)))
+        .unwrap();
+    item["definition"]["data"]["components"] = json!({"max_stack_size": 1});
+    let set: ContentSet = serde_json::from_value(json).unwrap();
+    assert_diagnostic(&set, DiagnosticCode::InvalidRange, &format!("{mob}/drops"));
+}
+
+#[test]
 fn a_mob_has_no_more_hitboxes_than_the_runtime_accepts() {
     let boxes = "/entries/4/definition/data/hitboxes";
     let with = |count: usize| -> ContentSet {

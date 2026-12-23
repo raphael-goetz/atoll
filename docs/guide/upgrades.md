@@ -66,6 +66,7 @@ which generations are deleted is an owner decision.
 | Every published blob, verified against its digest | `blobs/private-exports/` (privacy exports must expire) |
 | Key files and node identity, encrypted like everything else | The node's artifact cache (rebuilt on demand) |
 | The current checkpoint of each persistent world | A persistent world's live, unsaved files |
+| Every saved revision of each build project | `build/`: open build worlds since their [last save](building.md#when-your-work-is-saved), and the files of sessions whose last save failed |
 | All other files of the data directory | Lock and staging files |
 
 ### Encryption and integrity

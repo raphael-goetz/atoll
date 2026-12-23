@@ -182,7 +182,6 @@ async fn serve(
     let pinned = active
         .as_ref()
         .map(|active| (active.view.clone(), active.release));
-    let mut actors = actors::Commands::new(pinned.clone());
     let revision = required.map;
     let writable = required.writable;
     let prepared = preparing(
@@ -266,6 +265,9 @@ async fn serve(
     let mut engine = items::install(engine, prepared, Some(report)).await?;
     staff.serve(&engine);
     crate::blocks::install(&engine, pinned.as_ref(), staged.as_deref())?;
+    let content = crate::mobs::load(pinned.as_ref(), staged.as_deref())?;
+    crate::mobs::install(&engine, content.as_deref())?;
+    let mut actors = actors::Commands::new(content);
     actors.hud = crate::hud::install(&engine, pinned.as_ref(), staged.as_deref())?;
     actors.menu = crate::menus::install(
         &engine,
@@ -523,6 +525,7 @@ async fn sample(
         arena.last_command = completed;
         arena
     });
+    report.mobs = crate::mobs::tally(engine);
     report.connections = Some(report.metrics.players);
     report.participants = Some(report.metrics.participants);
     report.phase = match report.phase {

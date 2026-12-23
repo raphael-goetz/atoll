@@ -33,6 +33,7 @@
 - [Content on deployed servers](architecture/content-delivery.md)
 - [Performance](architecture/performance.md)
 - [Actor runtime](architecture/actor-runtime.md)
+- [Custom mobs](architecture/mobs.md)
 - [Chat dispatch and evidence](architecture/chat.md)
 - [Player privacy and audit retention](architecture/privacy.md)
 - [Webhook delivery](architecture/webhooks.md)

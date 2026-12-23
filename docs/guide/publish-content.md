@@ -41,10 +41,9 @@ the pack changed; new players get it when they join. A release with
 server-side content only, such as messages, needs no pack.
 
 Menus, kits, rewards, games and NPCs can refer to your items, blocks,
-fonts and HUDs. Mobs are the exception: servers do not load `atoll.mob`
-entries yet. A release can contain a mob, but the servers run without it,
-and a game that refers to a mob keeps the whole release off your servers.
-`group.get` then names the entry under `content.blocked`.
+fonts and HUDs, and games to your mobs. An entry that refers to a definition
+of your own schemas keeps the whole release off your servers. `group.get`
+then names the entry under `content.blocked`.
 
 A sound works the same way: publish an `atoll.sound` with its recording and an
 `atoll.sound_emitter` that places it, in one draft. The new lobby plays it by
@@ -96,6 +95,64 @@ lower case.
 Sign in once and reuse the session. An account has five sign-in attempts,
 and one comes back every 12 seconds. After that `auth.login` answers
 `rate_limited` with "Too many login attempts".
+
+## Publish a custom mob
+
+A mob needs two entries: the animated model (`atoll.rig`) and the mob
+(`atoll.mob`) that stands on it.
+
+1. Upload the Blockbench project, see [assets](assets.md):
+   `atoll ops upload wolf.bbmodel --path mynetwork:models/wolf.bbmodel --scope '{"network":"net_..."}'`.
+   The answer has its `hash`. Embed the textures in the project.
+2. If your network does not have the schemas yet, a reviewer calls
+   `kraken.schema.install_packs` once.
+3. In a draft, call `kraken.draft.add` with the schema `atoll.rig`, version 1:
+
+   ```json
+   {"model": {"path": "mynetwork:models/wolf.bbmodel", "hash": "<hash from the upload>"}}
+   ```
+
+   The answer has the `entry_id` of the rig.
+4. In the same draft, add an entry with the schema `atoll.mob`, version 1:
+
+   ```json
+   {
+     "model": "<entry_id of the rig>",
+     "stats": {"max_health": 20, "movement_speed": 0.2, "attack_damage": 3},
+     "body": {"width": 0.8, "height": 1.2},
+     "hitboxes": [
+       {"min": [-0.4, 0, -0.6], "max": [0.4, 1.0, 0.6]},
+       {"min": [-0.3, 0, -0.3], "max": [0.3, 0.6, 0.3], "bone": "head", "damage": 2}
+     ],
+     "goals": [
+       {"kind": "melee", "reach": 1.0, "cooldown_ticks": 20, "range": 16},
+       {"kind": "wander", "radius": 8},
+       {"kind": "look_at_player", "range": 8}
+     ],
+     "animations": {"idle": "idle", "walk": "walk"}
+   }
+   ```
+
+   Leave `bone`, `idle` or `walk` out if the model has no bone or clip of that
+   name. A wrong name stops the pack build. `pack.check` on the draft names it.
+   For drops, add `"drops": [{"item": "<entry_id of an item>", "min": 1,
+   "max": 2, "chance": 0.5}]`.
+5. Request review, approve and publish as for an item.
+6. Take `instance_id`, `generation` and `runtime.release` of a lobby from
+   `instance.list` and call `mob.spawn` with the release, the mob's `entry_id`
+   and a `position` on solid ground, for example `[0.5, 65, 8.5]`.
+   The bundled lobby has no floor, so a mob falls out of view there. Use a
+   server with a map or a flat world.
+   `mob.clear` removes your mobs again, for good. Its plan says how many.
+
+`mob.spawn` answers as soon as the order is queued. If no mob appears, read
+the instance log: it says why the server refused. Players see mobs only with
+the resource pack of the release. Mobs on a read-only map, such as the bundled
+lobby, are gone after a restart. In a writable world they are saved with it.
+
+Mobs can also appear by themselves with `spawn_rules`, but only on the
+survival and dev profiles. See [custom mobs](../architecture/mobs.md) for the
+rules, the damage and the limits.
 
 ## Roll back
 

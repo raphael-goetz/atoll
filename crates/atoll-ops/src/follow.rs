@@ -69,7 +69,7 @@ pub struct ContentBundle {
 }
 
 // Exactly the definitions the server's compiler accepts, every release output
-// and the allocation. A family it does not know, such as a mob, stays out.
+// and the allocation. A family it does not know, such as a custom schema, stays out.
 // Capabilities are the release's own requirements, which control already
 // checked against the distro when the revision was pinned.
 fn grant(compiler: &Compiler, consumer: &str, release: &ReleaseManifest) -> Grant {
@@ -421,7 +421,8 @@ mod tests {
         DraftEdit,
         builtin::{
             BLOCK, FONT, GAME, HOLOGRAM, HUD, ITEM, KIT, MENU, MESSAGE, MOB, MOTD, MapImport,
-            NETWORK_SETTINGS, NPC, REWARD, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, TAB_LIST,
+            NETWORK_SETTINGS, NPC, REWARD, RIG, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER,
+            TAB_LIST,
         },
         client::{Cache, Client},
         distribution::ServerMessage,
@@ -547,10 +548,15 @@ mod tests {
             json!({"sound": sound, "area": {"kind": "everywhere"},
                 "place": {"kind": "template", "template": TemplateId::generate()}}),
         );
-        add(
+        let rig = add(
+            RIG,
+            json!({"model": {"path": "demo:wolf.bbmodel", "hash": hash}}),
+        );
+        let mob = add(
             MOB,
-            json!({"model": ContentId::generate(), "hitboxes": [], "stats":
-                {"max_health": 20.0, "movement_speed": 0.2, "attack_damage": 1.0}}),
+            json!({"model": rig, "hitboxes": [], "stats":
+                {"max_health": 20.0, "movement_speed": 0.2, "attack_damage": 1.0},
+                "drops": [{"item": item, "min": 1, "max": 1, "chance": 1.0}]}),
         );
         let message = add(
             MESSAGE,
@@ -604,7 +610,7 @@ mod tests {
                 "settings_schema": {},
                 "dependencies": [depends("item", item), depends("block", block),
                     depends("font", font), depends("hud", hud), depends("kit", kit),
-                    depends("reward", reward)]}),
+                    depends("reward", reward), depends("mob", mob)]}),
         );
         let menu = add(
             MENU,
@@ -645,12 +651,7 @@ mod tests {
 
         let (_, snapshot) = project(&cms, "server", &release).unwrap();
         for row in &rows {
-            assert_eq!(
-                snapshot.entries.contains_key(&row.id),
-                row.schema != MOB,
-                "{}",
-                row.schema
-            );
+            assert!(snapshot.entries.contains_key(&row.id), "{}", row.schema);
         }
         // Stage and restore it as the node and the server do.
         let compiler = Compiler::server(&catalog).unwrap();
@@ -701,15 +702,65 @@ mod tests {
         let cms = author(&store, network);
         cms.register_builtins(&BindingCatalog::default()).unwrap();
         let mut rows = everything(&cms, &store, network);
-        let mob = rows.iter().find(|row| row.schema == MOB).unwrap().id;
+        let scenes = atoll_kraken::Schema::new("atoll.scene", 1, json!({"type": "object"}));
+        cms.register_schema(scenes).unwrap();
+        let scene = cms
+            .create("demo:scene".parse().unwrap(), "atoll.scene", 1, json!({}))
+            .unwrap();
         let game = rows.iter_mut().find(|row| row.schema == GAME).unwrap();
         let mut payload = game.payload.clone();
-        payload["dependencies"] = json!([{"kind": "mob", "id": mob}]);
+        payload["dependencies"] = json!([{"kind": "scene", "id": scene.id}]);
         *game = cms.update(game.id, 1, 1, payload).unwrap();
+        rows.push(scene);
         let release = publish(&cms, &rows);
         let error = project(&cms, "server", &release).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput);
         assert!(error.message.contains("demo:game"), "{}", error.message);
-        assert!(error.message.contains(MOB), "{}", error.message);
+        assert!(error.message.contains("atoll.scene"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_mob_names_a_rig_of_its_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let cms = author(&store, network);
+        cms.register_builtins(&BindingCatalog::default()).unwrap();
+        let mob = |model| {
+            json!({"model": model, "hitboxes": [], "stats":
+                {"max_health": 20.0, "movement_speed": 0.2, "attack_damage": 1.0}})
+        };
+        let create = |key: &str, schema, payload| {
+            cms.create(key.parse().unwrap(), schema, 1, payload)
+                .unwrap()
+        };
+        let hash = "a".repeat(64);
+        let item = create(
+            "demo:ticket",
+            ITEM,
+            json!({"display_name": [{"text": "Ticket"}], "material": "minecraft:paper"}),
+        );
+        // Neither an unknown entry nor one of another type is a rig.
+        for (key, model) in [
+            ("demo:lost", ContentId::generate()),
+            ("demo:wrong", item.id),
+        ] {
+            let error = cms
+                .create(key.parse().unwrap(), MOB, 1, mob(model))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput);
+            assert_eq!(error.details["path"], "/model");
+        }
+        let rig = create(
+            "demo:wolf_rig",
+            RIG,
+            json!({"model": {"path": "demo:wolf.bbmodel", "hash": hash}}),
+        );
+        let wolf = create("demo:wolf", MOB, mob(rig.id));
+        assert_eq!(wolf.dependencies[0].id, rig.id);
+        assert_eq!(wolf.dependencies[0].schema, RIG);
+        let release = publish(&cms, &[rig, wolf]);
+        assert_eq!(release.content.len(), 2);
+        assert!(needs_pack(&store, network, release.release).unwrap());
     }
 }

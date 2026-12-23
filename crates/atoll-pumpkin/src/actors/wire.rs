@@ -134,6 +134,34 @@ pub(crate) fn update(
     entries.finish(entity)
 }
 
+/// The new anchor of a display that travels with its actor. The client covers
+/// the way in the same number of ticks as the transform, so both arrive
+/// together.
+pub(crate) fn travel(
+    entity: i32,
+    display: &ItemDisplay,
+    window: InterpolationWindow,
+) -> Option<[Bytes; 2]> {
+    let mut entries = Entries(Vec::with_capacity(8));
+    entries.put(
+        field::DATA_POS_ROT_INTERPOLATION_DURATION_ID,
+        VarInt(i32::from(window.duration)),
+    )?;
+    Some([entries.finish(entity)?, position(entity, display.anchor)?])
+}
+
+fn position(entity: i32, [x, y, z]: [f64; 3]) -> Option<Bytes> {
+    encode(&CEntityPositionSync::new(
+        VarInt(entity),
+        Vector3::new(x, y, z),
+        Vector3::new(0., 0., 0.),
+        0.,
+        0.,
+        0.,
+        false,
+    ))
+}
+
 /// Spawn and size of one clickable box.
 pub(crate) fn interaction(entity: i32, uuid: Uuid, volume: &Volume) -> Option<[Bytes; 2]> {
     let [x, y, z] = volume.position;
@@ -162,16 +190,7 @@ pub(crate) fn interaction_size(entity: i32, volume: &Volume) -> Option<Bytes> {
 
 /// New absolute position of a clickable box.
 pub(crate) fn interaction_move(entity: i32, volume: &Volume) -> Option<Bytes> {
-    let [x, y, z] = volume.position;
-    encode(&CEntityPositionSync::new(
-        VarInt(entity),
-        Vector3::new(x, y, z),
-        Vector3::new(0., 0., 0.),
-        0.,
-        0.,
-        0.,
-        false,
-    ))
+    position(entity, volume.position)
 }
 
 /// Release several entity IDs of one viewer at once.

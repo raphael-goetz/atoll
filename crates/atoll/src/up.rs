@@ -2,6 +2,7 @@
 //! Node and game lifetimes are independent of the public listener.
 
 mod agent;
+mod build;
 mod packs;
 mod seed;
 mod status;
@@ -170,7 +171,10 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     // The listener checks the committed head over HTTP before accepting Java.
     let chat =
         atoll_proxy::ChatHandle::new(seed.network_id, Default::default()).map_err(proxy_error)?;
+    let players = Arc::new(build::Guests::new(auth.clone(), seed.network_id));
+    let builds = build::host(&bootstrap::directory(args)?, &store, &seed, players.clone())?;
     let router = service
+        .with_builds(atoll_ops::build::Builds(builds.clone()))
         .with_chat_history(chat.history())
         .router()
         .merge(studio);
@@ -213,7 +217,9 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     )
     .await
     .map_err(proxy_error)?
-    .with_authority(seats);
+    .with_authority(seats)
+    .with_local_commands(Arc::new(build::Commands(builds.clone())));
+    players.attach(proxy.switches());
     let proxy = match packs {
         Some(config) => proxy.with_packs(config).map_err(proxy_error)?,
         None => proxy,
@@ -251,7 +257,11 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         () = crate::serve::rollouts(&registry, auth.clone()) => Err(unavailable("Rollout worker stopped")),
         () = atoll_auth::players::menus::run_clicks(&registry, auth.clone()) => Err(unavailable("Menu click worker stopped")),
         result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
-        result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes) => result,
+        result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes, &players, builds.servers()) => result,
+        result = builds.clone().serve() => result.map_err(|error| {
+            tracing::error!(%error, "the build worlds stopped");
+            unavailable("Build worlds stopped")
+        }),
     };
 
     // Dropping the proxy closes admissions and existing Java connections.
@@ -260,6 +270,14 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let drained = timeout(Duration::from_secs(30), drain(&registry, &seed, &mut node))
         .await
         .unwrap_or_else(|_| Err(unavailable("Timed out waiting for instance exit reports")));
+    let saved = builds
+        .close()
+        .await
+        .map_err(|projects| build::unsaved(&projects));
+    if let Err(error) = &saved {
+        // Another failure may win below, and this one must not get lost.
+        tracing::error!("{}", error.message);
+    }
     let stopped = node.stop().await;
     if stopped.is_err() {
         // Nothing here can stop a server that outlived its monitor.
@@ -283,7 +301,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
             .map_err(|_| unavailable("Cannot confirm local monitor exits"))?;
     }
     server.abort();
-    outcome.and(drained).and(stopped)
+    outcome.and(drained).and(saved).and(stopped)
 }
 
 /// Server processes that outlived their monitors. The node holds back each
@@ -415,6 +433,7 @@ async fn local_inventory(
     }))
 }
 
+#[expect(clippy::too_many_arguments, reason = "the one loop that joins them")]
 async fn supervise(
     registry: &Registry,
     seed: &Seed,
@@ -422,6 +441,8 @@ async fn supervise(
     status: &mut Status,
     mut publisher: DirectoryPublisher,
     mut changes: Subscription,
+    guests: &build::Guests,
+    mut worlds: tokio::sync::watch::Receiver<Vec<atoll_build::HostedServer>>,
 ) -> Result<(), ApiError> {
     let started = Timestamp::now();
     let mut launched = Instant::now();
@@ -458,9 +479,11 @@ async fn supervise(
             startup = Instant::now();
         }
         let now = Timestamp::now();
-        let backends: Vec<_> = list.iter().map(|i| backend(i, started, now)).collect();
+        let mut backends: Vec<_> = list.iter().map(|i| backend(i, started, now)).collect();
         // Startup and local status still describe the provisioned lobby only.
         let ready = backends.iter().any(|b| lobby_ready(seed.group_id, b));
+        guests.lobbies(&backends);
+        backends.extend(worlds.borrow_and_update().iter().map(build::backend));
         list.retain(|i| i.assignment.group_id == seed.group_id);
         revision += 1;
         publisher
@@ -532,6 +555,9 @@ async fn supervise(
                         policy = Arc::new(active.compile()?);
                     }
                 }
+            }
+            changed = worlds.changed() => {
+                changed.map_err(|_| unavailable("Build worlds stopped"))?;
             }
             () = sleep(Duration::from_secs(10)) => {}
         }

@@ -164,7 +164,12 @@ Use `Registry::register_job` instead of registering a synchronous mutation.
 
 The API host and standalone MCP process run `Registry::run_jobs` with
 `Authenticator::job_context` to restore the exact initiating credential
-without extending its lifetime. A custom host must install its domain
+without extending its lifetime. Signing out therefore ends such a job. An
+operation that sets `JobOperation::OUTLIVES_SESSION` finishes instead with the
+account that asked: its state and grants are read again at every check, and work
+started with a token still ends with the token. Use it only for work that is
+harmless without its requester. Today that is `moderation.assist.triage`, which
+stores an advisory note. A custom host must install its domain
 services on the restored context too. See the [resumable test operation](../../crates/atoll-ops/src/jobs/tests.rs)
 and [job API](../api/README.md).
 

@@ -205,6 +205,7 @@ async fn an_existing_provider_string_cannot_assert_a_local_account() {
                 account: account.clone(),
                 generation: LinkId::generate(),
                 linked_at: Timestamp::now(),
+                acts: false,
             };
             tx.put(LINKS, &subject, &vec![link], None)?;
             tx.put(EXTERNAL, &(subject.network, account), &subject.player, None)?;
@@ -570,4 +571,172 @@ async fn expiry_and_transfer_are_checked_again_at_commit() {
         .with_service(moved.link_decision(&fresh, true));
     assert!(f.plan(&new_ctx, Confirm::NAME, &input).await.is_err());
     assert!(f.auth.linked_session(&f.external).is_err());
+}
+
+impl Fixture {
+    /// Bind the owner's account to the game character.
+    fn link(&self) -> AccountId {
+        let id: AccountId = self.global.principal.id.parse().unwrap();
+        let account = ExternalAccount {
+            provider: LOCAL_PROVIDER.into(),
+            subject: id.to_string(),
+        };
+        let store = &self.auth.store;
+        store
+            .write(|tx| {
+                Ok(bind(
+                    tx,
+                    self.game.subject(),
+                    account.clone(),
+                    true,
+                    Timestamp::now(),
+                )?)
+            })
+            .unwrap();
+        id
+    }
+
+    fn unlink(&self) {
+        let subject = self.game.subject();
+        let removed = self.auth.store.write(|tx| Ok(unlink_staff(tx, subject)?));
+        assert!(removed.unwrap());
+    }
+
+    fn change(&self, id: AccountId, edit: impl Fn(&mut crate::Account)) {
+        self.auth
+            .store
+            .write(|tx| {
+                let mut row = crate::accounts::account(tx, id)?;
+                edit(&mut row.value);
+                tx.put(crate::accounts::ACCOUNTS, &id, &row.value, None)?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn in_game(&self) -> Result<atoll_ops::Principal, ApiError> {
+        let Subject { network, player } = self.game.subject();
+        self.auth.linked_staff(network, player.0)
+    }
+}
+
+fn builder(network: NetworkId) -> Vec<crate::Assignment> {
+    vec![crate::Assignment {
+        role: "builder".into(),
+        scope: Some(Scope::Network(network)),
+    }]
+}
+
+#[tokio::test]
+async fn a_linked_character_gets_the_accounts_grants_without_a_staff_session() {
+    let f = Fixture::new().await;
+    assert_eq!(f.in_game().unwrap_err().code, ErrorCode::Unauthorized);
+    let id = f.link();
+    let Subject { network, player } = f.game.subject();
+
+    let owner = f.in_game().unwrap();
+    assert_eq!(owner.id, id.to_string());
+    assert_eq!(owner.scope, format!("network:{network}"));
+    assert_eq!(owner.kind(), PrincipalKind::Api);
+    assert!(owner.allows("maps.write"));
+    for grant in [
+        "players.read",
+        "privacy.erase",
+        "auth.admin",
+        "audit.read",
+        atoll_ops::build::MAPS_AUDIT,
+        "discord.link",
+        atoll_ops::control::NODE_REPORT,
+        atoll_ops::control::NODE_ASSIGNMENTS,
+    ] {
+        assert!(!owner.allows(grant), "{grant}");
+    }
+    let other = NetworkId::generate();
+    assert!(f.auth.linked_staff(other, player.0).is_err());
+
+    f.change(id, |account| account.assignments = builder(network));
+    // Roles the account no longer has end for the issued principal as well.
+    assert!(owner.allows("maps.write"));
+    assert!(!owner.allows("network.write"));
+    assert!(!f.in_game().unwrap().allows("network.write"));
+}
+
+#[tokio::test]
+async fn an_issued_character_principal_ends_with_its_link_role_or_account() {
+    let f = Fixture::new().await;
+    let id = f.link();
+    let network = f.game.subject().network;
+    f.change(id, |account| account.assignments = builder(network));
+    let issued = f.in_game().unwrap();
+    assert!(issued.allows("maps.write"));
+
+    f.change(id, |account| account.assignments.clear());
+    assert!(!issued.allows("maps.write"));
+    f.change(id, |account| {
+        account.assignments = builder(NetworkId::generate());
+    });
+    assert!(!issued.allows("maps.write"));
+    f.change(id, |account| account.assignments = builder(network));
+    assert!(issued.allows("maps.write"));
+
+    f.change(id, |account| account.state = crate::AccountState::Disabled);
+    assert!(!issued.allows("maps.write"));
+    assert!(f.in_game().is_err());
+    f.change(id, |account| account.state = crate::AccountState::Active);
+    assert!(issued.allows("maps.write"));
+
+    // The check inside a transaction sees that transaction's own changes.
+    let subject = f.game.subject();
+    f.auth
+        .store
+        .write(|tx| {
+            let link = accounts(tx, subject)?.remove(0);
+            let proof = staff::Proof {
+                store: f.auth.store.clone(),
+                subject,
+                generation: link.generation,
+            };
+            let check =
+                |tx: &WriteTx| atoll_ops::Authority::check(&proof, &issued, "maps.write", Some(tx));
+            assert!(check(tx).is_ok());
+            assert!(unlink_staff(tx, subject)?);
+            assert!(check(tx).is_err());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!issued.allows("maps.write"));
+
+    // A new link to the same account does not revive the old principal.
+    f.link();
+    assert!(!issued.allows("maps.write"));
+    assert!(f.in_game().unwrap().allows("maps.write"));
+    f.unlink();
+    assert!(f.in_game().is_err());
+}
+
+#[tokio::test]
+async fn an_older_link_acts_for_nobody_until_its_owner_confirms_again() {
+    let f = Fixture::new().await;
+    let id = f.link();
+    let subject = f.game.subject();
+    f.auth
+        .store
+        .write(|tx| {
+            // As rows are that were written before the field existed.
+            let mut links = accounts(tx, subject)?;
+            links[0].acts = false;
+            tx.put(LINKS, &subject, &links, None)?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(f.in_game().is_err());
+    f.auth
+        .store
+        .read(|tx| {
+            assert!(!acts(tx, id)?);
+            // Observing still finds the character.
+            assert!(staff_allows(tx, subject, "maps.write")?);
+            Ok(())
+        })
+        .unwrap();
 }
