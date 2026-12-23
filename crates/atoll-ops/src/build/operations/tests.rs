@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::{
-    AuditEvent, AuditSink, Call, Principal,
+    AuditEvent, AuditSink, Call, Principal, PrincipalKind,
     build::{Effect, ExportedArea},
     uploads::{UploadKind, Uploads},
 };
@@ -478,6 +478,14 @@ async fn an_export_that_is_refused_stores_no_bytes() {
     assert!(f.store.blobs().contains(hash));
 }
 
+struct Reviewer;
+
+impl crate::Authority for Reviewer {
+    fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn a_lost_session_is_given_up_and_the_branch_is_free_again() {
     let f = Fixture::new();
@@ -532,7 +540,12 @@ async fn a_lost_session_is_given_up_and_the_branch_is_free_again() {
     let plan: Plan = serde_json::from_value(plan).unwrap();
     call.mode = Mode::Apply;
     call.plan_id = Some(plan.plan_id);
-    let approved = operator.fresh().with_approval(&plan, &operator.principal);
+    let reviewer = operator.principal.clone().authenticated(
+        PrincipalKind::Staff,
+        atoll_types::TokenId::generate(),
+        Reviewer,
+    );
+    let approved = operator.fresh().with_approval(&plan, &reviewer);
     let output = f
         .registry
         .dispatch(&approved, "build.abandon", call)

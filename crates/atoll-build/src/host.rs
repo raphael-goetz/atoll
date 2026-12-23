@@ -242,8 +242,9 @@ impl Project {
                 Ok(session) => *state = State::Live(Box::new(session)),
                 Err(error) => {
                     // Nothing was changed yet, so a host that takes over
-                    // claims can try again.
-                    if self.config.hosting.sole {
+                    // claims can try again. So can every host after a
+                    // refusal for want of room, which claimed nothing.
+                    if self.config.hosting.sole || matches!(error, Error::Full { .. }) {
                         *state = State::Cold;
                     }
                     return Err(error);

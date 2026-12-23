@@ -664,11 +664,18 @@ async fn a_visitor_neither_opens_a_project_nor_keeps_it_open() -> Result {
     let now = Instant::now();
     stage.host.send_visitors_home(now, grace).await;
     assert_eq!(stage.crowd.bots.lock().unwrap().len(), 1);
-    // The host's own poll may have been the first to see the builder gone.
-    stage
-        .host
-        .send_visitors_home(now + grace + WAIT, grace)
-        .await;
+    // The answer to a leave comes before the builder has arrived in the lobby.
+    timeout(WAIT, async {
+        while !stage.crowd.bots.lock().unwrap().is_empty() {
+            stage.host.send_visitors_home(now, grace).await;
+            stage
+                .host
+                .send_visitors_home(now + grace + WAIT, grace)
+                .await;
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
     stage
         .crowd
         .hears(watcher, "The last builder has left")

@@ -8816,6 +8816,60 @@
         "title": "BlockPreview",
         "type": "object"
       },
+      "build.abandon.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "default": "main",
+            "description": "Its branch.",
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/build.abandon.Input/$defs/MapId",
+            "description": "The map."
+          }
+        },
+        "required": [
+          "map"
+        ],
+        "title": "AbandonInput",
+        "type": "object"
+      },
+      "build.abandon.Output": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "branch": {
+            "description": "Its branch.",
+            "type": "string"
+          },
+          "folder": {
+            "description": "Folder of the session's files, relative to the host's data directory.",
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/build.abandon.Output/$defs/MapId",
+            "description": "The map."
+          }
+        },
+        "required": [
+          "map",
+          "branch",
+          "folder"
+        ],
+        "title": "Abandoned",
+        "type": "object"
+      },
       "build.cancel.Input": {
         "$defs": {
           "OperationId": {
@@ -9171,6 +9225,113 @@
         ],
         "title": "RunRef",
         "type": "object"
+      },
+      "build.edits.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "default": "main",
+            "description": "Its branch.",
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/build.edits.Input/$defs/MapId",
+            "description": "The map."
+          }
+        },
+        "required": [
+          "map"
+        ],
+        "title": "HistoryInput",
+        "type": "object"
+      },
+      "build.edits.Output": {
+        "$defs": {
+          "IndexedEdit": {
+            "description": "One bulk edit of any builder, as the index keeps it.",
+            "properties": {
+              "actor": {
+                "description": "Subject ID of the builder.",
+                "type": "string"
+              },
+              "area": {
+                "description": "Two corners of the changed area.",
+                "items": {
+                  "items": {
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "at": {
+                "$ref": "#/components/schemas/build.edits.Output/$defs/Timestamp",
+                "description": "When it was made."
+              },
+              "blocks": {
+                "description": "Blocks changed.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "displays": {
+                "description": "Displays changed.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "number": {
+                "description": "Number in the branch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "saved": {
+                "description": "Whether a revision of the branch holds it. Otherwise it is in the open\nworld only, or was lost with one that was never saved.",
+                "type": "boolean"
+              },
+              "undone": {
+                "description": "Whether it is taken back at the moment.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "number",
+              "actor",
+              "at",
+              "area",
+              "blocks",
+              "displays",
+              "undone",
+              "saved"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/build.edits.Output/$defs/IndexedEdit"
+        },
+        "title": "Array_of_IndexedEdit",
+        "type": "array"
       },
       "build.export.Input": {
         "$defs": {
@@ -69194,6 +69355,11 @@
                 "$ref": "#/components/schemas/player.resolve.Output/$defs/ExternalAccount",
                 "description": "Account controlled by this player."
               },
+              "acts": {
+                "default": false,
+                "description": "Whether the player confirmed that this character also acts for the\nstaff account and builds with its rights. Older links never asked.",
+                "type": "boolean"
+              },
               "generation": {
                 "$ref": "#/components/schemas/player.resolve.Output/$defs/LinkId",
                 "description": "Identifies this particular binding."
@@ -69206,7 +69372,8 @@
             "required": [
               "account",
               "generation",
-              "linked_at"
+              "linked_at",
+              "acts"
             ],
             "type": "object"
           },
@@ -86173,6 +86340,139 @@
         "x-version": 1
       }
     },
+    "/v1/operations/build.abandon": {
+      "post": {
+        "description": "A project whose last save failed stays closed, so that nobody builds on without the lost work. This opens it again from its last saved revision. The files of the lost session stay in the folder that the plan names.",
+        "operationId": "build.abandon",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/build.abandon.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/build.abandon.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Give up a build session whose last save failed",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "destructive",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/build.cancel": {
       "post": {
         "description": "The host takes back what the edit has written so far. An edit that finishes first stays; take it back with build.undo.",
@@ -86439,6 +86739,92 @@
         "x-version": 1
       }
     },
+    "/v1/operations/build.edits": {
+      "post": {
+        "description": "Who changed how much, where and when, oldest first, from the game and the API. The index keeps the last 100 edits of each builder and branch. Blocks placed by hand are not in it.",
+        "operationId": "build.edits",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/build.edits.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/build.edits.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List every builder's bulk edits of a build project",
+        "x-capability": "audit.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/build.export": {
       "post": {
         "description": "Adds a Sponge v3 file with the blocks, block entities and displays of the area to the network's asset library. Requires content.write as well. Set replace to overwrite the asset at that path. The world stays as it is.",
@@ -86565,7 +86951,7 @@
           }
         ],
         "summary": "Save an area of a build project as a schematic",
-        "x-capability": "maps.read",
+        "x-capability": "maps.write",
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
@@ -86660,7 +87046,7 @@
     },
     "/v1/operations/build.link": {
       "post": {
-        "description": "Returns a command to type in the game with the character you want to use for spectate, teleport and build commands. The game then names your account and asks that player to confirm. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.",
+        "description": "Returns a command to type in the game with your own character. From then on your account can move that character and change its game mode, and the character acts for your account: whoever plays it opens build projects and edits them with your rights. The game names your account and what the link means, and asks the player to confirm. A character that was linked before links meant this needs a new code and confirmation before it can build. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.",
         "operationId": "build.link",
         "parameters": [
           {
@@ -106163,7 +106549,7 @@
     },
     "/v1/operations/observe.link": {
       "post": {
-        "description": "Returns a command to type in the game with the character you want to use for spectate, teleport and build commands. The game then names your account and asks that player to confirm. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.",
+        "description": "Returns a command to type in the game with your own character. From then on your account can move that character and change its game mode, and the character acts for your account: whoever plays it opens build projects and edits them with your rights. The game names your account and what the link means, and asks the player to confirm. A character that was linked before links meant this needs a new code and confirmation before it can build. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.",
         "operationId": "observe.link",
         "parameters": [
           {
