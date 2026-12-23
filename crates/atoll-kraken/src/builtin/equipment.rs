@@ -34,6 +34,14 @@ pub struct Kit {
     /// At most 36 carried stacks and five fixed equipment slots.
     #[schemars(length(min = 1, max = 41))]
     pub entries: Vec<KitEntry>,
+    /// Shortest time in seconds before a menu gives the same player this kit
+    /// again, up to one hour. Absent means no waiting time. This is a brake
+    /// against repeated clicks only: it starts again with the server process
+    /// and does not follow the player to another server. To give something
+    /// once, wait for the `give_reward` action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 3600))]
+    pub cooldown_seconds: Option<u32>,
 }
 
 /// One server-owned stack. Only its inventory position is customizable.
@@ -76,6 +84,15 @@ impl Kit {
         }
         if !(1..=41).contains(&self.entries.len()) {
             return Err(Problem::new("/entries", "provide 1 to 41 stacks"));
+        }
+        if self
+            .cooldown_seconds
+            .is_some_and(|seconds| !(1..=3600).contains(&seconds))
+        {
+            return Err(Problem::new(
+                "/cooldown_seconds",
+                "use 1 to 3600 seconds or leave it out",
+            ));
         }
         let mut edges = Vec::new();
         let mut ids = BTreeSet::new();

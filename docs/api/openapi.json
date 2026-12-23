@@ -37239,7 +37239,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "Assign or remove payload fields and validate the resulting document.",
+        "description": "Assign or remove payload fields and validate the resulting document. A\n`version` moves the entry to a later version of its schema, with no\nfurther edit if the fields stay the same.",
         "properties": {
           "draft_id": {
             "$ref": "#/components/schemas/kraken.draft.patch.Input/$defs/DraftId"
@@ -37257,6 +37257,14 @@
           },
           "id": {
             "$ref": "#/components/schemas/kraken.draft.patch.Input/$defs/ContentId"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -43138,6 +43146,28 @@
         "type": "object"
       },
       "kraken.schema.install_builtins.Output": {
+        "description": "Newly installed families. Existing identical versions are left in place.",
+        "properties": {
+          "added": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "added"
+        ],
+        "title": "Installed",
+        "type": "object"
+      },
+      "kraken.schema.install_gameplay.Input": {
+        "additionalProperties": false,
+        "description": "Install the game, map, kit, reward and network settings schemas as one\nstaff action. Safe to repeat. A route may name every group; the router\nrefuses one that does not exist.",
+        "title": "InstallGameplaySchemas",
+        "type": "object"
+      },
+      "kraken.schema.install_gameplay.Output": {
         "description": "Newly installed families. Existing identical versions are left in place.",
         "properties": {
           "added": {
@@ -52200,6 +52230,578 @@
         ],
         "title": "ResolvedMap",
         "type": "object"
+      },
+      "menu.actions.approve.Input": {
+        "$defs": {
+          "ApprovedAction": {
+            "additionalProperties": false,
+            "description": "What a click may do with one operation.",
+            "properties": {
+              "bind": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/menu.actions.approve.Input/$defs/Bound"
+                },
+                "default": {},
+                "description": "Fields taken from the click.",
+                "type": "object"
+              },
+              "capability": {
+                "description": "The operation's own grant, which the approving account must hold.",
+                "type": "string"
+              },
+              "fixed": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Fields with a value the approval fixes.",
+                "type": "object"
+              },
+              "parameters": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/menu.actions.approve.Input/$defs/Parameter"
+                },
+                "default": {},
+                "description": "Fields the menu entry chooses, each within these limits.",
+                "type": "object"
+              },
+              "player_wait_seconds": {
+                "default": 5,
+                "description": "Seconds before the same player can run this operation again.",
+                "format": "uint32",
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "runs_per_minute": {
+                "default": null,
+                "description": "Runs by all players of the network together within one minute. Without\na value 30, and 10 for an operation with the grant `instance.console`.\nThose share the 30 console commands a minute of a server with staff.",
+                "format": "uint32",
+                "maximum": 600,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "capability"
+            ],
+            "type": "object"
+          },
+          "Bound": {
+            "description": "A value the control plane takes from the click itself.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The player who clicked.",
+                "type": "string"
+              },
+              {
+                "const": "network",
+                "description": "The network.",
+                "type": "string"
+              },
+              {
+                "const": "group",
+                "description": "The group of the server where they clicked.",
+                "type": "string"
+              },
+              {
+                "const": "instance",
+                "description": "That server.",
+                "type": "string"
+              },
+              {
+                "const": "generation",
+                "description": "That server's process lifetime.",
+                "type": "string"
+              },
+              {
+                "const": "release",
+                "description": "The release that holds the menu.",
+                "type": "string"
+              }
+            ]
+          },
+          "Parameter": {
+            "description": "Parameter domains for operations exposed to authored interactions.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A JSON boolean.",
+                "properties": {
+                  "kind": {
+                    "const": "boolean",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "An integer within both inclusive bounds.",
+                "properties": {
+                  "kind": {
+                    "const": "integer",
+                    "type": "string"
+                  },
+                  "max": {
+                    "description": "Largest allowed value.",
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "min": {
+                    "description": "Smallest allowed value.",
+                    "format": "int32",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "min",
+                  "max"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One of a finite set of literal identifiers.",
+                "properties": {
+                  "kind": {
+                    "const": "choice",
+                    "type": "string"
+                  },
+                  "options": {
+                    "description": "One to 64 distinct options.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "kind",
+                  "options"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/menu.actions.approve.Input/$defs/ApprovedAction",
+            "description": "Replaces an earlier approval of the same operation."
+          },
+          "operation": {
+            "description": "Exact registry name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "action"
+        ],
+        "title": "Approve",
+        "type": "object"
+      },
+      "menu.actions.approve.Output": {
+        "$defs": {
+          "ApprovedAction": {
+            "additionalProperties": false,
+            "description": "What a click may do with one operation.",
+            "properties": {
+              "bind": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/menu.actions.approve.Output/$defs/Bound"
+                },
+                "default": {},
+                "description": "Fields taken from the click.",
+                "type": "object"
+              },
+              "capability": {
+                "description": "The operation's own grant, which the approving account must hold.",
+                "type": "string"
+              },
+              "fixed": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Fields with a value the approval fixes.",
+                "type": "object"
+              },
+              "parameters": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/menu.actions.approve.Output/$defs/Parameter"
+                },
+                "default": {},
+                "description": "Fields the menu entry chooses, each within these limits.",
+                "type": "object"
+              },
+              "player_wait_seconds": {
+                "default": 5,
+                "description": "Seconds before the same player can run this operation again.",
+                "format": "uint32",
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "runs_per_minute": {
+                "default": null,
+                "description": "Runs by all players of the network together within one minute. Without\na value 30, and 10 for an operation with the grant `instance.console`.\nThose share the 30 console commands a minute of a server with staff.",
+                "format": "uint32",
+                "maximum": 600,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "capability",
+              "fixed",
+              "bind",
+              "parameters",
+              "player_wait_seconds",
+              "runs_per_minute"
+            ],
+            "type": "object"
+          },
+          "Bound": {
+            "description": "A value the control plane takes from the click itself.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The player who clicked.",
+                "type": "string"
+              },
+              {
+                "const": "network",
+                "description": "The network.",
+                "type": "string"
+              },
+              {
+                "const": "group",
+                "description": "The group of the server where they clicked.",
+                "type": "string"
+              },
+              {
+                "const": "instance",
+                "description": "That server.",
+                "type": "string"
+              },
+              {
+                "const": "generation",
+                "description": "That server's process lifetime.",
+                "type": "string"
+              },
+              {
+                "const": "release",
+                "description": "The release that holds the menu.",
+                "type": "string"
+              }
+            ]
+          },
+          "Parameter": {
+            "description": "Parameter domains for operations exposed to authored interactions.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A JSON boolean.",
+                "properties": {
+                  "kind": {
+                    "const": "boolean",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "An integer within both inclusive bounds.",
+                "properties": {
+                  "kind": {
+                    "const": "integer",
+                    "type": "string"
+                  },
+                  "max": {
+                    "description": "Largest allowed value.",
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "min": {
+                    "description": "Smallest allowed value.",
+                    "format": "int32",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "min",
+                  "max"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One of a finite set of literal identifiers.",
+                "properties": {
+                  "kind": {
+                    "const": "choice",
+                    "type": "string"
+                  },
+                  "options": {
+                    "description": "One to 64 distinct options.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "kind",
+                  "options"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "description": "One approved operation.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/menu.actions.approve.Output/$defs/ApprovedAction"
+          },
+          "operation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "action"
+        ],
+        "title": "Entry",
+        "type": "object"
+      },
+      "menu.actions.list.Input": {
+        "additionalProperties": false,
+        "title": "ListInput",
+        "type": "object"
+      },
+      "menu.actions.list.Output": {
+        "$defs": {
+          "ApprovedAction": {
+            "additionalProperties": false,
+            "description": "What a click may do with one operation.",
+            "properties": {
+              "bind": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/menu.actions.list.Output/$defs/Bound"
+                },
+                "default": {},
+                "description": "Fields taken from the click.",
+                "type": "object"
+              },
+              "capability": {
+                "description": "The operation's own grant, which the approving account must hold.",
+                "type": "string"
+              },
+              "fixed": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Fields with a value the approval fixes.",
+                "type": "object"
+              },
+              "parameters": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/menu.actions.list.Output/$defs/Parameter"
+                },
+                "default": {},
+                "description": "Fields the menu entry chooses, each within these limits.",
+                "type": "object"
+              },
+              "player_wait_seconds": {
+                "default": 5,
+                "description": "Seconds before the same player can run this operation again.",
+                "format": "uint32",
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "runs_per_minute": {
+                "default": null,
+                "description": "Runs by all players of the network together within one minute. Without\na value 30, and 10 for an operation with the grant `instance.console`.\nThose share the 30 console commands a minute of a server with staff.",
+                "format": "uint32",
+                "maximum": 600,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "capability",
+              "fixed",
+              "bind",
+              "parameters",
+              "player_wait_seconds",
+              "runs_per_minute"
+            ],
+            "type": "object"
+          },
+          "Bound": {
+            "description": "A value the control plane takes from the click itself.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The player who clicked.",
+                "type": "string"
+              },
+              {
+                "const": "network",
+                "description": "The network.",
+                "type": "string"
+              },
+              {
+                "const": "group",
+                "description": "The group of the server where they clicked.",
+                "type": "string"
+              },
+              {
+                "const": "instance",
+                "description": "That server.",
+                "type": "string"
+              },
+              {
+                "const": "generation",
+                "description": "That server's process lifetime.",
+                "type": "string"
+              },
+              {
+                "const": "release",
+                "description": "The release that holds the menu.",
+                "type": "string"
+              }
+            ]
+          },
+          "Entry": {
+            "description": "One approved operation.",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/menu.actions.list.Output/$defs/ApprovedAction"
+              },
+              "operation": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "operation",
+              "action"
+            ],
+            "type": "object"
+          },
+          "Parameter": {
+            "description": "Parameter domains for operations exposed to authored interactions.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A JSON boolean.",
+                "properties": {
+                  "kind": {
+                    "const": "boolean",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "An integer within both inclusive bounds.",
+                "properties": {
+                  "kind": {
+                    "const": "integer",
+                    "type": "string"
+                  },
+                  "max": {
+                    "description": "Largest allowed value.",
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "min": {
+                    "description": "Smallest allowed value.",
+                    "format": "int32",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "min",
+                  "max"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One of a finite set of literal identifiers.",
+                "properties": {
+                  "kind": {
+                    "const": "choice",
+                    "type": "string"
+                  },
+                  "options": {
+                    "description": "One to 64 distinct options.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "kind",
+                  "options"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/menu.actions.list.Output/$defs/Entry"
+        },
+        "title": "Array_of_Entry",
+        "type": "array"
+      },
+      "menu.actions.revoke.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "description": "Exact registry name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "title": "Revoke",
+        "type": "object"
+      },
+      "menu.actions.revoke.Output": {
+        "title": "boolean",
+        "type": "boolean"
       },
       "menu.close.Input": {
         "$defs": {
@@ -64039,6 +64641,278 @@
           "$ref": "#/components/schemas/node.list.Output/$defs/Node"
         },
         "title": "Array_of_Node",
+        "type": "array"
+      },
+      "node.live.Input": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MenuClick": {
+            "additionalProperties": false,
+            "description": "One click on a menu slot whose action needs the control plane. It names\nthe slot only: the control plane reads the action from the release.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/node.live.Input/$defs/Timestamp",
+                "description": "When the player clicked, by the clock of the server's host."
+              },
+              "generation": {
+                "description": "Its process lifetime.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instance_id": {
+                "$ref": "#/components/schemas/node.live.Input/$defs/InstanceId",
+                "description": "Server the player clicked on."
+              },
+              "menu": {
+                "$ref": "#/components/schemas/node.live.Input/$defs/ContentId",
+                "description": "Menu in the server's release."
+              },
+              "page": {
+                "description": "Zero-based page.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "player": {
+                "$ref": "#/components/schemas/node.live.Input/$defs/PlayerId",
+                "description": "Player who clicked."
+              },
+              "sequence": {
+                "description": "Position among the clicks of this lifetime. A repeated number is the\nsame click and never runs twice.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "slot": {
+                "description": "Slot on that page.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "instance_id",
+              "generation",
+              "sequence",
+              "player",
+              "menu",
+              "page",
+              "slot",
+              "at"
+            ],
+            "type": "object"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerId": {
+            "description": "A Minecraft player UUID, serialized as a hyphenated UUID without a prefix.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Hand over clicks and read the current values of the node's servers.",
+        "properties": {
+          "clicks": {
+            "default": [],
+            "description": "New clicks, at most [`CLICKS_PER_EXCHANGE`].",
+            "items": {
+              "$ref": "#/components/schemas/node.live.Input/$defs/MenuClick"
+            },
+            "type": "array"
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.live.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.live.Input/$defs/NodeId",
+            "description": "Must match the caller's registered identity."
+          },
+          "sent_at": {
+            "$ref": "#/components/schemas/node.live.Input/$defs/Timestamp",
+            "description": "Time of this request by the node's clock, which also dated the clicks."
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "sent_at"
+        ],
+        "title": "LiveExchange",
+        "type": "object"
+      },
+      "node.live.Output": {
+        "$defs": {
+          "ClickAnswer": {
+            "additionalProperties": false,
+            "description": "The end of one click.",
+            "properties": {
+              "outcome": {
+                "$ref": "#/components/schemas/node.live.Output/$defs/ClickOutcome",
+                "description": "How it ended."
+              },
+              "sequence": {
+                "description": "The click's sequence.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "sequence",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          "ClickOutcome": {
+            "description": "How a click ended.",
+            "oneOf": [
+              {
+                "const": "done",
+                "description": "The player was moved, or the operation was applied.",
+                "type": "string"
+              },
+              {
+                "const": "already_there",
+                "description": "The player already is in the destination group.",
+                "type": "string"
+              },
+              {
+                "const": "full",
+                "description": "No free place at the destination.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "The destination does not exist, does not run or refuses the player.",
+                "type": "string"
+              },
+              {
+                "const": "queued",
+                "description": "The destination has a queue, which a click does not bypass.",
+                "type": "string"
+              },
+              {
+                "const": "not_approved",
+                "description": "No operator approved this operation with these parameters.",
+                "type": "string"
+              },
+              {
+                "const": "too_soon",
+                "description": "The same player ran this operation a moment ago.",
+                "type": "string"
+              },
+              {
+                "const": "busy",
+                "description": "The players of the network ran this operation too often.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "The operation was refused or failed. The audit log has the reason.",
+                "type": "string"
+              },
+              {
+                "const": "expired",
+                "description": "Too old, or the player or the release was gone. Nothing happened.",
+                "type": "string"
+              }
+            ]
+          },
+          "InstanceId": {
+            "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "LiveValues": {
+            "additionalProperties": false,
+            "description": "What one server may show and which clicks ended.",
+            "properties": {
+              "answers": {
+                "description": "Clicks that ended within the last minute.",
+                "items": {
+                  "$ref": "#/components/schemas/node.live.Output/$defs/ClickAnswer"
+                },
+                "type": "array"
+              },
+              "generation": {
+                "description": "Process lifetime the values are for.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "group": {
+                "description": "Name of its group.",
+                "type": "string"
+              },
+              "group_online": {
+                "description": "Players on all servers of the group.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instance_id": {
+                "$ref": "#/components/schemas/node.live.Output/$defs/InstanceId",
+                "description": "Server."
+              },
+              "online": {
+                "description": "Players on the network.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "queue": {
+                "additionalProperties": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "description": "Places of this server's players who wait in a queue.",
+                "type": "object"
+              },
+              "server": {
+                "description": "Name of the server: its group and its number in the group.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "instance_id",
+              "generation",
+              "server",
+              "group",
+              "online",
+              "group_online",
+              "queue",
+              "answers"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/node.live.Output/$defs/LiveValues"
+        },
+        "title": "Array_of_LiveValues",
         "type": "array"
       },
       "node.map.Input": {
@@ -91830,7 +92704,7 @@
     },
     "/v1/operations/kraken.draft.patch": {
       "post": {
-        "description": "Set or remove fields by JSON Pointer and validate the resulting draft",
+        "description": "Set or remove fields by JSON Pointer, or move an entry to a later schema version, and validate the resulting draft",
         "operationId": "kraken.draft.patch",
         "parameters": [
           {
@@ -91953,7 +92827,7 @@
             "session": []
           }
         ],
-        "summary": "Set or remove fields by JSON Pointer and validate the resulting draft",
+        "summary": "Set or remove fields by JSON Pointer, or move an entry to a later schema version, and validate the resulting draft",
         "x-capability": "cms.write",
         "x-idempotent": false,
         "x-risk": "write",
@@ -95571,6 +96445,136 @@
           }
         ],
         "summary": "Install the five default presentation schemas as staff",
+        "x-capability": "cms.review",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/kraken.schema.install_gameplay": {
+      "post": {
+        "description": "Install game, map, kit, reward and network settings schemas as staff",
+        "operationId": "kraken.schema.install_gameplay",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.schema.install_gameplay.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/kraken.schema.install_gameplay.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Install game, map, kit, reward and network settings schemas as staff",
         "x-capability": "cms.review",
         "x-idempotent": false,
         "x-risk": "write",
@@ -99610,6 +100614,355 @@
         "x-version": 1
       }
     },
+    "/v1/operations/menu.actions.approve": {
+      "post": {
+        "description": "The operation then runs with only its own grant for every player who can open a menu with an entry that names it, until it is revoked. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute. Without a value that is 30, and 10 for an operation with the grant instance.console, which leaves most of a server's console allowance to staff.",
+        "operationId": "menu.actions.approve",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/menu.actions.approve.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/menu.actions.approve.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Let players start one operation with a menu click",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/menu.actions.list": {
+      "post": {
+        "description": "Shows each approved operation with its fixed values, the values taken from the click, the limits of the values a menu entry chooses, the waiting time per player and the runs per minute for the whole network.",
+        "operationId": "menu.actions.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/menu.actions.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/menu.actions.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the operations that players may start with a menu click",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/menu.actions.revoke": {
+      "post": {
+        "description": "Takes effect with the next click. Returns whether the operation was approved.",
+        "operationId": "menu.actions.revoke",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/menu.actions.revoke.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/menu.actions.revoke.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Stop players from starting an operation with a menu click",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/menu.close": {
       "post": {
         "description": "Queue closing the menu an online player has open",
@@ -103516,6 +104869,98 @@
         ],
         "summary": "List hosts, capacity and placement eligibility",
         "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/node.live": {
+      "post": {
+        "description": "Each click names a slot of a menu in the server's pinned release and runs at most once. The answer has the player counts, names and queue places of each running server and how recent clicks ended.",
+        "operationId": "node.live",
+        "parameters": [
+          {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scope",
+                  "required": [
+                    "network"
+                  ]
+                }
+              }
+            },
+            "description": "The network scope of the registered node.",
+            "in": "header",
+            "name": "x-atoll-scope",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/node.live.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/node.live.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "node": []
+          }
+        ],
+        "summary": "Hand over menu clicks and read the network values that a node's servers show",
+        "x-capability": "node.assignments",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
