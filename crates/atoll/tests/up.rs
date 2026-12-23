@@ -99,7 +99,7 @@ impl Drop for Network {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Ready {
     api: SocketAddr,
     public: SocketAddr,
@@ -2152,6 +2152,326 @@ async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() 
                 .is_some_and(|all| all.len() == 1)
         })
         .await?;
+    network.shutdown().await
+}
+
+/// The payload of an entry, given the IDs of the entries before it.
+type Payload<'a> = &'a dyn Fn(&[Value]) -> Value;
+
+/// Publish several entries in one release. Each payload may name the entries
+/// before it by their position.
+async fn publish_entries(
+    staff: &Client,
+    entries: &[(&str, &str, Payload<'_>)],
+) -> Result<(String, Vec<Value>)> {
+    let name = json!({"environment": "dev", "name": "Shop"});
+    let created = change(staff, "kraken.draft.create", name).await?;
+    let draft = &created["draft_id"];
+    let mut ids = Vec::new();
+    for (key, schema, payload) in entries {
+        let version = if *schema == "atoll.menu" { 2 } else { 1 };
+        let added = change(
+            staff,
+            "kraken.draft.add",
+            json!({
+                "draft_id": draft, "expected": ids.len(), "key": key, "schema": schema,
+                "version": version, "payload": payload(&ids),
+            }),
+        )
+        .await
+        .with_context(|| format!("adding {key}"))?;
+        ids.push(added["entry_id"].clone());
+    }
+    let submitted = change(
+        staff,
+        "kraken.review.request",
+        json!({"draft_id": draft, "expected": ids.len()}),
+    )
+    .await?;
+    let release = release_submission(staff, draft, &submitted).await?;
+    Ok((release, ids))
+}
+
+/// The window's ID, state and the name in its first slot.
+async fn page(bot: &mut Bot) -> Result<(i32, i32, String)> {
+    use atoll_wire::menus::WindowPacket;
+
+    let event = bot
+        .wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Content { window, .. }) if *window != 0),
+            WAIT,
+        )
+        .await?;
+    let BotEvent::Window(WindowPacket::Content {
+        window,
+        state,
+        slots,
+        ..
+    }) = event
+    else {
+        anyhow::bail!("no window");
+    };
+    let name = slots.first().and_then(|slot| slot.as_ref()?.name.clone());
+    Ok((window, state, name.unwrap_or_default()))
+}
+
+// Step 40: the count of a group covers all of its servers. A bot joins the
+// other server, and the page that is open on the first one changes.
+#[tokio::test]
+async fn an_open_page_counts_the_players_on_every_server_of_the_group() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let (network, ready) = Network::start(dir.path(), true).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    for schemas in ["install_packs", "install_interactions"] {
+        change(&staff, &format!("kraken.schema.{schemas}"), json!({})).await?;
+    }
+    let text = |text: &str| json!({"translations": {}, "packaged": text});
+    let item =
+        |_: &[Value]| json!({"display_name": [{"text": "Gem"}], "material": "minecraft:emerald"});
+    let menu = |ids: &[Value]| {
+        json!({"locales": {"network_default": "en", "required": []},
+            "pages": [{"title": text("Group"), "rows": 1, "slots": [{"index": 0, "item": ids[0],
+                "label": text("<server_online:int> of <group_online:int>"), "action": null}]}]})
+    };
+    let (release, ids) = publish_entries(
+        &staff,
+        &[
+            ("hub:gem", "atoll.item", &item),
+            ("hub:menu", "atoll.menu", &menu),
+        ],
+    )
+    .await?;
+    ready.serving_release(&staff, &release).await?;
+    ready.scale(&staff, 2).await?;
+    let rows = timeout(WAIT, async {
+        loop {
+            let rows = ready.instances(&staff).await?;
+            if rows.iter().filter(|row| row["phase"] == "ready").count() == 2 {
+                return anyhow::Ok(rows);
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .context("waiting for two lobbies")??;
+
+    let mut bot = Bot::connect(ready.public, collector("Viewer")).await?;
+    let home = located(&staff, "Viewer").await?["server"].clone();
+    let row = rows
+        .iter()
+        .find(|row| row["id"] == home)
+        .context("the player's server is not in the group")?;
+    let mut open = ready.group();
+    open["instance_id"] = home.clone();
+    open["generation"] = row["generation"].clone();
+    open["player"] = json!(bot.uuid());
+    open["menu"] = ids[1].clone();
+    change(&staff, "menu.open", open).await?;
+    while page(&mut bot).await?.2 != "1 of 1" {}
+
+    // Placement spreads players over the lobbies. Find one on the other.
+    let (mut here, mut others) = (1, Vec::new());
+    loop {
+        ensure!(others.len() < 4, "every player joined the same lobby");
+        let name = format!("Other{}", others.len());
+        others.push(Bot::connect(ready.public, collector(&name)).await?);
+        if located(&staff, &name).await?["server"] != home {
+            break;
+        }
+        here += 1;
+    }
+    let expected = format!("{here} of {}", others.len() + 1);
+    while page(&mut bot).await?.2 != expected {}
+    network.shutdown().await
+}
+
+// Step 40: every action that leaves the game, on a deployed network.
+#[tokio::test]
+async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Result<()> {
+    use atoll_wire::menus::{ClickMode, WindowPacket};
+
+    /// Click a slot and wait for the new contents and for a chat line with one
+    /// of these texts, in any order. Returns which text it was.
+    async fn click(
+        bot: &mut Bot,
+        slot: i16,
+        seen: &mut (i32, i32, String),
+        texts: &[&str],
+    ) -> Result<usize> {
+        bot.click_window(seen.0, seen.1, slot, 0, ClickMode::Pickup)
+            .await?;
+        let heard = |line: &str| texts.iter().position(|text| line.contains(text));
+        let (mut updated, mut told) = (false, None);
+        loop {
+            if let (true, Some(told)) = (updated, told) {
+                return Ok(told);
+            }
+            let event = bot
+                .wait_for(
+                    |e| match e {
+                        BotEvent::SystemMessage(line) => heard(line).is_some(),
+                        BotEvent::Window(WindowPacket::Content { window, .. }) => *window != 0,
+                        _ => false,
+                    },
+                    WAIT,
+                )
+                .await
+                .with_context(|| format!("slot {slot}, waiting for {texts:?}"))?;
+            match event {
+                BotEvent::SystemMessage(line) => told = heard(&line),
+                BotEvent::Window(WindowPacket::Content { window, state, .. }) => {
+                    (seen.0, seen.1) = (window, state);
+                    updated = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let first = (21_000_u16..21_100)
+        .step_by(5)
+        .find(|first| {
+            (*first..first + 5)
+                .all(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
+        })
+        .context("no free block of ports")?;
+    let range = format!("{first}-{}", first + 4);
+    let (network, ready) =
+        Network::start_with_args(dir.path(), true, &["--game-ports", &range]).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    let id = json!({"network_id": ready.network_id});
+    for schemas in ["install_packs", "install_interactions", "install_gameplay"] {
+        change(&staff, &format!("kraken.schema.{schemas}"), json!({})).await?;
+    }
+
+    // A second group runs the lobby's own runtime and world.
+    let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
+    let manifest = templates[0]["revisions"]["1"].clone();
+    let template = replanned(
+        &staff,
+        "template.create",
+        json!({"network_id": ready.network_id, "name": "arcade"}),
+    )
+    .await?;
+    replanned(
+        &staff,
+        "template.publish",
+        json!({"network_id": ready.network_id, "template_id": template["id"], "manifest": manifest}),
+    )
+    .await?;
+    let group = replanned(
+        &staff,
+        "group.create",
+        json!({
+            "network_id": ready.network_id, "name": "arcade", "environment": "dev", "kind": "lobby",
+            "template_id": template["id"], "revision": 1, "policy": {"fixed": {"replicas": 0}},
+        }),
+    )
+    .await?;
+    let arcade = Ready {
+        group_id: serde_json::from_value(group["id"].clone())?,
+        ..ready.clone()
+    };
+
+    let text = |text: &str| json!({"translations": {}, "packaged": text});
+    let target = group["id"].clone();
+    let settings = |_: &[Value]| json!({"routes": {"arcade": target}});
+    let item = |_: &[Value]| {
+        json!({"display_name": [{"text": "Gem"}], "material": "minecraft:emerald",
+            "components": {"max_stack_size": 16}})
+    };
+    let kit = |ids: &[Value]| {
+        json!({"inventory_slots": 9, "cooldown_seconds": 600, "entries": [
+            {"id": "kitentry_01J00000000000000000000001", "slot": 0, "item": ids[1], "quantity": 4}]})
+    };
+    let menu = |ids: &[Value]| {
+        let slot = |index: u8, label: &str, action: Value| json!({"index": index, "item": ids[1], "label": text(label), "action": action});
+        json!({"locales": {"network_default": "en", "required": []},
+            "pages": [{"title": text("Network"), "rows": 1, "slots": [
+                slot(0, "<online:int> online", Value::Null),
+                slot(1, "Arcade", json!({"kind": "transfer", "network": ids[0], "route": "arcade"})),
+                slot(2, "Open the arcade", json!({"kind": "run_operation",
+                    "operation": "group.scale", "parameters": {"replicas": 1}})),
+                slot(3, "Starter kit", json!({"kind": "give_kit", "kit": ids[2]}))]}]})
+    };
+    let (release, ids) = publish_entries(
+        &staff,
+        &[
+            ("hub:network", "atoll.network_settings", &settings),
+            ("hub:gem", "atoll.item", &item),
+            ("hub:starter", "atoll.kit", &kit),
+            ("hub:menu", "atoll.menu", &menu),
+        ],
+    )
+    .await?;
+    let row = ready.serving_release(&staff, &release).await?;
+
+    let mut bot = Bot::connect(ready.public, collector("Viewer")).await?;
+    ready.occupied(&staff).await?;
+    let lobby = located(&staff, "Viewer").await?["server"].clone();
+    ensure!(lobby == row["id"], "{lobby} {row}");
+    let mut open = ready.group();
+    open["instance_id"] = row["id"].clone();
+    open["generation"] = row["generation"].clone();
+    open["player"] = json!(bot.uuid());
+    open["menu"] = ids[3].clone();
+    change(&staff, "menu.open", open).await?;
+    let mut seen = page(&mut bot).await?;
+    while seen.2 != "1 online" {
+        // The values can be from the moment before this player joined.
+        ensure!(
+            ["– online", "0 online"].contains(&seen.2.as_str()),
+            "{seen:?}"
+        );
+        seen = page(&mut bot).await?;
+    }
+    // The open page follows a player who joins the network.
+    let other = Bot::connect(ready.public, collector("Other")).await?;
+    while seen.2 != "2 online" {
+        seen = page(&mut bot).await?;
+    }
+
+    click(&mut bot, 3, &mut seen, &["You received the kit"]).await?;
+    click(&mut bot, 3, &mut seen, &["You can get this kit again in"]).await?;
+
+    // The group has no server, so the player stays and reads why.
+    click(&mut bot, 1, &mut seen, &["not available right now"]).await?;
+
+    // Naming the operation in a release does not approve it.
+    click(&mut bot, 2, &mut seen, &["not enabled on this network"]).await?;
+    let approval = json!({"operation": "group.scale", "action": {
+        "capability": "network.scale", "fixed": {"group_id": group["id"]},
+        "bind": {"network_id": "network"},
+        "parameters": {"replicas": {"kind": "integer", "min": 0, "max": 1}}}});
+    change(&staff, "menu.actions.approve", approval).await?;
+    click(&mut bot, 2, &mut seen, &["Done."]).await?;
+    let started = arcade
+        .until(&staff, "the arcade server", |row, _| {
+            row["phase"] == "ready"
+        })
+        .await?;
+
+    // The proxy learns about a ready server a moment later than the staff API.
+    // Until then the click is refused with the reason read above. The switch
+    // closes the window, so the last click gets no answer on this server.
+    let deadline = Instant::now() + WAIT;
+    while located(&staff, "Viewer").await?["server"] != started["id"] {
+        ensure!(Instant::now() < deadline, "the player never arrived");
+        bot.click_window(seen.0, seen.1, 1, 0, ClickMode::Pickup)
+            .await?;
+        sleep(Duration::from_secs(3)).await;
+    }
+    other.disconnect().await?;
+    bot.disconnect().await?;
     network.shutdown().await
 }
 

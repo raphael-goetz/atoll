@@ -68,8 +68,8 @@ pub use edits::{
 pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
 pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
 pub use menus::{
-    EMIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus,
-    OPEN_PERMISSION,
+    EMIT_PERMISSION, KIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView,
+    MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, TRANSFER_PERMISSION,
 };
 pub use packs::PackGate;
 pub use settings::{RestartReason, SettingsReport};

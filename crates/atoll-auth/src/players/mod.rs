@@ -43,6 +43,7 @@ pub mod console;
 pub mod discord;
 pub mod game;
 mod links;
+pub mod menus;
 mod operations;
 pub mod privacy;
 mod sessions;
@@ -69,7 +70,8 @@ pub(super) fn register(
 ) -> Result<(), atoll_ops::RegistrationError> {
     operations::register(registry)?;
     console::register(registry)?;
-    discord::register(registry)
+    discord::register(registry)?;
+    menus::register(registry)
 }
 pub use sessions::{PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session};
 

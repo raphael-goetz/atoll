@@ -22,7 +22,7 @@ use atoll_node::Orphan;
 use atoll_ops::{Applied, Registry};
 use atoll_proxy::{
     Backend, DirectoryPublisher, MojangVerifier, Proxy, ProxyConfig, Snapshot,
-    sanctions::{EdgeConfig, local_authority},
+    sanctions::{EdgeConfig, local_authority_with},
 };
 use atoll_store::{EventStream, ReadTransaction, Storage, Subscription};
 use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, Timestamp};
@@ -175,7 +175,8 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         .router()
         .merge(studio);
     let proxy_id = InstanceId::from_ulid(seed.node_id.into_ulid());
-    let (authority, token) = local_authority(store.clone(), seed.network_id, proxy_id);
+    let (authority, token) =
+        local_authority_with(auth.clone(), store.clone(), seed.network_id, proxy_id);
     let router = router
         .merge(authority)
         .into_make_service_with_connect_info::<SocketAddr>();
@@ -248,6 +249,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         result = async { proxy.with_sanctions(sanctions).await?.with_chat_handle(chat)?.serve(java).await } => result.map_err(proxy_error),
         () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
         () = crate::serve::rollouts(&registry, auth.clone()) => Err(unavailable("Rollout worker stopped")),
+        () = atoll_auth::players::menus::run_clicks(&registry, auth.clone()) => Err(unavailable("Menu click worker stopped")),
         result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
         result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes) => result,
     };

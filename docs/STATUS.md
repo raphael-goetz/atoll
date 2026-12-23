@@ -60,6 +60,23 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 - **Edit core for build worlds (76 part)**. The library for
   [bulk edits](architecture/build-edits.md) of a build project's world is on main, with a journal, undo
   and schematics. No command or operation reaches it yet.
+- **Sign-in and clearer answers on the command line (10, 13, 95)**. `atoll auth login` signs in at a
+  hidden prompt or with a piped password and keeps the session for later commands
+  ([quickstart](guide/quickstart.md)); `atoll auth status` and `atoll auth logout` show and end it. A
+  refusal names the missing or misspelled field and shows the form of a valid input, a change that
+  needs confirmation says how to confirm it, and `atoll ops list` says how many operations need a
+  network scope. `plan.list` shows the plans that wait for a confirmation. Plain HTTP requests to the
+  local host no longer pass through a configured proxy. On a host started with `atoll up`, sign-in,
+  status and sign-out worked, each of the three hints appeared, a stand-in proxy received no
+  connection, a plan was confirmed with `--approve-plan`, and a sign-in was refused while other users
+  could write the session folder.
+- **Moderation follow-ups (83, 90 part)**. `privacy.erase` reaches the chat history of every proxy and
+  the staff chat stream ([privacy](architecture/privacy.md#durability-and-erasure)), and
+  `moderation.case.reassign` gives an unresolved case to
+  [another moderator](architecture/cases.md#cases-of-someone-who-left) or releases it. On a running
+  network with two bot players, the lines of an erased player left the staff chat stream within a
+  second and the other player's lines stayed; a claimed case was released, and its timeline names who
+  moved it. Steps 83 and 90 stay open.
 
 ## Landed on 22 December
 
@@ -291,14 +308,14 @@ the problem.
 - **AI summaries can reveal preserved chat.** `moderation.assist.get` asks only for `moderation.assist`,
   although a summary can be made from chat that needs `moderation.evidence`. The built-in roles always
   grant both. Do the same in custom roles.
-- **A configured HTTP proxy sees local requests.** With `HTTP_PROXY` set, the command line sends plain
-  HTTP requests for the local host, session token included, through that proxy. Set
-  `NO_PROXY=127.0.0.1,localhost`. A fix is written and not merged yet.
 - **Staff characters are not protected from lower ranks.** Ranks are compared when a sanction hits a
   player character bound to a staff account, but no operation creates that binding. Any moderator can
   therefore sanction another staff member's character.
-- **An erasure misses the chat buffer.** Recent chat stays readable for staff with the evidence grant
-  until its buffer expires, after 15 minutes by default. A fix is written and not merged yet.
+- **An erasure does not reach text that others wrote.** `privacy.erase` removes the player's own
+  messages from the chat history of every proxy and from the staff chat stream. A message in which
+  somebody else names the player stays until the buffer expires, after 15 minutes by default. For about
+  a second after an erasure, an in-game `/report` can still store the player's messages in a case. A
+  player who is online when they are erased stays connected.
 
 ### Data loss and recovery
 
@@ -352,10 +369,6 @@ built. A point leaves this list once it has been seen working on a running netwo
 - **The Kraken audit history is refused for everyone (64).** `kraken.history.audit` needs a grant that no
   network session keeps. Use `audit.query` in an installation-wide session. A fix is written and not
   merged yet.
-- **The command line is hard to use (10, 13, 95).** There is no `atoll auth login`; sign in with
-  `atoll ops call auth.login --plan`, then `--apply`. A change that needs confirmation answers "Staff
-  approval required" and advises checking the grant, but `--review` is what it needs. `--server`,
-  `--token` and `--scope` work only with `ops` and `agent`. A fix is written and not merged yet.
 - **Service secrets have no reader (97).** They can be stored, scoped and rotated, but no game server or
   proxy can read one.
 
@@ -366,6 +379,8 @@ built. A point leaves this list once it has been seen working on a running netwo
   hold something else.
 - Item delivery: on 23 December one `item.deliver` was reported as delivered and did not show on the
   bot player; ten later deliveries did. It was not reproduced.
+- Command line: the sign-in check for a session folder that other users can write does not look at the
+  home directory itself and does nothing on Windows.
 - Custom items: a crafting grid can show the result of the plain item. Nobody can take it.
 - AI moderation assist: any provider error, an unusable answer included, pauses it for the whole network.
   Turn it on again with `moderation.assist.configure`.
