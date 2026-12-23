@@ -24,10 +24,14 @@ pub(super) const QUIET: u64 = 1200;
 pub enum SpawnRefusal {
     /// The server profile runs without natural spawning.
     Disabled,
+    /// The game rule `spawn_mobs` of the world is off.
+    GameRule,
     /// No player is online, so no place is near one.
     NoPlayers,
     /// The chosen place has no loaded ground with room above it.
     NoGround,
+    /// The chosen place is outside the world border.
+    Border,
     /// The body does not fit at the chosen place.
     NoRoom,
     /// The place is too close to a player.
@@ -42,14 +46,18 @@ pub enum SpawnRefusal {
     ServerCap,
     /// Another rule won the draw for this place.
     Outdrawn,
+    /// The server could not place the mob, for this reason.
+    Rejected(String),
 }
 
 impl fmt::Display for SpawnRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Disabled => f.write_str("natural spawning is off in this server profile"),
+            Self::GameRule => f.write_str("the game rule spawn_mobs is off"),
             Self::NoPlayers => f.write_str("no player is online"),
             Self::NoGround => f.write_str("no loaded ground with room above it near the player"),
+            Self::Border => f.write_str("the chosen place is outside the world border"),
             Self::NoRoom => f.write_str("the body does not fit at the chosen place"),
             Self::TooClose => write!(f, "a player is within {CLEARANCE} blocks"),
             Self::Biome(found) => write!(f, "the biome there is {found}"),
@@ -57,6 +65,7 @@ impl fmt::Display for SpawnRefusal {
             Self::KindCap(alive) => write!(f, "{alive} mobs of this kind are alive, the cap"),
             Self::ServerCap => write!(f, "{MAX_NATURAL} natural mobs are alive, the server's cap"),
             Self::Outdrawn => f.write_str("another rule was drawn for this place"),
+            Self::Rejected(reason) => write!(f, "the server could not place the mob: {reason}"),
         }
     }
 }

@@ -16,12 +16,16 @@ use pumpkin_core::{
     },
     world::World,
 };
-use pumpkin_data::entity::{EntityType, MovementEmission};
+use pumpkin_data::{
+    damage::DamageType,
+    entity::{EntityType, MovementEmission},
+};
 use pumpkin_util::math::{
     boundingbox::{BoundingBox, EntityDimensions},
     position::BlockPos,
     vector3::Vector3,
 };
+use pumpkin_util::text::TextComponent;
 
 /// Vanilla gravity and air drag per tick.
 const GRAVITY: f64 = 0.08;
@@ -35,7 +39,7 @@ const TURN: f64 = 30.;
 
 /// Falls do no damage and steps make no sound. The definition has no fields
 /// for either.
-struct Shell(LivingEntity);
+pub(super) struct Shell(LivingEntity);
 
 impl EntityBase for Shell {
     fn get_entity(&self) -> &Entity {
@@ -51,6 +55,20 @@ impl EntityBase for Shell {
     }
 
     fn check_fall_damage(&self, _: &dyn EntityBase, _: f64, _: bool) {}
+
+    // Only the mob runtime takes health. Thorns on a victim's armor must not
+    // reach the unused health of this entity.
+    fn damage_with_context(
+        &self,
+        _: &dyn EntityBase,
+        _: f32,
+        _: DamageType,
+        _: Option<Vector3<f64>>,
+        _: Option<&dyn EntityBase>,
+        _: Option<&dyn EntityBase>,
+    ) -> bool {
+        false
+    }
 
     fn movement_emission(&self) -> MovementEmission {
         MovementEmission::None
@@ -71,7 +89,7 @@ fn dimensions(body: MobBody) -> EntityDimensions {
 }
 
 pub(super) struct Body {
-    shell: Shell,
+    shell: Arc<Shell>,
     navigation: PathNavigation,
     speed: f64,
     fall: f64,
@@ -90,6 +108,7 @@ impl Body {
         speed: f32,
         [x, y, z]: [f64; 3],
         yaw: f64,
+        name: &str,
     ) -> Self {
         let position = Vector3::new(x, y, z);
         // The type only selects attribute defaults, such as the step height.
@@ -97,8 +116,11 @@ impl Body {
         entity.entity_dimension.store(dimensions(body));
         entity.set_pos(position);
         entity.bounding_box.store(bounds(body, [x, y, z]));
+        let shell = Shell(LivingEntity::new(entity));
+        // Shown when it kills a player.
+        shell.set_custom_name(TextComponent::text(name.to_owned()));
         Self {
-            shell: Shell(LivingEntity::new(entity)),
+            shell: Arc::new(shell),
             navigation: PathNavigation::new(EvaluatorKind::Walk(WalkNodeEvaluator::new())),
             speed: speed.into(),
             fall: 0.,
@@ -106,6 +128,11 @@ impl Body {
             goal: None,
             searched: None,
         }
+    }
+
+    /// The attacker behind a strike.
+    pub(super) fn attacker(&self) -> Arc<Shell> {
+        Arc::clone(&self.shell)
     }
 
     pub(super) fn entity(&self) -> &Entity {
@@ -175,7 +202,7 @@ impl Body {
             if self.fall > 0. { self.fall } else { down },
             motion[1],
         );
-        self.shell.0.entity.move_entity(&self.shell, wish);
+        self.shell.0.entity.move_entity(self.shell.as_ref(), wish);
         self.fall = down;
         let now = self.position();
         let walked = [now[0] - x, now[2] - z];

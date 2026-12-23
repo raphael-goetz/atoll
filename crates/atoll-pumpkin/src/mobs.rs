@@ -41,6 +41,7 @@ use pumpkin_data::{
     sound::{Sound, SoundCategory},
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 use rand::RngExt;
 use uuid::Uuid;
 
@@ -64,6 +65,11 @@ pub const MAX_MOBS: usize = 512;
 pub const ACTIVE_RANGE: f64 = 64.;
 /// Attacks that wait for the next tick. More than this many are dropped.
 const MAX_HITS: usize = 1024;
+/// Saved mobs of kinds missing in the release that are kept for a later one.
+pub const MAX_ABSENT: usize = 512;
+/// Ticks between two looks for the nearest visible player. A mob keeps its
+/// target in between.
+const SIGHT_INTERVAL: u64 = 4;
 
 /// Permanent identity of one mob, kept across saves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -78,7 +84,7 @@ pub enum MobError {
     /// The engine already runs [`MAX_MOBS`] mobs.
     #[error("too many mobs")]
     Full,
-    /// Not a finite place inside the world border.
+    /// Not a finite place that a world can have.
     #[error("invalid mob position")]
     Position,
     /// A hitbox names a bone the rig does not have.
@@ -200,12 +206,25 @@ pub struct MobTotals {
     pub wounds: u64,
     /// Attacks without effect: in the hurt cooldown, on armor or after death.
     pub absorbed: u64,
+    /// Attacks refused because a block is between the eye and the hitbox.
+    pub blocked: u64,
+    /// Lines of sight tested from mobs to players.
+    pub looks: u64,
     /// Deaths, each with one set of drops.
     pub deaths: u64,
     /// Item stacks dropped by deaths.
     pub drops: u64,
     /// Attacks of mobs that reached a player.
     pub strikes: u64,
+}
+
+/// Mobs of one kind on one server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MobCount {
+    /// In the world now.
+    pub live: u32,
+    /// Kept in the world's file for a release that has their kind.
+    pub saved: u32,
 }
 
 struct Live {
@@ -217,12 +236,15 @@ struct Live {
     home: [f64; 3],
     natural: bool,
     walking: bool,
+    /// Nearest visible player at the last look.
+    target: Option<Uuid>,
 }
 
 struct Hit {
     actor: ActorId,
     hitbox: usize,
     player: PlayerId,
+    ray: [[f64; 3]; 2],
 }
 
 #[derive(Default)]
@@ -249,6 +271,10 @@ struct Inner {
     state: Mutex<State>,
     hits: Mutex<Vec<Hit>>,
     clicks: OnceLock<Subscription>,
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -325,8 +351,13 @@ impl RunningEngine {
             let mut state = lock(&inner.state);
             for row in saved {
                 if !inner.kinds.contains_key(&row.kind) {
-                    tracing::warn!(kind = %row.kind, "Saved mob has no definition in this release");
-                    state.absent.push(row);
+                    // Rules place new ones when the kind comes back.
+                    if row.natural || state.absent.len() >= MAX_ABSENT {
+                        tracing::warn!(kind = %row.kind, natural = row.natural, "Saved mob without a definition dropped");
+                    } else {
+                        tracing::warn!(kind = %row.kind, "Saved mob has no definition in this release");
+                        state.absent.push(row);
+                    }
                 } else if let Err(error) = inner.appear(&mut state, world, row.clone()) {
                     tracing::warn!(kind = %row.kind, %error, "Saved mob could not be restored");
                     state.absent.push(row);
@@ -352,6 +383,7 @@ impl RunningEngine {
                         actor: hit.hitbox.actor,
                         hitbox: hit.hitbox.index,
                         player: hit.player,
+                        ray: hit.ray,
                     });
                 }
             }
@@ -387,9 +419,15 @@ impl Mobs {
         live.is_some_and(|live| self.inner.actors.remove(live.actor))
     }
 
-    /// Take all mobs of one kind away, or of every kind. Returns how many.
-    pub fn clear(&self, kind: Option<ContentId>) -> usize {
+    /// Take all mobs of one kind away for good, or of every kind, together
+    /// with the saved ones whose kind this release lacks. Returns how many.
+    pub fn clear(&self, kind: Option<ContentId>) -> MobCount {
         let mut state = lock(&self.inner.state);
+        let kept = state.absent.len();
+        state
+            .absent
+            .retain(|row| kind.is_some_and(|kind| row.kind != kind));
+        let saved = kept - state.absent.len();
         let gone: Vec<MobId> = state
             .mobs
             .iter()
@@ -401,7 +439,23 @@ impl Mobs {
                 self.inner.actors.remove(live.actor);
             }
         }
-        gone.len()
+        MobCount {
+            live: count(gone.len()),
+            saved: count(saved),
+        }
+    }
+
+    /// Mobs of each kind that has any.
+    pub fn counts(&self) -> BTreeMap<ContentId, MobCount> {
+        let state = lock(&self.inner.state);
+        let mut counts = BTreeMap::<_, MobCount>::new();
+        for live in state.mobs.values() {
+            counts.entry(live.kind.id).or_default().live += 1;
+        }
+        for row in &state.absent {
+            counts.entry(row.kind).or_default().saved += 1;
+        }
+        counts
     }
 
     /// Live mobs in ID order.
@@ -456,7 +510,7 @@ impl EventRwHandler<ServerTickEndEvent> for TickEnd {
 /// because they can run other handlers.
 enum Effect {
     Sound(Sound, [f64; 3]),
-    Strike(Arc<Player>, f32, [f64; 3]),
+    Strike(Arc<Player>, f32, Arc<body::Shell>),
     Drops(Arc<MobKind>, MobId, [f64; 3]),
 }
 
@@ -553,12 +607,14 @@ impl Inner {
                     stats.movement_speed,
                     row.position,
                     row.yaw,
+                    &kind.key.path().replace(['_', '/'], " "),
                 ),
                 brain: Brain::default(),
                 health: Health::new(row.health.min(stats.max_health), stats.hurt_cooldown_ticks),
                 home: row.home,
                 natural: row.natural,
                 walking: false,
+                target: None,
             },
         );
         Ok(())
@@ -618,7 +674,7 @@ impl Inner {
                 return;
             }
             let players = players(&world);
-            self.wound(&mut state, &players, &hits, &mut effects);
+            self.wound(&mut state, &world, &players, &hits, &mut effects);
             self.live(&mut state, &world, &players, &mut effects);
             if spawning {
                 self.populate(&mut state, &world, &players);
@@ -631,7 +687,14 @@ impl Inner {
 
     // A mob leaves the map with its death, so a later hit of the same tick
     // finds nothing and there is one death and one set of drops.
-    fn wound(&self, state: &mut State, players: &[Near], hits: &[Hit], effects: &mut Vec<Effect>) {
+    fn wound(
+        &self,
+        state: &mut State,
+        world: &World,
+        players: &[Near],
+        hits: &[Hit],
+        effects: &mut Vec<Effect>,
+    ) {
         let tick = state.tick;
         for hit in hits {
             let Some(near) = players
@@ -646,6 +709,10 @@ impl Inner {
                 state.totals.absorbed += 1;
                 continue;
             };
+            if !clear_line(world, hit.ray) {
+                state.totals.blocked += 1;
+                continue;
+            }
             let factor = live
                 .kind
                 .definition
@@ -702,17 +769,18 @@ impl Inner {
             let loaded = y < f64::from(world.dimension.min_y)
                 || world.is_loaded(&BlockPos::floored(x, y, z));
             if nearest <= ACTIVE_RANGE && loaded {
-                let seen = sight(live, players);
+                let seen = sight(live, players, tick, &mut state.totals.looks);
                 let senses = Senses {
                     tick,
                     position,
                     home: live.home,
                     walking: live.body.walking(),
-                    players: &seen,
+                    players: seen.as_slice(),
                 };
-                let decision = live
-                    .brain
-                    .decide(&live.kind.definition.goals, &senses, &mut rng);
+                let mut decision =
+                    live.brain
+                        .decide(&live.kind.definition.goals, &senses, &mut rng);
+                decision.walk = decision.walk.filter(|[x, _, z]| in_border(world, *x, *z));
                 let yaw = live.body.yaw();
                 moved = live.body.step(world, tick, decision.walk, decision.face);
                 let now = live.body.position();
@@ -727,7 +795,8 @@ impl Inner {
                     .and_then(|id| players.iter().find(|p| p.player.gameprofile.id == id));
                 if let Some(target) = target {
                     let damage = live.kind.definition.stats.attack_damage;
-                    effects.push(Effect::Strike(Arc::clone(&target.player), damage, now));
+                    let attacker = live.body.attacker();
+                    effects.push(Effect::Strike(Arc::clone(&target.player), damage, attacker));
                 }
             }
             if moved != live.walking {
@@ -781,8 +850,10 @@ impl Inner {
                 .count();
             let result = match &sampled {
                 _ if !self.natural => Err(SpawnRefusal::Disabled),
+                _ if !world.level_info.load().game_rules.spawn_mobs => Err(SpawnRefusal::GameRule),
                 _ if near.is_none() => Err(SpawnRefusal::NoPlayers),
                 None => Err(SpawnRefusal::NoGround),
+                Some(([x, _, z], _)) if !in_border(world, *x, *z) => Err(SpawnRefusal::Border),
                 Some((at, site)) => {
                     spawning::check(rule, site, alive, natural).and_then(|()| {
                         // Lift the box off the ground it stands on.
@@ -821,7 +892,8 @@ impl Inner {
                     tracing::debug!(mob = %kind.key, rule = index, id = %id.0, "Mob spawned by rule");
                 }
                 Err(error) => {
-                    tracing::warn!(mob = %kind.key, rule = index, %error, "Natural mob rejected");
+                    let refusal = SpawnRefusal::Rejected(error.to_string());
+                    refusals.push((kind, index, refusal));
                 }
             }
         }
@@ -838,10 +910,12 @@ impl Inner {
             Effect::Sound(sound, [x, y, z]) => {
                 world.play_sound(sound, SoundCategory::Hostile, &Vector3::new(x, y, z));
             }
-            Effect::Strike(player, damage, [x, y, z]) => {
-                let from = Some(Vector3::new(x, y, z));
+            // The attacker makes the difficulty and knockback count.
+            Effect::Strike(player, damage, attacker) => {
                 let kind = DamageType::MOB_ATTACK;
-                if player.damage_with_context(player.as_ref(), damage, kind, from, None, None) {
+                let by: Option<&dyn EntityBase> = Some(attacker.as_ref());
+                let from = Some(attacker.get_entity().pos.load());
+                if player.damage_with_context(player.as_ref(), damage, kind, from, by, by) {
                     lock(&self.state).totals.strikes += 1;
                 }
             }
@@ -858,6 +932,7 @@ impl Inner {
                         stacks.extend(found);
                     }
                 }
+                stacks.truncate(atoll_content::MAX_DROP_STACKS as usize);
                 tracing::debug!(mob = %kind.key, id = %id.0, stacks = stacks.len(), "Mob died");
                 lock(&self.state).totals.drops += stacks.len() as u64;
                 let position = BlockPos::floored(x, y, z);
@@ -886,24 +961,61 @@ fn players(world: &World) -> Vec<Near> {
         .collect()
 }
 
-// Rays are the expensive part, so only players in range of a goal get one.
-fn sight(live: &Live, players: &[Near]) -> Vec<Seen> {
+/// Whether no block that stops bodies is between the two points.
+fn clear_line(world: &World, [eye, point]: [[f64; 3]; 2]) -> bool {
+    let vector = |[x, y, z]: [f64; 3]| Vector3::new(x, y, z);
+    world
+        .clip(&ClipContext::new(
+            vector(eye),
+            vector(point),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ))
+        .is_miss
+}
+
+/// Inside the border the world has now. It is locked only for this question,
+/// because moving a body asks it too.
+fn in_border(world: &World, x: f64, z: f64) -> bool {
+    let border = world.worldborder.lock();
+    border
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(x, z)
+}
+
+/// The nearest player in range of a goal that the mob can see. Rays are the
+/// expensive part: they go to the nearest player first, end at the first one in
+/// view, and are cast only every few ticks, at other ticks for other mobs.
+fn sight(live: &mut Live, players: &[Near], tick: u64, looks: &mut u64) -> Option<Seen> {
     let own = live.body.entity();
     let bounds = own.bounding_box.load();
-    players
+    let mut near: Vec<_> = players
         .iter()
         .filter(|near| near.fightable)
-        .filter_map(|near| {
-            let other = near.player.get_entity();
-            let gap = body::gap(&bounds, &other.bounding_box.load());
-            (gap <= live.kind.notice).then(|| Seen {
-                id: near.player.gameprofile.id,
-                position: near.position,
-                gap,
-                visible: own.has_line_of_sight(other),
-            })
+        .map(|near| {
+            let other = near.player.get_entity().bounding_box.load();
+            (body::gap(&bounds, &other), near)
         })
-        .collect()
+        .filter(|(gap, _)| *gap <= live.kind.notice)
+        .collect();
+    if (tick + live.actor.0).is_multiple_of(SIGHT_INTERVAL) {
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        live.target = near
+            .iter()
+            .find(|(_, near)| {
+                *looks += 1;
+                own.has_line_of_sight(near.player.get_entity())
+            })
+            .map(|(_, near)| near.player.gameprofile.id);
+    }
+    near.into_iter()
+        .find(|(_, near)| Some(near.player.gameprofile.id) == live.target)
+        .map(|(gap, near)| Seen {
+            id: near.player.gameprofile.id,
+            position: near.position,
+            gap,
+            visible: true,
+        })
 }
 
 /// Feet position on the first ground below the height of a player, or a

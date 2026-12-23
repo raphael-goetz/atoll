@@ -7,7 +7,9 @@ use std::path::Path;
 use atoll_content::ContentSet;
 use atoll_model::{RigNode, RuntimeDisplay};
 use pumpkin_core::entity::player::simulated_player::SimulatedPlayer;
-use pumpkin_util::GameMode;
+use pumpkin_data::Block;
+use pumpkin_util::{Difficulty, GameMode};
+use pumpkin_world::{chunk_system::ChunkPos, world::BlockFlags};
 use serde_json::{Value, json};
 
 use super::*;
@@ -125,6 +127,7 @@ async fn two_last_hits_in_one_tick_give_one_death_and_one_set_of_drops() -> Resu
         actor,
         hitbox: 0,
         player: PlayerId(player.player().gameprofile.id),
+        ray: [[0., 200., 0.]; 2],
     });
     engine
         .commands()
@@ -164,6 +167,7 @@ async fn a_mob_returns_once_with_its_identity_health_and_home() -> Result {
         actor,
         hitbox: 0,
         player: PlayerId(player.player().gameprofile.id),
+        ray: [[0., 200., 0.]; 2],
     });
     ticks(&engine, 2).await?;
     assert_eq!(mobs.totals().wounds, 1);
@@ -228,5 +232,222 @@ async fn rules_name_the_reason_when_nothing_can_spawn() -> Result {
         assert!(mobs.list().is_empty());
         engine.shutdown().await?;
     }
+    Ok(())
+}
+
+/// Load the chunks around a place and keep them. Simulated players do not.
+async fn keep_loaded(engine: &RunningEngine, at: Vector3<f64>) -> Result {
+    let center = BlockPos::floored(at.x, at.y, at.z).chunk_position();
+    let chunks = (-1..=1).flat_map(|x| (-1..=1).map(move |z| (center.x + x, center.y + z)));
+    {
+        let worlds = engine.server.worlds.load();
+        let mut tickets = worlds[0].level.chunk_loading.lock().unwrap();
+        for (x, z) in chunks.clone() {
+            tickets.add_force_ticket(ChunkPos::new(x, z));
+        }
+        tickets.send_change();
+    }
+    for (x, z) in chunks {
+        engine.load_chunk(x, z, true).await?;
+    }
+    Ok(())
+}
+
+/// Fill a wall across the line to the mob, or take it away.
+async fn wall(engine: &RunningEngine, world: &Arc<World>, feet: BlockPos, block: &Block) -> Result {
+    let world = Arc::clone(world);
+    let state = block.default_state.id;
+    engine
+        .commands()
+        .try_enqueue(move |_| {
+            for y in 0..3 {
+                for z in -2..=2 {
+                    let at = BlockPos::new(feet.0.x, feet.0.y + y, feet.0.z + z);
+                    world.set_block_state(&at, state, BlockFlags::NOTIFY_ALL);
+                }
+            }
+        })?
+        .wait()
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wall_between_the_eye_and_the_box_protects_the_mob() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Build).await?;
+    let mobs = install(&engine, vec![kind(1, json!({}))])?;
+    let player = join(&engine, "Hunter").await?;
+    let at = player.player().get_entity().pos.load();
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    keep_loaded(&engine, at).await?;
+    mobs.spawn(id(1), [at.x + 3., at.y, at.z], 0.)?;
+    let actor = mobs.list()[0].actor;
+    let strike = async || -> Result {
+        let target = Arc::clone(&mobs.inner);
+        let hit = Hit {
+            actor,
+            hitbox: 0,
+            player: PlayerId(player.player().gameprofile.id),
+            ray: [[at.x, at.y + 1.6, at.z], [at.x + 2.5, at.y + 1.6, at.z]],
+        };
+        engine
+            .commands()
+            .try_enqueue(move |_| lock(&target.hits).push(hit))?
+            .wait()
+            .await?;
+        ticks(&engine, 2).await
+    };
+    let middle = BlockPos::floored(at.x + 1., at.y, at.z);
+    wall(&engine, &world, middle, &Block::STONE).await?;
+    strike().await?;
+    let totals = mobs.totals();
+    assert_eq!((totals.blocked, totals.wounds), (1, 0));
+    wall(&engine, &world, middle, &Block::AIR).await?;
+    strike().await?;
+    let totals = mobs.totals();
+    assert_eq!((totals.blocked, totals.wounds), (1, 1));
+    player.disconnect().await?;
+    drop((player, world));
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_strike_follows_the_difficulty_of_the_world() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Build).await?;
+    let mobs = install(&engine, vec![kind(1, json!({}))])?;
+    let player = join(&engine, "Target").await?;
+    player.player().set_client_loaded(true);
+    let at = player.player().get_entity().pos.load();
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    mobs.spawn(id(1), [at.x + 1., at.y, at.z], 0.)?;
+    for (difficulty, lost) in [
+        (Difficulty::Peaceful, 0.),
+        (Difficulty::Easy, 3.),
+        (Difficulty::Normal, 4.),
+        (Difficulty::Hard, 6.),
+    ] {
+        let inner = Arc::clone(&mobs.inner);
+        let (world, victim) = (Arc::clone(&world), Arc::clone(player.player()));
+        let measured = engine
+            .commands()
+            .try_enqueue(move |_| {
+                world.level_info.rcu(|info| {
+                    let mut info = (**info).clone();
+                    info.difficulty = difficulty;
+                    info
+                });
+                let living = &victim.living_entity;
+                living.hurt_cooldown.store(0, Relaxed);
+                living.health.store(20.);
+                let attacker = lock(&inner.state)
+                    .mobs
+                    .values()
+                    .next()
+                    .map(|m| m.body.attacker());
+                if let Some(attacker) = attacker {
+                    inner.apply(&world, Effect::Strike(Arc::clone(&victim), 4., attacker));
+                }
+                20. - living.health.load()
+            })?
+            .wait()
+            .await?;
+        assert!((measured - lost).abs() < 1e-3, "{difficulty:?}: {measured}");
+    }
+    assert_eq!(mobs.totals().strikes, 3);
+    player.disconnect().await?;
+    drop((player, world));
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_game_rule_and_the_border_stop_mobs() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Dev).await?;
+    let mobs = install(&engine, vec![kind(1, rule("minecraft:plains", 0, 15))])?;
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    world.level_info.rcu(|info| {
+        let mut info = (**info).clone();
+        info.game_rules.spawn_mobs = false;
+        info
+    });
+    ticks(&engine, 45).await?;
+    let last = mobs.spawn_rules()[0].last.clone();
+    assert_eq!(last, Some(SpawnRefusal::GameRule));
+
+    assert!(in_border(&world, 200., 0.));
+    {
+        let border = world.worldborder.lock();
+        border.unwrap().set_diameter(&world, 100., None);
+    }
+    assert!(in_border(&world, 49., 0.));
+    assert!(!in_border(&world, 51., 0.));
+    drop(world);
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clearing_takes_saved_mobs_of_missing_kinds_too() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Build).await?;
+    let mobs = install(&engine, vec![kind(1, json!({})), kind(2, json!({}))])?;
+    mobs.spawn(id(1), [0., 80., 0.], 0.)?;
+    mobs.spawn(id(2), [4., 80., 0.], 0.)?;
+    {
+        // One that a rule placed. Its rule places another when the kind is back.
+        let world = Arc::clone(&engine.server.worlds.load()[0]);
+        let mut state = lock(&mobs.inner.state);
+        let place = [8., 80., 0.];
+        mobs.inner
+            .create(&mut state, &world, id(2), place, 0., true)?;
+    }
+    engine.shutdown().await?;
+    drop(mobs);
+
+    let engine = start(dir.path(), Distro::Build).await?;
+    let mobs = install(&engine, vec![kind(1, json!({}))])?;
+    let one = |live, saved| MobCount { live, saved };
+    let expected = BTreeMap::from([(id(1), one(1, 0)), (id(2), one(0, 1))]);
+    assert_eq!(mobs.counts(), expected);
+    assert_eq!(mobs.clear(Some(id(2))), one(0, 1));
+    assert_eq!(mobs.clear(None), one(1, 0));
+    engine.shutdown().await?;
+    drop(mobs);
+
+    let engine = start(dir.path(), Distro::Build).await?;
+    let mobs = install(&engine, vec![kind(1, json!({})), kind(2, json!({}))])?;
+    assert!(mobs.counts().is_empty());
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mob_among_many_players_looks_only_as_far_as_it_must() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Build).await?;
+    let change = json!({"goals": [{"kind": "look_at_player", "range": 16.0}]});
+    let mobs = install(&engine, vec![kind(1, change)])?;
+    let mut crowd = Vec::new();
+    for name in ["One", "Two", "Three", "Four"] {
+        crowd.push(join(&engine, name).await?);
+    }
+    let at = crowd[0].player().get_entity().pos.load();
+    keep_loaded(&engine, at).await?;
+    mobs.spawn(id(1), [at.x + 3., at.y, at.z], 0.)?;
+    ticks(&engine, 80).await?;
+    // All four are in view. The nearest one is enough, every fourth tick.
+    let looks = mobs.totals().looks;
+    assert!((10..=21).contains(&looks), "{looks} looks");
+    // It did find somebody: they stand to its west.
+    let yaw = mobs.list()[0].yaw.rem_euclid(360.);
+    assert!((yaw - 90.).abs() < 5., "looks towards {yaw}");
+    for player in crowd {
+        player.disconnect().await?;
+    }
+    engine.shutdown().await?;
     Ok(())
 }

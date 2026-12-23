@@ -8,10 +8,12 @@ one to a server. This page describes what runs there.
 ## From the draft to the server
 
 - **References.** Kraken records the rig of a mob and the items it drops as
-  dependencies. A release without them, or with an entry of another type in
-  their place, is refused at review.
+  dependencies. An entry that refers to another type in their place is refused
+  as soon as it is created. A release without them is refused at review.
 - **Pack.** The compiler bakes the rig into the resource pack. It refuses a
-  hitbox on a bone and an animation with a clip that the model does not have.
+  hitbox on a bone and an animation with a clip that the model does not have,
+  and names a clip in the model that servers cannot play, for example one with
+  Bézier keyframes.
 - **Registry.** The private registry of the pack holds the definitions, the
   baked graph, the clips and the bone names. The node stages it next to the
   release, so servers never read the `.bbmodel` file.
@@ -34,8 +36,9 @@ mob: identity, position, home, health and goals. Two other parts serve it.
   mobs also work in profiles without engine AI, such as the lobby.
 
 Each tick handles the accepted clicks first, then goals and movement, then
-natural spawning. A mob without a player within 64 blocks stands still and
-costs nothing. A server runs at most 512 mobs.
+natural spawning. A mob without a player within 64 blocks stands still. It
+costs one distance per player and tick, and its animation clock runs on. A
+server runs at most 512 mobs.
 
 ## Hits and damage
 
@@ -46,6 +49,9 @@ One click gives this damage:
    one does a fifth.
 3. Times `damage` of the hitbox. The default is 1, a weak spot has more, and 0
    makes it armor.
+
+A block between the player's eye and the point that the click hits protects the
+mob, as for an ordinary one. Such a click does nothing.
 
 All hitboxes take from the same health. After a hit, `hurt_cooldown_ticks`
 (10 by default) protects the mob as in vanilla: a hit that is not stronger has
@@ -75,8 +81,13 @@ and the next one gets what is left.
 | `look_at_player` | Look | Turns to the nearest visible player within `range` |
 | `wander` | Legs and look while it walks | Rests 2 to 8 seconds, then walks to a random place within `radius` of its home |
 
-Players in creative or spectator mode are ignored. A strike is ordinary mob
-damage, so armor counts and the server's damage rules apply. The mob plays
+Players in creative or spectator mode are ignored. A mob looks for the nearest
+visible player every fourth tick and keeps that target in between. It does not
+walk to a place outside the world border.
+
+A strike is ordinary mob damage with the mob as the attacker. Armor and
+knockback count, and so does the difficulty: no damage on peaceful, less on
+easy and half more on hard. The mob plays
 `animations.walk` while it moves and `animations.idle` otherwise.
 
 ## Spawn rules
@@ -91,26 +102,32 @@ A rule that places nothing has a reason. The log shows it as `No mob spawned by
 rule` with the mob, the number of the rule and one of these reasons:
 
 - Natural spawning is off in this server profile.
+- The game rule `spawn_mobs` is off.
 - No player is online.
 - No loaded ground with room above it, or the body does not fit.
+- The place is outside the world border.
 - A player is within 12 blocks.
 - The biome there is another one, or the light is outside `min_light` to
   `max_light`. The log names what it found.
 - `max_alive` mobs of this kind are alive (4 by default), or the server has 64
   natural mobs.
+- The server could not place the mob, for example because it runs 512 already.
 - Another rule was drawn for this place. This one is only counted, not logged.
 
 The log gets a line when the kind of reason changes, at most once a minute per
 rule. `Mobs::spawn_rules` has the last reason and the counts for tools. A
-natural mob disappears when every player is more than 128 blocks away.
+natural mob disappears when the nearest player in the world is more than 128
+blocks away. While nobody is online it stays. The difficulty does not stop
+these rules.
 
 ## Saving
 
 Mobs are saved in `atoll-mobs.json` inside the world directory, with every
 checkpoint and at shutdown. They return with the same identity, health and
 home. The engine does not know them, so there is no second copy. A mob whose
-kind the new release lacks stays in the file and returns with a release that has
-it. A damaged file stops the start instead of being overwritten. A read-only
+kind the new release lacks stays in the file, up to 512 of them, and returns
+with a release that has it. A natural mob of such a kind is dropped, because
+its rules place new ones. A damaged file stops the start instead of being overwritten. A read-only
 map saves nothing.
 
 ## Operations
@@ -118,7 +135,11 @@ map saves nothing.
 | Operation | Input besides the instance | Effect |
 | --- | --- | --- |
 | `mob.spawn` | `release`, `mob`, `position`, optional `yaw` | Places a mob with full health. Its home is that place |
-| `mob.clear` | Optional `mob` | Removes all mobs or those of one kind, without drops |
+| `mob.clear` | Optional `mob` | Removes all mobs or those of one kind for good, without drops. That includes saved mobs of kinds that the release lacks |
+
+The plan of `mob.clear` shows how many mobs the server last reported, in the
+world and saved. A plan is valid for that number: if it changes before the
+approval, plan again. The operation counts as destructive.
 
 Both need `instance.console` and use the queue of the
 [actor operations](actor-runtime.md#testing-a-released-actor). A receipt means
@@ -126,8 +147,22 @@ queued. The instance log has the result.
 
 ## Limits
 
+A definition outside these limits is refused with the name of the field.
+
+| Field | Limit |
+| --- | --- |
+| `stats.max_health` | Above 0, up to 1024 |
+| `stats.attack_damage` | 0 to 1024 |
+| `hitboxes` | 64, each up to 16 blocks long on every side |
+| `goals` | 8 |
+| `radius` of `wander`, `range` of `look_at_player` and `melee` | Above 0, up to 64 blocks |
+| `reach` of `melee` | Above 0, up to 16 blocks |
+| `drops` | 16, and at most 64 stacks per death |
+| `spawn_rules` | 16, each with `max_alive` from 1 to 64 |
+
 - Only melee hits by players hurt a mob. Arrows, explosions, fire, lava, water
-  and falls do not. There is no knockback.
+  and falls do not. The mob takes no knockback. There are no critical hits,
+  damage enchantments have no effect, and the weapon does not wear.
 - Mobs do not swim. They sink and walk on the ground below.
 - Mobs do not collide with players or with each other.
 - They live in the default world only. A mob that falls out of it is removed
