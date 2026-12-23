@@ -1722,8 +1722,18 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -
         add(0, "demo:wolf_rig", "atoll.rig", rig),
     )
     .await?;
+    let fang = json!({"display_name": [{"text": "Fang"}], "material": "minecraft:bone"});
+    let fang = change(
+        &staff,
+        "kraken.draft.add",
+        add(1, "demo:fang", "atoll.item", fang),
+    )
+    .await?;
     let mob = json!({
         "model": rig["entry_id"],
+        "drops": [{"item": fang["entry_id"], "min": 2, "max": 2, "chance": 1}],
+        "spawn_rules": [{"biome": "minecraft:plains", "min_light": 0, "max_light": 15,
+                         "weight": 1}],
         "stats": {"max_health": 3, "movement_speed": 0, "attack_damage": 0},
         "hitboxes": [
             {"min": [-0.5, 0, -0.5], "max": [0.5, 1, 0.5]},
@@ -1733,10 +1743,10 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -
     let mob = change(
         &staff,
         "kraken.draft.add",
-        add(1, "demo:wolf", "atoll.mob", mob),
+        add(2, "demo:wolf", "atoll.mob", mob),
     )
     .await?;
-    let review = json!({"draft_id": draft, "expected": 2});
+    let review = json!({"draft_id": draft, "expected": 3});
     let submitted = change(&staff, "kraken.review.request", review).await?;
     let release = release_submission(&staff, &draft, &submitted).await?;
     ready.serving_release(&staff, &release).await?;
@@ -1794,6 +1804,40 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -
     .await
     .context("waiting for the death")?;
     println!("two hits on two boxes killed the mob");
+    bot.move_to(x, y, z + 2.).await?;
+    bot.wait_for(
+        |event| {
+            use atoll_wire::items::ItemPacket;
+            matches!(event, BotEvent::Item(ItemPacket::Slot { window: 0, stack: Some(stack), .. })
+                if stack.material == "minecraft:bone" && stack.count == 2)
+        },
+        WAIT,
+    )
+    .await
+    .context("waiting for the drop")?;
+    println!("the player picked the drop up");
+
+    // The lobby never spawns mobs by itself, and its log tells an operator.
+    let target = json!({
+        "network_id": ready.network_id, "group_id": ready.group_id, "instance_id": row["id"]
+    });
+    timeout(WAIT, async {
+        loop {
+            let page = staff.read::<Value>("instance.logs", &target).await?.output;
+            let lines = page["lines"].as_array().cloned().unwrap_or_default();
+            if let Some(line) = lines
+                .iter()
+                .filter_map(|line| line["text"].as_str())
+                .find(|text| text.contains("natural spawning is off"))
+            {
+                println!("the log says: {line}");
+                return anyhow::Ok(());
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("waiting for the refused spawn rule in the log")??;
     bot.disconnect().await?;
     network.shutdown().await
 }

@@ -67,14 +67,14 @@ A mob needs two entries: the animated model (`atoll.rig`) and the mob
    ```
 
    Leave `bone`, `idle` or `walk` out if the model has no bone or clip of that
-   name. A wrong name stops the pack build and `group.get` tells you which one.
+   name. A wrong name stops the pack build. `pack.check` on the draft names it.
    For drops, add `"drops": [{"item": "<entry_id of an item>", "min": 1,
    "max": 2, "chance": 0.5}]`.
 5. Request review, approve and publish as for an item.
 6. Take `instance_id`, `generation` and `runtime.release` of a lobby from
    `instance.list` and call `mob.spawn` with the release, the mob's `entry_id`
    and a `position` on solid ground, for example `[0.5, 65, 8.5]`.
-   `mob.clear` removes your mobs again.
+   `mob.clear` removes your mobs again, for good. Its plan says how many.
 
 `mob.spawn` answers as soon as the order is queued. If no mob appears, read
 the instance log: it says why the server refused. Players see mobs only with
