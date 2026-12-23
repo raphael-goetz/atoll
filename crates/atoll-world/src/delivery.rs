@@ -2,15 +2,12 @@
 //! The pinned revision authenticates each object through its region indexes.
 //! No editor history, credentials, content packages or local paths cross hosts.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::Path,
-};
+use std::{collections::HashMap, path::Path};
 
 use atoll_store::{BlobId, Storage, Store};
 use atoll_types::InstanceId;
 
-use crate::{MapStore, Placement, Result, WorldError, chunk::ChunkKind, invalid, tree};
+use crate::{MapStore, Placements, Result, WorldError, chunk::ChunkKind, invalid, tree};
 
 /// Maximum decoded bytes in a managed arena delivery, counting shared
 /// payloads each time they will be written to the private world tree.
@@ -89,7 +86,7 @@ impl MapStore {
         revision: BlobId,
         objects: Vec<Vec<u8>>,
         destination: &Path,
-    ) -> Result<(Vec<[i32; 3]>, BTreeMap<String, Placement>)> {
+    ) -> Result<(Vec<[i32; 3]>, Placements)> {
         if destination.try_exists()?
             || destination.is_symlink()
             || objects.len() > ARENA_MAP_OBJECTS
