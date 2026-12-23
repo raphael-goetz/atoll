@@ -33,6 +33,10 @@ explains why and how to set the integration up.
    `subject`, the subject's current revision (`sanction.list`), kind, scope
    and times. Staff confirm the plan before it applies.
 
+## Answer support conversations
+
+Moderators also hold every support grant, see [Live support](support.md).
+
 ## When a moderator leaves
 
 Remove their role (`role.assign` with `remove: true`). Another moderator can

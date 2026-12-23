@@ -11,6 +11,7 @@
 - [Upload assets and worlds](guide/assets.md)
 - [Upgrades and backups](guide/upgrades.md)
 - [Moderation team](guide/moderation.md)
+- [Live support](guide/support.md)
 - [Test bots](guide/test-bots.md)
 - [Troubleshooting](guide/troubleshooting.md)
 

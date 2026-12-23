@@ -327,6 +327,15 @@ transaction. A banned player would need a linked web session, which no route
 creates yet, so they cannot appeal. See
 [appeals](../../docs/architecture/appeals.md).
 
+### Support in game
+
+`/support` runs in the same place, so it also works while muted or confined.
+The [authority](src/sanctions/authority/support.rs) stores the message before
+the player is told that it was sent. The
+[delivery worker](src/sanctions/support.rs) asks for the queued replies of the
+players on this proxy, writes each line and then acknowledges it. If it stops
+in between, the line is shown again. See [live support](../../docs/guide/support.md).
+
 ### Measurements
 
 | Listener metric | Meaning |
