@@ -33,9 +33,10 @@ explains why and how to set the integration up.
    `subject`, the subject's current revision (`sanction.list`), kind, scope
    and times. Staff confirm the plan before it applies.
 
-## Answer support conversations
+## Support conversations
 
-Moderators also hold every support grant, see [Live support](support.md).
+Moderators read, assign and escalate [support conversations](support.md). To
+answer players as well, they need the role `supporter` in addition.
 
 ## When a moderator leaves
 

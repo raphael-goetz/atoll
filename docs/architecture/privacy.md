@@ -190,7 +190,9 @@ pending appeal is deferred with an `active_case` exception. See
 
 The `support` source ([owner](../../crates/atoll-moderation/src/support/privacy.rs))
 owns conversations, messages, staff notes, delivery marks and counters. An
-ended conversation is deleted 180 days after it ended. This period is fixed.
+ended conversation is deleted 180 days after it ended, and an open one after 180
+days without any message, note or change of state. Both periods are fixed.
+Messages and notes go with their conversation.
 An erasure deletes the player's conversations in any state, and replaces a
 staff account in the conversations of others. An export holds the messages as
 the player saw them. Notes follow the rule of

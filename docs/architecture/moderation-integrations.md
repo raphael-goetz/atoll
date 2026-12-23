@@ -302,8 +302,9 @@ All three return numbers only.
 | `moderation.assist` | moderator, duty.evidence | Triage reads case material and, with the evidence duty, preserved chat. It works only together with `moderation.read`, which `duty.evidence` does not carry: the base role has to. |
 | `moderation.assist.manage` | admin | Turning the assist on decides what leaves the network, like other integration settings. |
 | `moderation.read` | moderator | Reads cases, the assist status and the support summary, and is needed for every assessment. No other built-in role except the owner carries it, so `supporter` with `duty.evidence` can use no assessment. |
-| `support.read`, `support.respond`, `support.notes` | supporter, moderator, admin | Daily work in [live support](../guide/support.md). |
-| `support.assign` | moderator, admin | Assigns and escalates conversations and acts on those of others. |
+| `support.read` | supporter, moderator, admin | Reads [support conversations](../guide/support.md). |
+| `support.respond`, `support.notes` | supporter | Answering players is a duty of its own. |
+| `support.assign` | moderator, admin | Assigns and escalates conversations. |
 | `players.read` | supporter, moderator and every duty | Reads the player summary. |
 
 The owner holds every grant.

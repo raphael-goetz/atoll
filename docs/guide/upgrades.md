@@ -133,6 +133,17 @@ the integration, assign it the role `integration.discord` without a scope and
 issue a new token from it, as described in
 [who may confirm a link](../architecture/moderation-integrations.md#who-may-confirm-a-link).
 
+### After the upgrade: roles reach support conversations
+
+[Live support](support.md) stores private conversations with players. Existing
+role holders get access without a new assignment:
+
+- `supporter` can read and answer them, and read and write staff notes.
+- `moderator` and `admin` can read, assign and escalate them. They cannot
+  answer or read notes unless they also hold `supporter`.
+
+Check who holds these roles before you tell players about `/support`.
+
 ### Before the upgrade: webhook addresses are no longer shown
 
 `webhook.get` and `webhook.list` return only scheme and host of an address, for
