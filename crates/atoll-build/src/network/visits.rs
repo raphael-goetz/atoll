@@ -38,7 +38,7 @@ const BUSY: &str = "Your last command is still running. /build cancel stops an e
 
 /// A player in a build world, or on the way there.
 pub(super) struct Guest {
-    key: Key,
+    pub(super) key: Key,
     name: String,
     visit: Option<Arc<Visit>>,
     since: Instant,
