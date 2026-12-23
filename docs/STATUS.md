@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated 23 December 2026, after midnight. It describes `main`; work on open branches is not included._
+_Last updated 23 December 2026, early morning. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
@@ -14,9 +14,10 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   [saved again](guide/upgrades.md) after the update. An item may now have no model of its own and
   then looks like its material. On a network started with `atoll up`, against a scripted local endpoint,
   Tern answered a question, proposed one change that was applied after its review, and drafted an item
-  that opened in the item editor. Studio offers only the Item kind. A menu draft worked through the API
-  once `kraken.schema.install_interactions` had run; a mob draft needs a rigged model entry. No test
-  used a real provider or a real key.
+  that opened in the item editor. Studio offers the Item and the Menu kind. A menu draft is refused
+  before any model is asked while the menu schema is missing, the content explorer has a button that
+  installs it, and the staged menu opens in the entry editor. A mob draft waits for custom mobs (46),
+  so step 96 stays open. No test used a real provider or a real key.
 - **Discord links and webhook addresses (88 part)**. Only an API token of the Discord integration may
   [confirm a link](architecture/moderation-integrations.md#who-may-confirm-a-link); the supporter and
   moderator roles lost that grant. Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
@@ -25,6 +26,40 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 - **Test bots**. `atoll-bots` puts players on a network started with `atoll up --offline-dev` and
   steers them [from a file](guide/test-bots.md): they chat, walk, use items and run commands. The staff
   console was checked with it, without a Java client.
+- **Published content reaches servers (35 to 40, 63, 65)**. A server group can
+  [follow a Kraken environment](architecture/content-delivery.md), and the bundled lobby of `atoll up`
+  follows `dev`. Publishing builds the pack, the node fetches and verifies the release, and the lobby is
+  replaced by a rolling deployment; the [guide](guide/publish-content.md) has the steps. On a network
+  started with `atoll up`, an item and a menu that Tern had drafted were published: about eight seconds
+  later a new lobby ran each release, the proxy offered the pack and moved the bot players over,
+  `item.deliver` put the item into a player's inventory and `menu.open` showed the menu with the item as
+  its icon. A replaced lobby starts every player with an empty inventory.
+  [What is still missing](#not-usable-yet-on-a-real-installation) is listed below.
+- **Distro profiles and more local servers (23 to 27, 54)**. A node applies the distro profile that a
+  template names. In the bundled lobby two bot players stood for four and a half minutes, saw no mob and
+  took no damage. `atoll up --game-ports` and `node.ports.set` widen the ports for game servers. After
+  `node.ports.set` on a running network a second lobby started, and a release replaced both lobbies in
+  thirty seconds. A third lobby was refused with "Placement blocked" on the capacity of the bundled
+  node. The `--game-ports` flag was not tried on a running network.
+- **Item behaviors (36)**. Use, hit, eating and equipping of a custom item obey its permission and
+  cooldown, also on a right click on an entity and when the item places a block. An accepted use
+  performs the ordinary use of the item it is built on. The
+  [behavior matrix](architecture/items.md#behavior-matrix) names the test for each case. On a network
+  started with `atoll up`, a published item opened its menu on use, was refused while its cooldown ran
+  and opened it again afterwards; a second item with a permission node did nothing for a player without
+  it.
+- **Sounds (47)**. Upload an OGG file, publish it as an `atoll.sound` and place it with an
+  `atoll.sound_emitter` on a template or a map: everywhere, in a region or biome, or at a point
+  ([document](development/sounds.md)). A server plays it to each player once the pack is applied. On a
+  network started with `atoll up`, a bot player that accepted the pack heard a published sound every two
+  seconds, also after the next release replaced the lobby.
+- **Hitboxes (45)**. An actor carries up to 64 [hitboxes](architecture/actor-runtime.md#hitboxes) that
+  follow its bones. A click only selects the actor: the server itself checks the player's view ray
+  against the exact boxes, the reach and an optional permission. Protocol bots cover it. Custom mobs
+  (46) will be the first content that uses them.
+- **Edit core for build worlds (76 part)**. The library for
+  [bulk edits](architecture/build-edits.md) of a build project's world is on main, with a journal, undo
+  and schematics. No command or operation reaches it yet.
 
 ## Landed on 22 December
 
@@ -47,8 +82,7 @@ an unmodified Java client, and several do not reach a network started with `atol
   [custom items](architecture/items.md) with their name, model and components. Permissions and cooldowns
   apply to use, hit, eat and equip. Items keep their identity and wear across restarts, chests and
   releases, and creative clients cannot forge them. `item.deliver` hands one to an online player.
-  A player without the pack sees the packed item instead of a plain replacement, and step 36 is not
-  finished.
+  A player without the pack sees the packed item instead of a plain replacement.
 - **HUD and menus (39 part B, 40 part)**. A server shows [HUDs](architecture/hud-menu-runtime.md) as
   action bar, boss bar, title, notice and sidebar in the player's language. A player without the pack
   gets the text without icons. [Menus](architecture/hud-menu-runtime.md#menus) have pages, open from an
@@ -94,9 +128,9 @@ an unmodified Java client, and several do not reach a network started with `atol
   survives a restart of the arena, and `game.results.list` and `game.results.best` read them. Bots play
   all three in the tests, one of them through a queue and the proxy. No operation brings a game build
   to a real installation yet; see [below](#not-usable-yet-on-a-real-installation).
-- **Engine patches without a user yet (45, 76)**. The engine can report attacks on hitboxes and can
-  load the entities of a chunk that a host holds. Nothing calls these [patches](../vendor/PATCHES.md)
-  yet. A saved item display now keeps its item.
+- **Engine patches (45, 76)**. The engine reports attacks on hitboxes and loads the entities of a
+  chunk that a host holds; see the [patch list](../vendor/PATCHES.md). Hitboxes and the edit core use
+  them since 23 December. A saved item display keeps its item.
 
 ## Landed on 21 December
 
@@ -226,19 +260,19 @@ an unmodified Java client, and several do not reach a network started with `atol
 
 ## Open roadmap work by area
 
-"In progress" and "not started" follow the [roadmap](ROADMAP.md). Steps 36, 72, 73, 88 and 89 count
+"In progress" and "not started" follow the [roadmap](ROADMAP.md). Steps 72, 73, 88 and 89 count
 as not started there, but a large part of their code is on main (see
 [22 December](#landed-on-22-december)). Read it before you begin one of them.
 
 | Area | In progress | Not started |
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
-| Content creation | 35 custom items (plain replacement for players without the pack), 39 fonts and HUD, 40 menus (actions outside the game, network values) | 36 item behaviors (code on main), 38 furniture, 45 hitboxes, 46 custom mobs, 47 sounds, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | 35 custom items (plain replacement for players without the pack), 39 fonts and HUD, 40 menus (actions outside the game, network values) | 38 furniture, 46 custom mobs, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
-| Maps and building | | 76 build tooling |
+| Maps and building | 76 build tooling (the edit core is on main; commands and operations are not) | |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main), 89 AI moderation assist (code on main) |
 | Games | | 94 scaffolder |
-| AI workflow | 96 Tern (Studio drafts items only) | |
+| AI workflow | 96 Tern (mob drafts wait for custom mobs, 46) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
@@ -268,9 +302,9 @@ the problem.
 
 ### Data loss and recovery
 
-- **Buckets are emptied into custom blocks.** Water or a fish poured into the cell of a custom slab or
-  tripwire block is lost, and so is lava in a tripwire cell. The custom block stays. A fix for players is
-  written and not merged yet; a dispenser will still lose the content.
+- **A bucket can still be emptied into a custom block from afar.** A bucket is no longer emptied into the
+  cell of a custom slab or tripwire block, by hand or by a dispenser. A player whose reach is raised above
+  4.5 blocks still loses the content when the block is further away than that.
 - **A backup holds an old world.** A running persistent world is checkpointed only when its server
   drains, so scheduled backups hold the world as of its last shutdown. Stop a survival server before you
   rely on a backup of it. A fix is written and not merged yet.
@@ -294,18 +328,18 @@ On 22 December an audit drove a fresh `atoll up` installation through the comman
 Several finished steps pass their tests and still cannot be used end to end. The roadmap keeps them as
 built. A point leaves this list once it has been seen working on a running network.
 
-- **Published content does not reach servers or the proxy (35 to 40, 63, 65).** Nothing delivers a Kraken
-  release to a game server, and the proxy reads none. Custom items, blocks, HUDs, menus and a published
-  server list text do not appear unless you place a verified release cache by hand. A release with items
-  is refused by a managed server even then. A fix is written and not merged yet.
-- **Distro profiles are not applied (23 to 27, 54).** The node ignores the distro named in a template
-  unless its configuration names it too. The bundled lobby runs without the lobby profile, and an arena
-  group cannot run matches. Without the profile, mobs spawn in the lobby: on 22 December slimes killed
-  two players who stood still there within two minutes. A fix is written and not merged yet.
+- **Some published content still stops at the server (46, 66).** Servers load no mobs and none of a
+  network's own schemas, and a game entry that refers to a mob keeps its whole release off the servers.
+  No server code hands out kits or rewards.
+- **Following a release has gaps (63, 65).** A group in an environment that needs staff approval cannot
+  follow, and a game server is never part of a guarded rollout's canary. A group that an operator
+  created follows only after `group.content.set`. With `--lobby-pack`, players of the lobby do not get
+  the packs of published content. A replaced library file alone changes no pack; the release needs a
+  content change.
+- **Inventories do not survive a new release.** Every release starts a fresh lobby server, and an item
+  that was delivered before is gone.
 - **A second host runs nothing (15, 59).** A node on another machine enrolls, but every instance placed
   on it fails, because no operation publishes a server executable or its configuration.
-- **At most two local servers.** `atoll up` reserves two ports for game servers, and nothing can widen
-  the range. A rolling deployment with two running servers is blocked.
 - **Maps cannot be edited in the game (26, 76, 77).** No operation opens a map in a build session. An
   imported world brings terrain, but its way to a published map release has not been tried on a running
   network.
@@ -327,13 +361,11 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
-- Custom blocks: placing one checks neither the permission nor the cooldown of its item, nor the item's
-  complete data. Do not rely on an item permission to restrict a block. A fix is written and not merged
-  yet.
-- Custom items: an item with a cooldown never performs the ordinary use of the item it is built on, such
-  as throwing a pearl; food is not affected. A fix is written and not merged yet.
-- Custom items: a right click on an entity asks no permission and starts no cooldown. Do not build a
-  protected item on a name tag, a dye or another item that works on entities.
+- Custom items: a refused use on an entity also stops the entity's own answer. A player who holds an
+  item that is cooling down or not permitted cannot mount a horse or trade with a villager until they
+  hold something else.
+- Item delivery: on 23 December one `item.deliver` was reported as delivered and did not show on the
+  bot player; ten later deliveries did. It was not reproduced.
 - Custom items: a crafting grid can show the result of the plain item. Nobody can take it.
 - AI moderation assist: any provider error, an unusable answer included, pauses it for the whole network.
   Turn it on again with `moderation.assist.configure`.
@@ -345,8 +377,8 @@ built. A point leaves this list once it has been seen working on a running netwo
   and 56 share the requirement, are marked done, and do not implement it.
 - Dashboards: the staff dashboards of MD-051 and MD-052 are only partly there. Steps 87 and 90 carry
   what is left.
-- Client checks: resource packs and listener replacement still need a check with an unmodified Java
-  client. A person has to do it.
+- Client checks: resource packs, sounds and listener replacement still need a check with an unmodified
+  Java client. A person has to do it.
 - Operations: replication of backups to an S3-compatible destination (CL-042) and metrics export (CL-046)
   are not built. The optional container and Kubernetes/Agones drivers (CL-037) were dropped from step 97.
 - Animation: the opt-in reference model corpus test stays ignored until a corpus is provided.

@@ -60,7 +60,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 33 | Pack compiler | Deterministic, byte-identical, multi-target packs (pinned version plus a 1.21.4 fixture), carrier allocation, merging, diagnostics | 31, 32 | ✅ |
 | 34 | Pack hosting | Embedded pack host with hashes, required-pack push, full response lifecycle and live re-push | 33 | ✅ |
 | 35 | Custom items | Item models and components, registry and give operations, stable IDs across saves | 33 | 🔄 |
-| 36 | Item behaviors | Use, hit, consume and equip hooks, cooldowns, permission checks | 35 | ⬜ |
+| 36 | Item behaviors | Use, hit, consume and equip hooks, cooldowns, permission checks | 35 | ✅ |
 | 37 | Custom blocks | Block-state substitution with allocation pools, place, break, drops and sounds, chunk correctness tests | 33 | ✅ |
 | 38 | Furniture | Display plus interaction entities, collision, rotation, persistence | 35 | ⬜ |
 | 39 | Fonts and HUD | Glyph allocator, measured advances, negative space, HUD layers, shader-free baseline | 33 | 🔄 |
@@ -74,9 +74,9 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 42 | Model baking | Bones become item models and atlases in the pack | 33, 41 | ✅ |
 | 43 | Rig runtime | Bone hierarchy as item display entities with transforms, interpolation and per-viewer tracking | 42 | ✅ |
 | 44 | Animation runtime | Keyframe sampling shared by server and Studio, easing, blending, state machines, events | 43 | ✅ |
-| 45 | Hitboxes | Interaction entities, damage routing, ownership and reach validation | 43 | ⬜ |
+| 45 | Hitboxes | Interaction entities, damage routing, ownership and reach validation | 43 | ✅ |
 | 46 | Custom mobs | Model, stats, AI goals, drops and spawn rules from definitions | 44, 45 | ⬜ |
-| 47 | Sounds | Custom sound events, spatial and music regions, per-player playback | 33 | ⬜ |
+| 47 | Sounds | Custom sound events, spatial and music regions, per-player playback | 33 | ✅ |
 | 48 | Scenes and cinematics | Cancellable timelines for camera paths, actors, sounds, particles and UI with per-player cleanup | 44, 47 | ⬜ |
 | 49 | NPCs and holograms | Text displays, skins, dialogues, click actions bound to operations and game events | 43 | ⬜ |
 | 50 | Content hot reload | Edit, release and see it live without restart; benchmark of 100 animated 12-bone actors seen by 50 bots | 46–49 | ⬜ |
@@ -120,7 +120,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 73 | Model and mob editor | `.bbmodel` upload, rig inspector, animation timeline, preview in game | 44, 72 | ⬜ |
 | 74 | Pack UI | Release builds, target profiles, diagnostics, pack diffs | 34 | ✅ |
 | 75 | Map store | Immutable content-addressed world snapshots, Anvil import, metadata model | 22 | ✅ |
-| 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | ⬜ |
+| 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | 🔄 |
 | 77 | Map releases | Spawns, regions, teams and markers; review, release, deploy to groups, rollback | 75 | ✅ |
 | 78 | Mesher and tiles | Block-model meshing with pack textures including custom content; hires and lowres tiles | 33, 75 | ✅ |
 | 79 | 3D map browser | WASM and wgpu viewer in Studio: streaming, camera, picking, marker editing | 78 | ✅ |
