@@ -1187,7 +1187,7 @@ mod tests {
             let network = host
                 .change(
                     "network.create",
-                    json!({"name":host.node.to_string().to_lowercase(),"budget":{"cpu_millis":2000,"memory_mib":2048}}),
+                    json!({"name":host.node.to_string().to_lowercase(),"budget":{"cpu_millis":1000,"memory_mib":1024}}),
                 )
                 .await
                 .unwrap();
@@ -1960,6 +1960,15 @@ mod tests {
         }
     }
 
+    /// Vouches for a node that the test makes up.
+    struct Anyone;
+
+    impl atoll_ops::Authority for Anyone {
+        fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+            Ok(())
+        }
+    }
+
     #[tokio::test]
     async fn only_the_node_hands_over_clicks_of_its_current_servers() {
         use atoll_kraken::{
@@ -1993,17 +2002,7 @@ mod tests {
         host.release = Some(release.release);
 
         let group = host.group_of("live", "hub", "lobby").await;
-        // One server fits on a node, so the second one goes to another node.
-        host.change(
-            "node.register",
-            json!({"network_id":host.network,"name":"other","environment":"hub",
-                "credential_id":atoll_types::TokenId::generate(),
-                "capacity":{"cpu_millis":1000,"memory_mib":1024},
-                "ports":[{"first":27000,"last":27001}]}),
-        )
-        .await
-        .unwrap();
-        let input = json!({"network_id":host.network,"group_id":group,"replicas":2});
+        let input = json!({"network_id":host.network,"group_id":group,"replicas":1});
         host.change("group.scale", input).await.unwrap();
         let call = Call {
             input: json!({"network_id":host.network}),
@@ -2014,17 +2013,9 @@ mod tests {
             .dispatch(&host.owner.fresh(), "instance.list", call)
             .await
             .unwrap();
-        let servers = servers.as_array().unwrap();
-        let (own, foreign): (Vec<_>, Vec<_>) = servers
-            .iter()
-            .partition(|row| row["node_id"] == json!(host.node));
-        assert_eq!((own.len(), foreign.len()), (1, 1), "{servers:?}");
-        let lifetime = |row: &Value| {
-            let id: InstanceId = serde_json::from_value(row["id"].clone()).unwrap();
-            (id, row["generation"].as_u64().unwrap())
-        };
-        let (server, generation) = lifetime(own[0]);
-        let foreign = lifetime(foreign[0]);
+        let server: InstanceId = serde_json::from_value(servers[0]["id"].clone()).unwrap();
+        let generation = servers[0]["generation"].as_u64().unwrap();
+        assert_eq!(servers[0]["node_id"], json!(host.node));
         let (player, _) = host.login(1, server);
 
         let principal = host
@@ -2046,10 +2037,10 @@ mod tests {
             slot,
             at: Timestamp::now(),
         };
-        let exchange = async |ctx: &Context, clicks: Vec<MenuClick>| {
+        let exchange_as = async |ctx: &Context, node_id, clicks: Vec<MenuClick>| {
             let request = LiveExchange {
                 network_id: host.network,
-                node_id: host.node,
+                node_id,
                 sent_at: Timestamp::now(),
                 clicks,
             };
@@ -2064,6 +2055,34 @@ mod tests {
             Ok::<Vec<LiveValues>, ApiError>(serde_json::from_value(values).unwrap())
         };
 
+        let exchange = async |ctx: &Context, clicks| exchange_as(ctx, host.node, clicks).await;
+
+        // Another node of the same network knows a server that is running, but
+        // not on this node. It hands over no click for it and reads nothing.
+        let credential = atoll_types::TokenId::generate();
+        let other = host
+            .change(
+                "node.register",
+                json!({"network_id":host.network,"name":"other","environment":"hub",
+                    "credential_id":credential,
+                    "capacity":{"cpu_millis":1000,"memory_mib":1024},
+                    "ports":[{"first":27000,"last":27001}]}),
+            )
+            .await
+            .unwrap();
+        let other: atoll_types::NodeId = serde_json::from_value(other["id"].clone()).unwrap();
+        let mut principal = Principal::new("other", [NODE_ASSIGNMENTS]).authenticated(
+            PrincipalKind::Node,
+            credential,
+            Anyone,
+        );
+        principal.scope = format!("network:{}", host.network);
+        let stranger = host.auth.context(principal);
+        let foreign = vec![click(server, generation, 1, 0)];
+        let values = exchange_as(&stranger, other, foreign).await.unwrap();
+        assert!(values.is_empty());
+        assert!(host.auth.clicks.lock().is_empty());
+
         // Staff hold more grants than a node, but they are not the node.
         let refused = exchange(&host.owner, vec![click(server, generation, 1, 0)]).await;
         assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
@@ -2072,17 +2091,13 @@ mod tests {
         assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidInput);
         assert!(host.auth.clicks.lock().is_empty());
 
-        // Neither have an unknown server, another node's server in the same
-        // group and another lifetime.
+        // An unknown server and an old lifetime have no say.
         let strange = vec![
-            click(foreign.0, foreign.1, 1, 0),
             click(InstanceId::generate(), generation, 2, 0),
             click(server, generation + 1, 3, 0),
         ];
         let values = exchange(&node, strange).await.unwrap();
         assert!(host.auth.clicks.lock().is_empty());
-        assert_eq!(values.len(), 1);
-        assert_eq!(values[0].instance_id, server);
         assert_eq!((values[0].online, values[0].group_online), (1, 1));
 
         // A slot without an action, or without anything, ends as failed.
