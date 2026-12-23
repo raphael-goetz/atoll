@@ -397,3 +397,52 @@ fn long_dependency_chains_do_not_recurse_on_the_call_stack() {
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].code, DiagnosticCode::UnresolvedReference);
 }
+
+#[test]
+fn a_hitbox_follows_exactly_one_known_bone() {
+    // Older documents without a bone keep their exact form.
+    let plain = release();
+    let mut json = serde_json::to_value(&plain).unwrap();
+    let boxes = "/entries/4/definition/data/hitboxes";
+    assert!(json.pointer(boxes).unwrap()[0].get("bone").is_none());
+    assert!(plain.check_hitbox_bones(&BTreeMap::new()).is_empty());
+
+    json.pointer_mut(boxes).unwrap()[0]["bone"] = json!("head");
+    let set: ContentSet = serde_json::from_value(json.clone()).unwrap();
+    assert!(set.validate().is_empty());
+    let rig = |names: &[&str]| {
+        BTreeMap::from([(
+            id(4),
+            names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>(),
+        )])
+    };
+    assert!(set.check_hitbox_bones(&rig(&["body", "head"])).is_empty());
+    for bones in [rig(&["body"]), rig(&["head", "head"]), BTreeMap::new()] {
+        let errors = set.check_hitbox_bones(&bones);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].code, DiagnosticCode::UnresolvedReference);
+        assert_eq!(errors[0].path, format!("{boxes}/0/bone"));
+        assert!(errors[0].message.contains("lobby:mob/5"));
+    }
+
+    json.pointer_mut(boxes).unwrap()[0]["bone"] = json!(" ");
+    let set: ContentSet = serde_json::from_value(json).unwrap();
+    assert_diagnostic(
+        &set,
+        DiagnosticCode::InvalidRange,
+        "/entries/4/definition/data/hitboxes/0/bone",
+    );
+}
+
+#[test]
+fn a_mob_has_no_more_hitboxes_than_the_runtime_accepts() {
+    let boxes = "/entries/4/definition/data/hitboxes";
+    let with = |count: usize| -> ContentSet {
+        let mut json = serde_json::to_value(release()).unwrap();
+        let list = json.pointer_mut(boxes).unwrap();
+        *list = json!(vec![list[0].clone(); count]);
+        serde_json::from_value(json).unwrap()
+    };
+    assert!(with(MAX_HITBOXES).validate().is_empty());
+    assert_diagnostic(&with(MAX_HITBOXES + 1), DiagnosticCode::InvalidRange, boxes);
+}

@@ -275,6 +275,9 @@ impl MapStore {
             workspace.check(tx)?;
             catalog::advance(tx, scope, *map, branch, expected, &next)?;
             tx.append("map.checkpoint", (map, branch, expected, next.id()))?;
+            // The undo history takes a session without this mark for lost.
+            let branch = (scope.clone(), map.to_string(), branch.clone());
+            atoll_store::edits::publish(tx, &branch, workspace.generation)?;
             Ok(())
         })?;
         Ok(next.id())

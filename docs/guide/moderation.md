@@ -17,6 +17,12 @@ timed sanctions of at most 30 days, every kind, the whole network. Permanent
 sanctions additionally need `moderation.permanent`, which only the owner
 role holds.
 
+The built-in role `integration.discord` is not for the team. It belongs to the
+account that issues the API token of your Discord integration. Moderators and
+supporters cannot confirm Discord links;
+[who may confirm a link](../architecture/moderation-integrations.md#who-may-confirm-a-link)
+explains why and how to set the integration up.
+
 ## Handle a player
 
 1. Find the player reference: `player.lookup {name}`.
@@ -52,6 +58,8 @@ Nobody changes their own entry or grants more than they hold.
 
 ## Appeals
 
-A sanctioned player files an appeal in game (`/appeal`) or from a linked
-player session. A moderator who did not take part in the sanction claims the
+A sanctioned player files an appeal in game with `/appeal`. The operations
+also accept one from a linked player session on the web, but no route creates
+such a session yet, so nobody can use that way and a banned player cannot
+appeal. A moderator who did not take part in the sanction claims the
 appeal's case and runs `moderation.appeal.decide`.

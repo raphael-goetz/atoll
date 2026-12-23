@@ -1,4 +1,8 @@
-use std::{collections::HashMap, net::SocketAddr, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    time::Duration,
+};
 
 use atoll_wire::{
     ConfigPacket, FrameReader, FrameWriter, LoginPacket, PlayPacket, WireError, decode_config,
@@ -12,7 +16,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION};
+use crate::{Bot, BotError, BotEvent, BotOptions, InteractionChange, PROTOCOL_VERSION};
 
 type Input = Box<dyn AsyncRead + Send + Sync + Unpin>;
 type Output = Box<dyn AsyncWrite + Send + Sync + Unpin>;
@@ -147,9 +151,12 @@ pub(super) async fn connect(
     let (updates, events) = broadcast::channel(512);
     let (location, position) = watch::channel([0.0; 3]);
     let mut play = Play::new(writer, updates, location);
+    play.observe_effects = options.observe_effects;
     play.observe_chunks = options.observe_chunks;
+    play.observe_sounds = options.observe_sounds;
     play.pack_responses = options.pack_responses.into_iter();
     play.lenient = options.lenient;
+    play.auto_respawn = options.auto_respawn;
     let first_batch = play.first_batch.subscribe();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
 
@@ -185,6 +192,7 @@ pub(super) enum Change {
         to: [f64; 3],
     },
     Look(f32, f32),
+    Respawn,
     Step {
         from: [f64; 3],
         to: [f64; 3],
@@ -207,10 +215,14 @@ struct Play {
     pitch: f32,
     loaded: bool,
     observe_chunks: bool,
+    observe_sounds: bool,
     pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
     lenient: bool,
+    auto_respawn: bool,
     first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
+    observe_effects: bool,
+    interactions: HashSet<i32>,
 }
 
 impl Play {
@@ -227,10 +239,14 @@ impl Play {
             pitch: 0.0,
             loaded: false,
             observe_chunks: false,
+            observe_sounds: false,
             pack_responses: Default::default(),
             lenient: false,
+            auto_respawn: true,
             first_batch: watch::Sender::new(None),
             players: HashMap::new(),
+            observe_effects: false,
+            interactions: HashSet::new(),
         }
     }
 
@@ -295,6 +311,7 @@ impl Play {
         loop {
             self.loaded = false;
             self.players.clear();
+            self.interactions.clear();
             (self.yaw, self.pitch) = (0.0, 0.0);
             self.configure(reader).await?;
             let mut login_id = None;
@@ -379,6 +396,8 @@ impl Play {
             Change::Move { to, .. } => {
                 self.location.send_replace(to);
             }
+            // The respawn teleport sends a fresh "loaded".
+            Change::Respawn => self.loaded = false,
             Change::Look(yaw, pitch) => (self.yaw, self.pitch) = (yaw, pitch),
             Change::Step { to, yaw, pitch, .. } => {
                 self.location.send_replace(to);
@@ -407,6 +426,18 @@ impl Play {
             Err(error) if !self.lenient => return Err(error),
             _ => {}
         }
+        if self.observe_sounds {
+            match atoll_wire::sounds::decode(bytes) {
+                Ok(Some(sound)) => self.emit(BotEvent::Heard(sound)),
+                Err(error) if !self.lenient => return Err(error),
+                _ => {}
+            }
+        }
+        match atoll_wire::player::decode(bytes) {
+            Ok(Some(player)) => self.emit(BotEvent::Player(player)),
+            Err(error) if !self.lenient => return Err(error),
+            _ => {}
+        }
         match atoll_wire::menus::decode(bytes) {
             Ok(Some(window)) => self.emit(BotEvent::Window(window)),
             Err(error) if !self.lenient => return Err(error),
@@ -420,6 +451,11 @@ impl Play {
             && let Some(event) = super::terrain::observe(bytes, self.observe_chunks)?
         {
             self.emit(event);
+        }
+        if self.observe_effects
+            && let Some(effect) = atoll_wire::effects::decode(bytes)?
+        {
+            self.emit(BotEvent::Effect(effect));
         }
         Ok(packet)
     }
@@ -478,7 +514,7 @@ impl Play {
             PlayPacket::BossbarRemoved(id) => self.emit(BotEvent::BossbarRemoved(id)),
             PlayPacket::SystemMessage(text) => self.emit(BotEvent::SystemMessage(text)),
             PlayPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
-            PlayPacket::Health(health) if health <= 0.0 => {
+            PlayPacket::Health(health) if health <= 0.0 && self.auto_respawn => {
                 // Respawn at once. The respawn teleport sends a fresh "loaded".
                 self.writer.write(serverbound::respawn()?).await?;
                 self.loaded = false;
@@ -503,13 +539,22 @@ impl Play {
                 entity_id,
                 position,
             } => {
+                if self.interactions.contains(&entity_id) {
+                    self.emit(BotEvent::Interaction(InteractionChange::Moved(
+                        entity_id, position,
+                    )));
+                }
                 self.track(entity_id, |_| position);
             }
             PlayPacket::EntitiesRemoved(ids) => {
                 for id in &ids {
                     self.players.remove(id);
+                    self.interactions.remove(id);
                 }
                 self.emit(BotEvent::EntitiesRemoved(ids));
+            }
+            PlayPacket::OtherSpawned { entity_id, kind } => {
+                self.emit(BotEvent::OtherSpawned { entity_id, kind });
             }
             PlayPacket::DisplaySpawned {
                 entity_id,
@@ -523,6 +568,22 @@ impl Play {
             PlayPacket::DisplayData { entity_id, data } => {
                 self.emit(BotEvent::DisplayData { entity_id, data });
             }
+            PlayPacket::InteractionSpawned {
+                entity_id,
+                position,
+            } => {
+                self.interactions.insert(entity_id);
+                self.emit(BotEvent::Interaction(InteractionChange::Spawned(
+                    entity_id, position,
+                )));
+            }
+            PlayPacket::InteractionData {
+                entity_id,
+                width,
+                height,
+            } => self.emit(BotEvent::Interaction(InteractionChange::Sized(
+                entity_id, width, height,
+            ))),
             PlayPacket::Login { .. } | PlayPacket::StartConfiguration => {
                 return Err(WireError::Invalid("unexpected play transition").into());
             }

@@ -26,7 +26,9 @@ the backup is complete.
    existing key file or to write one inside the data directory.
 
 2. Configure the repository as the owner. The repository must be outside the
-   data directory, preferably on another disk. The operations below work
+   data directory, preferably on another disk. Under the systemd units,
+   [allow writing to it](installation.md#allow-a-backup-repository) first.
+   The operations below work
    through REST, MCP and the CLI alike; the CLI form needs `ATOLL_SERVER` and
    `ATOLL_TOKEN` for the running host:
 
@@ -120,6 +122,27 @@ recovery time.
 
 ## Upgrade
 
+### Before the upgrade: Discord integrations need their own account
+
+The roles `supporter` and `moderator` no longer hold `discord.link`, and
+neither do tokens that such accounts issued. Signed-in sessions, the owner's
+included, can no longer confirm a link. If your Discord integration used one of
+these, every confirmation is refused after the upgrade. Create an account for
+the integration, assign it the role `integration.discord` without a scope and
+issue a new token from it, as described in
+[who may confirm a link](../architecture/moderation-integrations.md#who-may-confirm-a-link).
+
+### Before the upgrade: webhook addresses are no longer shown
+
+`webhook.get` and `webhook.list` return only scheme and host of an address, for
+example `https://receiver.example.invalid/…`. Change scripts that read the full
+address, and keep the addresses somewhere else. They are sealed with a second
+key file, `webhook-urls.key`, next to `webhooks.key` in the data directory.
+Atoll's backups hold both; if you copy files by hand, copy both. See
+[the address is a secret](../architecture/webhooks.md#the-address-is-a-secret).
+
+### Steps
+
 1. Download and verify the new archive as in the [quickstart](quickstart.md).
 2. Run `atoll ops call backup.create --plan`, apply it, and wait until
    `backup.status` shows the new generation. `backup.verify` must report no
@@ -135,6 +158,15 @@ recovery time.
 5. Start Atoll. `atoll --version` prints the version, source revision and
    build target.
 
+### After the upgrade: save a local model provider again
+
+A model provider at a loopback or private address, so every local provider,
+now needs a permission that only an owner of the whole installation has. One
+saved by an earlier version is not contacted until an owner opens **Tern
+settings** in each network concerned, checks the address and saves it again.
+Until then Tern says so and AI moderation assist is off; it resumes by itself
+after the save. A provider at a public address keeps working.
+
 ### Store versions and migrations
 
 | Check | What happens |
@@ -147,8 +179,10 @@ Every store migration declares how to go back:
 
 | Declaration | Going back to the previous version |
 | --- | --- |
-| `rollback` | Stop the new version and start the old one. |
+| `rollback` | The old version could read the changed data, but it refuses a store that records a migration it does not know. Until that is fixed, go back as for `requires_restore`. |
 | `requires_restore` | Restore the backup taken in step 2 with the old version, then start it. |
+
+This version contains no store migration, so neither case applies to it.
 
 Persistent worlds follow the same rule: a rollout that changes a world
 irreversibly needs the checkpoint recorded before the upgrade to go back.

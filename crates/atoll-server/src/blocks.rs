@@ -11,14 +11,20 @@ use atoll_types::ReleaseId;
 use tracing::warn;
 
 /// Load the item and block registries from the release's private registry
-/// artifact and install them for the overworld. Viewers see carriers only
+/// artifact and install them for the overworld. `staged` is the verified
+/// registry of a Java build that the node placed next to a release without
+/// that artifact. Viewers see carriers only
 /// once the proxy reports the same release applied. Returns whether blocks
 /// were installed. A release without blocks installs nothing.
-pub(crate) fn install(engine: &RunningEngine, active: Option<&(View, ReleaseId)>) -> Result<bool> {
+pub(crate) fn install(
+    engine: &RunningEngine,
+    active: Option<&(View, ReleaseId)>,
+    staged: Option<&[u8]>,
+) -> Result<bool> {
     let Some((view, release)) = active else {
         return Ok(false);
     };
-    let Some(bytes) = view.artifact(REGISTRY_ARTIFACT) else {
+    let Some(bytes) = view.artifact(REGISTRY_ARTIFACT).or(staged) else {
         return Ok(false);
     };
     let (target, items, blocks) =
@@ -119,10 +125,10 @@ mod tests {
             ..Default::default()
         })
         .await?;
-        assert!(!install(&engine, None)?);
-        assert!(install(&engine, Some(&pinned))?);
+        assert!(!install(&engine, None, None)?);
+        assert!(install(&engine, Some(&pinned), None)?);
         // One release per run.
-        assert!(install(&engine, Some(&pinned)).is_err());
+        assert!(install(&engine, Some(&pinned), None).is_err());
         let at = [3, -60, 0];
         engine.load_chunk(0, 0, true).await?;
         let logical = LogicalBlockState {

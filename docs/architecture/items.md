@@ -92,8 +92,31 @@ policy outside Pumpkin.
   `port:item.relic`. The adapter checks Pumpkin's permission manager on
   use, melee hit, completed consumption and equip.
 - A use checks the authored cooldown group or the retained model selector.
-  The server sends the Java cooldown packet. A consumable starts its
-  cooldown on completion. Other uses start it immediately.
+  The server sends the Java cooldown packet. An accepted use performs the
+  ordinary use of the carrier, such as throwing an ender pearl, and then
+  starts the cooldown. A consumable starts its cooldown on completion, or at
+  once if the use does not lead to eating, for example without hunger. A cooldown is counted in
+  whole ticks and a started tick is cut off, so 1.03 seconds are 20 ticks.
+- One right click is one use. A stock client sends “use on block” and, if it
+  predicts no result, “use” right after it with the next sequence number. The
+  first packet decides and reports the use; the second one only performs what
+  is left of it. It must arrive before the end of the next tick. Each packet
+  also counts when it arrives alone.
+- A use without a target works while the player looks at a custom block, for
+  custom and ordinary items. The block answers only a click on itself. A full
+  bucket stays full if its content would go into a custom block, also in a
+  dispenser.
+- Placing a custom block is a use of its item. It needs the complete, unforged
+  stack, the permission and a finished cooldown. The event and the cooldown
+  follow once the block is placed. If the block cannot be placed, for example
+  because the space is taken, there is no use: no event, no cooldown and the
+  item stays.
+- A running cooldown refuses a use. It also refuses a consumption, because
+  that begins as a use. A hit or an equip neither starts a cooldown nor obeys
+  one. Putting armor on by using it counts as a use first.
+- A refusal comes before any effect. The listener receives the refused event,
+  and nothing else happens: no cooldown starts, no item is spent or worn, no
+  damage is dealt and no other player sees a change.
 - Right-clicking a block with a custom carrier invokes use policy. The
   engine corrects the predicted hand and block states and skips vanilla
   placement. Ordinary items continue through Pumpkin.
@@ -119,12 +142,84 @@ only the carrier. A dispenser refuses to run a carrier's vanilla behavior for
 a custom stack and keeps it. Droppers and hoppers move the server's stack
 unchanged, and a later pickup is checked as above.
 
-Wear is the only mutable state of a custom stack. The engine accepts a
+Wear and the load of a crossbow are the only mutable state of a custom stack.
+The adapter accepts one arrow or firework rocket that the server loaded into
+an item built on a crossbow. Loading and shooting are two uses. A refresh
+keeps the load while the definition is active; a retired crossbow loses it.
+The engine accepts a
 `minecraft:damage` value below the stack's durability that the server itself
 recorded. Clients cannot write one, because creative input of custom stacks
 is refused. A refresh, restart or release switch keeps the wear, so none of
 them repairs a stack. If a new release lowers the durability to or below the
 recorded wear, the stack becomes the retired fallback with its wear intact.
+
+### Behavior matrix
+
+The [behavior tests](../../crates/atoll-testkit/tests/all/item_behaviors.rs)
+drive the matrix with stock protocol packets. Each case compares the events,
+the cooldown packets, the inventory and what a second player receives. The
+tests for a row cover its cells, except that no test here places a vanilla
+block. “Repeated” means again while the cooldown of the same item runs, or
+directly after the first time for actions without one.
+
+| Action | Denied (no permission) | Allowed | Repeated | Vanilla item |
+| --- | --- | --- | --- | --- |
+| Use | Refused, no cooldown | Accepted, the carrier's use happens, cooldown starts | Refused, cooldown not restarted | Ender pearl is thrown with its own cooldown, no event |
+| Use that places a block | Refused, no block, nothing spent | Block placed, one item spent, cooldown starts | Refused, no block, nothing spent | Pumpkin places it, no event |
+| Hit | Refused, no damage, no wear | Accepted, damage and wear | Accepted, also during a cooldown | Sword damages and wears, no event |
+| Consume | Refused as a use, nothing eaten | One item eaten, cooldown starts at the end | Refused as a use, nothing eaten | Golden apple is eaten, no event |
+| Equip | Refused, piece stays in the inventory | Worn and announced | Accepted, also during a cooldown | Helmet is worn and announced, no event |
+| Use on a player, animal or other entity | Refused, entity and stack unchanged | Accepted, the carrier's effect happens, cooldown starts | Refused, nothing spent | Dye colors a sheep, no event |
+
+A right-click on an entity is a use of the held item, whatever the entity does
+with it. An accepted use has the effect of the plain item: a custom item made
+from a dye colors a sheep and is used up. A refused use also stops the entity's
+own answer, so a player holding an item that is cooling down or not permitted
+cannot mount a horse or trade with a villager until they hold something else.
+Clicks on actors of the host, such as NPCs, are never stopped by the item.
+
+| Action | Test |
+| --- | --- |
+| Use | `use_is_denied_allowed_cooled_down_and_left_alone_for_vanilla`, `a_use_with_a_cooldown_performs_the_use_of_its_carrier`, `one_click_on_a_block_is_one_use`, `a_use_after_a_finished_click_is_a_new_use` and `a_crossbow_loads_shoots_and_loads_again`; `a_pearl_is_thrown_while_looking_at_a_custom_block` in the [block tests](../../crates/atoll-testkit/tests/all/block_writes.rs) |
+| Use on an entity | `a_right_click_on_an_entity_is_one_checked_use` |
+| Use that places a block | `placing_a_block_obeys_the_permission_of_its_item` and `a_forged_stack_places_no_block` in the [block tests](../../crates/atoll-testkit/tests/all/block_writes.rs) |
+| Hit | `hit_is_denied_allowed_and_repeated_without_any_cooldown` |
+| Consume | `consume_is_denied_allowed_cooled_down_and_left_alone_for_vanilla`, and `consume_is_denied_when_the_permission_ends_while_eating` for a permission revoked after the use; `a_use_of_food_without_hunger_starts_the_cooldown` |
+| Equip | `equip_is_denied_allowed_and_repeated_without_any_cooldown` |
+
+### Crafting grid
+
+A custom stack can lie in the crafting grid, but no click takes a result made
+from it. A forged stack cannot be moved into the grid at all. The tests are
+`a_custom_stack_in_the_crafting_grid_crafts_nothing` and
+`a_forged_stack_never_enters_the_crafting_grid` in the same file.
+
+Known limit: a custom item in a crafting grid can show the result of the plain
+item it is built on; the result cannot be taken.
+
+### Failed block writes
+
+A block write commits the carrier and the block data together or not at all,
+and a failed placement keeps the stack. The
+[bot tests](../../crates/atoll-testkit/tests/all/block_writes.rs) place a
+block above the build height, which only the engine refuses, and check the
+stack. The [write tests](../../crates/atoll-pumpkin/src/blocks/writes.rs)
+cover a changed cell, an unchanged state, an unloaded chunk, a commit that
+lands in between and dispensers with full buckets.
+
+### Known limits
+
+- A bow without arrows still counts as a use: it reports the event and starts
+  its cooldown, although nothing is drawn. The same holds for an unloaded
+  crossbow without ammunition.
+- Starting to eat counts as a use, but the cooldown starts only when the meal
+  is finished. A player who starts and stops reports a use each time. Reward
+  the completed consumption, not the use.
+- Right-clicking a block with a custom item performs no block use of the plain
+  item, such as lighting a fire with a flint and steel carrier. The host
+  receives the use instead.
+- After a refused click on a block, the engine sends other players the held
+  item again. It is unchanged, so they see no difference.
 
 ## Boundaries and tests
 
@@ -143,9 +238,9 @@ item behavior, but sees the packed stack, not the configured vanilla
 fallback. [ViewerPacks](../../crates/atoll-server/src/packs.rs) can select
 that presentation; nothing rewrites inventory packets per viewer yet.
 
-The [bot scenarios](../../crates/atoll-testkit/tests/items.rs) cover stock
+The [bot scenarios](../../crates/atoll-testkit/tests/all/items.rs) cover stock
 protocol delivery, policy, persistence, replacement instances, drops and
 pickups. The [container tests](../../crates/atoll-pumpkin/src/items/containers.rs)
 cover dispensers, droppers, hoppers and saved chests. The
-[control tests](../../crates/atoll-ops/tests/control/items.rs) exercise
+[control tests](../../crates/atoll-ops/tests/all/control/items.rs) exercise
 generation checks, receipt replay and the node exchange.

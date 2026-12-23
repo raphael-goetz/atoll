@@ -22,18 +22,19 @@ pub(crate) struct Commands {
     slots: BTreeMap<(PlayerId, u32), HudHandle>,
 }
 
-/// Load fonts and HUDs from the release's private registry artifact and
-/// install them. Viewers see icons only once the proxy reports the same
-/// release applied; others get the text runs. A release without HUDs
-/// installs nothing.
+/// Load fonts and HUDs from the release's private registry artifact, or from
+/// `staged`, the verified registry of its Java build, and install them.
+/// Viewers see icons only once the proxy reports the same release applied;
+/// others get the text runs. A release without HUDs installs nothing.
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
+    staged: Option<&[u8]>,
 ) -> Result<Commands> {
     let Some((view, release)) = active else {
         return Ok(Commands::default());
     };
-    let Some(bytes) = view.artifact(REGISTRY_ARTIFACT) else {
+    let Some(bytes) = view.artifact(REGISTRY_ARTIFACT).or(staged) else {
         return Ok(Commands::default());
     };
     let registry = release_hud_registry(bytes).map_err(|d| anyhow::anyhow!("{}", d.message))?;
@@ -215,8 +216,8 @@ mod tests {
             ..Default::default()
         })
         .await?;
-        assert!(install(&engine, None)?.huds().is_none());
-        let mut commands = install(&engine, Some(&pinned))?;
+        assert!(install(&engine, None, None)?.huds().is_none());
+        let mut commands = install(&engine, Some(&pinned), None)?;
         assert!(commands.huds().is_some());
         assert!(!commands.handle("say hello")?);
         assert!(commands.handle("atoll:hud {").is_err());
@@ -250,6 +251,34 @@ mod tests {
         bot.wait_for(bar(""), WAIT).await?;
         assert_eq!(commands.huds().map(|h| h.shown(player).len()), Some(0));
         bot.disconnect().await?;
+
+        // A release without the artifact takes the registry of its Java build.
+        let data = root.path().join("staged");
+        let store = Store::open(root.path().join("staged-publisher"))?;
+        let pin = support::provision_with_artifacts(
+            store,
+            NetworkId::generate(),
+            &data,
+            &[],
+            BTreeMap::new(),
+        )
+        .await?;
+        let settings = serde_json::from_value(json!({
+            "consumer":"hub", "environment":"dev", "projection":pin.projection,
+            "required_entry":pin.entry, "schema":MESSAGE
+        }))?;
+        let active = content::load(
+            Some(settings),
+            &data,
+            &Default::default(),
+            Some(pin.release),
+        )
+        .await?
+        .context("no verified release")?;
+        let pinned = (active.view, active.release);
+        assert!(install(&engine, Some(&pinned), None)?.huds().is_none());
+        let staged = install(&engine, Some(&pinned), Some(&pack.registry))?;
+        assert!(staged.huds().is_some());
         engine.shutdown().await?;
         Ok(())
     }

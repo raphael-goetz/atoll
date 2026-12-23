@@ -67,6 +67,9 @@ fn off_text(reason: Option<&str>) -> &'static str {
     match reason {
         Some("disabled") => "AI moderation assist is turned off for this network.",
         Some("no_provider") => "No model provider is configured for this network.",
+        Some("provider_needs_owner") => {
+            "The provider uses a private address and was saved before that needed permission. An owner of the installation must save it again in the Tern settings."
+        }
         Some("remote_not_approved") => {
             "The provider is remote and sending moderation material to it has not been approved."
         }

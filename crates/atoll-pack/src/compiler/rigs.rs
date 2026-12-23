@@ -320,6 +320,9 @@ impl Renderer<'_> {
                 display,
             });
         }
+        let bones = model.bones.iter().filter(|bone| bone.uuid.is_some());
+        self.bones
+            .insert(owner, bones.map(|bone| bone.name.clone()).collect());
         self.rigs.insert(owner, RuntimeRig { nodes });
         Ok(())
     }

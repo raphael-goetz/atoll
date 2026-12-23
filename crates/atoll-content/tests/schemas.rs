@@ -45,6 +45,7 @@ fn versioned_schemas_match_snapshots_and_resolve_standalone() {
         "Hud",
         "Menu",
         "Scene",
+        "SoundEmitter",
     ];
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/schemas.json");
     if std::env::var("ATOLL_BLESS_CONTENT").as_deref() == Ok("1") {

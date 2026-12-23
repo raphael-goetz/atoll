@@ -15,11 +15,12 @@ pub mod auth;
 pub mod backups;
 mod blocks;
 mod cases;
-mod chat;
+pub mod chat;
 mod context;
 pub mod control;
 mod decode;
 pub mod discord;
+pub mod follow;
 mod hooks;
 mod hud;
 pub mod hud_live;
@@ -403,7 +404,8 @@ impl Registry {
             .or_else(|| chat::audit_target(name, &call.input))
             .or_else(|| cases::audit_target(name, &call.input))
             .or_else(|| appeals::audit_target(name, &call.input))
-            .or_else(|| instances::audit_target(name, &call.input));
+            .or_else(|| instances::audit_target(name, &call.input))
+            .or_else(|| mutation::observation_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
         let mode = call.mode;
         // Agent surfaces audit every call with redacted arguments. Redact the

@@ -76,6 +76,7 @@ fn delegable(grant: &str) -> bool {
             "ops.production"
                 | "plans.approve"
                 | "webhooks.private"
+                | "assistant.private"
                 | "node.assignments"
                 | "node.report"
         ))

@@ -4,7 +4,7 @@ use std::{
 };
 
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
+use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp, players::PlayerRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -60,6 +60,30 @@ pub(crate) struct VerifiedReview {
     pub(crate) grants: Vec<String>,
 }
 
+/// Audit reference of the resources a mutation touches, without their names.
+fn hashed(resources: &[String]) -> String {
+    let mut hash = blake3::Hasher::new();
+    for resource in resources {
+        hash.update(&(resource.len() as u64).to_le_bytes());
+        hash.update(resource.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
+}
+
+/// The player a refused `observe.start` named, written as for an accepted one.
+pub(super) fn observation_target(name: &str, input: &Value) -> Option<String> {
+    if name != "observe.start" {
+        return None;
+    }
+    let player = input
+        .get("target")?
+        .get("reference")?
+        .as_str()?
+        .parse::<PlayerRef>()
+        .ok()?;
+    Some(hashed(&[player.to_string()]))
+}
+
 /// A mutation with a side-effect-free preview and a short transactional commit.
 /// Both methods run on a blocking worker. Stage external work through the outbox.
 pub trait Mutation: Operation {
@@ -112,12 +136,7 @@ pub trait Mutation: Operation {
         if impact.resources.is_empty() {
             return Self::NAME.into();
         }
-        let mut hash = blake3::Hasher::new();
-        for resource in &impact.resources {
-            hash.update(&(resource.len() as u64).to_le_bytes());
-            hash.update(resource.as_bytes());
-        }
-        hash.finalize().to_hex().to_string()
+        hashed(&impact.resources)
     }
 
     /// Inspect every dependency of the change, including policy and revisions.
