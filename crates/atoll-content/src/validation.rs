@@ -423,6 +423,14 @@ impl Inspect<'_> {
         }
     }
 
+    /// Pieces per stack of an item, 64 if it is not among the entries.
+    pub(crate) fn stack_limit(&self, item: ContentId) -> u8 {
+        match self.definitions.get(&item) {
+            Some(Definition::Item(item)) => item.stack_limit(),
+            _ => 64,
+        }
+    }
+
     pub(crate) fn asset(&mut self, suffix: &str, asset: &AssetRef) {
         self.dependencies.assets.insert(asset.clone());
         match self.available.get(&asset.path) {
