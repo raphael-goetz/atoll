@@ -53769,6 +53769,16 @@
                 "type": "string"
               },
               {
+                "const": "budget_too_small",
+                "description": "The case needs more of the budget than is left. A shorter case may\nstill fit.",
+                "type": "string"
+              },
+              {
+                "const": "person_unknown",
+                "description": "Somebody in the case is unknown, for example because their data was\nerased, so their name could not be masked. Nothing was sent.",
+                "type": "string"
+              },
+              {
                 "const": "request_rejected",
                 "description": "The provider would not process this request.",
                 "type": "string"
@@ -53874,7 +53884,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Why a failed job was refused: `forbidden` when a grant or an approval\nwas withdrawn, `conflict` when triage was off."
+                "description": "Why a failed job was refused: `forbidden` when a grant or an approval\nwas withdrawn, `unauthorized` when the requester's session or account\nended, `conflict` when triage was turned off or paused or the provider\nwas replaced."
               },
               "requested_by": {
                 "description": "Staff member who asked.",
@@ -100248,7 +100258,7 @@
     },
     "/v1/operations/moderation.assist.triage": {
       "post": {
-        "description": "Queues a job that sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Read moderation.assist.get for its state and result, an advisory annotation that never sanctions, replies or changes the case. Refused while triage is off and while another request for the same case runs. Spends the shared assistant budget.",
+        "description": "Queues a job that sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Read moderation.assist.get for its state and result, an advisory annotation that never sanctions, replies or changes the case. Refused while triage is off, while another request for the same case or two of your own run, and when somebody in the case is no longer known, because their name could not be masked. Spends the shared assistant budget.",
         "operationId": "moderation.assist.triage",
         "parameters": [
           {

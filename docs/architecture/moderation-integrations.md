@@ -144,23 +144,34 @@ sanction, changes the case or messages a player.
 ### The job
 
 `moderation.assist.triage` is planned and applied like any other change. It is
-refused while triage is off, while another request for the same case runs, and
-when the case already holds 64 annotations. Otherwise it answers at once and the
+refused while triage is off, while another request for the same case runs, while
+two assessments of the same person run, when the case already holds 64
+annotations, and when [somebody in the case is unknown](#what-leaves-the-server).
+Otherwise it answers at once and the
 [job worker](../../crates/atoll-ops/src/assist/triage.rs) does the rest.
 
-- The job checks again before it sends: triage is on, a remote provider is still
-  approved, and the requester still holds `moderation.assist`, and
-  `moderation.evidence` if chat is to be sent. It checks once more before a
-  repair request. If a check fails, nothing more is sent, nothing is stored, and
-  the job ends as `failed` with the code `forbidden` or `conflict`.
+- The job checks again before every request, a repair included: it is still
+  active, no erasure removed it, triage is on and not paused, the provider is the
+  one the text was prepared for, a remote provider is still approved, and the
+  requester still holds `moderation.assist`, and `moderation.evidence` if chat is
+  to be sent. If a check fails, nothing more is sent, nothing is stored, and the
+  job ends as `failed`. The code is `forbidden` for a withdrawn grant or approval,
+  `unauthorized` for an ended session or a disabled account, and `conflict` for
+  the rest.
 - The provider has two minutes. After that the attempt counts as `timed_out`.
   Other jobs, other moderation work and the shutdown of the control process do
   not wait for it.
 - A request is sent at most once. If the control process stops during a request,
   the attempt is recorded as `interrupted` and not repeated, because the
   provider may have charged for it.
-- `job.cancel` stops the job. An answer that is still on its way is discarded; it
-  can still be charged.
+- `job.cancel` ends the job at once, and no repair follows. A request that is
+  already on its way cannot be taken back: within half a second the connection
+  is closed and the request is charged in full, because the provider may have
+  worked on it. The same happens when an erasure removes the request. A new
+  request for the case waits until the old one is closed.
+- While the job waits, it writes no job event. Clients hear when it is queued,
+  when it starts and when it ends. Studio reads only `moderation.assist.get` in
+  the meantime, every five seconds.
 
 ### Who may read an annotation
 
@@ -176,17 +187,27 @@ before the mark existed count as made from chat.
 | --- | --- |
 | The report reasons | Player references, UUIDs, case and account IDs |
 | The preserved chat lines, if the requester holds `moderation.evidence` | Staff notes, evidence references, closing notes, sanctions |
-| A placeholder and a role for each speaker | Names of players and staff |
+| A placeholder and a role for each speaker | The names that the case knows, as described below |
 
 - Every text first passes the scrubber of the notifications, which masks e-mail
   and network addresses, UUIDs and mentions.
 - Then every name the case knows becomes a placeholder: the current and earlier
   names of the reported player, of the reporters and of the authors of the chat,
-  and the login and display names of staff who filed a statement. Letter case does
-  not matter. `Player A` is always the reported player. Nothing is mapped back:
-  a summary keeps the placeholders.
-- Names of people who have no part in the case are not known and stay in the
-  text. So do names that are misspelled or written with spaces between letters.
+  and the login and display names of staff who filed a statement, are assigned,
+  or claimed, commented on or resolved the case. Letter case does not matter, and
+  color codes (`&c`, `&#ff0000`) and underscores around a name do not hide it.
+  `Player A` is always the reported player. Nothing is mapped back: a summary
+  keeps the placeholders.
+- If the identity service no longer knows one of these people, for example after
+  an erasure, their name cannot be looked for. Then nothing is sent: the request
+  is refused, or the attempt ends as `person_unknown` if the erasure came later.
+  A resolved case that was redacted for an erased person holds a random
+  reference in their place, so it cannot be assessed any more either.
+- These names stay in the text:
+  - names of people who have no part in the case;
+  - names joined to other letters or digits, such as `xSteve` or `Steve123`;
+  - names that are misspelled or broken up by spaces, signs or color codes;
+  - earlier names that retention already removed from the player's profile.
 - A remote provider also needs `allow_remote_evidence` (AI-038). When
   `assistant.configure` changes the kind, scheme, host or port of the provider, or
   removes it, that approval is withdrawn and must be given again. The preview
@@ -207,14 +228,22 @@ could cause stays with that case, and the next case works.
 
 | What happened | Reason in `failures` | Pauses the network |
 | --- | --- | --- |
-| Cannot connect, key refused, server error | `provider_failed` | Yes |
-| Token or cost budget spent | `budget_exhausted` | Yes |
+| Cannot connect, key refused (401), payment required (402), wrong address (404), server error | `provider_failed` | Yes |
+| The budget is too small even for the shortest case | `budget_exhausted` | Yes |
+| The budget is too small for this case, or for its repair | `budget_too_small` | No |
+| Somebody in the case is no longer known | `person_unknown` | No |
 | Answer does not fit the closed format | `invalid_answer` | No |
 | No complete answer in time | `timed_out` | No |
-| The provider refuses this request (400, 413, 422, 451) | `request_rejected` | No |
+| The provider refuses this request (400, 403, 413, 422, 451) | `request_rejected` | No |
 | The provider asks to slow down (429) | `provider_busy` | No |
 | The case text is longer than one request may be | `too_long` | No |
 | The control process stopped | `interrupted` | No |
+
+Some gateways answer 403 when their own filter flags a text, so it stays with the
+case. A key that is refused with 403 therefore fails case by case and does not
+pause triage.
+
+A pause of any kind also stops the jobs that were already queued.
 
 A case keeps its 16 most recent failed attempts. They hold no case or answer text.
 
@@ -224,7 +253,17 @@ A case keeps its 16 most recent failed attempts. They hold no case or answer tex
   model. Earlier entries and their reviews are never overwritten.
 - Retention removes annotations and attempts older than `policy.annotations` or
   whose case is gone. Erasure of the case subject removes them too, and a job
-  that is still running can then store nothing.
+  that is still running can then send and store nothing. When a case is redacted
+  for an erased reporter, chat recipient or staff member, its annotations and
+  attempts go as well, because a summary may retell what that person wrote. An
+  unresolved case keeps its text, and its annotations stay with it.
+- A privacy export lists the annotations of the subject's cases with time, model
+  and staff decision, and with score, labels and uncertainty unless the
+  annotation was made from preserved chat. It never holds the summary, which
+  retells reports of other people. Nobody is exempt, staff with the privacy duty
+  included.
+- An answer that was stored or given up leaves the memory of the control process
+  with the next job maintenance, at most a minute later.
 - Requests, results and reviews are audited as changes, reads as privileged
   reads.
 
