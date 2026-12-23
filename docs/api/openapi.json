@@ -37239,7 +37239,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "Assign or remove payload fields and validate the resulting document.",
+        "description": "Assign or remove payload fields and validate the resulting document. A\n`version` moves the entry to a later version of its schema, with no\nfurther edit if the fields stay the same.",
         "properties": {
           "draft_id": {
             "$ref": "#/components/schemas/kraken.draft.patch.Input/$defs/DraftId"
@@ -37257,6 +37257,14 @@
           },
           "id": {
             "$ref": "#/components/schemas/kraken.draft.patch.Input/$defs/ContentId"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -52254,6 +52262,22 @@
                 "default": {},
                 "description": "Fields the menu entry chooses, each within these limits.",
                 "type": "object"
+              },
+              "player_wait_seconds": {
+                "default": 5,
+                "description": "Seconds before the same player can run this operation again.",
+                "format": "uint32",
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "runs_per_minute": {
+                "default": 30,
+                "description": "Runs by all players of the network together within one minute.",
+                "format": "uint32",
+                "maximum": 600,
+                "minimum": 1,
+                "type": "integer"
               }
             },
             "required": [
@@ -52414,13 +52438,31 @@
                 "default": {},
                 "description": "Fields the menu entry chooses, each within these limits.",
                 "type": "object"
+              },
+              "player_wait_seconds": {
+                "default": 5,
+                "description": "Seconds before the same player can run this operation again.",
+                "format": "uint32",
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "runs_per_minute": {
+                "default": 30,
+                "description": "Runs by all players of the network together within one minute.",
+                "format": "uint32",
+                "maximum": 600,
+                "minimum": 1,
+                "type": "integer"
               }
             },
             "required": [
               "capability",
               "fixed",
               "bind",
-              "parameters"
+              "parameters",
+              "player_wait_seconds",
+              "runs_per_minute"
             ],
             "type": "object"
           },
@@ -52580,13 +52622,31 @@
                 "default": {},
                 "description": "Fields the menu entry chooses, each within these limits.",
                 "type": "object"
+              },
+              "player_wait_seconds": {
+                "default": 5,
+                "description": "Seconds before the same player can run this operation again.",
+                "format": "uint32",
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "runs_per_minute": {
+                "default": 30,
+                "description": "Runs by all players of the network together within one minute.",
+                "format": "uint32",
+                "maximum": 600,
+                "minimum": 1,
+                "type": "integer"
               }
             },
             "required": [
               "capability",
               "fixed",
               "bind",
-              "parameters"
+              "parameters",
+              "player_wait_seconds",
+              "runs_per_minute"
             ],
             "type": "object"
           },
@@ -64684,8 +64744,23 @@
                 "type": "string"
               },
               {
+                "const": "queued",
+                "description": "The destination has a queue, which a click does not bypass.",
+                "type": "string"
+              },
+              {
                 "const": "not_approved",
                 "description": "No operator approved this operation with these parameters.",
+                "type": "string"
+              },
+              {
+                "const": "too_soon",
+                "description": "The same player ran this operation a moment ago.",
+                "type": "string"
+              },
+              {
+                "const": "busy",
+                "description": "The players of the network ran this operation too often.",
                 "type": "string"
               },
               {
@@ -92323,7 +92398,7 @@
     },
     "/v1/operations/kraken.draft.patch": {
       "post": {
-        "description": "Set or remove fields by JSON Pointer and validate the resulting draft",
+        "description": "Set or remove fields by JSON Pointer, or move an entry to a later schema version, and validate the resulting draft",
         "operationId": "kraken.draft.patch",
         "parameters": [
           {
@@ -92446,7 +92521,7 @@
             "session": []
           }
         ],
-        "summary": "Set or remove fields by JSON Pointer and validate the resulting draft",
+        "summary": "Set or remove fields by JSON Pointer, or move an entry to a later schema version, and validate the resulting draft",
         "x-capability": "cms.write",
         "x-idempotent": false,
         "x-risk": "write",
@@ -100235,7 +100310,7 @@
     },
     "/v1/operations/menu.actions.approve": {
       "post": {
-        "description": "The operation then runs with only its own grant for every player who may click a menu entry that names it, until it is revoked. The approving account must hold that grant. Operations that change accounts, content or policy, run console text or need a confirmation cannot be approved.",
+        "description": "The operation then runs with only its own grant for every player who can open a menu with an entry that names it, until it is revoked. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute.",
         "operationId": "menu.actions.approve",
         "parameters": [
           {
@@ -100368,7 +100443,7 @@
     },
     "/v1/operations/menu.actions.list": {
       "post": {
-        "description": "Shows each approved operation with its fixed values, the values taken from the click and the limits of the values a menu entry chooses.",
+        "description": "Shows each approved operation with its fixed values, the values taken from the click, the limits of the values a menu entry chooses, the waiting time per player and the runs per minute for the whole network.",
         "operationId": "menu.actions.list",
         "parameters": [
           {
