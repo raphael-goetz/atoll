@@ -42,7 +42,8 @@ use pumpkin_core::{
     server::Server,
     world::{BlockFlags, BlockWriteGuard, World},
 };
-use pumpkin_data::{Block, BlockDirection, BlockStateId};
+use pumpkin_data::{Block, BlockDirection, BlockStateId, item_stack::ItemStack};
+use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::{GameMode, Hand, math::position::BlockPos, text::TextComponent};
 use serde::{Deserialize, Serialize};
@@ -471,22 +472,48 @@ impl FurnitureRuntime {
     }
 
     /// Change an inventory and save the player with the ID of the change, as
-    /// one step for every other save. False if the player could not be saved.
-    /// The record then keeps its stage, and the next start compares again.
-    fn pay(server: &Server, player: &Player, change: String, inventory: impl FnOnce()) -> bool {
+    /// one step for every other save. Refused if `inventory` had nothing to
+    /// change. False if the player could not be saved: the record then keeps
+    /// its stage, and the next start compares again.
+    fn pay(
+        server: &Server,
+        player: &Player,
+        change: String,
+        inventory: impl FnOnce() -> bool,
+    ) -> Result<bool, Refusal> {
         let storage = &server.player_data_storage;
         let _writes = storage.writes.blocking_lock();
-        inventory();
+        if !inventory() {
+            return Err(Refusal::Gone);
+        }
         player
             .get_entity()
             .set_custom_data(PAID.0, PAID.1, NbtTag::String(change.into()));
         match storage.extract_data_and_save_player(player) {
-            Ok(()) => true,
+            Ok(()) => Ok(true),
             Err(error) => {
                 tracing::error!(%error, "cannot save the player of a furniture change");
-                false
+                Ok(false)
             }
         }
+    }
+
+    /// Whether a player can pay for a change now. They must still be on this
+    /// connection, or the save would overwrite the next one. And a saved player
+    /// names one change only, so an earlier one must have been completed.
+    fn may_pay(&self, server: &Server, player: &Arc<Player>) -> Result<(), Refusal> {
+        let id = player.gameprofile.id;
+        if !server
+            .get_player_by_uuid(id)
+            .is_some_and(|online| Arc::ptr_eq(&online, player))
+        {
+            return Err(Refusal::Gone);
+        }
+        let open = lock(&self.state).pieces.values().any(|piece| {
+            matches!(piece.stage, FurnitureStage::Placing { player }
+                | FurnitureStage::Removing { player } if player == id)
+        });
+        if open { Err(Refusal::Storage) } else { Ok(()) }
     }
 
     /// Whether a saved player paid for this change.
@@ -559,8 +586,9 @@ impl FurnitureRuntime {
         let world = self.world.upgrade().ok_or(Refusal::Gone)?;
         let server = world.server.upgrade().ok_or(Refusal::Gone)?;
         let player = &order.player;
+        self.may_pay(&server, player)?;
         // The click before this one may have taken the last item.
-        let mut held = player.inventory().get_stack_in_hand(order.hand);
+        let held = player.inventory().get_stack_in_hand(order.hand);
         if blocks::identity(&held).map(|item| item.id) != Some(order.item) {
             return Err(Refusal::Gone);
         }
@@ -657,19 +685,23 @@ impl FurnitureRuntime {
             .all(|cell| Self::write(&world, *cell, true, false))
         {
             // The chunk was unloaded in between. Nobody has paid yet.
-            self.free(&world, &record.cells);
-            lock(&self.state).pieces.remove(&id);
-            self.persist()?;
+            self.take_back(&world, &record)?;
             return Err(Refusal::Room);
         }
         self.show(&record);
         #[cfg(test)]
         self.stops(Step::World)?;
 
-        let paid = Self::pay(&server, player, placed(id), || {
-            held.decrement_unless_creative(player.gamemode.load(), 1);
-            player.inventory().set_stack_in_hand(order.hand, held);
-        });
+        // The player may have dropped or moved the item in the meantime.
+        let paid = match Self::pay(&server, player, placed(id), || {
+            take_item(player, order.hand, order.item)
+        }) {
+            Ok(paid) => paid,
+            Err(refusal) => {
+                self.take_back(&world, &record)?;
+                return Err(refusal);
+            }
+        };
         self.items.placed(player, order.accepted);
         #[cfg(test)]
         self.stops(Step::Paid)?;
@@ -680,6 +712,14 @@ impl FurnitureRuntime {
             self.persist()?;
         }
         Ok(id)
+    }
+
+    /// Undo a placement that nobody has paid.
+    fn take_back(&self, world: &Arc<World>, record: &FurnitureRecord) -> Result<(), Refusal> {
+        self.hide(record.id);
+        self.free(world, &record.cells);
+        lock(&self.state).pieces.remove(&record.id);
+        Ok(self.persist()?)
     }
 
     /// The piece behind an actor, if nothing is in progress for it.
@@ -705,6 +745,7 @@ impl FurnitureRuntime {
         let _changes = self.begin()?;
         let world = self.world.upgrade().ok_or(Refusal::Gone)?;
         let server = world.server.upgrade().ok_or(Refusal::Gone)?;
+        self.may_pay(&server, player)?;
         let mut record = self.piece(actor)?;
         if !Self::may_change(&world, player, &record) {
             return Err(Refusal::Owner);
@@ -745,7 +786,8 @@ impl FurnitureRuntime {
             if let Some(stack) = &mut stack {
                 given = player.inventory().insert_stack_anywhere(stack) && stack.is_empty();
             }
-        });
+            true
+        })?;
         #[cfg(test)]
         self.stops(Step::Paid)?;
         if !given && let Some(stack) = stack {
@@ -1020,7 +1062,42 @@ fn removed(id: Uuid) -> String {
     format!("{id}:removed")
 }
 
-fn has_room(player: &Player, stack: &pumpkin_data::item_stack::ItemStack) -> bool {
+/// Take one item, from wherever a quick player moved it within the inventory.
+/// Looking and taking are one step for everybody else who changes it. False if
+/// there is none any more.
+fn take_item(player: &Player, hand: Hand, item: ContentId) -> bool {
+    let inventory = player.inventory();
+    let mode = player.gamemode.load();
+    let is_it = |stack: &ItemStack| blocks::identity(stack).is_some_and(|held| held.id == item);
+    if hand == Hand::Left
+        && let Some(slot) = inventory
+            .equipment_slots
+            .get(&PlayerInventory::OFF_HAND_SLOT)
+    {
+        let mut equipment = lock(&inventory.entity_equipment);
+        let mut stack = equipment.get(slot);
+        if is_it(&stack) {
+            stack.decrement_unless_creative(mode, 1);
+            equipment.put(slot, stack);
+            return true;
+        }
+    }
+    let selected = usize::from(inventory.get_selected_slot());
+    let mut slots = inventory
+        .main_inventory
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    let Some(at) = std::iter::once(selected)
+        .chain(0..slots.len())
+        .find(|at| is_it(&slots[*at]))
+    else {
+        return false;
+    };
+    slots[at].decrement_unless_creative(mode, 1);
+    true
+}
+
+fn has_room(player: &Player, stack: &ItemStack) -> bool {
     let inventory = player.inventory();
     let Ok(slots) = inventory.main_inventory.read() else {
         return false;

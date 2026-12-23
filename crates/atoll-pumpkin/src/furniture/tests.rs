@@ -7,7 +7,6 @@ use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 use atoll_content::{ContentSet, ItemRegistry};
 use atoll_model::RuntimeDisplay;
 use pumpkin_core::entity::player::simulated_player::SimulatedPlayer;
-use pumpkin_data::item_stack::ItemStack;
 use pumpkin_util::math::vector3::Vector3;
 use serde_json::json;
 
@@ -451,7 +450,8 @@ async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result 
         let (shared, player) = (Arc::clone(&shared), Arc::clone(player.player()));
         tokio::task::spawn_blocking(move || change(&shared, &player, actor))
     };
-    for change in [FurnitureRuntime::remove, FurnitureRuntime::turn] as [Change; 2] {
+    let changes: [Change; 2] = [FurnitureRuntime::remove, FurnitureRuntime::turn];
+    for change in changes {
         let result = run(&guest, actor(first)?, change).await?;
         assert_eq!(result, Err(Refusal::Owner));
     }
@@ -488,6 +488,13 @@ async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result 
         .main_inventory
         .write()
         .map_err(|_| "inventory")? = kept;
+
+    // An item that left the inventory after the click places nothing.
+    let empty = {
+        let player = Arc::clone(owner.player());
+        tokio::task::spawn_blocking(move || take_item(&player, Hand::Left, ContentId::generate()))
+    };
+    assert!(!empty.await?, "took an item that nobody has");
 
     // Two clicks at once give one item.
     let target = actor(first)?;
