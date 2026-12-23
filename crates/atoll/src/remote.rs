@@ -172,8 +172,8 @@ pub(super) async fn left_out(args: &ArgMatches, listed: &Value) -> Option<String
         return None;
     }
     let client = Remote::from_args(args).ok()??.client;
-    let networks = client.read::<Vec<Value>>("network.list", &serde_json::json!({}));
-    let Ok(networks) = networks.await else {
+    let input = serde_json::json!({});
+    let Ok(networks) = client.read::<Vec<Value>>("network.list", &input).await else {
         return Some(
             "Operations that need a network are not listed. Add --scope '{\"network\":\"<network ID>\"}' to see them".into(),
         );
