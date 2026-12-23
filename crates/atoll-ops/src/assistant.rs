@@ -48,6 +48,8 @@ pub const MANAGE: &str = "assistant.manage";
 const PRIVATE: &str = "assistant.private";
 /// Agent surface recorded on every plan and dry-run Tern issues.
 pub const SURFACE: &str = "assistant";
+/// Read every second while a turn runs, so successful calls are not audited.
+pub(crate) const PROGRESS: &str = "assistant.progress";
 const KEY_FILE: &str = "assistant.key";
 const MAX_PROMPT: usize = 4000;
 /// Time budget of one `assistant.turn`, long enough for a slow local model.
@@ -1747,7 +1749,7 @@ struct GetProgress;
 impl Operation for GetProgress {
     type Input = TurnRef;
     type Output = Progress;
-    const NAME: &'static str = "assistant.progress";
+    const NAME: &'static str = PROGRESS;
     const SUMMARY: &'static str = "Tell which step a running assistant turn is in";
     const DESCRIPTION: &'static str =
         "Only the caller's own turns, by the turn_id given to assistant.turn.";

@@ -1633,6 +1633,9 @@ async fn a_cancelled_turn_stages_nothing_and_leaves_no_reservation() {
         .await
         .unwrap();
     assert_eq!(gone["cancelled"], false);
+    // Watching a turn leaves no audit rows, cancelling it does.
+    let audit = f.audit_text();
+    assert!(audit.contains("assistant.cancel") && !audit.contains("assistant.progress"));
 }
 
 #[tokio::test]

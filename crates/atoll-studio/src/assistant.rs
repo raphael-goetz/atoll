@@ -379,13 +379,14 @@ fn VerifyEnvironment(environment: Signal<String>, draft: Signal<String>) -> Elem
 }
 
 /// The running step of `assistant.progress` in plain words.
-fn step_view(progress: &Value) -> String {
+fn step_view(progress: &Value, verifying: bool) -> String {
     let round = progress["round"].as_u64().unwrap_or_default();
     match progress["step"].as_str() {
         Some("asking") if round > 1 => {
             format!("Asking the provider to correct its answer, request {round}")
         }
         Some("asking") => "Asking the provider".into(),
+        Some("checking") if verifying => "Checking the draft".into(),
         Some("checking") => "Checking the answer".into(),
         Some("planning") => "Preparing the plan".into(),
         _ => "Preparing the request".into(),
@@ -609,12 +610,13 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         pending.set(true);
         error.set(None);
         let id = OperationId::generate();
+        let verifying = input["mode"] == "verify";
         let sender = client();
         input["turn_id"] = json!(id);
         turn.set(Some((id, sender.clone())));
         running.set(Some(AssistantRun {
             scope: scope_view(&input),
-            step: step_view(&Value::Null),
+            step: step_view(&Value::Null, verifying),
             cancelling: false,
         }));
         let follower = sender.clone();
@@ -627,12 +629,12 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                     && this()
                     && now.output["step"].is_string()
                 {
-                    let step = step_view(&now.output);
+                    let step = step_view(&now.output, verifying);
                     if let Some(run) = running.write().as_mut() {
                         run.step = step;
                     }
                 }
-                pause(500).await;
+                pause(1000).await;
             }
         });
         spawn(async move {
@@ -641,7 +643,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                 Ok(response) => {
                     let answer = response.output;
                     // A check leaves the plan under review alone.
-                    if input["mode"] != "verify" {
+                    if !verifying {
                         flow.write().turn(&answer);
                         let environment = input["environment"].as_str().unwrap_or_default();
                         drafted_in.set(environment.to_owned());
@@ -859,11 +861,13 @@ mod tests {
 
     #[test]
     fn a_running_step_reads_as_a_sentence_and_keeps_its_scope() {
-        let step = |step: &str, round: u32| step_view(&json!({"step":step,"round":round}));
+        let step = |step: &str, round: u32| step_view(&json!({"step":step,"round":round}), false);
         assert_eq!(step("asking", 1), "Asking the provider");
         assert!(step("asking", 2).ends_with("request 2"));
         assert_eq!(step("checking", 1), "Checking the answer");
-        assert_eq!(step_view(&Value::Null), "Preparing the request");
+        assert_eq!(step_view(&Value::Null, false), "Preparing the request");
+        let check = json!({"step":"checking","round":0});
+        assert_eq!(step_view(&check, true), "Checking the draft");
         let input = json!({"mode":"draft","kind":"mob","environment":"dev"});
         assert_eq!(scope_view(&input), "Draft · Mob · dev");
         assert_eq!(scope_view(&json!({"mode":"ask"})), "Ask");
