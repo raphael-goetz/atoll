@@ -22,6 +22,7 @@ pub mod control;
 mod decode;
 pub mod discord;
 pub mod follow;
+pub mod games;
 mod hooks;
 mod hud;
 pub mod hud_live;
@@ -256,6 +257,7 @@ impl Registry {
         build::register(&mut registry)?;
         discord::register(&mut registry)?;
         assist::register(&mut registry)?;
+        games::register(&mut registry)?;
         Ok(registry)
     }
 

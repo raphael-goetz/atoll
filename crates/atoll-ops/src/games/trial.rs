@@ -1,0 +1,422 @@
+//! `game.test`: a run in the lab and the report it leaves.
+
+use std::time::Duration;
+
+use atoll_kraken::operations::{Query as _, Submission};
+use atoll_store::{BlobId, ReadTransaction, Storage, WriteTx};
+use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{
+    Candidate, Check, Finding, Issue, MAX_REPORTS, Moment, Progress, Trial, conflict,
+    definition::{Definition, resolve},
+    lab,
+    operations::{GameRef, current, open_draft},
+    record, save,
+};
+use crate::{
+    Context, Impact, Operation, Preview, ReadOperation, RegistrationError, Registry, Risk,
+    WriteServices,
+    jobs::{JobOperation, JobRef, Step},
+    kraken::{self, EDIT, READ},
+};
+
+const POLL: Duration = Duration::from_secs(1);
+
+/// The five things a report tells apart, weakest first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// The entries are valid and fit together.
+    Definition,
+    /// The component is the pinned one and belongs to the definition.
+    Build,
+    /// The component loads and a server starts a round with it.
+    Startup,
+    /// Bots reach the objective, the failure path fails and a replay agrees.
+    Playability,
+    /// All of these hold for one candidate that can be submitted.
+    Release,
+}
+
+/// One level with its result.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LevelResult {
+    /// Level.
+    pub level: Level,
+    #[serde(flatten)]
+    /// Its result.
+    pub check: Check,
+}
+
+/// What one test proved, and for what.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Report {
+    /// Identity of the run.
+    pub id: OperationId,
+    /// What was tested. Absent if the definition was not valid.
+    pub candidate: Option<Candidate>,
+    /// Digest of the candidate. A report is evidence for this digest only.
+    #[schemars(with = "String")]
+    pub digest: BlobId,
+    /// Results, weakest level first.
+    pub levels: Vec<LevelResult>,
+    /// Problems of the definition, by entry and field.
+    pub problems: Vec<Issue>,
+    /// The limit that ended the run, if one did.
+    pub limit: Option<String>,
+    /// End of the run.
+    pub finished_at: Timestamp,
+    #[schemars(with = "String")]
+    timeline: BlobId,
+}
+
+impl Report {
+    /// Whether every level passed.
+    pub fn passed(&self) -> bool {
+        self.levels.len() == 5 && self.levels.iter().all(|row| row.check.passed)
+    }
+
+    /// Whether this report allows the publication of its candidate.
+    pub fn releasable(&self) -> bool {
+        self.candidate.is_some() && self.limit.is_none() && self.passed()
+    }
+
+    /// Whether one level passed.
+    pub fn reached(&self, level: Level) -> bool {
+        self.levels
+            .iter()
+            .any(|row| row.level == level && row.check.passed)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Run {
+    id: OperationId,
+    candidate: Candidate,
+    digest: BlobId,
+    build: Check,
+    /// The [Trial]. A restarted host begins the same run again.
+    trial: BlobId,
+    percent: u8,
+}
+
+fn store(ctx: &Context) -> Result<&atoll_store::Store, ApiError> {
+    Ok(&ctx.service::<WriteServices>()?.store)
+}
+
+fn put(ctx: &Context, value: &impl Serialize) -> Result<BlobId, ApiError> {
+    let bytes = serde_json::to_vec(value)
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode a test"))?;
+    Ok(store(ctx)?
+        .blobs()
+        .put(&bytes)
+        .map_err(atoll_store::Error::from)?)
+}
+
+fn load<T: serde::de::DeserializeOwned>(ctx: &Context, id: BlobId) -> Result<T, ApiError> {
+    let bytes = store(ctx)?
+        .blobs()
+        .get(id)
+        .map_err(atoll_store::Error::from)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Unreadable test"))
+}
+
+/// Resolve the game as it is saved now.
+fn definition(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    key: &str,
+) -> Result<Result<(Definition, bool), Vec<Issue>>, ApiError> {
+    let network = kraken::network(ctx)?;
+    let cms = kraken::service(ctx)?;
+    let known = record(tx, network, key)?;
+    let rows = current(ctx, tx, &cms, key, &known)?;
+    let runtime = lab(ctx)?.runtime();
+    Ok(
+        resolve(tx, store(ctx)?, &cms, &known, key, &rows, runtime)?.map(|now| {
+            let pinned = now.candidate.component == known.component;
+            (now, pinned)
+        }),
+    )
+}
+
+/// Whether the entries of a passing game can go into a release.
+fn release_check(ctx: &Context, key: &str, below: bool) -> Result<Check, ApiError> {
+    if !below {
+        return Ok(Check::fail("an earlier level did not pass"));
+    }
+    let network = kraken::network(ctx)?;
+    let cms = kraken::service(ctx)?;
+    store(ctx)?
+        .read(|tx| {
+            let known = record(tx, network, key)?;
+            let Some(id) = open_draft(&cms, Some(&known))? else {
+                return Ok(Check::pass("the published entries are unchanged"));
+            };
+            let draft = cms.draft(id)?;
+            let submission: Submission =
+                serde_json::from_value(json!({"draft_id": id, "expected": draft.edit_version}))?;
+            Ok(match submission.query(tx, &cms, None) {
+                Ok(_) => Check::pass("the draft can be submitted"),
+                Err(error) => Check::fail(format!("the draft cannot be submitted: {error}")),
+            })
+        })
+        .map_err(Into::into)
+}
+
+fn level(level: Level, check: Check) -> LevelResult {
+    LevelResult { level, check }
+}
+
+struct Test;
+
+impl Operation for Test {
+    type Input = GameRef;
+    type Output = JobRef;
+    const NAME: &'static str = "game.test";
+    const SUMMARY: &'static str = "Let bots play a game in a throwaway world and write a report";
+    const DESCRIPTION: &'static str = "The run has its own process, world and store, which are deleted at its end. Rewards and results reach nobody. Time, memory, ticks, effects and output are limited, and the report names a limit that ended the run. The report has five levels: definition, build, startup, playability and release.";
+    const CAPABILITY: &'static str = EDIT;
+    const RISK: Risk = Risk::Write;
+    const IDEMPOTENT: bool = false;
+}
+
+impl JobOperation for Test {
+    const RELATED_GRANTS: &'static [&'static str] = &[READ];
+
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &GameRef,
+        tx: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let state = definition(ctx, tx, &input.key)?;
+        let (observed, changes) = match &state {
+            Ok((now, _)) => (
+                json!(now.digest),
+                json!({"game": input.key, "candidate": now.candidate, "bots": now.scenario.players}),
+            ),
+            Err(issues) => (
+                json!(issues),
+                json!({"game": input.key, "problems": issues}),
+            ),
+        };
+        Ok(Preview {
+            observed,
+            impact: Impact {
+                resources: vec![format!("game:{}", input.key)],
+                changes,
+                affected_players: Some(0),
+                warnings: if state.is_err() {
+                    vec!["The definition has problems. The test will only report them.".into()]
+                } else {
+                    Vec::new()
+                },
+                cost: Some("One server process on this host for a few minutes at most.".into()),
+                ..Impact::default()
+            },
+        })
+    }
+
+    fn step(&self, ctx: &Context, input: &GameRef, checkpoint: Value) -> Result<Step, ApiError> {
+        let run: Option<Run> = serde_json::from_value(checkpoint)
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid test checkpoint"))?;
+        let Some(mut run) = run else {
+            return begin(ctx, input);
+        };
+        let lab = lab(ctx)?;
+        let finding = match lab.poll(run.id) {
+            None => {
+                lab.start(run.id, load::<Trial>(ctx, run.trial)?)?;
+                return wait(&run);
+            }
+            Some(Progress::Running(percent)) => {
+                let percent = percent.clamp(1, 95);
+                if percent > run.percent {
+                    run.percent = percent;
+                    return Ok(Step::Progress {
+                        percent,
+                        checkpoint: crate::encode(&run)?,
+                    });
+                }
+                return wait(&run);
+            }
+            Some(Progress::Done(finding)) => finding.bounded(),
+        };
+        let Finding {
+            startup,
+            playability,
+            limit,
+            timeline,
+        } = finding;
+        let below = run.build.passed && startup.passed && playability.passed && limit.is_none();
+        let release = release_check(ctx, &input.key, below)?;
+        let report = Report {
+            id: run.id,
+            candidate: Some(run.candidate),
+            digest: run.digest,
+            levels: vec![
+                level(Level::Definition, Check::pass("every entry is valid")),
+                level(Level::Build, run.build),
+                level(Level::Startup, startup),
+                level(Level::Playability, playability),
+                level(Level::Release, release),
+            ],
+            problems: Vec::new(),
+            limit,
+            finished_at: Timestamp::now(),
+            timeline: put(ctx, &timeline)?,
+        };
+        Ok(Step::Ready(crate::encode(&report)?))
+    }
+
+    fn publish(
+        &self,
+        ctx: &Context,
+        input: &GameRef,
+        ready: Value,
+        tx: &mut WriteTx,
+    ) -> Result<Option<BlobId>, ApiError> {
+        let report: Report = serde_json::from_value(ready)
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid test report"))?;
+        let network = kraken::network(ctx)?;
+        let mut known = record(tx, network, &input.key)?;
+        known.reports.insert(0, report);
+        known.reports.truncate(MAX_REPORTS);
+        save(tx, network, &input.key, known)?;
+        Ok(None)
+    }
+}
+
+fn wait(run: &Run) -> Result<Step, ApiError> {
+    Ok(Step::Yield {
+        checkpoint: crate::encode(run)?,
+        retry_after: POLL,
+    })
+}
+
+fn begin(ctx: &Context, input: &GameRef) -> Result<Step, ApiError> {
+    let id = OperationId::generate();
+    let state = store(ctx)?.read(|tx| Ok(definition(ctx, tx, &input.key)?))?;
+    let (now, pinned) = match state {
+        Ok(now) => now,
+        Err(problems) => {
+            let skipped = |name| level(name, Check::fail("did not run"));
+            let report = Report {
+                id,
+                candidate: None,
+                digest: super::hash(&problems)?,
+                levels: vec![
+                    level(
+                        Level::Definition,
+                        Check::fail(format!("{} problems", problems.len())),
+                    ),
+                    skipped(Level::Build),
+                    skipped(Level::Startup),
+                    skipped(Level::Playability),
+                    skipped(Level::Release),
+                ],
+                problems,
+                limit: None,
+                finished_at: Timestamp::now(),
+                timeline: put(ctx, &Vec::<Moment>::new())?,
+            };
+            return Ok(Step::Ready(crate::encode(&report)?));
+        }
+    };
+    let component = now.candidate.component;
+    let build = if !pinned {
+        Check::fail("the game names another component than its development build")
+    } else if store(ctx)?.blobs().verify(component).is_err() {
+        Check::fail("the component is missing or damaged")
+    } else {
+        Check::pass(format!("component {}", now.guest.version))
+    };
+    let trial = Trial {
+        component,
+        world: now.candidate.world,
+        seed: now.candidate.seed,
+        manifest: now.guest,
+        scenario: now.scenario,
+    };
+    let run = Run {
+        id,
+        candidate: now.candidate,
+        digest: now.digest,
+        build,
+        trial: put(ctx, &trial)?,
+        percent: 1,
+    };
+    Ok(Step::Progress {
+        percent: 1,
+        checkpoint: crate::encode(&run)?,
+    })
+}
+
+/// Select a report. The newest one if no ID is given.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReportRef {
+    /// Game key.
+    key: String,
+    /// Report to read.
+    #[serde(default)]
+    id: Option<OperationId>,
+}
+
+/// A report with its timeline.
+#[derive(Debug, Serialize, JsonSchema)]
+struct ReportView {
+    /// Result by level, and what it is evidence for.
+    report: Report,
+    /// Whether every level passed.
+    passed: bool,
+    /// Transitions and effects of the run, oldest first.
+    timeline: Vec<Moment>,
+}
+
+struct GetReport;
+
+impl Operation for GetReport {
+    type Input = ReportRef;
+    type Output = ReportView;
+    const NAME: &'static str = "game.report";
+    const SUMMARY: &'static str = "Read a test report with its timeline of transitions and effects";
+    const DESCRIPTION: &'static str = "The report names the definition, component, map, runtime, suite and seed it is evidence for. It says nothing about any other candidate.";
+    const CAPABILITY: &'static str = READ;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for GetReport {
+    async fn execute(&self, ctx: &Context, input: ReportRef) -> Result<ReportView, ApiError> {
+        let ctx = ctx.clone();
+        tokio::task::spawn_blocking(move || {
+            let network = kraken::network(&ctx)?;
+            let known = store(&ctx)?.read(|tx| Ok(record(tx, network, &input.key)?))?;
+            let report = known
+                .reports
+                .into_iter()
+                .find(|report| input.id.is_none_or(|id| report.id == id))
+                .ok_or_else(|| {
+                    conflict("No such report").with_guidance("Start one with game.test.")
+                })?;
+            Ok(ReportView {
+                passed: report.passed(),
+                timeline: load(&ctx, report.timeline)?,
+                report,
+            })
+        })
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Game reader stopped"))?
+    }
+}
+
+pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    registry.register_job(Test)?;
+    registry.register_read(GetReport)
+}

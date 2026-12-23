@@ -1,0 +1,679 @@
+//! From chosen values to Kraken entries, and from saved entries back to the
+//! exact thing that is tested, deployed and published.
+
+use std::collections::BTreeMap;
+
+use atoll_kraken::{
+    ContentKey, Kraken, RevisionMetadata,
+    builtin::{
+        GAME, Game, GameMap, GameResource, ITEM, KIT, Kit, KitEntry, KitEntryId, KitSlot, MAP, Map,
+        PlayerBounds, REWARD, RequiredSpawn, Reward, RewardGrant, Setting, SettingInput,
+        SettingValue,
+        validation::{self, Target, Targets},
+    },
+};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx};
+use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
+use atoll_world::{MapMetadata, MapStore};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use super::{
+    MAX_BUILDS, Published, Pushed, Record, Runtime, conflict, hash, records, save,
+    scenario::{GuestManifest, SUITE_VERSION, Scenario},
+    template::{Issue, Template, Values, kit_spec, refuse, seats},
+};
+
+/// One entry of a generated game.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ManifestEntry {
+    /// Kraken schema.
+    pub schema: String,
+    /// Digest of the payload.
+    #[schemars(with = "String")]
+    pub digest: BlobId,
+}
+
+/// What a scaffold produces. Equal input gives equal bytes on every surface:
+/// nothing in here is random or depends on the time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BuildManifest {
+    /// Layout of this manifest.
+    pub format: u32,
+    /// Source template.
+    pub template: Template,
+    /// Game key.
+    pub key: String,
+    /// Display name.
+    pub name: String,
+    /// The pinned development build.
+    #[schemars(with = "String")]
+    pub component: BlobId,
+    /// Content-addressed world.
+    #[schemars(with = "String")]
+    pub world: BlobId,
+    /// Kraken entries by key. The digest of the game leaves out the revision
+    /// number of its map entry, and the map is the world above.
+    pub entries: BTreeMap<String, ManifestEntry>,
+    /// How the component is started.
+    pub guest: GuestManifest,
+    /// The suite of `game.test`.
+    pub scenario: Scenario,
+    /// Seed of the suite.
+    pub seed: u64,
+}
+
+/// Exactly what a report is evidence for.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Candidate {
+    /// Digest over the keys and payloads of the game and all it uses.
+    #[schemars(with = "String")]
+    pub definition: BlobId,
+    /// Component digest.
+    #[schemars(with = "String")]
+    pub component: BlobId,
+    /// Map revision.
+    #[schemars(with = "String")]
+    pub world: BlobId,
+    /// Digest of the settings and capabilities the component is started with.
+    #[schemars(with = "String")]
+    pub manifest: BlobId,
+    /// Digest of the bots' steps.
+    #[schemars(with = "String")]
+    pub scenario: BlobId,
+    /// Server executable.
+    #[schemars(with = "String")]
+    pub runtime: BlobId,
+    /// Version of the checks.
+    pub suite: String,
+    /// Seed of the match.
+    pub seed: u64,
+}
+
+/// An entry to write.
+#[derive(Clone)]
+pub(super) struct Entry {
+    pub(super) id: ContentId,
+    pub(super) key: ContentKey,
+    pub(super) schema: &'static str,
+    pub(super) payload: Value,
+}
+
+/// Everything a scaffold writes, except the map entry, which exists only once
+/// its world is published.
+pub(super) struct Generated {
+    pub(super) entries: Vec<Entry>,
+    pub(super) game: Game,
+    pub(super) manifest: BuildManifest,
+}
+
+/// Content keys of a game share the prefix `games:<key>/`.
+pub(super) fn content_key(game: &str, path: &str) -> Result<ContentKey, ApiError> {
+    format!("games:{game}/{path}")
+        .parse()
+        .map_err(|_| refuse(&[Issue::new("/key", "use lowercase letters, digits, - and _")]))
+}
+
+/// Identities follow from the key, so a second scaffold revises the entries of
+/// the first one.
+fn derived(key: &str) -> u128 {
+    let digest = blake3::derive_key("atoll game scaffold v1", key.as_bytes());
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest[..16]);
+    u128::from_be_bytes(id)
+}
+
+pub(super) fn content_id(key: &ContentKey) -> ContentId {
+    ContentId::from_ulid(derived(key.as_str()).into())
+}
+
+fn asset(id: BlobId) -> Result<atoll_content::AssetHash, ApiError> {
+    id.to_string()
+        .parse()
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode a digest"))
+}
+
+pub(super) fn version_label(component: BlobId) -> String {
+    component.to_string().chars().take(16).collect()
+}
+
+pub(super) struct Source<'a> {
+    pub(super) template: Template,
+    pub(super) key: &'a str,
+    pub(super) name: &'a str,
+    pub(super) values: &'a Values,
+    pub(super) seed: u64,
+    pub(super) component: BlobId,
+    pub(super) world: BlobId,
+    pub(super) metadata: &'a MapMetadata,
+    /// Capabilities and suite of a pushed build.
+    pub(super) pushed: Option<&'a Pushed>,
+}
+
+/// The one generator behind every surface.
+pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
+    let Source {
+        template,
+        key,
+        values,
+        ..
+    } = *source;
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut add = |path: String, schema, payload: Value| -> Result<ContentId, ApiError> {
+        let key = content_key(key, &path)?;
+        let id = content_id(&key);
+        if !entries.iter().any(|entry| entry.id == id) {
+            entries.push(Entry {
+                id,
+                key,
+                schema,
+                payload,
+            });
+        }
+        Ok(id)
+    };
+
+    let (mut settings_schema, mut settings) = template.settings(values);
+    let mut specs = BTreeMap::new();
+    for (team, stacks) in &values.kits {
+        let mut kit = Kit {
+            inventory_slots: stacks.iter().map(|s| s.slot + 1).max().unwrap_or(1).max(9),
+            entries: Vec::new(),
+            cooldown_seconds: None,
+        };
+        for stack in stacks {
+            let name = stack.item.trim_start_matches("minecraft:");
+            let item = add(
+                format!("item/{name}"),
+                ITEM,
+                json!({"display_name": [{"text": title(name)}], "material": stack.item}),
+            )?;
+            kit.entries.push(KitEntry {
+                id: KitEntryId::from_ulid(
+                    derived(&format!("{key}/kit/{team}/{}", stack.slot)).into(),
+                ),
+                slot: KitSlot::Inventory(stack.slot),
+                item,
+                quantity: stack.quantity,
+                places: None,
+            });
+        }
+        let materials: Vec<String> = stacks.iter().map(|s| s.item.clone()).collect();
+        specs.insert(
+            team.clone(),
+            kit_spec(&kit, |i| materials.get(i).cloned()).map_err(|issue| refuse(&[issue]))?,
+        );
+        let id = add(format!("kit/{team}"), KIT, crate::encode(&kit)?)?;
+        settings_schema.insert(
+            format!("kit_{team}"),
+            Setting::Reference {
+                target: GameResource::Kit,
+                default: None,
+            },
+        );
+        settings.insert(format!("kit_{team}"), SettingInput::Reference(id));
+    }
+    for (name, &amount) in &values.rewards {
+        let reward = Reward {
+            grants: vec![RewardGrant::Currency {
+                currency: "games:tokens"
+                    .parse()
+                    .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid currency"))?,
+                amount,
+            }],
+        };
+        let id = add(format!("reward/{name}"), REWARD, crate::encode(&reward)?)?;
+        settings_schema.insert(
+            format!("reward_{name}"),
+            Setting::Reference {
+                target: GameResource::Reward,
+                default: None,
+            },
+        );
+        settings.insert(format!("reward_{name}"), SettingInput::Reference(id));
+    }
+
+    let (initial_phase, phases) = template.phases();
+    let map_key = content_key(key, "map")?;
+    let game = Game {
+        component: asset(source.component)?,
+        pack: None,
+        models: Vec::new(),
+        map: GameMap {
+            id: content_id(&map_key),
+            revision: 1,
+            spawns: source
+                .metadata
+                .spawns
+                .iter()
+                .map(|(id, spawn)| {
+                    (
+                        id.clone(),
+                        RequiredSpawn {
+                            purpose: spawn.purpose.clone(),
+                            team: spawn.team.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            regions: source.metadata.regions.keys().cloned().collect(),
+            objectives: source.metadata.objectives.keys().cloned().collect(),
+        },
+        players: PlayerBounds {
+            min: source.metadata.players.min,
+            max: seats(values),
+        },
+        teams: values
+            .teams
+            .iter()
+            .map(|(team, &max)| (team.clone(), PlayerBounds { min: 1, max }))
+            .collect(),
+        initial_phase: initial_phase.into(),
+        phases,
+        events: Vec::new(),
+        settings_schema,
+        settings,
+        dependencies: Vec::new(),
+        loot_tables: BTreeMap::new(),
+    };
+    let guest = GuestManifest {
+        game: key.into(),
+        version: version_label(source.component),
+        capabilities: source
+            .pushed
+            .map_or_else(|| template.capabilities(), |p| p.capabilities.clone()),
+        settings: template
+            .guest_settings(&game, &specs, source.metadata)
+            .map_err(|issue| refuse(&[issue]))?,
+    };
+    let scenario = source
+        .pushed
+        .and_then(|p| p.scenario.clone())
+        .unwrap_or_else(|| template.scenario(&guest.settings));
+    let mut listed = entries
+        .iter()
+        .map(|entry| {
+            Ok((
+                entry.key.to_string(),
+                ManifestEntry {
+                    schema: entry.schema.into(),
+                    digest: hash(&entry.payload)?,
+                },
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>, ApiError>>()?;
+    listed.insert(
+        content_key(key, "game")?.to_string(),
+        ManifestEntry {
+            schema: GAME.into(),
+            digest: hash(&game)?,
+        },
+    );
+    Ok(Generated {
+        entries,
+        game,
+        manifest: BuildManifest {
+            format: 1,
+            template,
+            key: key.into(),
+            name: source.name.into(),
+            component: source.component,
+            world: source.world,
+            entries: listed,
+            guest,
+            scenario,
+            seed: source.seed,
+        },
+    })
+}
+
+fn title(item: &str) -> String {
+    let words = item.replace('_', " ");
+    let mut chars = words.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// A saved entry with its payload.
+pub(super) struct Row {
+    pub(super) key: String,
+    schema: String,
+    schema_version: u32,
+    revision: u64,
+    digest: BlobId,
+    payload: Value,
+}
+
+impl Row {
+    pub(super) fn payload(&self) -> &Value {
+        &self.payload
+    }
+}
+
+/// The game and all it uses, as saved.
+pub(super) type Rows = BTreeMap<ContentId, Row>;
+
+fn row(store: &Store, saved: &RevisionMetadata) -> Result<Row, ApiError> {
+    let bytes = store
+        .blobs()
+        .get(saved.digest)
+        .map_err(atoll_store::Error::from)?;
+    Ok(Row {
+        key: saved.key.to_string(),
+        schema: saved.schema.clone(),
+        schema_version: saved.schema_version,
+        revision: saved.revision,
+        digest: saved.digest,
+        payload: serde_json::from_slice(&bytes)
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Unreadable game entry"))?,
+    })
+}
+
+/// Follow the references of the game entry. Entries of `edited` win over the
+/// authored heads.
+pub(super) fn collect(
+    store: &Store,
+    cms: &Kraken,
+    game: ContentId,
+    edited: &BTreeMap<ContentId, RevisionMetadata>,
+) -> Result<Rows, ApiError> {
+    let mut rows = Rows::new();
+    let mut open = vec![game];
+    while let Some(id) = open.pop() {
+        if rows.contains_key(&id) {
+            continue;
+        }
+        let head;
+        let (saved, dependencies) = if let Some(saved) = edited.get(&id) {
+            (row(store, saved)?, &saved.dependencies)
+        } else {
+            let Some(found) = cms.get(id, None)? else {
+                // The check of the entry that names it reports the field.
+                continue;
+            };
+            head = found;
+            (
+                Row {
+                    key: head.key.to_string(),
+                    schema: head.schema.clone(),
+                    schema_version: head.schema_version,
+                    revision: head.revision,
+                    digest: head.digest,
+                    payload: head.payload.clone(),
+                },
+                &head.dependencies,
+            )
+        };
+        rows.insert(id, saved);
+        if rows.len() > 512 {
+            return Err(ApiError::new(
+                ErrorCode::InvalidInput,
+                "A game uses at most 512 entries",
+            ));
+        }
+        open.extend(dependencies.iter().map(|edge| edge.id));
+    }
+    Ok(rows)
+}
+
+/// A game that passed every check of its definition.
+pub(super) struct Definition {
+    pub(super) guest: GuestManifest,
+    pub(super) scenario: Scenario,
+    pub(super) candidate: Candidate,
+    pub(super) digest: BlobId,
+    pub(super) players: PlayerBounds,
+    pub(super) teams: BTreeMap<String, PlayerBounds>,
+    /// Published world the map entry names.
+    pub(super) map: (String, String),
+}
+
+fn decode<T: DeserializeOwned>(row: &Row) -> Result<T, Issue> {
+    T::deserialize(&row.payload).map_err(|_| Issue {
+        entry: Some(row.key.clone()),
+        ..Issue::new("", "this entry cannot be read")
+    })
+}
+
+/// Check the entries of a game and derive what runs. Every issue names the
+/// entry and the field to repair.
+pub(super) fn resolve(
+    tx: &impl ReadTransaction,
+    store: &Store,
+    cms: &Kraken,
+    record: &Record,
+    key: &str,
+    rows: &Rows,
+    runtime: Runtime,
+) -> Result<Result<Definition, Vec<Issue>>, ApiError> {
+    let id = content_id(&content_key(key, "game")?);
+    let Some(game_row) = rows.get(&id) else {
+        return Err(conflict("The entry of this game does not exist"));
+    };
+    let targets: Targets = rows
+        .iter()
+        .map(|(id, row)| {
+            (
+                *id,
+                Target {
+                    schema: row.schema.clone(),
+                    schema_version: row.schema_version,
+                    revision: row.revision,
+                    payload: row.payload.clone(),
+                },
+            )
+        })
+        .collect();
+    let batch = atoll_kraken::operations::DraftBatch::load(tx, cms, None)?;
+    let mut issues = Vec::new();
+    for row in rows
+        .values()
+        .filter(|row| [GAME, MAP, KIT, REWARD].contains(&row.schema.as_str()))
+    {
+        let schema = batch.schema(tx, &row.schema, row.schema_version)?;
+        if let Err(problem) = validation::check(&schema, &row.payload, &targets, &|_| false) {
+            issues.push(Issue {
+                path: problem.path,
+                message: problem.message,
+                entry: Some(row.key.clone()),
+            });
+        }
+    }
+    if !issues.is_empty() {
+        return Ok(Err(issues));
+    }
+    Ok(derive(store, record, key, game_row, rows, runtime)?.map_err(|issue| vec![issue]))
+}
+
+fn derive(
+    store: &Store,
+    record: &Record,
+    key: &str,
+    game_row: &Row,
+    rows: &Rows,
+    runtime: Runtime,
+) -> Result<Result<Definition, Issue>, ApiError> {
+    let at_game = |issue: Issue| Issue {
+        entry: issue.entry.or_else(|| Some(game_row.key.clone())),
+        ..issue
+    };
+    let parts = || -> Result<_, Issue> {
+        let game: Game = decode(game_row)?;
+        let map_row = rows
+            .get(&game.map.id)
+            .ok_or_else(|| at_game(Issue::new("/map/id", "select a live map")))?;
+        let map: Map = decode(map_row)?;
+        let mut kits = BTreeMap::new();
+        let settings = game
+            .typed_settings()
+            .map_err(|p| at_game(Issue::new(p.path, p.message)))?;
+        for (name, value) in settings {
+            let (Some(team), SettingValue::Reference(target)) = (name.strip_prefix("kit_"), value)
+            else {
+                continue;
+            };
+            let field = || Issue::new(format!("/settings/{name}"), "select a live kit");
+            let kit_row = rows.get(&target.id).ok_or_else(|| at_game(field()))?;
+            let kit: Kit = decode(kit_row)?;
+            let spec = kit_spec(&kit, |i| {
+                let item = rows.get(&kit.entries.get(i)?.item)?;
+                Some(item.payload.get("material")?.as_str()?.to_owned())
+            })
+            .map_err(|issue| Issue {
+                entry: Some(kit_row.key.clone()),
+                ..issue
+            })?;
+            kits.insert(team.to_owned(), spec);
+        }
+        Ok((game, map, kits))
+    };
+    let (game, map, kits) = match parts() {
+        Ok(parts) => parts,
+        Err(issue) => return Ok(Err(issue)),
+    };
+    let parse = |hash: &atoll_content::AssetHash| {
+        hash.to_string()
+            .parse::<BlobId>()
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Unreadable digest"))
+    };
+    let (component, world) = (parse(&game.component)?, parse(&map.manifest)?);
+    let metadata = MapStore::new(store.clone()).metadata(world)?;
+    let settings = match record.template.guest_settings(&game, &kits, &metadata) {
+        Ok(settings) => settings,
+        Err(issue) => return Ok(Err(at_game(issue))),
+    };
+    let guest = GuestManifest {
+        game: key.into(),
+        version: version_label(component),
+        capabilities: record.pushed.as_ref().map_or_else(
+            || record.template.capabilities(),
+            |pushed| pushed.capabilities.clone(),
+        ),
+        settings,
+    };
+    let scenario = record
+        .pushed
+        .as_ref()
+        .and_then(|pushed| pushed.scenario.clone())
+        .unwrap_or_else(|| record.template.scenario(&guest.settings));
+    if let Err(issues) = scenario.check(&guest.settings) {
+        return Ok(Err(issues.into_iter().next().unwrap_or_else(|| {
+            Issue::new("/scenario", "repair the scenario")
+        })));
+    }
+    let candidate = Candidate {
+        definition: definition_digest(rows)?,
+        component,
+        world,
+        manifest: hash(&guest)?,
+        scenario: hash(&scenario)?,
+        runtime: runtime.pin,
+        suite: SUITE_VERSION.into(),
+        seed: record.seed,
+    };
+    Ok(Ok(Definition {
+        digest: hash(&candidate)?,
+        guest,
+        scenario,
+        candidate,
+        players: game.players,
+        teams: game.teams,
+        map: (map.world, map.release),
+    }))
+}
+
+/// Refuse to publish a game without evidence for exactly this candidate. The
+/// entries of an earlier publication may be published again.
+pub(super) fn evidence(record: &Record, now: &Definition) -> Result<(), ApiError> {
+    if record
+        .published
+        .iter()
+        .any(|p| p.definition == now.candidate.definition)
+    {
+        return Ok(());
+    }
+    let error = match record.reports.first() {
+        None => conflict("This game has not been tested"),
+        Some(report) if report.digest != now.digest => {
+            conflict("The game changed after its last test")
+        }
+        Some(report) if !report.releasable() => conflict("The last test of this game failed"),
+        Some(_) => return Ok(()),
+    };
+    Err(error.with_guidance("Run game.test for the game as it is now, then publish again."))
+}
+
+fn definition_digest(rows: &Rows) -> Result<BlobId, ApiError> {
+    let used: BTreeMap<_, _> = rows.values().map(|row| (&row.key, row.digest)).collect();
+    hash(&used)
+}
+
+type Content = BTreeMap<ContentId, RevisionMetadata>;
+
+/// Games of this network whose entry is part of a release.
+fn released(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    content: &Content,
+) -> Result<Vec<(String, ContentId, Record)>, ApiError> {
+    let mut games = Vec::new();
+    for (key, record) in records(tx, network)? {
+        let id = content_id(&content_key(&key, "game")?);
+        if content.get(&id).is_some_and(|row| !row.tombstone) {
+            games.push((key, id, record));
+        }
+    }
+    Ok(games)
+}
+
+/// The evidence rule for `kraken.release.publish`, where a game may be part of
+/// a larger release. Entries that no scaffold made are not games to it.
+pub(crate) fn gate(
+    ctx: &crate::Context,
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    content: &Content,
+) -> Result<(), ApiError> {
+    let store = &ctx.service::<crate::WriteServices>()?.store;
+    for (key, id, record) in released(tx, crate::kraken::network(ctx)?, content)? {
+        let rows = collect(store, cms, id, content)?;
+        let runtime = super::lab(ctx)?.runtime();
+        let now = resolve(tx, store, cms, &record, &key, &rows, runtime)?
+            .map_err(|issues| refuse(&issues))?;
+        evidence(&record, &now).map_err(|mut error| {
+            error.message = format!("{key}: {}", error.message);
+            error
+        })?;
+    }
+    Ok(())
+}
+
+/// Remember what a release published, so that a later release may carry the
+/// same entries without another test.
+pub(crate) fn note_publication(
+    ctx: &crate::Context,
+    tx: &mut WriteTx,
+    cms: &Kraken,
+    release: &atoll_kraken::ReleaseManifest,
+) -> Result<(), ApiError> {
+    let network = crate::kraken::network(ctx)?;
+    let store = &ctx.service::<crate::WriteServices>()?.store;
+    for (key, id, mut record) in released(tx, network, &release.content)? {
+        let definition = definition_digest(&collect(store, cms, id, &release.content)?)?;
+        if record.published.first().map(|p| p.definition) == Some(definition) {
+            continue;
+        }
+        record.published.insert(
+            0,
+            Published {
+                definition,
+                release_id: release.release,
+            },
+        );
+        record.published.truncate(MAX_BUILDS);
+        save(tx, network, &key, record)?;
+    }
+    Ok(())
+}

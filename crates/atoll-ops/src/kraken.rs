@@ -196,6 +196,9 @@ where
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let cms = in_use(ctx, service(ctx)?, tx, Self::NAME)?;
+        if let Some(candidate) = game_release::<I>(Self::NAME, input, &cms)? {
+            crate::games::gate(ctx, tx, &cms, &candidate.manifest.content)?;
+        }
         let mut prepared = input.preview(tx, &cms, actor(ctx)?)?;
         describe_routes(tx, network(ctx)?, &prepared.routes, &mut prepared.impact)?;
         let preview = Preview {
@@ -210,7 +213,7 @@ where
         }
         Ok(preview)
     }
-    fn apply(&self, ctx: &Context, _: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
+    fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
         let decision = ctx
             .service::<Decision<I::Output>>()?
             .0
@@ -239,8 +242,34 @@ where
             who.approvals
                 .insert(reviewer.parse().map_err(|_| denied())?);
         }
-        decision.commit_audited(tx, &service(ctx)?, Self::NAME, who)
+        let cms = service(ctx)?;
+        let output = decision.commit_audited(tx, &cms, Self::NAME, who)?;
+        if Self::NAME == PUBLISH_DRAFT
+            && let Some(candidate) = game_release::<I>(Self::NAME, &input, &cms)?
+        {
+            crate::games::note_publication(ctx, tx, &cms, &candidate.manifest)?;
+        }
+        Ok(output)
     }
+}
+
+const PUBLISH_DRAFT: &str = "kraken.release.publish";
+
+/// The frozen candidate of an operation that brings one to players. Games in
+/// it need a report for exactly their entries.
+fn game_release<I: Change>(
+    operation: &str,
+    input: &I,
+    cms: &Kraken,
+) -> Result<Option<atoll_kraken::Candidate>, ApiError> {
+    if !matches!(operation, PUBLISH_DRAFT | "kraken.rollout.schedule") {
+        return Ok(None);
+    }
+    let Ok(digest) = serde_json::from_value(crate::encode(input)?["candidate"].clone()) else {
+        return Ok(None);
+    };
+    // An unknown candidate is refused by the operation itself.
+    Ok(cms.candidate(digest).ok())
 }
 
 macro_rules! contracts {
