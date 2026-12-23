@@ -54377,7 +54377,7 @@
               },
               {
                 "const": "person_unknown",
-                "description": "Somebody in the case is unknown, for example because their data was\nerased, so their name could not be masked. Nothing was sent.",
+                "description": "Somebody in the case is unknown, for example because their data was\nerased, so their name could not be masked. Nothing was sent, or nothing\nmore if it happened during the attempt.",
                 "type": "string"
               },
               {
@@ -101885,7 +101885,7 @@
     },
     "/v1/operations/moderation.assist.get": {
       "post": {
-        "description": "Returns the newest triage request with its state, every advisory model assessment, oldest first, with its sources, requester, model, time and staff review, and recent attempts without a usable answer. The assessment and sources of an annotation made from preserved chat need moderation.evidence and are withheld without it.",
+        "description": "Returns the newest triage request with its state, every advisory model assessment, oldest first, with its sources, requester, model, time and staff review, and recent attempts without a usable answer. Also needs moderation.read. The assessment and sources of an annotation made from preserved chat need moderation.evidence and are withheld without it.",
         "operationId": "moderation.assist.get",
         "parameters": [
           {
@@ -101971,7 +101971,7 @@
     },
     "/v1/operations/moderation.assist.review": {
       "post": {
-        "description": "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. An annotation made from preserved chat also needs moderation.evidence. Changes neither the case nor any sanction.",
+        "description": "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. Also needs moderation.read, and moderation.evidence for an annotation made from preserved chat. Changes neither the case nor any sanction.",
         "operationId": "moderation.assist.review",
         "parameters": [
           {
@@ -102187,7 +102187,7 @@
     },
     "/v1/operations/moderation.assist.triage": {
       "post": {
-        "description": "Queues a job that sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Read moderation.assist.get for its state and result, an advisory annotation that never sanctions, replies or changes the case. Refused while triage is off, while another request for the same case or two of your own run, and when somebody in the case is no longer known, because their name could not be masked. Spends the shared assistant budget.",
+        "description": "Queues a job that sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Read moderation.assist.get for its state and result, an advisory annotation that never sanctions, replies or changes the case. Refused while triage is off, while another request for the same case or two of your own run, and when somebody in the case is no longer known, because their name could not be masked. Also needs moderation.read. Spends the shared assistant budget.",
         "operationId": "moderation.assist.triage",
         "parameters": [
           {
