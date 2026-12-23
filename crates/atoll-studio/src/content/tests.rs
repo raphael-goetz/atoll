@@ -445,3 +445,104 @@ fn a_texture_larger_than_allowed_is_named_in_text() {
     let text = format!("{} {:?}", rejected.summary, rejected.findings);
     assert!(text.contains("exceeds 8192 pixels"), "{text}");
 }
+
+const SIDES: [&str; 6] = ["north", "south", "east", "west", "up", "down"];
+
+/// A color that occurs once: its face and its quarter of the face, counted
+/// top-left, top-right, bottom-right, bottom-left.
+fn mark(side: usize, quarter: usize) -> [u8; 4] {
+    [60 + 35 * side as u8, 60 + 60 * quarter as u8, 120, 255]
+}
+
+/// The one-block cube with two by two marked pixels per face, so that no
+/// face looks like another one, like its mirror image or like itself turned.
+fn marked(change: impl Fn(&mut Value)) -> Loaded {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 16, 16);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut data = [0u8; 16 * 16 * 4];
+        for side in 0..SIDES.len() {
+            for (quarter, (x, y)) in [(0, 0), (1, 0), (1, 1), (0, 1)].into_iter().enumerate() {
+                let at = (y * 16 + 2 * side + x) * 4;
+                data[at..at + 4].copy_from_slice(&mark(side, quarter));
+            }
+        }
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&data).unwrap();
+    }
+    let mut source = project();
+    source["textures"][0]["source"] = json!(format!("data:image/png;base64,{}", encode(&bytes)));
+    for (index, side) in SIDES.into_iter().enumerate() {
+        source["elements"][0]["faces"][side] =
+            json!({"texture": 0, "uv": [2 * index, 0, 2 * index + 2, 2]});
+    }
+    change(&mut source["elements"][0]["faces"]);
+    Loaded::from_bbmodel(&serde_json::to_vec(&source).unwrap()).unwrap()
+}
+
+/// Colors in the four quarters of a frame that looks straight at one side,
+/// and the shade of that side.
+fn quarters(model: &Loaded, side: &str) -> ([[u8; 4]; 4], f64) {
+    // North is -Z and east is +X. The upper edge of the picture is up, north
+    // when seen from above and south when seen from below.
+    let (yaw, pitch, axis, plane) = match side {
+        "north" => (180., 0., 2, -0.5),
+        "south" => (0., 0., 2, 0.5),
+        "east" => (90., 0., 0, 0.5),
+        "west" => (270., 0., 0, -0.5),
+        "up" => (0., 89., 1, 1.),
+        _ => (0., -89., 1, 0.),
+    };
+    let camera = Camera {
+        yaw,
+        pitch,
+        distance: 4.,
+        target: [0., 0.5, 0.],
+        fov: 40.,
+    };
+    let triangles = model.triangles(Motion::Rest).unwrap();
+    let light = shade(
+        triangles
+            .iter()
+            .find(|t| t.positions.iter().all(|p| (p[axis] - plane).abs() < 1e-9))
+            .unwrap(),
+    );
+    let frame = render(&triangles, &model.images, &camera, 64, 64);
+    // The face spans about 25 pixels around the center.
+    let colors = [(26, 26), (38, 26), (38, 38), (26, 38)].map(|(x, y)| frame.pixel(x, y));
+    (colors, light)
+}
+
+fn expect(model: &Loaded, side: &str, order: [usize; 4]) {
+    let index = SIDES.iter().position(|s| *s == side).unwrap();
+    let (seen, light) = quarters(model, side);
+    let expected = order.map(|quarter| {
+        let [r, g, b, a] = mark(index, quarter);
+        let lit = |c: u8| (f64::from(c) * light).round() as u8;
+        [lit(r), lit(g), lit(b), a]
+    });
+    assert_eq!(seen, expected, "{side} face");
+}
+
+#[test]
+fn every_face_shows_its_own_texture_upright_and_not_mirrored() {
+    let model = marked(|_| {});
+    for side in SIDES {
+        expect(&model, side, [0, 1, 2, 3]);
+    }
+}
+
+#[test]
+fn a_turned_or_mirrored_face_is_drawn_turned_or_mirrored() {
+    for side in SIDES {
+        let index = SIDES.iter().position(|s| *s == side).unwrap();
+        for (rotation, order) in [(90, [3, 0, 1, 2]), (180, [2, 3, 0, 1]), (270, [1, 2, 3, 0])] {
+            let model = marked(|faces| faces[side]["rotation"] = json!(rotation));
+            expect(&model, side, order);
+        }
+        let mirrored = marked(|faces| faces[side]["uv"] = json!([2 * index + 2, 0, 2 * index, 2]));
+        expect(&mirrored, side, [1, 0, 3, 2]);
+    }
+}
