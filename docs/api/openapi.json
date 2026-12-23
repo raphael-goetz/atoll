@@ -56094,7 +56094,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Why a failed job was refused: `forbidden` when a grant or an approval\nwas withdrawn, `unauthorized` when the requester's session or account\nended, `conflict` when triage was turned off or paused or the provider\nwas replaced."
+                "description": "Why a failed job was refused: `forbidden` when a grant or an approval\nwas withdrawn, `unauthorized` when the requester's account was disabled\nor removed or their token ended, `conflict` when triage was turned off\nor paused or the provider was replaced."
               },
               "requested_by": {
                 "description": "Staff member who asked.",
