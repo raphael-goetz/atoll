@@ -17,14 +17,14 @@ use super::{Authenticator, Subject, accounts, denied, verified_account};
 use crate::{AccountState, Scope};
 
 /// Identity, privacy, access and audit administration need an interactive
-/// session. So does confirming codes that bind other players' accounts.
+/// session. So does naming the application that proves Discord accounts.
 fn excluded(grant: &str) -> bool {
     ["players.", "privacy.", "auth.", "audit."]
         .iter()
         .any(|prefix| grant.starts_with(prefix))
         || matches!(
             grant,
-            NODE_ASSIGNMENTS | NODE_REPORT | MAPS_AUDIT | "discord.link"
+            NODE_ASSIGNMENTS | NODE_REPORT | MAPS_AUDIT | "discord.manage"
         )
 }
 

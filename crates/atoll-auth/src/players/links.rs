@@ -636,7 +636,8 @@ pub(super) fn link_verified(
     }
     check_proof(tx, &external.account, external.staff.as_ref())?;
     available(tx, subject, &external.account)?;
-    bind(tx, subject, external.account.clone(), now)
+    // Such an account is no staff account, so the character acts for nobody.
+    bind(tx, subject, external.account.clone(), false, now)
 }
 
 fn unbind(tx: &mut WriteTx, subject: Subject, link: AccountLink) -> Result<(), ApiError> {

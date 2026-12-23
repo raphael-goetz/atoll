@@ -598,7 +598,10 @@ impl Fixture {
 
     fn unlink(&self) {
         let subject = self.game.subject();
-        let removed = self.auth.store.write(|tx| Ok(unlink_staff(tx, subject)?));
+        let removed = self
+            .auth
+            .store
+            .write(|tx| Ok(unlink(tx, subject, LOCAL_PROVIDER)?));
         assert!(removed.unwrap());
     }
 
@@ -645,7 +648,7 @@ async fn a_linked_character_gets_the_accounts_grants_without_a_staff_session() {
         "auth.admin",
         "audit.read",
         atoll_ops::build::MAPS_AUDIT,
-        "discord.link",
+        "discord.manage",
         atoll_ops::control::NODE_REPORT,
         atoll_ops::control::NODE_ASSIGNMENTS,
     ] {
@@ -699,7 +702,7 @@ async fn an_issued_character_principal_ends_with_its_link_role_or_account() {
             let check =
                 |tx: &WriteTx| atoll_ops::Authority::check(&proof, &issued, "maps.write", Some(tx));
             assert!(check(tx).is_ok());
-            assert!(unlink_staff(tx, subject)?);
+            assert!(unlink(tx, subject, LOCAL_PROVIDER)?);
             assert!(check(tx).is_err());
             Ok(())
         })
