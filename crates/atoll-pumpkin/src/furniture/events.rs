@@ -147,6 +147,7 @@ impl EventRwHandler<ServerTickEndEvent> for Hooks {
             if !lock(&self.0.state).waiting.is_empty() {
                 self.0.compare();
             }
+            self.0.clear_seats();
         })
     }
 }

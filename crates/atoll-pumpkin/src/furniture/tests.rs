@@ -43,6 +43,7 @@ fn items() -> Result<Arc<ItemRegistry>> {
 fn content() -> Result<FurnitureContent> {
     let shape = serde_json::from_value(json!({
         "model": {"path": "port:bench.json", "hash": "b".repeat(64)}, "rotation": "cardinal",
+        "seats": [{"position": [0, 0.5, 0], "yaw": 0}],
         "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [1.5, 1, 0.5]}]}))?;
     let rig = RuntimeRig {
         nodes: vec![RigNode {
@@ -515,6 +516,73 @@ async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result 
         }
     }
     assert!(found > 0, "no record file");
+    Ok(())
+}
+
+/// Vehicles in the world. The actors of pieces are not entities of the world.
+fn vehicles(engine: &RunningEngine) -> usize {
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    let entities = world.entities.load();
+    entities
+        .iter()
+        .filter(|entity| {
+            entity.get_entity().entity_type.id == pumpkin_data::entity::EntityType::ITEM_DISPLAY.id
+        })
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_seat_takes_one_player_after_the_other_and_nobody_is_left_behind() -> Result {
+    const SNEAK: i8 = 0x20;
+    let live = tempfile::tempdir()?;
+    let world = Fixture::start(live.path()).await?;
+    let engine = &world.engine;
+    give(engine, &world.owner, 1)?;
+    world.place().await??;
+    let shared = runtime(engine)?;
+    let guest = join(engine, "Guest").await?;
+    let piece = engine.placed_furniture().remove(0);
+    let sit = |player: &SimulatedPlayer| {
+        let (shared, player) = (Arc::clone(&shared), Arc::clone(player.player()));
+        let piece = piece.clone();
+        tokio::task::spawn_blocking(move || shared.sit(&player, &piece))
+    };
+    let rides = |player: &SimulatedPlayer| player.player().get_entity().has_vehicle();
+    let ground = world.owner.player().position();
+
+    sit(&world.owner).await??;
+    assert!(rides(&world.owner));
+    let seated = world.owner.player().position();
+    assert!((seated.x - 4.5).abs() < 0.01 && (seated.z - 8.5).abs() < 0.01);
+    assert_eq!(sit(&guest).await?, Err(Refusal::Taken));
+    assert!(!rides(&guest));
+
+    // A stop while somebody sits leaves no vehicle in the saved world.
+    engine.checkpoint().await?;
+    let left = tempfile::tempdir()?;
+    copy(live.path(), left.path())?;
+
+    world
+        .owner
+        .player()
+        .apply_client_input(&engine.server, SNEAK);
+    assert!(!rides(&world.owner));
+    assert_eq!(world.owner.player().position(), ground);
+    sit(&guest).await??;
+    assert!(rides(&guest));
+    until(engine, "one seat", &[], |_| vehicles(engine) == 1).await?;
+
+    // Removal puts the player who still sits there back on the ground.
+    world.change(FurnitureRuntime::remove).await??;
+    assert!(!rides(&guest));
+    assert_eq!(guest.player().position(), ground);
+    assert_eq!(vehicles(engine), 0);
+    world.engine.shutdown().await?;
+
+    let world = Fixture::start(left.path()).await?;
+    assert_eq!(world.engine.placed_furniture().len(), 1);
+    assert_eq!(vehicles(&world.engine), 0);
+    world.engine.shutdown().await?;
     Ok(())
 }
 

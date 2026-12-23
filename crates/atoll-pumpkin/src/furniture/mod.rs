@@ -16,6 +16,7 @@
 //! with the records once it is loaded. That changes nothing the second time.
 
 mod events;
+mod seats;
 mod store;
 #[cfg(all(test, feature = "full"))]
 mod tests;
@@ -53,6 +54,7 @@ use crate::{
     blocks,
     items::{Accepted, ItemRuntime},
 };
+use seats::Seat;
 
 /// Absolute block position.
 type Cell = [i32; 3];
@@ -188,6 +190,8 @@ enum Refusal {
     Inventory,
     #[error("This cannot be turned.")]
     Fixed,
+    #[error("This seat is taken.")]
+    Taken,
     #[error("Furniture cannot be saved right now.")]
     Storage,
     /// The click has lost its subject, or the server stops.
@@ -274,6 +278,8 @@ struct State {
     /// Chunks not yet compared with the records in this run.
     waiting: BTreeSet<(i32, i32)>,
     actors: HashMap<Uuid, ActorId>,
+    /// Occupied seats by piece.
+    seats: HashMap<Uuid, Vec<Arc<Seat>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -728,6 +734,7 @@ impl FurnitureRuntime {
         #[cfg(test)]
         self.stops(Step::Begun)?;
 
+        self.stand_up(&world, id);
         self.hide(id);
         self.free(&world, &record.cells);
         #[cfg(test)]
@@ -801,6 +808,7 @@ impl FurnitureRuntime {
             return Err(Refusal::Room);
         }
         self.free(&world, &(&old.cells - &record.cells));
+        self.stand_up(&world, record.id);
         self.show(&record);
         #[cfg(test)]
         self.stops(Step::World)?;
@@ -992,6 +1000,7 @@ impl FurnitureRuntime {
                     return runtime.turn(player, actor);
                 }
                 let piece = runtime.piece(actor)?;
+                runtime.sit(player, &piece)?;
                 (runtime.listener)(&FurnitureUse {
                     player: PlayerId(player.gameprofile.id),
                     piece: piece.id,

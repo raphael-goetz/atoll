@@ -93,7 +93,9 @@ pub enum Rotation {
 pub struct Seat {
     /// Rider anchor.
     pub position: Vec3,
-    /// Rider orientation relative to the furniture in degrees.
+    /// Rider orientation relative to the furniture in degrees,
+    /// counterclockwise from above. At zero the rider faces the way the front
+    /// (north) of the model does.
     pub yaw: f32,
 }
 
