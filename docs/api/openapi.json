@@ -88250,7 +88250,7 @@
     },
     "/v1/operations/build.edits": {
       "post": {
-        "description": "Who changed how much, where and when, oldest first, from the game and the API. The index keeps the last 100 edits of each builder and branch. Blocks placed by hand are not in it.",
+        "description": "Who changed how much, where and when, oldest first, from the game and the API. The index keeps the last 100 edits of each builder and branch. Blocks placed by hand are not in it. Unlike the audit log, it belongs to one network, so select that network.",
         "operationId": "build.edits",
         "parameters": [
           {
@@ -88327,7 +88327,7 @@
           }
         ],
         "summary": "List every builder's bulk edits of a build project",
-        "x-capability": "audit.read",
+        "x-capability": "maps.audit",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
