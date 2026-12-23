@@ -1135,7 +1135,7 @@ mod tests {
     )> {
         use atoll_kraken::{
             DraftEdit, Kraken,
-            builtin::{BindingCatalog, ITEM, KIT, MENU},
+            builtin::{BindingCatalog, INTERACTION_VERSION, ITEM, KIT, MENU},
             client::{Cache, Client, Compiler},
             distribution::{ConsumerKind, Grant, ServerMessage},
         };
@@ -1160,9 +1160,19 @@ mod tests {
                 "pages": [{"title": text(label), "rows": 1, "slots": [
                     {"index": 0, "item": item.id, "label": text(label), "action": action}]}]})
         };
-        let inner = cms.create("demo:inner".parse()?, MENU, 1, menu("Inside", Json::Null))?;
+        let inner = cms.create(
+            "demo:inner".parse()?,
+            MENU,
+            INTERACTION_VERSION,
+            menu("Inside", Json::Null),
+        )?;
         let open = json!({"kind": "open_menu", "menu": inner.id});
-        let outer = cms.create("demo:outer".parse()?, MENU, 1, menu("Outside", open))?;
+        let outer = cms.create(
+            "demo:outer".parse()?,
+            MENU,
+            INTERACTION_VERSION,
+            menu("Outside", open),
+        )?;
         let kit = cms.create(
             "demo:starter".parse()?,
             KIT,

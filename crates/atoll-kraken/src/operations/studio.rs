@@ -445,7 +445,7 @@ mod tests {
         cms.create(
             "hub:shop".parse().unwrap(),
             builtin::MENU,
-            1,
+            builtin::INTERACTION_VERSION,
             json!({
                 "locales": {"network_default": "en", "required": []},
                 "pages": [{

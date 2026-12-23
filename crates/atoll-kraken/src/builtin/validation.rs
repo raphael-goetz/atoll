@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 
 use super::{
-    ACTIONS, BINDINGS, GAME, GROUPS, Game, KIT, Kit, MAP, MENU, Map, Menu, NETWORK_SETTINGS, NPC,
-    NetworkSettings, Npc, Problem, REWARD, Reward, VERSION,
+    ACTIONS, BINDINGS, GAME, GROUPS, Game, INTERACTION_VERSION, KIT, Kit, MAP, MENU, Map, Menu,
+    NETWORK_SETTINGS, NPC, NetworkSettings, Npc, Problem, REWARD, Reward, VERSION,
 };
 use crate::{Dependency, Schema, canonical_json};
 
@@ -151,6 +151,15 @@ pub(crate) fn local(
     }
 }
 
+/// The newest version of a built-in family that this build installs. Entries
+/// of every earlier one stay valid.
+fn newest(schema: &str) -> u32 {
+    match schema {
+        MENU | NPC => INTERACTION_VERSION,
+        _ => VERSION,
+    }
+}
+
 fn resolved(
     id: &str,
     payload: &Json,
@@ -159,11 +168,13 @@ fn resolved(
 ) -> Result<(), Problem> {
     for edge in edges {
         if targets.get(&edge.id).is_none_or(|target| {
-            target.schema != edge.schema || target.schema_version != VERSION || target.revision == 0
+            target.schema != edge.schema
+                || !(VERSION..=newest(&target.schema)).contains(&target.schema_version)
+                || target.revision == 0
         }) {
             return Err(Problem::new(
                 &edge.path,
-                "select a live revision of the required v1 family",
+                "select a live revision of the required family in a version this build knows",
             ));
         }
     }

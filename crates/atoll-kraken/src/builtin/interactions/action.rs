@@ -22,7 +22,8 @@ pub enum Action {
         /// Permanent menu identity.
         menu: ContentId,
     },
-    /// Invoke an explicitly approved operation with exactly its declared inputs.
+    /// Invoke an explicitly approved operation with exactly its declared
+    /// inputs. The approval holds for every player who can open the menu.
     RunOperation {
         /// Exact registry name.
         operation: String,
@@ -37,17 +38,21 @@ pub enum Action {
         /// Name in the game's event list.
         event: String,
     },
-    /// Equip a versioned kit.
+    /// Equip a versioned kit. Its waiting time ends with the server process
+    /// and does not follow a player to another server.
     GiveKit {
         /// Permanent kit identity.
         kit: ContentId,
     },
-    /// Request a predefined reward.
+    /// Request a predefined reward. Refused until Atoll stores a grant per
+    /// player that can be written only once.
     GiveReward {
         /// Permanent reward identity.
         reward: ContentId,
     },
-    /// Ask the router to admit the viewer to a logical destination.
+    /// Ask the router to admit the viewer to a logical destination. Works with
+    /// `atoll up`. Building, development and queued groups and groups of
+    /// another environment are refused.
     Transfer {
         /// Network settings defining the route.
         network: ContentId,

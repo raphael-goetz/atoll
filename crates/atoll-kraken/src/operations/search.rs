@@ -466,7 +466,8 @@ fn install_catalog(
             None => added.push(def.id.clone()),
         }
     }
-    let mut impact = impact(n, json!({"add":added, "version":builtin::VERSION}));
+    let version = schemas.iter().map(|schema| schema.version).max();
+    let mut impact = impact(n, json!({"add":added, "version":version}));
     impact.recovery =
         vec!["Installed versions are immutable. Use a new version for corrections.".into()];
     Ok(Prepared::new(json!(schemas), impact, move |tx| {

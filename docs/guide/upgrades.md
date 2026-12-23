@@ -167,6 +167,19 @@ settings** in each network concerned, checks the address and saves it again.
 Until then Tern says so and AI moderation assist is off; it resumes by itself
 after the save. A provider at a public address keeps working.
 
+### After the upgrade: add the second menu schema
+
+This concerns networks that installed the menu and NPC schemas with an earlier
+version. In Studio, choose **Install menu and NPC schemas** in the content
+explorer of Kraken CMS again, or run `kraken.schema.install_interactions`. It
+adds version 2 next to version 1. Nothing else changes: menus and NPCs of
+version 1 stay valid and keep working, and Tern can draft menus again.
+
+New menus use version 2. A menu of version 1 cannot name an operation or give
+a kit with the built-in roles. To move one, call `kraken.draft.patch` in a
+draft with `"version": 2`, with your edits or with `"edits": []`, then submit
+and publish the draft. The fields stay the same.
+
 ### Store versions and migrations
 
 | Check | What happens |

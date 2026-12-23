@@ -380,7 +380,7 @@ fn reopened_catalog_guards_the_draft_then_publishes_the_authorized_interaction()
         json!({"kind":"run_operation","operation":"system.info","parameters":{}});
     let add: AddEntry = serde_json::from_value(json!({
         "draft_id": draft.id, "expected": draft.edit_version,
-        "key": "hub:desk", "schema": NPC, "version": 1, "payload": payload
+        "key": "hub:desk", "schema": NPC, "version": 2, "payload": payload
     }))?;
     let denied = store.read(|tx| Ok(add.preview(tx, &cms, actor).err().unwrap()))?;
     assert_eq!(
@@ -478,10 +478,10 @@ fn inherited_interactions_recheck_changed_action_targets_but_not_icons()
     menu["pages"].as_array_mut().unwrap().truncate(1);
     menu["pages"][0]["slots"][0]["item"] = json!(icon.id);
     menu["pages"][0]["slots"][0]["action"] = json!({"kind":"give_reward","reward":reward.id});
-    let menu = writer.create("hub:daily".parse()?, MENU, 1, menu)?;
+    let menu = writer.create("hub:daily".parse()?, MENU, 2, menu)?;
     let mut npc = example(GUIDE, 2);
     npc["dialogue"][0]["choices"][0]["action"]["menu"] = json!(menu.id);
-    let npc = author.create("hub:guide".parse()?, NPC, 1, npc)?;
+    let npc = author.create("hub:guide".parse()?, NPC, 2, npc)?;
     let account = AccountId::generate();
     let pin = |reference: RevisionRef| -> crate::Result<_> {
         let draft = cms.create_draft("dev", "Daily bonus", account)?;
@@ -517,7 +517,7 @@ fn inherited_interactions_recheck_changed_action_targets_but_not_icons()
 
     let mut updated = menu.payload.clone();
     updated["pages"][0]["slots"][0]["index"] = json!(5);
-    let menu = writer.update(menu.id, 1, 1, updated)?;
+    let menu = writer.update(menu.id, 1, 2, updated)?;
     let draft = pin(menu.reference())?;
     let denied = writer
         .submit_draft(draft.id, draft.edit_version)

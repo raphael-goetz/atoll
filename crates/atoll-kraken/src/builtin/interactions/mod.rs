@@ -67,7 +67,9 @@ pub struct MenuSlot {
     pub index: u8,
     /// Permanent identity of the item icon.
     pub item: ContentId,
-    /// Localized text for the icon.
+    /// Localized text for the icon. The placeholder `rank` shows a dash until
+    /// players have ranks, and `queue_position` until players can queue from a
+    /// server.
     pub label: Localized,
     /// Optional click binding.
     pub action: Option<Action>,
