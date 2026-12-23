@@ -240,6 +240,8 @@ pub struct LostSession {
     pub generation: u64,
     /// Folder of its files, relative to the host's data directory.
     pub folder: String,
+    /// Whether the files are there. A backup does not hold them.
+    pub kept: bool,
     /// When that save began.
     pub at: atoll_types::Timestamp,
 }

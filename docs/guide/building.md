@@ -27,8 +27,8 @@ Someone who may only read the map can enter and look around while a builder is
 inside. A minute after the last builder has left, visitors go back to the
 lobby and the project closes.
 
-Without a builder inside, plans of `build.edit` and exports through the API
-open at most two projects per account at a time.
+Without a builder inside, plans, exports and edits that have not started open
+at most two projects per account at a time through the API.
 
 A host has at most eight projects open at a time. If you read that eight are
 open, wait until one closes.
@@ -44,7 +44,8 @@ A save makes a new revision of the map. It happens
 If the server crashes or loses power, you lose what was built since the last
 of these saves, by hand and with commands. Type `/build save` after work that
 you do not want to do twice. The game stands still while the world is copied,
-which you may notice in a large one.
+for about 0.4 seconds with every 100 MiB of the world. At the limit of 1 GiB
+that is about 4 seconds, longer if the disk is busy.
 
 While a project is open, nobody can change the metadata, the regions or the
 dependencies of its branch, or archive the map. Such a change is refused and
@@ -62,6 +63,13 @@ with an error.
 
 You need not leave before the network stops. It saves every open project
 first. An edit or undo that still runs then is taken back.
+
+A [backup of the network](upgrades.md#what-a-generation-holds) holds every
+saved state of a project, but not what was built in an open one since its last
+save, nor the files of a project whose last save failed. After a restore each
+project opens at its last save before the backup. One whose last save had
+failed still needs `build.abandon`, whose plan then says that the files are
+gone.
 
 A map can hold 1 GiB and 32,768 files. At nine tenths of either, commands that
 write are refused. Undo still works. Blocks that you place by hand are not

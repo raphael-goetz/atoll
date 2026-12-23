@@ -610,11 +610,30 @@ async fn a_lost_session_is_given_up_and_the_branch_is_free_again() {
     let plan = f.registry.dispatch(&user, "map.clone", call).await.unwrap();
     assert!(plan.to_string().contains("last saved revision"), "{plan}");
 
-    *f.fake.lost.lock().unwrap() = Some(LostSession {
+    let mut lost = LostSession {
         generation: workspace.generation(),
-        folder: "builds/build-1".into(),
+        folder: "build/build-1".into(),
+        kept: false,
         at: atoll_types::Timestamp::now(),
-    });
+    };
+    // After a restore the folder does not exist, and nobody is sent there.
+    *f.fake.lost.lock().unwrap() = Some(lost.clone());
+    let call = Call {
+        input: input.clone(),
+        mode: Mode::DryRun,
+        plan_id: None,
+    };
+    let impact = f
+        .registry
+        .dispatch(&user.fresh(), "build.abandon", call)
+        .await
+        .unwrap();
+    assert_eq!(impact["changes"]["files_kept"], false);
+    let text = impact.to_string();
+    assert!(text.contains("files of this session are gone"), "{text}");
+    assert!(!text.contains("instance/world"), "{text}");
+    lost.kept = true;
+    *f.fake.lost.lock().unwrap() = Some(lost);
     // It gives up somebody's work, so it needs the confirmation of a person
     // who may do that.
     let call = f
@@ -649,6 +668,7 @@ async fn a_lost_session_is_given_up_and_the_branch_is_free_again() {
         .dispatch(&approved, "build.abandon", call)
         .await
         .unwrap();
-    assert_eq!(output["folder"], "builds/build-1");
+    assert_eq!(output["folder"], "build/build-1");
+    assert_eq!(output["files_kept"], true);
     assert_eq!(maps.writer_generation(SCOPE, map, "main").unwrap(), None);
 }

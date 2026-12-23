@@ -600,6 +600,9 @@ struct Abandoned {
     branch: String,
     /// Folder of the session's files, relative to the host's data directory.
     folder: String,
+    /// Whether the files are there. After a restore they are gone, because a
+    /// backup does not hold them.
+    files_kept: bool,
 }
 
 struct Abandon;
@@ -617,7 +620,7 @@ impl Operation for Abandon {
     type Output = Abandoned;
     const NAME: &'static str = "build.abandon";
     const SUMMARY: &'static str = "Give up a build session whose last save failed";
-    const DESCRIPTION: &'static str = "A project whose last save failed stays closed, so that nobody builds on without the lost work. This opens it again from its last saved revision. The files of the lost session stay in the folder that the plan names. The confirmation requires ops.production.";
+    const DESCRIPTION: &'static str = "A project whose last save failed stays closed, so that nobody builds on without the lost work. This opens it again from its last saved revision. The files of the lost session stay in the folder that the plan names. After a restore they are gone, because a backup does not hold them, and the plan says so. The confirmation requires ops.production.";
     const CAPABILITY: &'static str = "maps.write";
     const RISK: Risk = Risk::Destructive;
     const IDEMPOTENT: bool = false;
@@ -646,6 +649,21 @@ impl Mutation for Abandon {
             &ctx.principal.id,
             MapAction::Edit,
         )?;
+        let mut warnings = vec![
+            "What was built since the last saved revision is not in the project any more".into(),
+        ];
+        let mut recovery = Vec::new();
+        if session.kept {
+            recovery.push(format!(
+                "The world stays in {}/instance/world in the data directory. As a ZIP it can be imported as a new map",
+                session.folder
+            ));
+        } else {
+            warnings.push(
+                "The files of this session are gone, so that work cannot be recovered here. A backup does not hold them"
+                    .into(),
+            );
+        }
         Ok(Preview {
             observed: json!(session),
             impact: Impact {
@@ -653,17 +671,12 @@ impl Mutation for Abandon {
                     "map": input.map,
                     "branch": input.branch,
                     "folder": session.folder,
+                    "files_kept": session.kept,
                     "save_began": session.at,
                 }),
                 resources: vec![input.map.to_string()],
-                warnings: vec![
-                    "What was built since the last saved revision is not in the project any more"
-                        .into(),
-                ],
-                recovery: vec![format!(
-                    "The world stays in {}/instance/world in the data directory. As a ZIP it can be imported as a new map",
-                    session.folder
-                )],
+                warnings,
+                recovery,
                 ..Impact::default()
             },
         })
@@ -687,6 +700,7 @@ impl Mutation for Abandon {
             map: input.map,
             branch: input.branch,
             folder: session.folder,
+            files_kept: session.kept,
         })
     }
 

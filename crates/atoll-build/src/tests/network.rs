@@ -11,14 +11,14 @@ use std::{
 };
 
 use atoll_ops::build::{
-    Area, BuildAction, BuildEdit, BuildHost, HistoryEntry, Placement, PreparedRun, ProjectRef,
-    RUN_TOPIC, RunRequest, RunState,
+    Area, BuildAction, BuildEdit, BuildHost, HistoryEntry, LostSession, Placement, PreparedRun,
+    ProjectRef, RUN_TOPIC, RunRequest, RunState,
 };
 use atoll_store::{
     WriteTransaction,
     backup::{BackupOptions, RecoveryKey, Repository},
 };
-use atoll_types::{ApiError, ErrorCode, InstanceId};
+use atoll_types::{ApiError, ErrorCode, InstanceId, OperationId};
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -38,6 +38,8 @@ struct Crowd {
     records: Mutex<Vec<(String, GameEvent)>>,
     /// Whether no lobby takes anybody.
     full: AtomicBool,
+    /// Whose lobby does not answer.
+    stuck: Mutex<Option<Uuid>>,
     news: Notify,
 }
 
@@ -79,6 +81,9 @@ impl Players for Crowd {
         Box::pin(async move {
             if self.full.load(SeqCst) {
                 return false;
+            }
+            while *self.stuck.lock().unwrap() == Some(player) {
+                sleep(Duration::from_millis(20)).await;
             }
             let bot = self.bots.lock().unwrap().remove(&player);
             let Some(bot) = bot else {
@@ -215,6 +220,71 @@ impl Fixture {
         };
         self.store.backup(&repo, &options)?;
         Ok(())
+    }
+
+    /// Back up, and restore into a new folder. `during` runs after the backup
+    /// has listed its files and before it reads most of them.
+    async fn restore_from_backup(&self, during: impl Future<Output = Result>) -> Result<Fixture> {
+        const MARK: u64 = 123_457;
+        let data = self.root.path().join("catalog");
+        // Read in this order, and all before `blobs` and `build`.
+        std::fs::write(data.join("a-1"), vec![1; MARK as usize])?;
+        std::fs::File::create(data.join("a-2"))?.set_len(1 << 27)?;
+        std::fs::write(data.join("a-3"), "")?;
+        // Reading it waits for a writer. It takes the place of a listed file.
+        let pipe = self.root.path().join("pipe");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()?
+                .success()
+        );
+
+        let folder = tempfile::tempdir()?;
+        let key = RecoveryKey::generate()?;
+        let repo = Repository::init(folder.path(), &key.recipient())?;
+        let (store, objects) = (self.store.clone(), folder.path().join("objects"));
+        let backup = tokio::task::spawn_blocking(move || {
+            let options = BackupOptions {
+                dedup_key: [7; 32].into(),
+                max_bytes: None,
+                created_at: None,
+            };
+            store.backup(&repo, &options).map(|_| repo)
+        });
+        // The first file is in the repository, so everything is listed.
+        let marked = || {
+            let folders = std::fs::read_dir(&objects).into_iter().flatten().flatten();
+            folders
+                .filter_map(|folder| std::fs::read_dir(folder.path()).ok())
+                .flatten()
+                .flatten()
+                .filter_map(|file| file.metadata().ok())
+                .any(|file| (MARK..MARK + 64).contains(&file.len()))
+        };
+        timeout(WAIT, async {
+            while !marked() {
+                sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await?;
+        std::fs::rename(&pipe, data.join("a-3"))?;
+        let file = data.join("a-3");
+        let writer = timeout(
+            WAIT,
+            tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(file)),
+        )
+        .await???;
+        during.await?;
+        assert!(!backup.is_finished());
+        drop(writer);
+        let repo = backup.await??;
+
+        let root = tempfile::tempdir()?;
+        let target = root.path().join("catalog");
+        repo.restore(None, &key, &target)?;
+        let store = Store::open(&target)?;
+        Ok(Fixture { store, root })
     }
 
     /// The state at the corner of an area in the branch's newest revision.
@@ -361,6 +431,32 @@ impl Stage {
     fn checkpoints(&self) -> Result<usize> {
         let folder = self.session()?.join("instance/world/.atoll/checkpoints");
         Ok(std::fs::read_dir(folder)?.count())
+    }
+
+    /// Commit the request that starts an admitted run, and wait for its end.
+    async fn run(&self, run: OperationId) -> Result<RunState> {
+        self.fixture
+            .store
+            .write(|tx| tx.append(RUN_TOPIC, RunRequest { run }))?;
+        Ok(timeout(WAIT, async {
+            loop {
+                match self.host.run(&writer(), run).unwrap() {
+                    RunState::Waiting | RunState::Running { .. } => {
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                    state => return state,
+                }
+            }
+        })
+        .await?)
+    }
+
+    /// What the store knows about a failed last save.
+    async fn lost(&self, map: MapId) -> Result<LostSession> {
+        let host = self.host.clone();
+        let branch = "main".into();
+        let project = ProjectRef { map, branch };
+        Ok(tokio::task::spawn_blocking(move || host.unsaved(&writer(), &project)).await??)
     }
 
     /// The folder of the only session.
@@ -947,6 +1043,85 @@ async fn a_backup_succeeds_after_a_save_and_after_a_kill() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_backup_that_a_save_overlaps_is_restored_with_the_last_saved_work() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let interval = Duration::from_secs(300);
+    let now = Instant::now();
+    let saved = Selection::new([0, 70, 0], [1, 70, 0]);
+    let unsaved = Selection::new([0, 71, 0], [1, 71, 0]);
+    stage.fill(builder, saved, "stone").await?;
+    stage.host.save_due(now + interval, interval).await;
+    stage.fill(builder, unsaved, "stone").await?;
+
+    let current = stage.session()?.join("instance/world/.atoll/CURRENT");
+    let listed = std::fs::read_to_string(&current)?;
+    let restored = stage
+        .fixture
+        .restore_from_backup(async {
+            stage.host.save_due(now + 2 * interval, interval).await;
+            // The checkpoint that the backup could have listed is gone.
+            assert_ne!(std::fs::read_to_string(&current)?, listed);
+            assert_eq!(stage.checkpoints()?, 1);
+            Ok(())
+        })
+        .await?;
+    stage.close().await?;
+
+    assert!(!restored.root.path().join("catalog/build").exists());
+    let maps = MapStore::new(restored.store.clone());
+    assert!(maps.writer_generation("local", map, "main")?.is_some());
+    let stage = Stage::on(restored).await?;
+    assert_eq!(maps.writer_generation("local", map, "main")?, None);
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let edit = stage.project(map)?.edit(writer()).await?;
+    for (area, state) in [(saved, STONE), (unsaved, 0)] {
+        let copied = edit
+            .copy(area, Mask::Any, area.min(), Arc::default())
+            .await?;
+        assert_eq!(copied.get([0, 0, 0]).map(|cell| cell.state), Some(state));
+    }
+    drop(edit);
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_failed_session_can_be_given_up_after_a_restore() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let edit = stage.project(map)?.edit(writer()).await?;
+    let folder = stage.session()?;
+    std::fs::write(folder.join("instance/world/.atoll/generation"), "999")?;
+    drop(edit);
+    assert_eq!(stage.host.close().await.unwrap_err().len(), 1);
+    assert!(stage.lost(map).await?.kept);
+    let restored = stage.fixture.restore_from_backup(async { Ok(()) }).await?;
+    drop(stage.kill().await);
+
+    let stage = Stage::on(restored).await?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage.say(builder, "open Castle", "build.abandon").await?;
+    let lost = stage.lost(map).await?;
+    assert!(!lost.kept, "{lost:?}");
+    let maps = MapStore::new(stage.fixture.store.clone());
+    stage
+        .fixture
+        .store
+        .write(|tx| Ok(maps.abandon_session(tx, "local", map, "main", lost.generation)?))?;
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn failed_saves_leave_no_more_than_one_copy() -> Result {
     let stage = Stage::new().await?;
     let map = stage.fixture.create("Castle", Generator::Void)?;
@@ -1053,10 +1228,32 @@ async fn plans_open_two_worlds_per_account_and_none_without_edit_access() -> Res
     assert_eq!(error.code, ErrorCode::Conflict);
     assert!(error.message.contains("because of your plans"), "{error:?}");
     assert_eq!(store.writer_generation("local", three, "main")?, None);
-    // The same world again is no further one, and an edit is a use.
+    // The same world again is no further one, and an edit that starts is a use.
     stage.prepare(two, area, false).await?;
-    assert!(stage.prepare(one, area, true).await?.run.is_some());
+    let run = stage.prepare(one, area, true).await?.run.ok_or("no run")?;
+    assert!(stage.prepare(three, area, false).await.is_err());
+    assert!(matches!(stage.run(run).await?, RunState::Done { .. }));
     stage.prepare(three, area, false).await?;
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn refused_applies_open_two_worlds_per_account() -> Result {
+    let stage = Stage::new().await?;
+    let area = Selection::new([0, 70, 0], [1, 70, 0]);
+    let one = stage.fixture.create("One", Generator::Void)?;
+    let two = stage.fixture.create("Two", Generator::Void)?;
+    let three = stage.fixture.create("Three", Generator::Void)?;
+    // An apply is prepared before its plan is looked up, and cancelled when
+    // the plan is stale or does not exist. The last one finds its world open.
+    for map in [one, two, one] {
+        let run = stage.prepare(map, area, true).await?.run.ok_or("no run")?;
+        stage.host.cancel(&writer(), run)?;
+    }
+    let error = stage.prepare(three, area, true).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let store = MapStore::new(stage.fixture.store.clone());
+    assert_eq!(store.writer_generation("local", three, "main")?, None);
     stage.close().await
 }
 
@@ -1148,6 +1345,45 @@ async fn visitors_without_a_lobby_are_told_once_and_hold_nobody_up() -> Result {
         }
     })
     .await?;
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_lobby_that_does_not_answer_holds_up_no_other_project() -> Result {
+    let stage = Stage::new().await?;
+    let mut watchers = Vec::new();
+    for (name, builder, project) in [("Stuck", "Creator", "Castle"), ("Reader", "Mason", "Tower")] {
+        stage.fixture.create(project, Generator::Void)?;
+        let builder = stage.crowd.join(builder, writer());
+        let viewer = Principal::new(name, ["maps.read"]);
+        let watcher = stage.crowd.join(name, viewer);
+        let open = format!("open {project}");
+        let inside = format!("You are in {project}.");
+        stage.say(builder, &open, &inside).await?;
+        stage.say(watcher, &open, "as a visitor").await?;
+        stage.say(builder, "leave", "Back to the lobby").await?;
+        watchers.push(watcher);
+    }
+    let [stuck, watcher] = watchers[..] else {
+        return Err("two visitors".into());
+    };
+    *stage.crowd.stuck.lock().unwrap() = Some(stuck);
+    let grace = Duration::from_secs(60);
+    let mut clock = Instant::now();
+    timeout(WAIT, async {
+        while stage.crowd.bots.lock().unwrap().contains_key(&watcher)
+            || stage.crowd.count(stuck, "The last builder has left") == 0
+        {
+            clock += grace;
+            stage.host.send_visitors_home(clock, grace);
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
+    // The one without an answer was asked to go, and is still there.
+    assert_eq!(stage.crowd.count(stuck, "The last builder has left"), 1);
+    assert!(stage.crowd.bots.lock().unwrap().contains_key(&stuck));
+    *stage.crowd.stuck.lock().unwrap() = None;
     stage.close().await
 }
 

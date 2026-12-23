@@ -61,6 +61,8 @@ enum Phase {
 pub(super) struct Run {
     /// Scope and account of the caller. Nobody else learns that it exists.
     caller: (String, String),
+    /// The project it may have opened, if its caller is not inside.
+    remote: Option<Key>,
     phase: Phase,
     progress: Arc<Progress>,
     /// When it was prepared, or when it ended.
@@ -310,10 +312,16 @@ impl BuildNetwork {
         edit: Edit,
         step: Prepared,
     ) -> Result<OperationId, ApiError> {
-        self.keep(caller, edit, Step::Apply(Box::new(step)))
+        self.keep(caller, None, edit, Step::Apply(Box::new(step)))
     }
 
-    fn keep(&self, caller: &Principal, edit: Edit, step: Step) -> Result<OperationId, ApiError> {
+    fn keep(
+        &self,
+        caller: &Principal,
+        remote: Option<Key>,
+        edit: Edit,
+        step: Step,
+    ) -> Result<OperationId, ApiError> {
         let run = OperationId::generate();
         let caller = owner(caller);
         let mut runs = locked(&self.runs);
@@ -337,6 +345,7 @@ impl BuildNetwork {
             run,
             Run {
                 caller,
+                remote,
                 phase: Phase::Waiting(edit, step),
                 progress: Arc::default(),
                 at: Instant::now(),
@@ -350,19 +359,22 @@ impl BuildNetwork {
         let Some(host) = self.own.upgrade() else {
             return;
         };
-        let (edit, step, progress) = {
+        let (edit, step, progress, remote) = {
             let mut runs = locked(&self.runs);
             let Some(run) = runs.get_mut(&id) else {
                 return;
             };
             match std::mem::replace(&mut run.phase, Phase::Running) {
-                Phase::Waiting(edit, step) => (edit, step, run.progress.clone()),
+                Phase::Waiting(edit, step) => (edit, step, run.progress.clone(), run.remote.take()),
                 phase => {
                     run.phase = phase;
                     return;
                 }
             }
         };
+        if let Some(key) = remote {
+            self.in_use(&key);
+        }
         tokio::spawn(async move {
             let result = match step {
                 Step::Apply(prepared) => edit.apply(*prepared, progress).await,
@@ -451,14 +463,10 @@ impl BuildNetwork {
         })
     }
 
-    /// Open a project for a caller who is not in it, `only` for a plan or an
-    /// export, which nobody else notices. Blocks.
-    fn enter(
-        &self,
-        caller: &Principal,
-        project: &ProjectRef,
-        only: bool,
-    ) -> Result<Edit, ApiError> {
+    /// Open a project for a caller who is not in it. Until an edit starts or
+    /// somebody enters, the world counts as opened by a plan: an apply gets
+    /// here before anybody has looked at its plan. Blocks.
+    fn enter(&self, caller: &Principal, project: &ProjectRef) -> Result<Edit, ApiError> {
         if self.is_stopping() {
             return Err(stopping());
         }
@@ -472,7 +480,7 @@ impl BuildNetwork {
             return Err(api_error(Error::Forbidden));
         }
         let handle = Handle::current();
-        let opens = only && !handle.block_on(world.is_open());
+        let opens = !handle.block_on(world.is_open());
         if opens {
             self.plan(caller, &key)?;
         }
@@ -483,7 +491,8 @@ impl BuildNetwork {
         edit.map_err(api_error)
     }
 
-    /// Note that a plan is about to open a world, or refuse it.
+    /// Note that a plan, an export or an edit that has not started is about to
+    /// open a world, or refuse it.
     fn plan(&self, caller: &Principal, key: &Key) -> Result<(), ApiError> {
         let caller = owner(caller);
         let mut projects = locked(&self.projects);
@@ -495,7 +504,7 @@ impl BuildNetwork {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
                 format!(
-                    "{open} projects are open only because of your plans. Start one of those edits, or try again in about a minute"
+                    "{open} projects are open only because of your plans and exports. Start one of those edits, or try again in about a minute"
                 ),
             ));
         }
@@ -545,7 +554,7 @@ impl BuildHost for BuildNetwork {
         action: BuildAction,
         admit: bool,
     ) -> Result<PreparedRun, ApiError> {
-        let edit = self.enter(caller, project, !admit)?;
+        let edit = self.enter(caller, project)?;
         let handle = Handle::current();
         let (step, revision, effect) = match action {
             BuildAction::Edit {
@@ -595,12 +604,11 @@ impl BuildHost for BuildNetwork {
         Ok(PreparedRun {
             // A plan holds nothing: its apply checks the world again.
             run: if admit {
-                let run = self.keep(caller, edit, step)?;
-                self.in_use(&Key {
+                let key = Key {
                     scope: caller.scope.clone(),
                     project: project.clone(),
-                });
-                Some(run)
+                };
+                Some(self.keep(caller, Some(key), edit, step)?)
             } else {
                 None
             },
@@ -616,7 +624,7 @@ impl BuildHost for BuildNetwork {
         area: Area,
         origin: [i32; 3],
     ) -> Result<ExportedArea, ApiError> {
-        let edit = self.enter(caller, project, true)?;
+        let edit = self.enter(caller, project)?;
         let copied = Handle::current()
             .block_on(edit.copy(selection(area), Mask::Any, origin, Arc::default()))
             .map_err(api_error)?;
@@ -678,6 +686,12 @@ impl BuildHost for BuildNetwork {
             })?;
         Ok(LostSession {
             generation: note.generation,
+            kept: self
+                .settings
+                .root
+                .join(&note.folder)
+                .join("instance/world")
+                .is_dir(),
             folder: self
                 .settings
                 .root

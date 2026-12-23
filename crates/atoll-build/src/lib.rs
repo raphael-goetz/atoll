@@ -82,7 +82,7 @@ pub enum Error {
     /// The last save of this project failed, and nobody has decided yet what
     /// happens to its files.
     #[error(
-        "the last save of this project failed. Its files were kept, and an operator has to decide with build.abandon"
+        "the last save of this project failed, and an operator has to decide with build.abandon"
     )]
     Unsaved,
     /// The world is close to the largest size that can be saved.

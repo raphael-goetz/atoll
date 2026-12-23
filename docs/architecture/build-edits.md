@@ -246,9 +246,10 @@ them:
   the host tries again every five seconds. They cannot open a world, and
   neither can a plan or an export of an account without edit access. So a right
   to read never keeps a branch claimed.
-- At most two worlds are open only because of one account's plans and exports.
-  A third is refused with a conflict. A visit or an admitted edit makes a world
-  count no longer.
+- At most two worlds are open only because of one account's plans, exports and
+  edits that have not started. A third is refused with a conflict. A visit or
+  the start of an edit makes a world count no longer. An apply counts like a
+  plan, because the world opens before its plan is looked up.
 - At most eight worlds are open at a time (`MAX_OPEN` in `network.rs`). The
   next one is answered with `unavailable` and that number. Each world is a
   whole engine in the process that also runs the proxy and the API. An idle
@@ -343,16 +344,26 @@ With such a note
   does not exit with success,
 - `build.abandon` gives the session up. It is a destructive operation and needs
   the confirmation of somebody with `ops.production`. It keeps the files. The
-  folder `instance/world` in it can be imported as a new map.
+  folder `instance/world` in it can be imported as a new map. If the folder is
+  not there, the plan says so.
 
 A claim without a note belongs to a host that was killed. The next one retires
 all of them when it starts, so the metadata of those projects can be changed
 again at once.
 
-**A backup contains the working copies of open build worlds**, each as its last
-checkpoint, and those of killed or given up sessions until somebody deletes
-their folder under `build/`. A restore does not need them: the published
-revision is in the store.
+**A backup leaves out `build/`**, so it holds no working copy of a build world.
+It has every published revision, the index of the edits, the claims and the
+notes, because those are in the store. A save that runs beside a backup does
+not touch what the backup reads. After a restore
+
+- every project opens at its last save before the backup. What was built in an
+  open world since then is lost,
+- a claim that the backup carried is retired when the host starts, like that of
+  a killed host,
+- a session with a note still waits for `build.abandon`, but its files are gone.
+  The plan says so and names no folder to recover from. This also happens to a
+  project whose last save was running when the backup began. Its last work is
+  lost, the revision before it is not.
 
 A new bulk edit is refused when the world folder has reached nine tenths of the
 1 GiB or the 32,768 files that a revision can hold. Undo and redo are not. The

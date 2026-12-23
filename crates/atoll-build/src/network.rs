@@ -154,8 +154,8 @@ struct Entry {
     generation: u64,
     /// Since when only visitors are in it.
     unattended: Option<Instant>,
-    /// Scope and account whose plan opened it, while nobody else has a use
-    /// for it.
+    /// Scope and account whose plan, export or edit opened it, until an edit
+    /// starts or somebody enters.
     planned: Option<(String, String)>,
 }
 
