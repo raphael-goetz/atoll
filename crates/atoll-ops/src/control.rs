@@ -349,6 +349,8 @@ contracts! {
         Actor<actors::Play> => "actor.play", crate::instances::CONSOLE_GRANT, Write, "Queue a transition to a named clip on a running actor";
         Actor<actors::Stop> => "actor.stop", crate::instances::CONSOLE_GRANT, Write, "Queue a transition back to the actor's bind pose";
         Actor<actors::Remove> => "actor.remove", crate::instances::CONSOLE_GRANT, Write, "Queue removal of the actor and all its displays on this generation";
+        crate::mob_live::Request<crate::mob_live::Spawn> => "mob.spawn", crate::instances::CONSOLE_GRANT, Write, "Queue a released mob with its health, goals and hitboxes at a position on a running instance";
+        crate::mob_live::Request<crate::mob_live::Clear> => "mob.clear", crate::instances::CONSOLE_GRANT, Write, "Queue removal of all mobs, or of one kind, without drops on this generation";
         crate::hud_live::Request<crate::hud_live::Show> => "hud.show", crate::instances::CONSOLE_GRANT, Write, "Queue a released HUD for an online player on a running instance under a caller-selected slot";
         crate::hud_live::Request<crate::hud_live::Clear> => "hud.clear", crate::instances::CONSOLE_GRANT, Write, "Queue removal of one or all HUDs shown with hud.show for an online player";
         crate::menu_live::Request<crate::menu_live::Open> => "menu.open", crate::instances::CONSOLE_GRANT, Write, "Queue opening a released menu page for an online player on a running instance";

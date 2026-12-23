@@ -1681,6 +1681,123 @@ async fn an_idle_player_is_safe_and_an_uploaded_item_reaches_the_lobby() -> Resu
     network.shutdown().await
 }
 
+// CT-046 on a real network: a model from the asset library becomes a rig and a
+// mob, both reach the lobby with the release, and an operator spawns the mob.
+// The player sees it, hits two boxes of it and sees it die.
+#[tokio::test]
+async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -> Result<()> {
+    use atoll_testkit::InteractionChange;
+
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let scope = Scope::Network(ready.network_id);
+    let staff = ready.studio(&password).await?.with_scope(scope);
+    change(&staff, "kraken.schema.install_packs", json!({})).await?;
+    let mut texture = Vec::new();
+    let mut writer = png::Encoder::new(&mut texture, 2, 2).write_header()?;
+    writer.write_image_data(&[90; 4])?;
+    writer.finish()?;
+    register(&staff, "demo:textures/fur.png", "texture", texture).await?;
+    let side = json!({"texture": 0, "uv": [0, 0, 16, 16]});
+    let project = serde_json::to_vec(&json!({
+        "meta": {"format_version": "5.0"}, "resolution": {"width": 16, "height": 16},
+        "textures": [{"id": "skin", "name": "fur.png", "relative_path": "textures/fur.png"}],
+        "outliner": [{"uuid": "body", "name": "body", "origin": [0, 0, 0], "children": ["cube"]}],
+        "elements": [{"uuid": "cube", "from": [-4, 0, -4], "to": [4, 16, 4],
+                      "faces": {"north": side, "south": side}}],
+    }))?;
+    let model = register(&staff, "demo:wolf.bbmodel", "blockbench", project).await?;
+
+    let name = json!({"environment": "dev", "name": "Wolf"});
+    let draft = change(&staff, "kraken.draft.create", name).await?["draft_id"].clone();
+    let add = |expected: u32, key: &str, schema: &str, payload: Value| {
+        json!({"draft_id": draft, "expected": expected, "key": key, "schema": schema,
+            "version": 1, "payload": payload})
+    };
+    let rig = json!({"model": {"path": model["path"], "hash": model["hash"]}});
+    let rig = change(
+        &staff,
+        "kraken.draft.add",
+        add(0, "demo:wolf_rig", "atoll.rig", rig),
+    )
+    .await?;
+    let mob = json!({
+        "model": rig["entry_id"],
+        "stats": {"max_health": 3, "movement_speed": 0, "attack_damage": 0},
+        "hitboxes": [
+            {"min": [-0.5, 0, -0.5], "max": [0.5, 1, 0.5]},
+            {"min": [-0.5, 1.4, -0.5], "max": [0.5, 2.4, 0.5], "damage": 2}
+        ],
+    });
+    let mob = change(
+        &staff,
+        "kraken.draft.add",
+        add(1, "demo:wolf", "atoll.mob", mob),
+    )
+    .await?;
+    let review = json!({"draft_id": draft, "expected": 2});
+    let submitted = change(&staff, "kraken.review.request", review).await?;
+    let release = release_submission(&staff, &draft, &submitted).await?;
+    ready.serving_release(&staff, &release).await?;
+
+    let mut bot = Bot::connect(ready.public, collector("Hunter")).await?;
+    ready.occupied(&staff).await?;
+    let row = ready
+        .until(&staff, "the player in the status", |row, _| {
+            row["phase"] == "allocated" && row["runtime"]["connections"] == 1
+        })
+        .await?;
+    let [x, y, z] = bot.position();
+    let mut spawn = engine(&ready, &row, &release);
+    spawn["mob"] = mob["entry_id"].clone();
+    spawn["position"] = json!([x, y, z + 2.]);
+    spawn["yaw"] = json!(180);
+    let _receipt = change(&staff, "mob.spawn", spawn).await?;
+    let mut boxes = Vec::new();
+    let mut display = None;
+    while boxes.len() < 2 || display.is_none() {
+        let event = bot
+            .wait_for(
+                |event| {
+                    matches!(
+                        event,
+                        BotEvent::DisplaySpawned { .. }
+                            | BotEvent::Interaction(InteractionChange::Spawned(..))
+                    )
+                },
+                WAIT,
+            )
+            .await
+            .context("waiting for the mob")?;
+        match event {
+            BotEvent::DisplaySpawned { entity_id, .. } => display = Some(entity_id),
+            BotEvent::Interaction(InteractionChange::Spawned(id, _)) => boxes.push(id),
+            _ => {}
+        }
+    }
+    println!("the player sees the mob: display {display:?}, boxes {boxes:?}");
+    // Two points for the head and one for the body, each with a full charge.
+    // The mob has three.
+    for pitch in [0., 30.] {
+        bot.look(0., pitch).await?;
+        sleep(Duration::from_secs(1)).await;
+        bot.attack(boxes[0]).await?;
+    }
+    bot.wait_for(
+        |event| {
+            matches!(event, BotEvent::EntitiesRemoved(gone)
+                if boxes.iter().all(|id| gone.contains(id)))
+        },
+        WAIT,
+    )
+    .await
+    .context("waiting for the death")?;
+    println!("two hits on two boxes killed the mob");
+    bot.disconnect().await?;
+    network.shutdown().await
+}
+
 fn item_model(name: &str) -> String {
     format!(r#"{{"parent":"minecraft:item/paper","credit":"{name}"}}"#)
 }

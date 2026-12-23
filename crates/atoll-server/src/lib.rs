@@ -8,6 +8,7 @@ pub mod games;
 mod hud;
 mod items;
 mod menus;
+mod mobs;
 mod observe;
 pub mod packs;
 mod runtime;

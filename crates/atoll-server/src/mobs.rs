@@ -1,0 +1,124 @@
+//! Load the rigs and mobs of the pinned content release, install the mobs
+//! before play and apply the reserved `mob.spawn` and `mob.clear` console
+//! lines (`atoll:mob `).
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result, ensure};
+use atoll_kraken::client::View;
+use atoll_ops::{
+    actors::REGISTRY_ARTIFACT,
+    mob_live::{Command, PREFIX},
+};
+use atoll_pack::compiler::{ReleaseMobs, release_mobs};
+use atoll_pumpkin::{
+    RunningEngine,
+    mobs::{MobContent, MobKind},
+};
+use atoll_store::BlobId;
+use atoll_types::ReleaseId;
+use tracing::info;
+
+/// Rigs and mobs of one release with the pins a command has to name.
+pub(crate) struct Content {
+    pub(crate) release: ReleaseId,
+    /// Digest of the registry they were read from.
+    pub(crate) digest: BlobId,
+    pub(crate) mobs: ReleaseMobs,
+}
+
+/// Read the release's private registry artifact, or `staged`, the verified
+/// registry of its Java build. Absent without a release or a registry.
+pub(crate) fn load(
+    active: Option<&(View, ReleaseId)>,
+    staged: Option<&[u8]>,
+) -> Result<Option<Arc<Content>>> {
+    let Some((view, release)) = active else {
+        return Ok(None);
+    };
+    let Some(bytes) = view.artifact(REGISTRY_ARTIFACT).or(staged) else {
+        return Ok(None);
+    };
+    let mobs = release_mobs(bytes).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    Ok(Some(Arc::new(Content {
+        release: *release,
+        digest: BlobId::digest(bytes),
+        mobs,
+    })))
+}
+
+/// Install the mobs and bring back those saved in the world. A release
+/// without mobs installs nothing and leaves saved mobs in their file.
+pub(crate) fn install(engine: &RunningEngine, content: Option<&Content>) -> Result<()> {
+    let Some(content) = content.filter(|content| !content.mobs.mobs.is_empty()) else {
+        return Ok(());
+    };
+    let mut kinds = Vec::with_capacity(content.mobs.mobs.len());
+    for (&id, (key, mob)) in &content.mobs.mobs {
+        let rig = content
+            .mobs
+            .rigs
+            .get(&mob.model)
+            .with_context(|| format!("mob {key} without its rig"))?;
+        let kind = MobKind::new(
+            id,
+            key.clone(),
+            mob.clone(),
+            rig.graph.clone(),
+            rig.motion.clips.clone(),
+            &rig.motion.bones,
+        )
+        .with_context(|| format!("invalid mob {key}"))?;
+        kinds.push(kind);
+    }
+    let count = kinds.len();
+    let mobs = engine
+        .install_mobs(MobContent {
+            release: Some(content.release),
+            kinds,
+        })
+        .context("installing mobs")?;
+    info!(
+        kinds = count,
+        restored = mobs.totals().restored,
+        "mobs installed"
+    );
+    Ok(())
+}
+
+/// Only lines outside the reserved prefix return false. A malformed reserved
+/// line never reaches the game command dispatcher.
+pub(crate) fn handle(
+    engine: &RunningEngine,
+    content: Option<&Content>,
+    line: &str,
+) -> Result<bool> {
+    let Some(payload) = line.strip_prefix(PREFIX) else {
+        ensure!(line != PREFIX.trim_end(), "missing mob command");
+        return Ok(false);
+    };
+    let command = serde_json::from_str::<Command>(payload).context("invalid mob command")?;
+    let mobs = engine.mobs().context("no mobs in the active release")?;
+    match command {
+        Command::Spawn(release, mob, registry, position, yaw) => {
+            let content = content.context("no active release")?;
+            ensure!(
+                release == content.release,
+                "mob release differs from assignment"
+            );
+            ensure!(registry == content.digest, "mob registry mismatch");
+            let id = mobs
+                .spawn(mob, position, f64::from(yaw))
+                .context("mob spawn rejected")?;
+            info!(mob = %mob, id = %id.0, "mob spawned by operator");
+        }
+        Command::Clear(kind) => {
+            let removed = mobs.clear(kind);
+            info!(removed, "mobs cleared by operator");
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests;
