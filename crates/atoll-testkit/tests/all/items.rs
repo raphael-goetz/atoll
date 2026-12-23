@@ -518,9 +518,16 @@ async fn inventory_transactions_keep_custom_stacks_server_owned() -> Result<()> 
         // The number-key swap after it moves the runes into hotbar slot 4.
         bot.place_recipe("minecraft:book", false).await?;
         bot.click(38, 4, Click::Swap).await?;
-        let slots = settle(engine, player, |slots| slots.get(&4) == Some(&runes)).await?;
+        // The poll reads from another thread. The engine fills slot 4 before
+        // it clears slot 2, so in between both show the one stack. The swap is
+        // over once slot 2 is empty. A real copy left there never settles, and
+        // one in any other slot fails the count.
+        let slots = settle(engine, player, |slots| {
+            slots.get(&4) == Some(&runes) && !slots.contains_key(&2)
+        })
+        .await?;
         assert_eq!((slots.get(&0), slots.get(&1)), (Some(&wand), Some(&relic)));
-        assert!(!slots.contains_key(&2));
+        assert_eq!(holdings(engine, &slots, id(5)?)?, 2);
 
         // A left drag splits the stack evenly. Both halves are canonical.
         let single = engine.describe_item(id(5)?, 1)?;
@@ -544,11 +551,13 @@ async fn inventory_transactions_keep_custom_stacks_server_owned() -> Result<()> 
 
         // A shift-click moves the whole stack back into the hotbar.
         bot.quick_move(11).await?;
+        // The poll may see the hotbar filled while slot 11 still shows the
+        // stack that is on its way. As above, a copy that stays in slot 11
+        // never settles, and one elsewhere fails the count.
         let slots = settle(engine, player, |slots| {
-            (0..9).any(|slot| slots.get(&slot) == Some(&runes))
+            (0..9).any(|slot| slots.get(&slot) == Some(&runes)) && !slots.contains_key(&11)
         })
         .await?;
-        assert!(!slots.contains_key(&11));
         assert_eq!(holdings(engine, &slots, id(5)?)?, 2);
         let hotbar = (0..9i16)
             .find(|slot| slots.get(&(*slot as usize)) == Some(&runes))
@@ -591,7 +600,13 @@ async fn creative_clone_and_middle_drag_cannot_copy_custom_stacks() -> Result<()
     bot.click(36, 2, Click::Clone).await?;
     bot.click(20, 0, Click::Pickup).await?;
     bot.click(36, 3, Click::Swap).await?;
-    let slots = settle(&engine, player, |slots| slots.get(&3) == Some(&runes)).await?;
+    // The poll may see slot 3 filled while slot 0 still shows the stack that is
+    // being swapped. A copy that stays in slot 0 never settles, and one in any
+    // other slot fails the count.
+    let slots = settle(&engine, player, |slots| {
+        slots.get(&3) == Some(&runes) && !slots.contains_key(&0)
+    })
+    .await?;
     assert!(!slots.contains_key(&20));
     assert_eq!(holdings(&engine, &slots, id(5)?)?, 2);
 
