@@ -310,6 +310,29 @@ impl Slot {
 }
 
 impl RunningEngine {
+    // A static world saves nothing.
+    fn mob_file(&self, world: &World) -> Result<Option<PathBuf>, EngineError> {
+        if world.level.static_world.is_some() {
+            return Ok(None);
+        }
+        let storage = self
+            .storage
+            .upgrade()
+            .ok_or(EngineError::InvalidConfig("engine stopped"))?;
+        Ok(Some(storage.root.join(store::FILE)))
+    }
+
+    /// Does the overworld have a file with saved mobs? Then install the mobs
+    /// even for a release that has none, or nobody can list or clear them.
+    pub fn has_saved_mobs(&self) -> Result<bool, EngineError> {
+        let worlds = self.server.worlds.load_full();
+        let world = worlds
+            .first()
+            .ok_or(EngineError::InvalidConfig("no overworld"))?;
+        let path = self.mob_file(world)?;
+        Ok(path.map_or(Ok(false), |path| path.try_exists())?)
+    }
+
     /// Install the mobs of a release for the overworld, once per run, and
     /// bring back the mobs saved in it. Install the items first, so that
     /// deaths can drop them.
@@ -318,15 +341,7 @@ impl RunningEngine {
         let world = worlds
             .first()
             .ok_or(EngineError::InvalidConfig("no overworld"))?;
-        let path = if world.level.static_world.is_some() {
-            None
-        } else {
-            let storage = self
-                .storage
-                .upgrade()
-                .ok_or(EngineError::InvalidConfig("engine stopped"))?;
-            Some(storage.root.join(store::FILE))
-        };
+        let path = self.mob_file(world)?;
         let saved = path.as_deref().map_or(Ok(Vec::new()), store::load)?;
         let mobs = Mobs {
             inner: Arc::new(Inner {
@@ -397,7 +412,7 @@ impl RunningEngine {
         Ok(mobs)
     }
 
-    /// The installed mobs, if the release has any.
+    /// The installed mobs, if any were installed.
     pub fn mobs(&self) -> Option<Mobs> {
         self.mobs.0.get().cloned()
     }

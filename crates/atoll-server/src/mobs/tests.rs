@@ -53,3 +53,54 @@ async fn a_released_mob_is_spawned_and_cleared_through_the_relay() -> Result<()>
     engine.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_mobs_can_be_cleared_when_the_release_has_none() -> Result<()> {
+    let Released { content, mob, .. } = provision().await?;
+    let root = tempfile::tempdir()?;
+    let start = async || {
+        let mut config = Distro::Build.settings();
+        config.data_dir = root.path().join("engine");
+        config.port = 0;
+        config.online_mode = false;
+        Engine::start(config).await
+    };
+    let clear = |engine: &RunningEngine| {
+        let line = format!("{PREFIX}{}", serde_json::to_string(&Command::Clear(None))?);
+        handle(engine, None, console_command(&line)?)
+    };
+
+    // A world that never had a mob needs no runtime for them.
+    let engine = start().await?;
+    install(&engine, None)?;
+    assert!(engine.mobs().is_none() && tally(&engine).is_none());
+    assert!(clear(&engine).is_err());
+    engine.shutdown().await?;
+
+    let engine = start().await?;
+    install(&engine, Some(&content))?;
+    let place = [1.5, 80., -2.5];
+    let spawn = Command::Spawn(content.release, mob, content.digest, place, 90);
+    assert!(deliver(&engine, &content, &spawn)?);
+    engine.shutdown().await?;
+
+    // They wait for their kind through a run without mobs.
+    let saved = BTreeMap::from([(mob, MobTally { live: 0, saved: 1 })]);
+    for _ in 0..2 {
+        let engine = start().await?;
+        install(&engine, None)?;
+        assert_eq!(tally(&engine), Some(saved.clone()));
+        engine.shutdown().await?;
+    }
+    let engine = start().await?;
+    install(&engine, None)?;
+    assert!(clear(&engine)?);
+    assert_eq!(tally(&engine), Some(BTreeMap::new()));
+    engine.shutdown().await?;
+
+    let engine = start().await?;
+    install(&engine, Some(&content))?;
+    assert_eq!(tally(&engine), Some(BTreeMap::new()));
+    engine.shutdown().await?;
+    Ok(())
+}

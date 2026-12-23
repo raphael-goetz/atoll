@@ -126,7 +126,8 @@ Mobs are saved in `atoll-mobs.json` inside the world directory, with every
 checkpoint and at shutdown. They return with the same identity, health and
 home. The engine does not know them, so there is no second copy. A mob whose
 kind the new release lacks stays in the file, up to 512 of them, and returns
-with a release that has it. A natural mob of such a kind is dropped, because
+with a release that has it. That also holds for a release without any mob.
+A natural mob of such a kind is dropped, because
 its rules place new ones. A damaged file stops the start instead of being overwritten. A read-only
 map saves nothing.
 

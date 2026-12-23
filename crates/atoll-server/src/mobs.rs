@@ -48,17 +48,23 @@ pub(crate) fn load(
     })))
 }
 
-/// Install the mobs and bring back those saved in the world. A release
-/// without mobs installs nothing and leaves saved mobs in their file.
+/// Install the mobs and bring back those saved in the world. Without mobs in
+/// the release and in the world there is nothing to install. Saved mobs of
+/// missing kinds stay in their file until `mob.clear` removes them.
 pub(crate) fn install(engine: &RunningEngine, content: Option<&Content>) -> Result<()> {
-    let Some(content) = content.filter(|content| !content.mobs.mobs.is_empty()) else {
+    let content = content.filter(|content| !content.mobs.mobs.is_empty());
+    if content.is_none() && !engine.has_saved_mobs().context("looking for saved mobs")? {
         return Ok(());
-    };
-    let mut kinds = Vec::with_capacity(content.mobs.mobs.len());
-    for (&id, (key, mob)) in &content.mobs.mobs {
-        let rig = content
+    }
+    let mut kinds = Vec::new();
+    for (&id, (key, mob), rigs) in content.iter().flat_map(|content| {
+        content
             .mobs
-            .rigs
+            .mobs
+            .iter()
+            .map(|(id, mob)| (id, mob, &content.mobs.rigs))
+    }) {
+        let rig = rigs
             .get(&mob.model)
             .with_context(|| format!("mob {key} without its rig"))?;
         let kind = MobKind::new(
@@ -75,7 +81,7 @@ pub(crate) fn install(engine: &RunningEngine, content: Option<&Content>) -> Resu
     let count = kinds.len();
     let mobs = engine
         .install_mobs(MobContent {
-            release: Some(content.release),
+            release: content.map(|content| content.release),
             kinds,
         })
         .context("installing mobs")?;
@@ -87,8 +93,8 @@ pub(crate) fn install(engine: &RunningEngine, content: Option<&Content>) -> Resu
     Ok(())
 }
 
-/// Mobs by kind for the runtime report. Absent without mobs in the release, or
-/// with too many kinds for a report.
+/// Mobs by kind for the runtime report. Absent without mobs in the release and
+/// in the world, or with too many kinds for a report.
 pub(crate) fn tally(engine: &RunningEngine) -> Option<BTreeMap<ContentId, MobTally>> {
     let counts = engine.mobs()?.counts();
     (counts.len() <= MAX_MOB_KINDS).then(|| {
@@ -111,7 +117,9 @@ pub(crate) fn handle(
         return Ok(false);
     };
     let command = serde_json::from_str::<Command>(payload).context("invalid mob command")?;
-    let mobs = engine.mobs().context("no mobs in the active release")?;
+    let mobs = engine
+        .mobs()
+        .context("no mobs in the active release or in the world")?;
     match command {
         Command::Spawn(release, mob, registry, position, yaw) => {
             let content = content.context("no active release")?;

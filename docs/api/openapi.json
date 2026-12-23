@@ -29694,7 +29694,7 @@
               },
               "mobs": {
                 "additionalProperties": false,
-                "description": "Custom mobs by permanent identity. Missing means unknown: the release\nhas none, more than 128 kinds are present, or the report has no room\nfor them.",
+                "description": "Custom mobs by permanent identity. Missing means unknown: the release\nand the world have none, more than 128 kinds are present, or the report has no room\nfor them.",
                 "patternProperties": {
                   "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$": {
                     "$ref": "#/components/schemas/instance.list.Output/$defs/MobTally"
@@ -64306,7 +64306,7 @@
               },
               "mobs": {
                 "additionalProperties": false,
-                "description": "Custom mobs by permanent identity. Missing means unknown: the release\nhas none, more than 128 kinds are present, or the report has no room\nfor them.",
+                "description": "Custom mobs by permanent identity. Missing means unknown: the release\nand the world have none, more than 128 kinds are present, or the report has no room\nfor them.",
                 "patternProperties": {
                   "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$": {
                     "$ref": "#/components/schemas/node.health.Output/$defs/MobTally"
@@ -64903,7 +64903,7 @@
               },
               "mobs": {
                 "additionalProperties": false,
-                "description": "Custom mobs by permanent identity. Missing means unknown: the release\nhas none, more than 128 kinds are present, or the report has no room\nfor them.",
+                "description": "Custom mobs by permanent identity. Missing means unknown: the release\nand the world have none, more than 128 kinds are present, or the report has no room\nfor them.",
                 "patternProperties": {
                   "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$": {
                     "$ref": "#/components/schemas/node.heartbeat.Input/$defs/MobTally"

@@ -210,7 +210,7 @@ pub struct RuntimeReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena: Option<ArenaReport>,
     /// Custom mobs by permanent identity. Missing means unknown: the release
-    /// has none, more than 128 kinds are present, or the report has no room
+    /// and the world have none, more than 128 kinds are present, or the report has no room
     /// for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mobs: Option<BTreeMap<ContentId, MobTally>>,
