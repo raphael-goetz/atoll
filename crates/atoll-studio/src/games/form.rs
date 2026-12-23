@@ -293,9 +293,12 @@ impl Form {
                 kit.pop();
             }
         } else {
-            let last = format!("checkpoint_{}", self.checkpoints());
-            if let Some(markers) = self.values["markers"].as_object_mut() {
-                markers.remove(&last);
+            // A course without any would get the template's own back.
+            let last = self.checkpoints();
+            if last > 1
+                && let Some(markers) = self.values["markers"].as_object_mut()
+            {
+                markers.remove(&format!("checkpoint_{last}"));
             }
         }
     }
@@ -451,6 +454,7 @@ mod tests {
         form.add("checkpoints");
         form.add("checkpoints");
         assert_eq!(form.checkpoints(), 2);
+        form.remove("checkpoints");
         form.remove("checkpoints");
         assert_eq!(form.checkpoints(), 1);
     }
