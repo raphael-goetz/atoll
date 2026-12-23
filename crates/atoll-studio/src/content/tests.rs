@@ -546,3 +546,118 @@ fn a_turned_or_mirrored_face_is_drawn_turned_or_mirrored() {
         expect(&mirrored, side, [1, 0, 3, 2]);
     }
 }
+
+#[test]
+fn a_block_variant_is_drawn_with_its_model_and_rotation() {
+    let own = json!({"path":"demo:lit.bbmodel","hash":"b"});
+    let payload = json!({
+        "model": {"path":"demo:crate.bbmodel","hash":"a"}, "rotation": {"y": 90},
+        "variants": [
+            {"when": {"facing": "north", "lit": "on"}, "model": own},
+            {"when": {"facing": "south", "lit": "on"}, "rotation": {"x": 270}}
+        ]
+    });
+    let looks = super::block::appearances(&payload);
+    assert_eq!(looks.len(), 3);
+    assert_eq!(
+        looks[0].describe(),
+        "Default · turned 0° around X and 90° around Y"
+    );
+    assert_eq!(looks[1].label, "facing=north, lit=on");
+    assert_eq!((&looks[1].model, looks[1].turns), (&own, (0, 1)));
+    // A rotation of its own replaces both axes.
+    assert_eq!(
+        (&looks[2].model, looks[2].turns),
+        (&payload["model"], (3, 0))
+    );
+}
+
+#[test]
+fn a_blockstate_rotation_moves_the_north_side_as_in_game() {
+    // From docs/development/custom-blocks.md: a model with its front to the
+    // north faces east with y 90, south with 180 and west with 270.
+    for format in [None, Some("java_block")] {
+        let mut source = project();
+        let mut low = -0.5;
+        if let Some(format) = format {
+            source["meta"]["model_format"] = json!(format);
+            source["elements"][0]["from"] = json!([0, 0, 0]);
+            source["elements"][0]["to"] = json!([16, 16, 16]);
+            low = 0.;
+        }
+        // Only the north side is painted.
+        let north = source["elements"][0]["faces"]["north"].clone();
+        source["elements"][0]["faces"] = json!({ "north": north });
+        let model = Loaded::from_bbmodel(&serde_json::to_vec(&source).unwrap()).unwrap();
+        for (turns, axis, plane) in [
+            ((0, 0), 2, low),
+            ((0, 1), 0, low + 1.),
+            ((0, 2), 2, low + 1.),
+            ((0, 3), 0, low),
+            ((1, 0), 1, 0.),
+            ((3, 0), 1, 1.),
+            // X first, then Y: the bottom stays the bottom.
+            ((1, 1), 1, 0.),
+        ] {
+            let mut triangles = model.triangles(Motion::Rest).unwrap();
+            super::block::turn(&model, &mut triangles, turns);
+            assert!(
+                triangles
+                    .iter()
+                    .flat_map(|t| t.positions)
+                    .all(|p| (p[axis] - plane).abs() < 1e-9),
+                "{format:?} {turns:?}: {triangles:?}"
+            );
+            // The block turns in place.
+            let (min, max) = bounds(&triangles);
+            assert!(min[0] >= low - 1e-9 && max[0] <= low + 1. + 1e-9);
+            assert!(min[1] >= -1e-9 && max[1] <= 1. + 1e-9);
+        }
+    }
+}
+
+#[test]
+fn a_java_model_json_is_refused_with_the_supported_format() {
+    for source in [
+        r#"{"parent":"minecraft:block/stone"}"#,
+        r##"{"textures":{"all":"demo:block/crate"},"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"north":{"texture":"#all"}}}]}"##,
+    ] {
+        let Upload::Rejected(_, rejected) =
+            Upload::from_bytes("crate.json".into(), source.as_bytes())
+        else {
+            panic!("the preview has no reader for {source}");
+        };
+        assert!(
+            rejected.summary.contains("Java model JSON")
+                && rejected.summary.contains("Blockbench projects (.bbmodel)"),
+            "{}",
+            rejected.summary
+        );
+    }
+}
+
+#[test]
+fn the_block_preview_offers_its_variants_and_names_the_formats() {
+    let hash = "ab".repeat(32);
+    let render = |path: &str| {
+        let payload = json!({
+            "model": {"path": path, "hash": hash},
+            "variants": [{"when": {"lit": "on"}}, {"when": {"lit": "off"}, "rotation": {"y": 180}}]
+        });
+        dioxus::ssr::render_element(rsx! {
+            super::ContentPreview { schema: "atoll.block", payload }
+        })
+    };
+    let html = render("demo:models/crate.json");
+    for part in [
+        "Appearance",
+        "Default",
+        "lit=on",
+        "lit=off",
+        "The server can use it.",
+    ] {
+        assert!(html.contains(part), "missing {part}");
+    }
+    assert!(!html.contains("cannot be built into a pack"));
+    assert!(render("demo:models/crate.bbmodel").contains("cannot be built into a pack"));
+}

@@ -12,7 +12,7 @@ copies hashes by hand.
 | --- | --- | --- |
 | `.png` | Item texture, block texture, other texture, or font sheet | A real PNG; size within 8192 pixels per side; square power-of-two frames for item and block textures; an even glyph grid for fonts |
 | `.ogg` | Sound | One Ogg Vorbis stream, at most two channels, 8 to 96 kHz, at most ten minutes |
-| `.json` | Java block or item model | Valid model JSON within the nesting and size limits |
+| `.json` | Java block or item model. The server uses it, the 3D preview in Studio does not read it | Valid model JSON within the nesting and size limits |
 | `.schem` | Schematic | A readable Sponge schematic. Whether the server knows its blocks is checked when it is pasted |
 | `.bbmodel` | Blockbench project | Readable by the model importer; its findings (for example a texture it cannot find) are shown before you save |
 

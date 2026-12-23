@@ -2,6 +2,7 @@
 //! `atoll-content` next to each field and a live 3D preview drawn from
 //! `atoll-model` geometry. Drafts, review and release stay in Kraken.
 
+mod block;
 pub(crate) mod facts;
 pub(crate) mod give;
 pub(crate) mod model;
@@ -17,8 +18,8 @@ use std::{collections::BTreeMap, rc::Rc};
 use atoll_content::{Block, Diagnostic, Furniture, Item, Severity};
 use atoll_model::rig::Motion;
 use atoll_ui::{
-    AlertTone, Banner, Button, ButtonVariant, ChosenFile, FileDropzone, FileEntry, FileStatus,
-    Status, StatusPill, Tag, TagTone,
+    AlertTone, Banner, Button, ButtonVariant, Choice, ChosenFile, FileDropzone, FileEntry,
+    FileStatus, Select, Status, StatusPill, Tag, TagTone,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -168,9 +169,29 @@ impl Upload {
     pub(crate) fn from_bytes(name: String, bytes: &[u8]) -> Self {
         match Loaded::from_bbmodel(bytes) {
             Ok(loaded) => Self::Loaded(name, Shared::new(loaded)),
+            Err(_) if java_model(bytes) => Self::Rejected(
+                name,
+                model::Rejected {
+                    summary: format!("This is a Java model JSON. {FORMAT}"),
+                    findings: Vec::new(),
+                },
+            ),
             Err(rejected) => Self::Rejected(name, rejected),
         }
     }
+}
+
+/// The one format the preview reads.
+const FORMAT: &str = "The 3D preview reads Blockbench projects (.bbmodel) only. Choose the project that the JSON was exported from.";
+
+/// Whether a refused file is a Java block or item model.
+fn java_model(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes).is_ok_and(|value| {
+        value.get("meta").is_none()
+            && ["parent", "elements", "textures"]
+                .iter()
+                .any(|field| value.get(field).is_some())
+    })
 }
 
 /// A `.bbmodel` picker that imports the chosen file in the browser.
@@ -179,7 +200,7 @@ pub(crate) fn ModelPicker(id: String, label: String, upload: Signal<Upload>) -> 
     let mut upload = upload;
     rsx! {
         div { class: "ce-picker",
-        FileDropzone { id, label, accept: ".bbmodel", max_bytes: MAX_MODEL_BYTES,
+        FileDropzone { id, label, accept: ".bbmodel,.json", max_bytes: MAX_MODEL_BYTES,
             hint: "Checked in this browser. Store it in the asset library to use it in content.",
             files: upload.read().entry(),
             on_remove: move |_| upload.set(Upload::Empty),
@@ -234,14 +255,23 @@ pub(crate) fn Findings(findings: Vec<Finding>, summary: Option<String>) -> Eleme
 #[component]
 pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
     let upload = use_signal(|| Upload::Empty);
-    let expected = payload["model"]["hash"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    let path = payload["model"]["path"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+    let mut appearance = use_signal(|| 0usize);
+    let looks = if schema == "atoll.block" {
+        block::appearances(&payload)
+    } else {
+        vec![block::Appearance {
+            model: payload["model"].clone(),
+            ..Default::default()
+        }]
+    };
+    let index = if appearance() < looks.len() {
+        appearance()
+    } else {
+        0
+    };
+    let look = looks.get(index).cloned().unwrap_or_default();
+    let expected = look.model["hash"].as_str().unwrap_or_default().to_owned();
+    let path = look.model["path"].as_str().unwrap_or_default().to_owned();
     // Load the bound library asset from the host, under the session's scope.
     let session = try_use_context::<crate::workspace::Session>();
     let binding = (expected.clone(), path.clone());
@@ -278,9 +308,14 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                 tri.positions = tri.positions.map(|p| t.transform_point(p));
             }
         }
+        block::turn(&loaded.0, &mut triangles, look.turns);
         (loaded, Shared::new(triangles))
     });
-    let (guides, legend) = guides(&schema, &payload);
+    let (guides, mut legend) = guides(&schema, &payload);
+    if schema == "atoll.block" {
+        legend.push(look.describe());
+    }
+    let java = expected.len() == 64 && !path.ends_with(".bbmodel");
     let noun = match schema.as_str() {
         "atoll.item" => "item",
         "atoll.block" => "block",
@@ -297,9 +332,20 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                 p { id: "ce-base-look", class: "ui-field-help", role: "note", "{text}" }
             }
             p { class: "ui-field-help",
-                if path.is_empty() { "Choose the {noun}'s .bbmodel to preview it." }
+                if java { "{path} is a Java model JSON. The server can use it. {FORMAT}" }
+                else if path.is_empty() { "Choose the {noun}'s .bbmodel to preview it." }
                 else if expected.len() == 64 { "Previewing {path} from the asset library. Choose a local file to compare." }
                 else { "Choose {path} to preview it. Embedded textures are drawn as in game." }
+            }
+            if schema == "atoll.block" && path.ends_with(".bbmodel") {
+                Banner { tone: AlertTone::Warning, title: "This block cannot be built into a pack",
+                    body: "The pack of a block needs a Java block model (.json). Export one from Blockbench and bind it under Model. Choose the .bbmodel here only to see it in 3D." }
+            }
+            if looks.len() > 1 {
+                Select { id: "ce-appearance", label: "Appearance", value: index.to_string(),
+                    hint: "The default or one variant, with its model and rotation.",
+                    options: looks.iter().enumerate().map(|(i, look)| Choice::new(i.to_string(), look.label.clone())).collect::<Vec<_>>(),
+                    on_select: move |value: String| appearance.set(value.parse().unwrap_or_default()) }
             }
             ModelPicker { id: "ce-model-file", label: "Preview model", upload }
             match (&state, geometry) {
@@ -308,7 +354,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                         framing: raster::Camera::framing(&triangles.0), triangles: triangles.clone(), images: Shared(Rc::new(loaded.0.images.clone())),
                         lines: Shared::new(guides.clone()), legend: legend.clone() }
                     facts::ModelFacts { loaded: loaded.clone(), triangles }
-                    if !expected.is_empty() {
+                    if !expected.is_empty() && !java {
                         if loaded.0.digest == expected {
                             StatusPill { status: Status::Healthy, label: "Matches model.hash in this definition" }
                         } else {

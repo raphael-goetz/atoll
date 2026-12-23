@@ -23,6 +23,11 @@ explorer. Below the fields, the editor shows:
   boxes and seats as labelled guides, updating as you edit them. A one-block
   floor grid gives scale.
 
+- **Block variants.** For a block with variants, **Appearance** selects the
+  default or one variant. The preview uses that variant's model, or the
+  default one, and turns it by its rotation as the blockstate does: X first,
+  then Y, around the center of the block. The line under the picture names
+  the variant and both angles.
 - **The preview as text.** A table next to the picture gives the width,
   height and depth in pixels (sixteenths of a block) and in blocks, the
   number of elements and bones, every texture with its size, and the problems
@@ -31,6 +36,19 @@ explorer. Below the fields, the editor shows:
   cannot be imported, for example with a texture above 8192 pixels, shows the
   reason and its place in the file instead.
 - **Give it to a player** (items and blocks), described below.
+
+The preview reads Blockbench projects (`.bbmodel`) only. It refuses a Java
+model JSON and names the supported format. The format for the server is a
+separate question:
+
+| Content | `.bbmodel` | Java model `.json` |
+|---|---|---|
+| Item | Preview and pack | Pack only |
+| Block | Preview only | Pack only |
+
+For a block, bind the exported `.json` under **Model** and choose the project
+under **Preview model** to see it. The pack compiler refuses a `.bbmodel` as
+the model of a block, so the editor warns about it.
 
 The preview is drawn by a small rasterizer in Rust
 (`crates/atoll-studio/src/content/raster.rs`) onto a 2D canvas, so it needs
