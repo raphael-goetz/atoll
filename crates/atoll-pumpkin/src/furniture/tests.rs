@@ -507,7 +507,10 @@ async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result 
     assert!(results.contains(&Ok(())) && results.contains(&Err(Refusal::Gone)));
     assert_eq!(world.benches(), 2);
     assert!(world.solid().await?.is_empty());
-    assert_eq!(engine.placed_furniture().len(), 1);
+    run(owner, actor(low)?, FurnitureRuntime::turn).await??;
+    let turned = engine.placed_furniture();
+    assert_eq!(turned.len(), 1);
+    assert_eq!((turned[0].id, turned[0].turn), (low, 90.));
 
     // The records of a clean stop have no cells left to free.
     world.engine.shutdown().await?;
@@ -524,6 +527,17 @@ async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result 
         }
     }
     assert!(found > 0, "no record file");
+
+    // The piece on the slab comes back as it was, and to its owner.
+    let world = Fixture::start(dir.path()).await?;
+    assert_eq!(world.engine.placed_furniture(), turned);
+    let barrier = Some(Block::BARRIER.default_state.id.as_u16());
+    for cell in &turned[0].cells {
+        assert_eq!(world.engine.loaded_block_state(*cell), barrier);
+    }
+    world.change(FurnitureRuntime::remove).await??;
+    assert_eq!(world.benches(), 3);
+    world.engine.shutdown().await?;
     Ok(())
 }
 
