@@ -1,19 +1,24 @@
 //! Duty templates and staff identity checks at the operation boundary.
 #![cfg(test)]
 
+use std::{sync::Arc, time::Duration};
+
+use atoll_ai::fake::{FakeProvider, Reply};
 use atoll_auth::{
     Authenticator, Issued, Role, Scope,
     players::{PlayerSession, Subject},
     registry,
 };
+use atoll_moderation::cases;
 use atoll_ops::{Call, Context, Mode, Plan, Principal, PrincipalKind, Registry};
 use atoll_store::{Storage, Store};
 use atoll_types::{
-    ApiError, ErrorCode, InstanceId, NetworkId, OperationId,
+    ApiError, ErrorCode, InstanceId, NetworkId, OperationId, Timestamp,
     players::{Destination, Identity, IdentityHistory, PlayerRef, Profile},
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 async fn change(registry: &Registry, owner: &Context, name: &str, input: Value) -> Value {
     let mut call = Call {
@@ -599,4 +604,262 @@ async fn assigning_the_integration_role_warns_that_it_is_not_for_staff() {
             .any(|warning| warning.contains("not for staff"));
         assert_eq!(found, warned, "{role}");
     }
+}
+
+/// Triage turned on with a scripted provider, one case and one moderator.
+struct Assist {
+    f: Fixture,
+    fake: FakeProvider,
+    /// The owner, who watches from another session.
+    reader: Context,
+    case: Value,
+    moderator: Issued,
+    password: String,
+}
+
+impl Assist {
+    async fn new() -> Self {
+        let f = Fixture::new().await;
+        let reader = f.staff(&f.owner, Some(f.network));
+        let fake = FakeProvider::start([]).await.unwrap();
+        let provider = json!({"kind":"local", "endpoint":fake.endpoint(), "model":"fake-local"});
+        let provider = json!({"provider": provider});
+        change(&f.registry, &reader, "assistant.configure", provider).await;
+        let enable = json!({"enabled": true});
+        change(&f.registry, &reader, "moderation.assist.configure", enable).await;
+
+        let player = Subject {
+            network: f.network,
+            player: "00000000-0000-4000-8000-000000000007".parse().unwrap(),
+        };
+        f.login(player, "Reported");
+        let name = json!({"name": "Reported"});
+        let subject: PlayerRef = f.read(&reader, "player.lookup", name).await;
+        let (staff, reason) = (f.owner.account_id, "Insults everybody".to_owned());
+        let filed = f
+            .store
+            .write(|tx| {
+                let now = Timestamp::now();
+                Ok(cases::open(
+                    tx,
+                    f.network,
+                    staff,
+                    subject,
+                    reason,
+                    &[],
+                    now,
+                )?)
+            })
+            .unwrap();
+
+        let global = f.staff(&f.owner, None);
+        let password = OperationId::generate().to_string();
+        let account = json!({"handle":"asker", "display_name":"Asker", "password":password});
+        let id = change(&f.registry, &global, "account.create", account).await;
+        let role = json!({"account_id":id, "scope":Scope::Network(f.network), "role":"moderator"});
+        change(&f.registry, &global, "role.assign", role).await;
+        let moderator = f.auth.login("asker", &password, "test").unwrap();
+        Self {
+            fake,
+            reader,
+            case: json!({"id": filed.case_id}),
+            moderator,
+            password,
+            f,
+        }
+    }
+
+    fn step(&self, registry: &Registry) {
+        registry
+            .run_job_step(&self.f.store, |owner| self.f.auth.job_context(owner))
+            .unwrap();
+    }
+
+    /// Ask as the moderator and wait until the provider holds the request.
+    async fn ask(&self) -> (Value, Arc<Notify>) {
+        let ctx = self.f.staff(&self.moderator, Some(self.f.network));
+        self.ask_as(&ctx).await
+    }
+
+    async fn ask_as(&self, ctx: &Context) -> (Value, Arc<Notify>) {
+        let release = Arc::new(Notify::new());
+        let answer = json!({"score":64, "labels":["harassment"], "uncertainty":"medium",
+            "summary":"Player A insults others.", "sources":[0]});
+        let held = Reply::Held(release.clone(), answer.to_string());
+        self.fake.push(held);
+        let before = self.fake.requests().len();
+        let triage = "moderation.assist.triage";
+        let job = change(&self.f.registry, ctx, triage, self.case.clone()).await;
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while self.fake.requests().len() == before {
+                self.step(&self.f.registry);
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("the request was never sent");
+        (job, release)
+    }
+
+    async fn sign_out(&self) {
+        let ctx = self.f.staff(&self.moderator, None);
+        change(&self.f.registry, &ctx, "auth.logout", json!({})).await;
+        let (token, kind) = (&self.moderator.token, PrincipalKind::Staff);
+        assert!(self.f.auth.authenticate(token, kind, None).is_err());
+    }
+
+    async fn change_account(&self, name: &str, mut input: Value) {
+        input["account_id"] = json!(self.moderator.account_id);
+        let global = self.f.staff(&self.f.owner, None);
+        change(&self.f.registry, &global, name, input).await;
+    }
+
+    /// Run the job to its end and read the case as the owner.
+    async fn ended(&self, registry: &Registry) -> Value {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                self.step(registry);
+                let get = "moderation.assist.get";
+                let seen = self.f.query(&self.reader, get, self.case.clone()).await;
+                let seen = seen.unwrap();
+                let state = seen["request"]["state"].as_str().unwrap();
+                if !matches!(state, "queued" | "running") {
+                    return seen;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("the job never ended")
+    }
+
+    /// Tokens charged and tokens held by open requests.
+    async fn tokens(&self) -> (u64, u64) {
+        let status: Value = self
+            .f
+            .read(&self.reader, "assistant.status", json!({}))
+            .await;
+        let count = |field: &str| status["usage"][field].as_u64().unwrap();
+        (count("tokens_used"), count("tokens_reserved"))
+    }
+
+    /// Wait until no request is open and return the tokens charged.
+    async fn charged(&self) -> u64 {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let (used, reserved) = self.tokens().await;
+                if reserved == 0 {
+                    return used;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the request was never settled")
+    }
+}
+
+#[tokio::test]
+async fn an_assessment_goes_on_when_its_requester_signs_out() {
+    let a = Assist::new().await;
+    let (job, release) = a.ask().await;
+    let (_, reserved) = a.tokens().await;
+    a.sign_out().await;
+    // Several looks at the job without a session, then the answer.
+    for _ in 0..3 {
+        a.step(&a.f.registry);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    release.notify_one();
+    let seen = a.ended(&a.f.registry).await;
+    assert_eq!(seen["request"]["state"], "committed", "{seen}");
+    let annotation = &seen["annotations"][0];
+    assert_eq!(annotation["assessment"]["score"], 64);
+    assert_eq!(annotation["requested_by"], json!(a.moderator.account_id));
+    let used = a.charged().await;
+    assert!(0 < used && used < reserved, "{used} of {reserved}");
+
+    // The moderator signs in again and finds the finished job.
+    let again = a.f.auth.login("asker", &a.password, "test").unwrap();
+    let again = a.f.staff(&again, Some(a.f.network));
+    let found = a.f.query(&again, "job.get", job).await.unwrap();
+    assert_eq!(found["state"], "committed");
+}
+
+#[tokio::test]
+async fn a_restart_after_the_sign_out_records_an_interrupted_attempt() {
+    let a = Assist::new().await;
+    a.ask().await;
+    a.sign_out().await;
+    // Another process knows the job but not its request.
+    let restarted = registry().unwrap();
+    let seen = a.ended(&restarted).await;
+    assert_eq!(seen["request"]["state"], "committed", "{seen}");
+    assert_eq!(seen["failures"][0]["reason"], "interrupted");
+    assert_eq!(a.fake.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn an_assessment_ends_with_the_account_or_role_of_its_requester() {
+    for (name, code) in [
+        ("account.disable", "unauthorized"),
+        ("role.assign", "forbidden"),
+    ] {
+        let a = Assist::new().await;
+        let (_, release) = a.ask().await;
+        // Without a session, so that only the account can stop it.
+        a.sign_out().await;
+        let input = if name == "role.assign" {
+            json!({"scope":Scope::Network(a.f.network), "role":"moderator", "remove":true})
+        } else {
+            json!({})
+        };
+        a.change_account(name, input).await;
+        release.notify_one();
+        let seen = a.ended(&a.f.registry).await;
+        assert_eq!(seen["request"]["state"], "failed", "{name}: {seen}");
+        assert_eq!(seen["request"]["refused"], code, "{name}");
+        assert_eq!(seen["annotations"], json!([]), "{name}");
+        a.charged().await;
+        assert_eq!(a.fake.requests().len(), 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_assessment_ends_with_the_token_that_asked() {
+    let a = Assist::new().await;
+    let global = a.f.staff(&a.f.owner, None);
+    let scope = Scope::Network(a.f.network);
+    let expires = Timestamp::now().checked_add(Duration::from_secs(3600));
+    let token = json!({"kind":"api", "label":"triage", "scope":scope,
+        "capabilities":["moderation.assist", "moderation.read"], "expires_at":expires.unwrap()});
+    let token = change(&a.f.registry, &global, "token.create", token).await;
+    let secret = token["token"].as_str().unwrap();
+    let api =
+        a.f.auth
+            .authenticate(secret, PrincipalKind::Api, Some(scope));
+    let (_, release) = a.ask_as(&a.f.auth.context(api.unwrap())).await;
+    let revoke = json!({"token_id": token["id"]});
+    change(&a.f.registry, &global, "token.revoke", revoke).await;
+    release.notify_one();
+    let seen = a.ended(&a.f.registry).await;
+    assert_eq!(seen["request"]["state"], "failed", "{seen}");
+    assert_eq!(seen["request"]["refused"], "unauthorized");
+    assert_eq!(seen["annotations"], json!([]));
+}
+
+#[tokio::test]
+async fn an_answer_that_is_thrown_away_costs_its_real_usage() {
+    let a = Assist::new().await;
+    let (_, release) = a.ask().await;
+    let (_, reserved) = a.tokens().await;
+    release.notify_one();
+    // The answer arrives, but no job step stores it yet.
+    let used = a.charged().await;
+    assert!(0 < used && used < reserved, "{used} of {reserved}");
+    a.change_account("account.disable", json!({})).await;
+    let seen = a.ended(&a.f.registry).await;
+    assert_eq!(seen["request"]["refused"], "unauthorized", "{seen}");
+    assert_eq!(seen["annotations"], json!([]));
+    assert_eq!(a.tokens().await, (used, 0));
 }
