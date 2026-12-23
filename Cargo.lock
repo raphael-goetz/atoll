@@ -335,6 +335,7 @@ dependencies = [
  "anyhow",
  "atoll-api",
  "atoll-auth",
+ "atoll-build",
  "atoll-client",
  "atoll-control",
  "atoll-kraken",
@@ -368,6 +369,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "uuid",
  "zeroize",
  "zip",
 ]
@@ -448,6 +450,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "uuid",
  "zip",
 ]
 

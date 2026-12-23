@@ -126,6 +126,9 @@ pub enum AssetKind {
     Model,
     /// Blockbench project.
     Blockbench,
+    /// Structure for the build tools. No pack contains it, and the host
+    /// validates it outside this pipeline.
+    Schematic,
 }
 
 /// Format-specific facts derived from an upload.
@@ -150,6 +153,13 @@ pub enum AssetMetadata {
     Sound(SoundMetadata),
     /// Texture dependencies of a vanilla model or a Blockbench project.
     Model(ModelMetadata),
+    /// Extents of a schematic.
+    Schematic {
+        /// Blocks along X, Y and Z.
+        size: [u16; 3],
+        /// Java format version of its blocks and entities.
+        data_version: i32,
+    },
 }
 
 /// Deterministic result for a file and its declaration. No path or upload time

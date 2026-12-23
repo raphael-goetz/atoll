@@ -52,6 +52,7 @@ struct Play<'a> {
     chat: Option<crate::chat::Seat>,
     notices: social::Notices,
     warnings: Option<mpsc::Receiver<String>>,
+    messages: Option<mpsc::Receiver<String>>,
     proxy: &'a Proxy,
     id: Uuid,
     client: Client,
@@ -120,6 +121,7 @@ impl<'a> Session<'a> {
                 chat: None,
                 notices: social::Notices::new(registration.notifications.take()),
                 warnings: None,
+                messages: registration.messages.take(),
                 proxy,
                 id: profile.id,
                 client,
@@ -605,12 +607,10 @@ impl<'a> Session<'a> {
     }
 
     fn confirm(&mut self) {
-        let destination = self
-            .play
-            .target
-            .server
-            .as_ref()
-            .map(|server| &server.assignment.seat.claim);
+        let server = self.play.target.server.as_ref();
+        let destination = server.map(|server| &server.assignment.seat.claim);
+        self.registration
+            .located_in(server.is_some_and(|server| server.assignment.backend.hosted));
         self.registration.confirm(destination);
         self.play.located();
     }
@@ -853,6 +853,12 @@ impl Play<'_> {
                         None => pending().await,
                     }
                 } => self.client.link.send(limbo::status(&message)?).await?,
+                Some(message) = async {
+                    match &mut self.messages {
+                        Some(inbox) => inbox.recv().await,
+                        None => pending().await,
+                    }
+                }, if mode == Relay::Playing => self.client.link.send(limbo::status(&message)?).await?,
                 () = revoked(&mut self.target.admission) => return Err(ProxyError::Denied),
                 outcome = &mut until => {
                     if mode == Relay::Loading {
@@ -916,6 +922,26 @@ impl Play<'_> {
         self.client.link.send_batch(ready).await
     }
 
+    /// Ask the process around this listener. A signed command counts only
+    /// where the listener owns the chat history and has passed on its
+    /// acknowledgement. Otherwise the backend must see the packet.
+    async fn local_command(
+        &self,
+        kind: ClientPacket<'_>,
+        owned: bool,
+        mode: Relay,
+    ) -> Option<String> {
+        let command = match kind {
+            ClientPacket::Command(command) => command,
+            ClientPacket::ChatCommand(command) if owned => command,
+            _ => return None,
+        };
+        if mode != Relay::Playing || self.target.server.is_none() {
+            return None;
+        }
+        self.proxy.commands.as_ref()?.run(self.id, command).await
+    }
+
     async fn handle_player(&mut self, packet: Vec<u8>, mode: &mut Relay) -> Result<(), ProxyError> {
         let preferences = self.client.state.chat_settings();
         let kind = self.client.state.observe(&packet, true)?;
@@ -955,6 +981,12 @@ impl Play<'_> {
             .await?
         {
             return self.client.link.send(limbo::status(&reason)?).await;
+        }
+        if let Some(reply) = self.local_command(kind, input.is_some(), *mode).await {
+            if !reply.is_empty() {
+                self.client.link.send(limbo::status(&reply)?).await?;
+            }
+            return Ok(());
         }
         match kind {
             ClientPacket::PackResponse { uuid, status } => {

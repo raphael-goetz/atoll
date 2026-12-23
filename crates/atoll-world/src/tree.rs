@@ -134,6 +134,36 @@ pub(crate) fn digest(root: &Path) -> Result<String> {
     Ok(hash.finalize().to_hex().to_string())
 }
 
+/// Whether a world folder is close to what a revision can hold: nine tenths
+/// of the size or the number of files. A host stops large changes there, while
+/// the world can still be saved. Reads no file contents.
+pub fn nearly_full(root: &Path) -> Result<bool> {
+    fn walk(dir: &Path, bytes: &mut u64, files: &mut usize) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            // The control folder is no part of a revision.
+            if entry.file_name() == ".atoll" {
+                continue;
+            }
+            *files += 1;
+            if *files > MAX_FILES {
+                return Ok(());
+            }
+            match entry.metadata() {
+                Ok(info) if info.is_dir() => walk(&entry.path(), bytes, files)?,
+                Ok(info) => *bytes = bytes.saturating_add(info.len()),
+                // The engine replaces files while the world is open.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+    let (mut bytes, mut files) = (0, 0);
+    walk(root, &mut bytes, &mut files)?;
+    Ok(bytes > MAX_BYTES / 10 * 9 || files > MAX_FILES / 10 * 9)
+}
+
 fn dimension(path: &str) -> Result<String> {
     let id = match path {
         "" => OVERWORLD.into(),

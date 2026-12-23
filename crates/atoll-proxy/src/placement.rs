@@ -212,7 +212,7 @@ impl Proxy {
         let mut socket = TcpStream::connect(endpoint)
             .await
             .map_err(|_| ProxyError::Backend)?;
-        let proof = if self.seats.managed() {
+        let proof = if assignment.seat.managed() {
             if !assignment.backend.includes_local {
                 return Err(ProxyError::Backend);
             }

@@ -1,11 +1,11 @@
 //! Control the timing of both backend sockets, including the gap between
 //! Start Configuration and the last play packet sent by the client.
 
-use std::{error::Error, net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{error::Error, net::Ipv4Addr, pin::Pin, sync::Arc, time::Duration};
 
 use atoll_proxy::{
-    Backend, DirectoryPublisher, MojangVerifier, Profile, Proxy, ProxyConfig, ResolvedPlayers,
-    Snapshot, SwitchError, SwitchHandle,
+    Backend, DirectoryPublisher, LocalCommands, MojangVerifier, Profile, Proxy, ProxyConfig,
+    ResolvedPlayers, Snapshot, SwitchError, SwitchHandle,
 };
 use atoll_routing::{
     CompiledPolicy, Conditions, Purpose, Rule, RuleSet, Selection, seats::RequestId,
@@ -30,6 +30,22 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 type Move = JoinHandle<std::result::Result<(), SwitchError>>;
 const NAME: &str = "Traveler";
 const DEADLINE: Duration = Duration::from_secs(8);
+
+/// Answers `/build` in this process and leaves every other command alone.
+struct Builds;
+
+impl LocalCommands for Builds {
+    fn run<'a>(
+        &'a self,
+        player: uuid::Uuid,
+        command: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            let rest = command.strip_prefix("build ")?;
+            Some(format!("{player} {rest}"))
+        })
+    }
+}
 
 struct Peer {
     socket: TcpStream,
@@ -311,7 +327,8 @@ impl Network {
             Arc::new(live),
             Arc::new(MojangVerifier::new()?),
         )
-        .await?;
+        .await?
+        .with_local_commands(Arc::new(Builds));
         let switches = proxy.switches();
         let listener = tokio::spawn(proxy.serve(edge_listener)).abort_handle();
         let mut client = Peer::new(TcpStream::connect(address).await?)?;
@@ -377,6 +394,61 @@ impl Network {
         assert_eq!(destination.receive().await?, actions::client_information()?);
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn a_player_enters_a_hosted_engine_and_local_commands_never_reach_a_backend() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let player = Profile::offline(NAME).id;
+        let message = |text: &str| PlayPacket::SystemMessage(text.into());
+
+        network
+            .client
+            .send(actions::command("/build list")?)
+            .await?;
+        let reply = decode_play(&network.client.receive().await?)?;
+        assert_eq!(reply, message(&format!("{player} list")));
+        network.client.send(actions::command("/help")?).await?;
+        assert_eq!(network.old.receive().await?, actions::command("/help")?);
+        assert!(!network.switches.tell(uuid::Uuid::nil(), "Nobody".into()));
+
+        let instance = InstanceId::generate();
+        network.directory.replace(Snapshot::new(
+            2,
+            vec![
+                Backend::ready("source", 1, network.source.local_addr()?, 1),
+                Backend::hosted(
+                    GroupId::generate(),
+                    instance,
+                    1,
+                    network.target.local_addr()?,
+                    1,
+                ),
+            ],
+        )?)?;
+        let switches = network.switches.clone();
+        let requested =
+            tokio::spawn(async move { switches.switch(player, &instance.to_string()).await });
+        let mut destination = Peer::backend(&network.target, 0).await?;
+        network.transfer(&mut destination).await?;
+        requested.await??;
+        assert!(network.switches.occupied().is_empty());
+
+        assert!(network.switches.tell(player, "Build ready".into()));
+        let told = decode_play(&network.client.receive().await?)?;
+        assert_eq!(told, message("Build ready"));
+        network
+            .client
+            .send(actions::command("/build save")?)
+            .await?;
+        let reply = decode_play(&network.client.receive().await?)?;
+        assert_eq!(reply, message(&format!("{player} save")));
+        network.client.send(actions::chat_ack(1)?).await?;
+        assert_eq!(destination.receive().await?, actions::chat_ack(1)?);
+        Ok(())
+    })
+    .await?
 }
 
 #[tokio::test]

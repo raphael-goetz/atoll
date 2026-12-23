@@ -429,7 +429,7 @@ impl Remote {
             Some(kind) => kind.to_owned(),
             None => serde_json::to_value(
                 atoll_ops::assets::AssetUse::from_name(name)
-                    .ok_or_else(|| invalid("Add --as: texture, item_texture, block_texture, font, sound, model or blockbench"))?,
+                    .ok_or_else(|| invalid("Add --as: texture, item_texture, block_texture, font, sound, model, blockbench or schematic"))?,
             )
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))

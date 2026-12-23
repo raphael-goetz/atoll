@@ -68,6 +68,38 @@ impl Selection {
         }
     }
 
+    /// Move one side outwards, or inwards by a negative number. `axis` is 0
+    /// for X, 1 for Y and 2 for Z; `high` names the side with the larger
+    /// coordinate. `None` if nothing is left or the coordinates end.
+    pub fn stretched(&self, axis: usize, high: bool, by: i32) -> Option<Self> {
+        let mut next = *self;
+        if high {
+            next.max[axis] = next.max[axis].checked_add(by)?;
+        } else {
+            next.min[axis] = next.min[axis].checked_sub(by)?;
+        }
+        (next.min[axis] <= next.max[axis]).then_some(next)
+    }
+
+    /// Take a number of blocks off every side. `None` if nothing is left.
+    pub fn shrunk(&self, by: u32) -> Option<Self> {
+        let min = self.min.map(|n| n.saturating_add_unsigned(by));
+        let max = self.max.map(|n| n.saturating_sub_unsigned(by));
+        (0..3)
+            .all(|i| min[i] <= max[i])
+            .then_some(Self { min, max })
+    }
+
+    /// The same box somewhere else. `None` where the coordinates end.
+    pub fn moved(&self, by: Pos) -> Option<Self> {
+        let mut next = *self;
+        for axis in 0..3 {
+            next.min[axis] = next.min[axis].checked_add(by[axis])?;
+            next.max[axis] = next.max[axis].checked_add(by[axis])?;
+        }
+        Some(next)
+    }
+
     /// Whether the block lies on one of the six faces.
     pub fn on_face(&self, pos: Pos) -> bool {
         self.contains(pos) && (0..3).any(|i| pos[i] == self.min[i] || pos[i] == self.max[i])
