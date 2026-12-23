@@ -58,6 +58,8 @@ Nobody changes their own entry or grants more than they hold.
 
 ## Appeals
 
-A sanctioned player files an appeal in game (`/appeal`) or from a linked
-player session. A moderator who did not take part in the sanction claims the
+A sanctioned player files an appeal in game with `/appeal`. The operations
+also accept one from a linked player session on the web, but no route creates
+such a session yet, so nobody can use that way and a banned player cannot
+appeal. A moderator who did not take part in the sanction claims the
 appeal's case and runs `moderation.appeal.decide`.

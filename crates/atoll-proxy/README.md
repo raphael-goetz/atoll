@@ -323,7 +323,8 @@ lists the player's sanctions with each appeal's outcome. The
 the player is muted or confined. The [authority](src/sanctions/authority/appeal.rs)
 resolves the player from the owning session epoch, never from the command,
 and commits the appeal with its audit row and private event in one
-transaction. Banned players appeal through a linked web session. See
+transaction. A banned player would need a linked web session, which no route
+creates yet, so they cannot appeal. See
 [appeals](../../docs/architecture/appeals.md).
 
 ### Measurements

@@ -57,7 +57,7 @@ outbox fact `webhook.delivery.failed` are written, and the case stays as it was.
 
 | Step | Operation | Caller | Rule |
 | --- | --- | --- | --- |
-| 1 | `discord.link.request` | The player, from a linked session | Returns an 8-character code once. It expires after 10 minutes and replaces any earlier code of that player. Only a keyed digest is stored. |
+| 1 | `discord.link.request` | The player, from a linked session. No route creates a player's web session yet, so nobody can start the linking. | Returns an 8-character code once. It expires after 10 minutes and replaces any earlier code of that player. Only a keyed digest is stored. |
 | 2 | `discord.link.confirm` | The network's Discord integration, with an API token (grant `discord.link`) | Submits the code, the player it was given to and the numeric Discord account ID. A used, expired, unknown or foreign code gets the same refusal. One Discord account links to at most one player per network. |
 | – | `discord.link.remove` | The player | Deletes the link and any open code. |
 
