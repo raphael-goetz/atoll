@@ -234,6 +234,7 @@ async fn serve(
     };
     let staff = crate::observe::Staff::default();
     let console = Console::new(server.data_dir.clone());
+    let network = crate::network::Network::open(&server.data_dir, link.assignment())?;
     let engine = if server.forwarding.is_some() {
         let assignment = link.assignment();
         let staff = staff.clone();
@@ -266,8 +267,13 @@ async fn serve(
     staff.serve(&engine);
     crate::blocks::install(&engine, pinned.as_ref(), staged.as_deref())?;
     actors.hud = crate::hud::install(&engine, pinned.as_ref(), staged.as_deref())?;
-    actors.menu =
-        crate::menus::install(&engine, pinned.as_ref(), staged.as_deref(), games.clone())?;
+    actors.menu = crate::menus::install(
+        &engine,
+        pinned.as_ref(),
+        staged.as_deref(),
+        games.clone(),
+        network,
+    )?;
     // Placed sounds play while this handle lives, which includes the drain.
     let sounds = crate::sounds::install(
         &engine,

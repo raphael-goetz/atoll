@@ -180,6 +180,7 @@ pub(super) fn prepare_submission(
         impact.approvals.push("ops.production".into());
     }
     let id = item.id;
+    let routes = release_routes(cms, &proposal.manifest)?;
     Ok(Prepared::new(observed, impact, move |tx| {
         if promotion {
             draft::insert(tx, n, &item)?;
@@ -188,6 +189,7 @@ pub(super) fn prepare_submission(
             tx, n, &item, &proposal,
         )?))
     })
+    .leading_to(routes)
     .tracking(history::Resource::Draft(id)))
 }
 
@@ -309,6 +311,7 @@ impl Change for Publish {
             impact.approvals.push("ops.production".into());
         }
         let name = item.environment.clone();
+        let routes = release_routes(cms, &proposal.manifest)?;
         let scope = (n, name.clone());
         let gate = rollout::Policy::load(tx, &scope)?;
         let mut current = gate.clone();
@@ -331,6 +334,7 @@ impl Change for Publish {
                     digest: m.digest.to_string(),
                 })
             })
+            .leading_to(routes)
             .tracking(history::Resource::Environment(name)),
         )
     }

@@ -273,6 +273,8 @@ impl Proxy {
         tokio::pin!(chat);
         let observe = sanctions::observe::serve(&proxy);
         tokio::pin!(observe);
+        let menus = sanctions::menus::serve(&proxy);
+        tokio::pin!(menus);
         loop {
             tokio::select! {
                 biased;
@@ -280,6 +282,7 @@ impl Proxy {
                 () = &mut social => return Err(ProxyError::Backend),
                 () = &mut chat => return Err(ProxyError::Backend),
                 () = &mut observe => return Err(ProxyError::Backend),
+                () = &mut menus => return Err(ProxyError::Backend),
                 Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                     if result.is_err() { tracing::error!("Proxy connection task failed"); }
                 }

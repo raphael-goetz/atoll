@@ -423,6 +423,32 @@ impl Change for InstallInteractionSchemas {
     }
 }
 
+/// Install the game, map, kit, reward and network settings schemas as one
+/// staff action. Safe to repeat. A route may name every group; the router
+/// refuses one that does not exist.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstallGameplaySchemas {}
+
+impl Change for InstallGameplaySchemas {
+    type Output = Installed;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        actor: Actor,
+    ) -> Result<Prepared<Installed>> {
+        use builtin::{GAME, KIT, MAP, NETWORK_SETTINGS, REWARD};
+        let schemas = builtin::BindingCatalog::default()
+            .schemas()
+            .into_iter()
+            .filter(|s| [GAME, MAP, KIT, REWARD, NETWORK_SETTINGS].contains(&s.id.as_str()))
+            .collect();
+        install_catalog(tx, cms, actor, schemas, false)
+    }
+}
+
 fn install_catalog(
     tx: &impl ReadTransaction,
     cms: &Kraken,
@@ -435,6 +461,7 @@ fn install_catalog(
     for def in &schemas {
         def.check()?;
     }
+    let version = schemas.iter().map(|schema| schema.version).max();
     let sync = builtin::BuiltinSync::compare(tx, n, schemas)?;
     if !keep_differing && !sync.differing.is_empty() {
         let mut error = ApiError::new(
@@ -450,7 +477,7 @@ fn install_catalog(
     let added = sync.added();
     let mut impact = impact(
         n,
-        json!({"add":added, "differing":sync.differing, "version":builtin::VERSION}),
+        json!({"add":added, "differing":sync.differing, "version":version}),
     );
     if !sync.differing.is_empty() {
         impact.warnings.push(format!(

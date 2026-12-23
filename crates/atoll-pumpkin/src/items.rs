@@ -15,11 +15,11 @@ mod extra;
 use std::{
     collections::{BTreeMap, BTreeSet},
     str::FromStr,
-    sync::{Arc, Mutex, PoisonError, RwLock},
+    sync::{Arc, Mutex, PoisonError, RwLock, Weak},
 };
 
 use atoll_content::{
-    ContentId, ItemComponents, ItemIdentity, ItemRegistry, ItemText, Key, StackError,
+    ContentId, EquipmentSlot, ItemComponents, ItemIdentity, ItemRegistry, ItemText, Key, StackError,
 };
 use atoll_types::{PlayerId, ReleaseId};
 use pumpkin_core::{
@@ -41,7 +41,7 @@ use pumpkin_data::{
     data_component::DataComponent,
     data_component_impl::{
         ChargedProjectilesImpl, CustomDataImpl, CustomNameImpl, DamageImpl, DataComponentImpl,
-        ItemModelImpl, LoreImpl, read_data,
+        EquipmentSlot as EngineSlot, ItemModelImpl, LoreImpl, read_data,
     },
     item::Item,
     item_stack::ItemStack,
@@ -93,6 +93,116 @@ pub enum ItemError {
     /// The engine stopped before the delivery ran.
     #[error("engine unavailable")]
     Unavailable,
+}
+
+/// One stack of a delivery and the place it should go to.
+#[derive(Clone, Copy, Debug)]
+pub struct GivenStack {
+    /// Permanent item ID.
+    pub item: ContentId,
+    /// Stack count.
+    pub count: u8,
+    /// Preferred inventory slot, 0 to 35.
+    pub slot: Option<u8>,
+    /// Equipment slot to wear it in.
+    pub worn: Option<EquipmentSlot>,
+}
+
+/// Cloneable handle for deliveries, independent of the engine's owner.
+#[derive(Clone)]
+pub struct ItemGiver {
+    items: Arc<ItemRuntime>,
+    server: Weak<Server>,
+    commands: crate::CommandQueue,
+}
+
+fn worn_slot(slot: EquipmentSlot) -> Option<EngineSlot> {
+    Some(match slot {
+        EquipmentSlot::Head => EngineSlot::HEAD,
+        EquipmentSlot::Chest => EngineSlot::CHEST,
+        EquipmentSlot::Legs => EngineSlot::LEGS,
+        EquipmentSlot::Feet => EngineSlot::FEET,
+        EquipmentSlot::OffHand => EngineSlot::OFF_HAND,
+        _ => return None,
+    })
+}
+
+impl ItemGiver {
+    /// Give all stacks to an online player at the next tick boundary, or
+    /// change nothing. A stack whose place is taken goes to the first free
+    /// inventory slot.
+    pub async fn give_all(&self, player: Uuid, stacks: &[GivenStack]) -> Result<(), ItemError> {
+        let release = self.items.current().ok_or(ItemError::NoRegistry)?;
+        let stacks = stacks
+            .iter()
+            .map(|given| Ok((*given, release.stack(given.item, given.count)?)))
+            .collect::<Result<Vec<_>, ItemError>>()?;
+        let runtime = Arc::clone(&self.items);
+        let server = self.server.clone();
+        let receipt = self
+            .commands
+            .try_enqueue(move |_| {
+                let server = server.upgrade().ok_or(ItemError::Unavailable)?;
+                // A release switch may already be ahead of this command.
+                let active = runtime.current().ok_or(ItemError::NoRegistry)?;
+                if !Arc::ptr_eq(&release, &active) {
+                    return Err(ItemError::Unavailable);
+                }
+                let online = server
+                    .get_player_by_uuid(player)
+                    .ok_or(ItemError::Offline)?;
+                if stacks
+                    .iter()
+                    .any(|(given, _)| !active.visible(given.item, &server, player))
+                {
+                    return Err(ItemError::PackUnavailable);
+                }
+                let inventory = online.inventory();
+                let mut slots = inventory
+                    .main_inventory
+                    .write()
+                    .map_err(|_| ItemError::Unavailable)?;
+                let mut worn = inventory
+                    .entity_equipment
+                    .lock()
+                    .map_err(|_| ItemError::Unavailable)?;
+                // Work on copies, so a kit without enough room changes nothing.
+                let mut next = slots.clone();
+                let mut wear = Vec::new();
+                let mut rest = Vec::new();
+                for (given, stack) in stacks {
+                    if let Some(slot) = given.worn.and_then(worn_slot)
+                        && worn.get(&slot).is_empty()
+                        && wear.iter().all(|(other, _)| *other != slot)
+                    {
+                        wear.push((slot, stack));
+                    } else if let Some(slot) = given.slot.and_then(|i| next.get_mut(usize::from(i)))
+                        && slot.is_empty()
+                    {
+                        *slot = stack;
+                    } else {
+                        rest.push(stack);
+                    }
+                }
+                for stack in rest {
+                    *next
+                        .iter_mut()
+                        .find(|old| old.is_empty())
+                        .ok_or(ItemError::InventoryFull)? = stack;
+                }
+                *slots = next;
+                // The engine announces new equipment with its next tick.
+                for (slot, stack) in wear {
+                    worn.put(&slot, stack);
+                }
+                drop(worn);
+                drop(slots);
+                online.sync_inventory_to_client();
+                Ok(())
+            })
+            .map_err(|_| ItemError::Unavailable)?;
+        receipt.wait().await.map_err(|_| ItemError::Unavailable)?.1
+    }
 }
 
 /// How an engine stack relates to the installed registry.
@@ -1148,6 +1258,15 @@ impl RunningEngine {
         self.server
             .permission_manager
             .set_permission(player, node, allowed);
+    }
+
+    /// A handle that delivers several stacks at once.
+    pub fn item_giver(&self) -> ItemGiver {
+        ItemGiver {
+            items: Arc::clone(&self.items),
+            server: Arc::downgrade(&self.server),
+            commands: self.commands(),
+        }
     }
 
     /// Give a stack to an online player at the next tick boundary. The whole

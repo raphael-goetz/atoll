@@ -57,6 +57,9 @@ pub use status::*;
 
 /// First version of the built-in schemas.
 pub const VERSION: u32 = 1;
+/// Version of the menu and NPC schemas. Version 1 could not name an operation
+/// and needed grants that no built-in role holds. Its entries stay valid.
+pub const INTERACTION_VERSION: u32 = 2;
 /// Permanent custom item identity.
 pub const ITEM: &str = "atoll.item";
 /// Custom block definition.
@@ -149,7 +152,8 @@ pub enum Scope {
 pub struct BindingCatalog {
     viewer: Types,
     public: Types,
-    groups: std::collections::BTreeSet<atoll_types::GroupId>,
+    // None accepts every group ID. The router refuses one that is unknown.
+    groups: Option<std::collections::BTreeSet<atoll_types::GroupId>>,
     actions: ActionCatalog,
 }
 
@@ -175,7 +179,7 @@ impl Default for BindingCatalog {
         Self {
             viewer,
             public,
-            groups: Default::default(),
+            groups: None,
             actions: ActionCatalog::default(),
         }
     }
@@ -239,6 +243,8 @@ impl BindingCatalog {
             definition::<Menu>(MENU, "Menu"),
             definition::<Npc>(NPC, "NPC"),
         ] {
+            schema.version = INTERACTION_VERSION;
+            schema.migrations = BTreeMap::from([(VERSION, "unchanged".into())]);
             schema.json_schema[BINDINGS] = json!(self.viewer);
             schema.json_schema[ACTIONS] = json!(self.actions);
             schemas.push(schema);

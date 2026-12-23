@@ -230,67 +230,84 @@ async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
     ensure!(again["added"] == json!([]), "{again}");
 
     let asset = |path: &str| json!({"path": path, "hash": "a".repeat(64)});
-    let publish = async |key: &str, schema: &str, payload: Value| -> Result<Value> {
-        Ok(create(&staff, "dev", key, schema, payload).await?.0)
+    // One draft holds everything, and references name entries of that draft.
+    let draft = draft(&staff, "dev").await?;
+    let staged = std::cell::Cell::new(0_u64);
+    let add = async |key: &str, schema: &str, payload: Value| -> Result<Value> {
+        let version = match schema {
+            "atoll.menu" | "atoll.npc" => 2,
+            _ => 1,
+        };
+        let input = json!({
+            "draft_id": draft, "expected": staged.get(), "key": key,
+            "schema": schema, "version": version, "payload": payload
+        });
+        let added = change(&staff, "kraken.draft.add", input)
+            .await
+            .with_context(|| format!("adding {schema}"))?;
+        staged.set(staged.get() + 1);
+        Ok(added["entry_id"].clone())
     };
     let text = json!({"locales": locales(), "placeholders": {"player": "text"},
                       "text": line("Welcome <player>")});
-    let message = publish("hub:greeting", "atoll.message", text).await?;
+    let message = add("hub:greeting", "atoll.message", text).await?;
     let sidebar = json!({"locales": locales(), "refresh_ticks": 20, "title": line("Harbor"),
                          "lines": [{"text": line("<online:int> online")}]});
-    publish("hub:board", "atoll.sidebar", sidebar).await?;
+    add("hub:board", "atoll.sidebar", sidebar).await?;
     let tabs = json!({"locales": locales(), "refresh_ticks": 20, "header": line("Harbor"),
                       "footer": line("<server>"), "name_format": line("<player>"),
                       "sorting_groups": []});
-    publish("hub:tabs", "atoll.tab_list", tabs).await?;
-    publish("network:motd", "atoll.motd", motd("Plain text")).await?;
+    add("hub:tabs", "atoll.tab_list", tabs).await?;
+    add("network:motd", "atoll.motd", motd("Plain text")).await?;
     let list = json!({"locales": locales(), "refresh_ticks": 20, "normal": {
         "lines": [line("Harbor open"), line("Two islands")], "version": line("Atoll"),
         "players": {"online_binding": "online", "display_max": 77}
     }});
-    publish("network:list", "atoll.server_list", list).await?;
+    add("network:list", "atoll.server_list", list).await?;
     let item = json!({"material": "minecraft:paper", "model": asset("port:models/token.json"),
                       "display_name": [{"text": "Harbor token"}]});
-    let item = publish("port:token", "atoll.item", item).await?;
+    let item = add("port:token", "atoll.item", item).await?;
     let block = json!({"model": asset("port:models/marker.json"), "carrier": "note_block",
                        "collision": "full", "hardness": 2.5, "fallback": "minecraft:stone"});
-    publish("port:marker", "atoll.block", block).await?;
+    add("port:marker", "atoll.block", block).await?;
     let font = json!({"glyphs": {"back": {"kind": "space", "advance": -4}}});
-    let font = publish("port:signs", "atoll.font", font).await?;
+    let font = add("port:signs", "atoll.font", font).await?;
     let hud = json!({"surface": "action_bar", "width": 100, "elements": [{
     "anchor": "center", "x": 0, "parts": [
         {"kind": "icon", "glyph": {"font": font, "glyph": "back"}},
         {"kind": "text", "packaged": "Hello", "translations": {}}
     ]}]});
-    publish("port:hello", "atoll.hud", hud).await?;
+    add("port:hello", "atoll.hud", hud).await?;
     let mob = json!({"model": atoll_types::ContentId::generate(), "hitboxes": [],
                      "stats": {"max_health": 20, "movement_speed": 0.25, "attack_damage": 2}});
-    publish("port:crab", "atoll.mob", mob).await?;
+    add("port:crab", "atoll.mob", mob).await?;
     let sound = json!({"variants": [{"source": {"kind": "file",
         "asset": asset("port:sounds/bell.ogg")}}]});
-    let sound = publish("port:bell", "atoll.sound", sound).await?;
+    let sound = add("port:bell", "atoll.sound", sound).await?;
     let emitter = json!({"sound": sound, "area": {"kind": "everywhere"},
         "place": {"kind": "template", "template": atoll_types::TemplateId::generate()}});
-    publish("port:harbor", "atoll.sound_emitter", emitter).await?;
+    add("port:harbor", "atoll.sound_emitter", emitter).await?;
     let kit = json!({"inventory_slots": 9, "entries": [{
         "id": "kitentry_01J00000000000000000000001", "slot": 0, "item": item, "quantity": 1}]});
-    publish("arena:starter", "atoll.kit", kit).await?;
+    add("arena:starter", "atoll.kit", kit).await?;
     let reward = json!({"grants": [
         {"kind": "currency", "currency": "arena:tokens", "amount": 50}]});
-    publish("arena:prize", "atoll.reward", reward).await?;
+    add("arena:prize", "atoll.reward", reward).await?;
     let settings = json!({"routes": {}, "events": {}, "flags": {"spectating": {
         "starts_at": "2027-01-02T10:00:00Z", "rule": {"kind": "boolean", "enabled": true}}},
         "maintenance": {"message": message, "allowed_roles": ["operator"],
             "starts_at": "2027-01-02T09:00:00Z", "ends_at": "2027-01-02T10:00:00Z"}});
-    publish("network:settings", "atoll.network_settings", settings).await?;
+    add("network:settings", "atoll.network_settings", settings).await?;
     let menu = json!({"locales": locales(), "pages": [{"title": line("Travel"), "rows": 1,
         "slots": [{"index": 4, "item": item, "label": line("Token")}]}]});
-    let menu = publish("hub:travel", "atoll.menu", menu).await?;
+    let menu = add("hub:travel", "atoll.menu", menu).await?;
     let npc = json!({"locales": locales(), "name": line("Guide"),
         "skin": asset("hub:skins/guide.png"),
         "dialogue": [{"id": "welcome", "text": line("Hello"), "choices": [
             {"label": line("Travel"), "action": {"kind": "open_menu", "menu": menu}}]}]});
-    publish("hub:guide", "atoll.npc", npc).await?;
+    add("hub:guide", "atoll.npc", npc).await?;
+
+    self::publish(&staff, &draft, staged.get()).await?;
 
     // The full server list entry replaces the plain text.
     let status = shows(&ready, "Harbor open").await?;

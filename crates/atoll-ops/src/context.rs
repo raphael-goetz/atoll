@@ -220,6 +220,13 @@ impl Context {
         self.service::<AgentSurface>().ok().map(|surface| surface.0)
     }
 
+    /// Record where a trusted host took this request from. The audit rows of
+    /// the request carry it. Pass only opaque references, never names.
+    pub fn with_audit_request(mut self, request: crate::audit::AuditRequest) -> Self {
+        self.audit_request = Some(request);
+        self
+    }
+
     /// Present the approval token returned with a plan. The registry checks it
     /// against the stored plan, its normalized input and this caller at commit.
     pub fn with_approval_token(mut self, token: impl Into<String>) -> Self {

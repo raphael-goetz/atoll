@@ -67,6 +67,7 @@ impl Layout {
                         Value::Text(s) => s.as_str().into(),
                         Value::Int(i) => i.to_string().into(),
                         Value::Bool(b) => b.to_string().into(),
+                        Value::Unknown(_) => "–".into(),
                     };
                     ("text", text)
                 }
