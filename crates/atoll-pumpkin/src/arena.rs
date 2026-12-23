@@ -87,6 +87,10 @@ impl std::fmt::Display for MatchId {
 pub struct MatchTemplate {
     /// Published map name.
     pub map: String,
+    /// Permanent identity that all revisions of a published map share. Sounds
+    /// placed on a map use it, or the name when there is none.
+    #[serde(default)]
+    pub map_id: Option<String>,
     /// Immutable revision of that map.
     pub revision: u64,
     /// Complete native snapshot exported for that revision. Its bytes are never
@@ -323,6 +327,17 @@ impl Arena {
             .get(&id)
             .map(|entry| Arc::clone(&entry.world))
             .ok_or(ArenaError::UnknownMatch)
+    }
+
+    /// Map name of the match that runs in this world.
+    pub(crate) fn map_of(&self, world: Uuid) -> Option<String> {
+        lock(&self.matches)
+            .values()
+            .find(|entry| entry.world.uuid == world)
+            .map(|entry| {
+                let template = &entry.template;
+                template.map_id.as_ref().unwrap_or(&template.map).clone()
+            })
     }
 
     fn info(&self, id: MatchId, entry: &Entry) -> MatchInfo {
@@ -856,6 +871,7 @@ mod tests {
         let server = Engine::start(config).await?;
         let template = MatchTemplate {
             map: "duel".to_owned(),
+            map_id: None,
             revision: 1,
             snapshot: None,
         };

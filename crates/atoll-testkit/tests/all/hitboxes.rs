@@ -393,6 +393,7 @@ async fn other_world(server: &RunningEngine) -> Result {
     let arena = server
         .create_match(MatchTemplate {
             map: "empty".into(),
+            map_id: None,
             revision: 1,
             snapshot: None,
         })

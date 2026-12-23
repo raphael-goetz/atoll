@@ -3,8 +3,8 @@ use atoll_types::{ApiError, ContentId, ErrorCode};
 use super::{
     BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, GAME, Game, HUD, ITEM, KIT, Kit,
     MAP, MENU, MESSAGE, MOB, MOTD, Map, Menu, Message, Motd, NETWORK_SETTINGS, NPC,
-    NetworkSettings, Npc, Problem, REWARD, RIG, Rendered, Reward, SERVER_LIST, SIDEBAR, ServerList,
-    Sidebar, SidebarPreview, TAB_LIST, TabList, VERSION, Values,
+    NetworkSettings, Npc, Problem, REWARD, RIG, Rendered, Reward, SERVER_LIST, SIDEBAR, SOUND,
+    SOUND_EMITTER, ServerList, Sidebar, SidebarPreview, TAB_LIST, TabList, VERSION, Values,
 };
 use crate::{
     Result,
@@ -19,13 +19,6 @@ impl Compiler {
     pub fn server(catalog: &BindingCatalog) -> Result<Self> {
         let mut compiler = Self::default();
         compiler.register_builtins(catalog)?;
-        // Items and blocks can override sounds. The catalog has no editor
-        // schema for them, but a release can carry them.
-        compiler.register::<atoll_content::Sound>(
-            super::content::SOUND,
-            atoll_content::SCHEMA_VERSION,
-            Boundary::PackReady,
-        )?;
         compiler.external_packs();
         Ok(compiler)
     }
@@ -77,6 +70,8 @@ impl Compiler {
         self.register::<atoll_content::Hud>(HUD, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Rig>(RIG, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Mob>(MOB, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Sound>(SOUND, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::SoundEmitter>(SOUND_EMITTER, VERSION, Boundary::PackReady)?;
         self.gameplay_schemas = schemas
             .into_iter()
             .filter(|schema| super::validation::supported(&schema.id))

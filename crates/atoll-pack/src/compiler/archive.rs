@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
 use atoll_content::{
-    BlockRegistry, ContentId, ContentSet, Definition, GlyphAdvances, HudRegistry, ItemComponents,
-    ItemFallback, ItemRegistry, Key, Mob, SCHEMA_VERSION,
+    AssetHash, BlockRegistry, ContentId, ContentSet, Definition, GlyphAdvances, HudRegistry,
+    ItemComponents, ItemFallback, ItemRegistry, Key, Mob, Recording, SCHEMA_VERSION, Severity,
+    SoundArea, SoundError, SoundRegistry,
 };
 use atoll_model::{AnimationClip, RuntimeRig};
 use atoll_store::BlobId;
@@ -195,6 +196,10 @@ struct Registry {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     motions: BTreeMap<ContentId, RigMotion>,
     glyph_advances: GlyphAdvances,
+    // Measured lengths by recording. Omitted without sounds, which keeps the
+    // registry of every other release byte for byte.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    recordings: BTreeMap<AssetHash, Recording>,
     shader_profiles: BTreeMap<String, ShaderProfile>,
     compiler_version: String,
     compiler_revision: u32,
@@ -287,8 +292,9 @@ pub(super) fn package(
     mut renderer: Renderer<'_>,
     options: &CompileOptions<'_>,
     selected: &[&OptionalLayer],
-    warnings: Vec<Diagnostic>,
+    mut warnings: Vec<Diagnostic>,
 ) -> Result<CompiledPack, Diagnostic> {
+    warnings.extend(unplaced(&renderer)?);
     HudRegistry::compile(
         renderer.content,
         &renderer.plan.allocations.glyphs,
@@ -350,6 +356,7 @@ pub(super) fn package(
         rigs: renderer.rigs,
         motions: renderer.motions,
         glyph_advances: renderer.glyph_advances,
+        recordings: renderer.recordings,
         shader_profiles,
         compiler_version: env!("CARGO_PKG_VERSION").into(),
         compiler_revision: COMPILER_REVISION,
@@ -388,6 +395,40 @@ pub(super) fn package(
         manifest,
         warnings,
     })
+}
+
+// The client fades only mono recordings with distance. A stereo one plays at
+// full volume everywhere in the radius, which is rarely what a point means.
+fn unplaced(renderer: &Renderer<'_>) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let sounds =
+        SoundRegistry::compile(renderer.content, &renderer.recordings).map_err(|error| {
+            let code = match error {
+                SoundError::Crowded { .. } | SoundError::Chunks { .. } => {
+                    DiagnosticCode::LimitExceeded
+                }
+                _ => DiagnosticCode::InvalidAsset,
+            };
+            Diagnostic::error(code, "/entries", error.to_string())
+        })?;
+    let entries = renderer.content.entries.iter().enumerate();
+    Ok(entries
+        .filter_map(|(index, entry)| {
+            let Definition::SoundEmitter(emitter) = &entry.definition else {
+                return None;
+            };
+            let sound = sounds.sound(emitter.sound)?;
+            let point = matches!(emitter.area, SoundArea::Point { .. });
+            (point && sound.stereo).then(|| Diagnostic {
+                severity: Severity::Warning,
+                code: DiagnosticCode::UnsupportedFeature,
+                path: format!("/entries/{index}/definition/data/sound"),
+                message: format!(
+                    "{} is a stereo recording. The client does not fade it with distance",
+                    sound.key
+                ),
+            })
+        })
+        .collect())
 }
 
 fn write_zip(files: Files) -> Result<(Vec<u8>, BTreeMap<String, Artifact>), Diagnostic> {
@@ -665,6 +706,34 @@ pub fn release_mobs(registry: &[u8]) -> Result<ReleaseMobs, Diagnostic> {
         return Err(integrity("/registry/motions"));
     }
     Ok(release)
+}
+
+/// Load the sounds and emitters from a release's private registry artifact
+/// whose digest the caller already verified, such as a Kraken view artifact.
+/// Checks the target and uses the lengths measured when the pack was built.
+///
+/// `None` means that the pack was built before lengths were measured. Such a
+/// release has no placed sounds, so nothing it promises is missing.
+pub fn release_sound_registry(registry: &[u8]) -> Result<Option<SoundRegistry>, Diagnostic> {
+    let data: Registry = serde_json::from_slice(registry).map_err(|_| integrity("/registry"))?;
+    if data.target != data.target.target.profile() || data.target.target != data.allocations.target
+    {
+        return Err(integrity("/target"));
+    }
+    let placed = data
+        .content
+        .entries
+        .iter()
+        .any(|entry| matches!(entry.definition, Definition::SoundEmitter(_)));
+    match SoundRegistry::compile(&data.content, &data.recordings) {
+        Ok(sounds) => Ok(Some(sounds)),
+        Err(SoundError::Recording) if data.recordings.is_empty() && !placed => Ok(None),
+        Err(error) => Err(Diagnostic::error(
+            DiagnosticCode::Integrity,
+            "/registry/recordings",
+            error.to_string(),
+        )),
+    }
 }
 
 fn verify_members(zip: &[u8], files: &BTreeMap<String, Artifact>) -> Result<(), Diagnostic> {

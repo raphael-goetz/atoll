@@ -1143,6 +1143,24 @@
               "kind",
               "data"
             ]
+          },
+          {
+            "description": "A [`SoundEmitter`] document.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/SoundEmitter"
+              },
+              "kind": {
+                "type": "string",
+                "const": "sound_emitter"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "data"
+            ]
           }
         ]
       },
@@ -2849,6 +2867,302 @@
           "variants"
         ]
       },
+      "SoundArea": {
+        "description": "Where an emitter is audible. Coordinates are absolute world blocks.",
+        "oneOf": [
+          {
+            "description": "Plays at a position for viewers within the radius. The client fades it\nwith distance, for mono recordings only.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "point"
+              },
+              "position": {
+                "description": "Source position.",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "maxItems": 3,
+                "minItems": 3
+              },
+              "radius": {
+                "description": "Distance at which a viewer starts and stops hearing it.",
+                "type": "number",
+                "format": "float",
+                "maximum": 256,
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "position",
+              "radius"
+            ]
+          },
+          {
+            "description": "Follows every viewer inside the box.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "region"
+              },
+              "max": {
+                "description": "Upper corner, exclusive.",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "maxItems": 3,
+                "minItems": 3
+              },
+              "min": {
+                "description": "Lower corner, inclusive.",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "maxItems": 3,
+                "minItems": 3
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "min",
+              "max"
+            ]
+          },
+          {
+            "description": "Follows every viewer who stands in this biome.",
+            "type": "object",
+            "properties": {
+              "biome": {
+                "description": "Biome key, such as `minecraft:plains`.",
+                "$ref": "#/$defs/Key"
+              },
+              "kind": {
+                "type": "string",
+                "const": "biome"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "biome"
+            ]
+          },
+          {
+            "description": "Follows every viewer in the place, or in its dimension `world`.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "everywhere"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ]
+          }
+        ]
+      },
+      "SoundChannel": {
+        "description": "Volume slider of the client that a sound belongs to.",
+        "oneOf": [
+          {
+            "description": "Only the master volume applies.",
+            "type": "string",
+            "const": "master"
+          },
+          {
+            "description": "Background music. A viewer hears one music emitter at a time.",
+            "type": "string",
+            "const": "music"
+          },
+          {
+            "description": "Jukeboxes and note blocks.",
+            "type": "string",
+            "const": "records"
+          },
+          {
+            "description": "Rain and thunder.",
+            "type": "string",
+            "const": "weather"
+          },
+          {
+            "description": "Blocks.",
+            "type": "string",
+            "const": "blocks"
+          },
+          {
+            "description": "Hostile creatures.",
+            "type": "string",
+            "const": "hostile"
+          },
+          {
+            "description": "Friendly creatures.",
+            "type": "string",
+            "const": "neutral"
+          },
+          {
+            "description": "Players.",
+            "type": "string",
+            "const": "players"
+          },
+          {
+            "description": "Ambience.",
+            "type": "string",
+            "const": "ambient"
+          },
+          {
+            "description": "Voice and speech.",
+            "type": "string",
+            "const": "voice"
+          },
+          {
+            "description": "Interface sounds.",
+            "type": "string",
+            "const": "ui"
+          }
+        ]
+      },
+      "SoundEmitter": {
+        "description": "A placed sound with its own schedule per viewer. It starts when a viewer\nenters the area and stops when they leave.",
+        "type": "object",
+        "properties": {
+          "area": {
+            "description": "Where the sound is audible.",
+            "$ref": "#/$defs/SoundArea"
+          },
+          "chance": {
+            "description": "Probability of each start.",
+            "type": "number",
+            "format": "float",
+            "default": 1.0,
+            "exclusiveMinimum": 0,
+            "maximum": 1
+          },
+          "channel": {
+            "description": "Volume slider. On `music` only the emitter with the highest priority\nplays for a viewer.",
+            "$ref": "#/$defs/SoundChannel",
+            "default": "ambient"
+          },
+          "interval_ticks": {
+            "description": "Ticks between two starts. Defaults to the length of the recording.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "maximum": 1728000,
+            "minimum": 10
+          },
+          "pitch": {
+            "description": "Pitch multiplier within the range of the client.",
+            "type": "number",
+            "format": "float",
+            "default": 1.0,
+            "maximum": 2,
+            "minimum": 0.5
+          },
+          "place": {
+            "description": "Map or server template that the coordinates belong to.",
+            "$ref": "#/$defs/SoundPlacement"
+          },
+          "priority": {
+            "description": "Decides between music emitters that overlap. The highest one plays.",
+            "type": "integer",
+            "format": "int32",
+            "default": 0
+          },
+          "repeat": {
+            "description": "Start again for as long as the viewer stays.",
+            "type": "boolean",
+            "default": true
+          },
+          "sound": {
+            "description": "Sound to play.",
+            "$ref": "#/$defs/ContentId"
+          },
+          "volume": {
+            "description": "Volume multiplier. Above one it only extends the audible distance.",
+            "type": "number",
+            "format": "float",
+            "default": 1.0,
+            "exclusiveMinimum": 0,
+            "maximum": 16
+          },
+          "world": {
+            "description": "Dimension such as `minecraft:overworld`, or every dimension of the\nplace when absent.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "sound",
+          "place",
+          "area"
+        ]
+      },
+      "SoundPlacement": {
+        "description": "The one place of the network that a placed sound belongs to.",
+        "oneOf": [
+          {
+            "description": "Match worlds created from this map, on any server.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "map"
+              },
+              "map": {
+                "description": "Permanent map ID, which all revisions of a published map share. A\nmatch created from a map without an ID is known by its map name.",
+                "type": "string",
+                "pattern": "^(map_[0-7][0-9A-HJKMNP-TV-Z]{25}|[a-z0-9._-]{1,64})$"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "map"
+            ]
+          },
+          {
+            "description": "The own worlds of every server that runs this template, in any group\nand environment, but not the matches on it.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "template"
+              },
+              "template": {
+                "description": "Server template.",
+                "$ref": "#/$defs/TemplateId"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "template"
+            ]
+          }
+        ]
+      },
       "SoundSource": {
         "description": "Per-file settings apply only to audio files. Event references remain logical.",
         "oneOf": [
@@ -2990,6 +3304,10 @@
           "max_light",
           "weight"
         ]
+      },
+      "TemplateId": {
+        "type": "string",
+        "pattern": "^tpl_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
       },
       "TextSpan": {
         "description": "A styled run of text. Colors use six hexadecimal RGB digits after `#`.",
@@ -3433,6 +3751,11 @@
             "description": "A [`Scene`] document.",
             "type": "string",
             "const": "scene"
+          },
+          {
+            "description": "A [`SoundEmitter`] document.",
+            "type": "string",
+            "const": "sound_emitter"
           }
         ]
       },

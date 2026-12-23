@@ -8,3 +8,4 @@ mod hosting;
 mod offer;
 mod pack_allocations;
 mod rigs;
+mod sounds;

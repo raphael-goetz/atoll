@@ -7,6 +7,7 @@ use atoll_wire::{
     hud::HudPacket,
     menus::{WindowPacket, WindowStack},
     player::PlayerPacket,
+    sounds::{SoundPacket, SoundPlace},
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -72,6 +73,31 @@ fn mode_name(mode: i32) -> Value {
         2 => json!("adventure"),
         3 => json!("spectator"),
         other => json!(other),
+    }
+}
+
+fn sound(packet: SoundPacket) -> Value {
+    match packet {
+        SoundPacket::Play {
+            name,
+            channel,
+            place,
+            volume,
+            pitch,
+            ..
+        } => {
+            let mut data = json!({
+                "name": name, "channel": channel, "volume": volume, "pitch": pitch,
+            });
+            match place {
+                SoundPlace::Position(at) => data["position"] = json!(round(at)),
+                SoundPlace::Entity(id) => data["entity"] = json!(id),
+            }
+            data
+        }
+        SoundPacket::Stop { name, channel } => {
+            json!({"stopped": true, "name": name, "channel": channel})
+        }
     }
 }
 
@@ -192,6 +218,7 @@ impl View {
                 }),
             )),
             BotEvent::PackPop { uuid, .. } => lines.push(("pack", json!({"removed": uuid}))),
+            BotEvent::Heard(packet) => lines.push(("sound", sound(packet))),
             BotEvent::Hud(packet) => self.hud(packet, &mut lines),
             BotEvent::Window(packet) => self.window(packet, &mut lines),
             BotEvent::EntitySpawned {
@@ -483,6 +510,33 @@ mod tests {
             kinds(&mut view, BotEvent::EntitiesRemoved(vec![11])),
             ["mob_gone"]
         );
+    }
+
+    #[test]
+    fn sounds_print_their_start_and_their_end() {
+        let mut view = View::new(HashMap::new(), "decline");
+        let play = |place| {
+            BotEvent::Heard(SoundPacket::Play {
+                name: "harbor:waves".into(),
+                channel: "ambient".into(),
+                place,
+                volume: 1.0,
+                pitch: 1.0,
+                seed: 7,
+            })
+        };
+        let (lines, _) = view.observe(play(SoundPlace::Entity(4)));
+        assert_eq!(lines[0].0, "sound");
+        assert_eq!(lines[0].1["name"], "harbor:waves");
+        assert_eq!(lines[0].1["entity"], 4);
+        let (lines, _) = view.observe(play(SoundPlace::Position([1.0, 2.0, 3.0])));
+        assert_eq!(lines[0].1["position"], json!([1.0, 2.0, 3.0]));
+        let (lines, _) = view.observe(BotEvent::Heard(SoundPacket::Stop {
+            name: Some("harbor:waves".into()),
+            channel: None,
+        }));
+        assert_eq!(lines[0].1["stopped"], true);
+        assert!(lines[0].1["channel"].is_null());
     }
 
     #[test]

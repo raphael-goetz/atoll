@@ -26,7 +26,7 @@ impl<S: Storage> Kraken<S> {
         self.install_schemas(&[super::font_schema(), super::hud_schema()], true)
     }
 
-    /// Resolve fonts, HUDs, blocks, items, rigs, mobs and their dependencies together from
+    /// Resolve fonts, HUDs, blocks, items, rigs, mobs, sounds and their dependencies together from
     /// [Self::submit_with] or a [crate::ReleaseManifest]. The frozen asset catalog
     /// and exact font revisions determine which glyph references are valid.
     pub fn hud_content(

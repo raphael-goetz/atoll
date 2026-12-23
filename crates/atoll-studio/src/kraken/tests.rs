@@ -415,7 +415,9 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
             "atoll.font",
             "atoll.hud",
             "atoll.rig",
-            "atoll.mob"
+            "atoll.mob",
+            "atoll.sound",
+            "atoll.sound_emitter"
         ])
     );
     let again = change(&staff, "kraken.schema.install_packs", json!({})).await;

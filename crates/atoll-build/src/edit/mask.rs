@@ -31,8 +31,8 @@ impl Mask {
         Self::Not(Box::new(self))
     }
 
-    /// Refuse a mask nested too deeply to evaluate. This walks at most
-    /// [`MAX_DEPTH`] levels itself.
+    /// Refuse a mask nested more than 16 levels deep, counting itself. The
+    /// check never walks further than that.
     pub fn check(&self) -> Result<(), EditError> {
         self.depth_within(MAX_DEPTH)
             .then_some(())

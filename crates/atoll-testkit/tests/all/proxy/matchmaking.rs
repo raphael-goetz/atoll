@@ -317,6 +317,7 @@ async fn queued_match(game_ok: bool) -> Result {
         let slot = server
             .create_match(MatchTemplate {
                 map: "empty".into(),
+                map_id: None,
                 revision,
                 snapshot: None,
             })

@@ -2,14 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use atoll_content::{Definition, SCHEMA_VERSION, Sound};
+use atoll_content::{Definition, SCHEMA_VERSION};
 use atoll_kraken::{
-    DraftEdit, Kraken, Schema,
-    builtin::{BLOCK, ITEM},
+    DraftEdit, Kraken,
+    builtin::{BLOCK, ITEM, SOUND},
 };
 use atoll_store::Store;
 use atoll_types::{AccountId, ContentId, ErrorCode, NetworkId};
-use schemars::schema_for;
 use serde_json::{Value, json};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -63,11 +62,7 @@ fn frozen_block_resolves_loot_and_sound_by_id_across_renames() -> TestResult {
     let cms = Kraken::new(Store::open(dir.path())?, NetworkId::generate());
     cms.register_blocks()?;
     cms.register_items()?;
-    cms.register_schema(Schema::new(
-        "atoll.sound",
-        SCHEMA_VERSION,
-        schema_for!(Sound).into(),
-    ))?;
+    cms.register_sounds()?;
     let shard = cms.create(
         "demo:shard".parse()?,
         ITEM,
@@ -76,7 +71,7 @@ fn frozen_block_resolves_loot_and_sound_by_id_across_renames() -> TestResult {
             "model":model(),"display_name":[{"text":"Shard"}],"material":"minecraft:paper"
         }),
     )?;
-    let sound = cms.create("demo:crack".parse()?, "atoll.sound", SCHEMA_VERSION, json!({
+    let sound = cms.create("demo:crack".parse()?, SOUND, SCHEMA_VERSION, json!({
         "variants":[{"source":{"kind":"file","asset":{"path":"demo:crack.ogg","hash":"2".repeat(64)}}}]
     }))?;
     let mut payload = tile();

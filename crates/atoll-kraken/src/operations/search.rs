@@ -435,15 +435,10 @@ fn install_catalog(
     for def in &schemas {
         def.check()?;
         match tx.get(storage::SCHEMAS, &(n, def.id.clone(), def.version))? {
-            // Versions are immutable, and every mob of an earlier build is
-            // valid here too. Keep that definition, so that the network
-            // still gets the schemas it lacks.
+            // Versions are immutable. A network keeps the mob definition of an
+            // earlier build and still gets the schemas it lacks.
             Some(_) if def.id == builtin::MOB => (),
-            Some(saved) if saved.value != *def => {
-                return Err(release::conflict(
-                    "built-in schema or binding catalog differs",
-                ));
-            }
+            Some(saved) if !def.matches_saved(&saved.value) => return Err(def.conflict()),
             Some(_) => (),
             None => added.push(def.id.clone()),
         }
