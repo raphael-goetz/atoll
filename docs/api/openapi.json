@@ -67251,6 +67251,246 @@
         "title": "View",
         "type": "object"
       },
+      "plan.list.Input": {
+        "additionalProperties": false,
+        "title": "Waiting",
+        "type": "object"
+      },
+      "plan.list.Output": {
+        "$defs": {
+          "Decision": {
+            "enum": [
+              "not_required",
+              "pending",
+              "confirmed",
+              "stale"
+            ],
+            "type": "string"
+          },
+          "Entry": {
+            "description": "A protected plan that waits for a confirmation. Read the exact effects and\nthe digest with `plan.get` in the plan's scope before confirming it.",
+            "properties": {
+              "affected_players": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "approval": {
+                "$ref": "#/components/schemas/plan.list.Output/$defs/Decision",
+                "description": "`pending`, or `stale` if an earlier confirmation is no longer valid."
+              },
+              "approvals": {
+                "description": "Confirmations the plan still needs.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "expires_at": {
+                "$ref": "#/components/schemas/plan.list.Output/$defs/Timestamp"
+              },
+              "operation": {
+                "description": "Operation the plan would run.",
+                "type": "string"
+              },
+              "plan_id": {
+                "$ref": "#/components/schemas/plan.list.Output/$defs/PlanId"
+              },
+              "requested_by": {
+                "description": "Opaque account that asked for the change.",
+                "type": "string"
+              },
+              "requester": {
+                "$ref": "#/components/schemas/plan.list.Output/$defs/PrincipalKind",
+                "description": "Kind of credential that created the plan."
+              },
+              "resources": {
+                "description": "References of the affected resources.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "risk": {
+                "$ref": "#/components/schemas/plan.list.Output/$defs/Risk"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/plan.list.Output/$defs/Scope"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Scope to select for reading, confirming and applying the plan. Null\nfor the whole installation."
+              }
+            },
+            "required": [
+              "plan_id",
+              "operation",
+              "scope",
+              "risk",
+              "requested_by",
+              "requester",
+              "approval",
+              "expires_at",
+              "approvals",
+              "resources",
+              "affected_players"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PrincipalKind": {
+            "description": "Credential audience, assigned by the trusted host.",
+            "oneOf": [
+              {
+                "const": "anonymous",
+                "description": "Unauthenticated login exchange only.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "Local process without a staff credential.",
+                "type": "string"
+              },
+              {
+                "const": "staff",
+                "description": "Interactive staff session.",
+                "type": "string"
+              },
+              {
+                "const": "api",
+                "description": "Personal API credential.",
+                "type": "string"
+              },
+              {
+                "const": "node",
+                "description": "Enrolled node.",
+                "type": "string"
+              },
+              {
+                "const": "server",
+                "description": "Enrolled game server.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "Delegated MCP client.",
+                "type": "string"
+              }
+            ]
+          },
+          "Risk": {
+            "description": "Consequence of executing an operation.",
+            "oneOf": [
+              {
+                "const": "read",
+                "description": "Does not change authoritative state.",
+                "type": "string"
+              },
+              {
+                "const": "write",
+                "description": "Changes state after planning.",
+                "type": "string"
+              },
+              {
+                "const": "destructive",
+                "description": "Removes data or causes difficult-to-reverse effects.",
+                "type": "string"
+              },
+              {
+                "const": "production",
+                "description": "Affects the live network.",
+                "type": "string"
+              }
+            ]
+          },
+          "Scope": {
+            "description": "Exact resource boundary. An omitted assignment scope grants installation-wide access.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single network.",
+                "properties": {
+                  "network": {
+                    "$ref": "#/components/schemas/plan.list.Output/$defs/NetworkId"
+                  }
+                },
+                "required": [
+                  "network"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/plan.list.Output/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single content namespace.",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "namespace"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "The newest plans that wait for a confirmation.",
+        "properties": {
+          "more": {
+            "description": "Older plans wait too. Confirm or wait for some of these, or select\none scope, to see them.",
+            "type": "boolean"
+          },
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/plan.list.Output/$defs/Entry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plans",
+          "more"
+        ],
+        "title": "Listing",
+        "type": "object"
+      },
       "player.directory.Input": {
         "$defs": {
           "InstanceId": {
@@ -105097,6 +105337,89 @@
           }
         ],
         "summary": "Read a pending plan and its approval status",
+        "x-capability": "plans.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/plan.list": {
+      "post": {
+        "description": "Staff see the plans they may confirm, newest first and at most 100; without a selected scope, those of every scope their role reaches. Other credentials see their own waiting plans. A plan whose confirmation is no longer valid waits again. Read one with plan.get, then confirm it with plan.approve.",
+        "operationId": "plan.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/plan.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/plan.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List protected plans that wait for a confirmation",
         "x-capability": "plans.read",
         "x-idempotent": true,
         "x-risk": "read",
