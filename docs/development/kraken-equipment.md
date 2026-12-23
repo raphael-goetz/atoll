@@ -52,7 +52,9 @@ Equipment uses `head`, `chest`, `legs`, `feet` or `off_hand` and holds one
 item per slot. The main hand is the selected hotbar position.
 
 `cooldown_seconds` is optional. It is the shortest time before a menu's
-`give_kit` action gives the same player this kit again, up to 7 days.
+`give_kit` action gives the same player this kit again, up to one hour (3600). It
+starts again when the server restarts and does not follow the player to
+another server. To give something once, wait for the `give_reward` action.
 
 Save a player's preferences per kit as a map from entry ID to inventory
 slot. Call `kit.resolve_layout(&saved)?` on the pinned definition. Only

@@ -35,9 +35,12 @@ pub struct Kit {
     #[schemars(length(min = 1, max = 41))]
     pub entries: Vec<KitEntry>,
     /// Shortest time in seconds before a menu gives the same player this kit
-    /// again, up to 7 days. Absent means no waiting time.
+    /// again, up to one hour. Absent means no waiting time. This is a brake
+    /// against repeated clicks only: it starts again with the server process
+    /// and does not follow the player to another server. To give something
+    /// once, wait for the `give_reward` action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 604_800))]
+    #[schemars(range(min = 1, max = 3600))]
     pub cooldown_seconds: Option<u32>,
 }
 
@@ -84,11 +87,11 @@ impl Kit {
         }
         if self
             .cooldown_seconds
-            .is_some_and(|seconds| !(1..=604_800).contains(&seconds))
+            .is_some_and(|seconds| !(1..=3600).contains(&seconds))
         {
             return Err(Problem::new(
                 "/cooldown_seconds",
-                "use 1 to 604800 seconds or leave it out",
+                "use 1 to 3600 seconds or leave it out",
             ));
         }
         let mut edges = Vec::new();
