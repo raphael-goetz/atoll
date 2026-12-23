@@ -139,9 +139,18 @@ impl Record {
             && p.allows(&self.capability)
     }
 
+    /// Store the record. Clients hear only of a change they can see: a job
+    /// that waits is claimed again and again without one.
     fn save(&mut self, tx: &mut WriteTx) -> Result<(), ApiError> {
         self.job.updated_at = Timestamp::now();
+        let seen = |job: &Job| (job.state, job.progress, job.cancellation_after_commit);
+        let told = tx
+            .get(JOBS, &self.job.job_id)?
+            .is_some_and(|row| seen(&row.value.job) == seen(&self.job));
         tx.put(JOBS, &self.job.job_id, self, None)?;
+        if told {
+            return Ok(());
+        }
         tx.append(
             JobEvent::TOPIC,
             JobEvent {
@@ -258,6 +267,23 @@ pub(crate) fn running(tx: &impl ReadTransaction, name: &str) -> Result<bool, Api
         }
     }
     Ok(false)
+}
+
+/// Unfinished jobs of one operation that a subject started.
+pub(crate) fn unfinished(
+    tx: &impl ReadTransaction,
+    subject: &str,
+    name: &str,
+    now: Timestamp,
+) -> Result<usize, ApiError> {
+    let mut count = 0;
+    for slot in queue(tx)? {
+        if slot.subject == subject && slot.expires_at > now {
+            let job = tx.get(JOBS, &slot.id)?.ok_or_else(internal)?.value.job;
+            count += usize::from(job.operation == name);
+        }
+    }
+    Ok(count)
 }
 
 /// State of a job and, once it failed, the code of its diagnostic. For domain
