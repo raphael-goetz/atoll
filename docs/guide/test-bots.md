@@ -33,7 +33,9 @@ got shorter is read from its start again. Lines run one after another: a walk
 or a `wait` holds up the lines after it.
 
 `--packs accept` answers resource pack offers as loaded, without downloading
-them; the default is `decline`. `--stay SECS` ends the run after that time.
+them; the default is `decline`. The packs of published content are required,
+so a bot that declines one while it joins or changes servers is disconnected.
+Use `accept` on a network with such a pack. `--stay SECS` ends the run after that time.
 The bots also leave on `quit`, Ctrl-C and SIGTERM. The exit code is 0 unless
 no bot could join.
 
@@ -93,3 +95,48 @@ Text is plain, without colors.
 | `kicked` | The server ended the connection, with its reason. |
 | `left` | The bot disconnected. |
 | `error` | A line that could not be read or done. The name is `-` if it belongs to no bot. |
+
+## Check published content
+
+These lines show what a content author looks for after
+[publishing](publish-content.md). Names and numbers are examples, and `…`
+shortens IDs and digests.
+
+The proxy offers the pack of the new release. `in_play` is false while the
+bot joins or changes servers:
+
+```text
+21:10:02.114 Player1 pack {"id":"…","url":"http://127.0.0.1:8080/packs/….zip","required":true,"prompt":null,"in_play":false,"answer":"accept"}
+```
+
+The bot moved to the replaced lobby. A `window` line with `id` 0 follows for
+the inventory there, which starts empty:
+
+```text
+21:10:02.391 Player1 switched {"entity":12,"dimension":"minecraft:overworld","gamemode":"adventure","position":[0.5,64.0,0.5]}
+```
+
+A delivered item arrived. `window` 0 is the inventory, and slots 36 to 44 are
+the hotbar. `item` is the vanilla material, `name` the item's own name:
+
+```text
+21:10:20.870 Player1 slot {"slot":36,"item":"paper","count":1,"name":"Lantern","window":0}
+```
+
+A menu opened, with its title and filled slots:
+
+```text
+21:10:31.025 Player1 window {"id":3,"kind":"generic_9x3","title":"Shop","slots":[{"slot":1,"item":"paper","count":1,"name":"Info"}]}
+```
+
+A sound started. Servers play the sounds of a release only to players whose
+client reported the pack as loaded, so this check needs `--packs accept`:
+
+```text
+21:10:33.450 Player1 sound {"name":"harbor:waves","channel":"ambient","volume":1.0,"pitch":1.0,"position":[1.0,2.0,3.0]}
+```
+
+The tool does not print item cooldowns, what the server did with a use or a
+click, block changes, sidebars, or entities other than players. It never
+downloads the pack, so it cannot tell whether a model, texture or recording is
+right. Check those with a Minecraft client.
