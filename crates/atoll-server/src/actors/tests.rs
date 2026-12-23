@@ -1,10 +1,10 @@
 use atoll_kraken::builtin::MESSAGE;
 use atoll_pack::{
-    compiler::{CompileOptions, compile},
+    compiler::{CompileOptions, Target, compile},
     host::PackHost,
 };
 use atoll_pumpkin::{Distro, Engine, RunningEngine};
-use atoll_store::{Storage, Store};
+use atoll_store::{BlobId, Storage, Store};
 use atoll_types::{NetworkId, instances::console_command};
 use serde_json::json;
 
@@ -13,9 +13,17 @@ use crate::content::{self, support};
 
 const MODEL: &str = "demo:guide.bbmodel";
 
-// Compile a real visible bone with a looping transform. The server sees only
-// the granted artifacts after a cold SDK restore, never the build store.
-async fn provision(swapped_model: bool) -> Result<(View, ReleaseId, ContentId, BlobId)> {
+/// A rig and a mob on it, as the managed runtime has them.
+pub(crate) struct Released {
+    pub(crate) content: Arc<Content>,
+    pub(crate) rig: ContentId,
+    pub(crate) mob: ContentId,
+}
+
+// Compile a real visible bone with a looping transform. The node stages the
+// registry next to the release. The view has no artifact at all: neither the
+// registry nor the Blockbench file, as on a real installation.
+pub(crate) async fn provision() -> Result<Released> {
     let root = tempfile::tempdir()?;
     let data = root.path().join("instance");
     let store = Store::open(root.path().join("publisher"))?;
@@ -38,29 +46,19 @@ async fn provision(swapped_model: bool) -> Result<(View, ReleaseId, ContentId, B
             ]
         }}}]
     }))?)?;
-    let id = ContentId::generate();
+    let (id, mob) = (ContentId::generate(), ContentId::generate());
     let set = serde_json::from_value(json!({
         "assets":{(MODEL):model,"demo:textures/skin.png":texture},
         "entries":[{"id":id,"schema_version":1,"key":"demo:guide",
-            "definition":{"kind":"rig","data":{"model":{"path":MODEL,"hash":model}}}}]
+            "definition":{"kind":"rig","data":{"model":{"path":MODEL,"hash":model}}}},
+            {"id":mob,"schema_version":1,"key":"demo:golem","definition":{"kind":"mob","data":{
+                "model":id, "animations":{"idle":"wave"},
+                "stats":{"max_health":20.0,"movement_speed":0.2,"attack_damage":2.0},
+                "hitboxes":[{"min":[-0.5,0.0,-0.5],"max":[0.5,1.0,0.5],"bone":"arm"}]}}}]
     }))?;
     let target = Target::Java26_4_1;
     let pack = compile(&set, blobs, CompileOptions::new(target))?;
-    let artifacts = BTreeMap::from([
-        (REGISTRY_ARTIFACT.to_owned(), blobs.put(&pack.registry)?),
-        (
-            MODEL.to_owned(),
-            if swapped_model { texture } else { model },
-        ),
-    ]);
-    let pin = support::provision_with_artifacts(
-        store.clone(),
-        NetworkId::generate(),
-        &data,
-        &[],
-        artifacts,
-    )
-    .await?;
+    let pin = support::provision(store.clone(), NetworkId::generate(), &data, &[]).await?;
     let host = PackHost::new(store);
     host.stage("local", pin.release, &pack)?;
     let hosted = host.publish("local", pin.release, target)?;
@@ -77,7 +75,14 @@ async fn provision(swapped_model: bool) -> Result<(View, ReleaseId, ContentId, B
     .await?
     .context("no verified release")?;
     assert_eq!(active.release, hosted.release);
-    Ok((active.view, active.release, id, hosted.registry))
+    let pinned = (active.view, active.release);
+    let content = crate::mobs::load(Some(&pinned), Some(&pack.registry))?.context("no content")?;
+    assert_eq!(content.digest, hosted.registry);
+    Ok(Released {
+        content,
+        rig: id,
+        mob,
+    })
 }
 
 async fn deliver(commands: &mut Commands, actors: &Actors, command: Command) -> Result<()> {
@@ -100,12 +105,13 @@ async fn tick(engine: &RunningEngine) -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_actor_commands_run_on_the_pinned_release() -> Result<()> {
-    let (view, release, rig, registry) = provision(false).await?;
+    let Released { content, rig, .. } = provision().await?;
+    let (release, registry) = (content.release, content.digest);
     let position = [1., 64., 1.];
-    let spec = resolve(&view, release, registry, rig, position)?;
+    let spec = resolve(&content, release, registry, rig, position)?;
     assert_eq!(spec.release, Some(release));
     assert_eq!(spec.clips[0].name, "wave");
-    let mut commands = Commands::new(Some((view, release)));
+    let mut commands = Commands::new(Some(content));
     let root = tempfile::tempdir()?;
     let mut config = Distro::Lobby.settings();
     config.data_dir = root.path().join("engine");
@@ -170,15 +176,5 @@ async fn managed_actor_commands_run_on_the_pinned_release() -> Result<()> {
     assert!(actors.list().is_empty());
     assert!(deliver(&mut commands, &actors, play("wave")).await.is_err());
     engine.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_valid_projection_cannot_substitute_an_unrelated_model() -> Result<()> {
-    let (view, release, rig, registry) = provision(true).await?;
-    let error = resolve(&view, release, registry, rig, [0.; 3])
-        .err()
-        .context("accepted swapped model")?;
-    assert_eq!(error.to_string(), "actor model mismatch");
     Ok(())
 }

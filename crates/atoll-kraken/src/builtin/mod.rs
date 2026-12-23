@@ -23,6 +23,8 @@ mod interactions;
 #[cfg(not(target_arch = "wasm32"))]
 mod item;
 mod locale;
+#[cfg(not(target_arch = "wasm32"))]
+mod mob;
 mod network;
 mod player;
 #[cfg(not(target_arch = "wasm32"))]
@@ -76,9 +78,21 @@ pub const SOUND: &str = "atoll.sound";
 pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
 /// Custom mob with stats, hitboxes, goals, drops and spawn rules.
 pub const MOB: &str = "atoll.mob";
+/// Animated Blockbench model that mobs refer to by permanent ID.
+pub const RIG: &str = "atoll.rig";
 /// Schemas whose definitions become part of a Java pack. A release without
 /// any of them needs no pack.
-pub const PACK_SCHEMAS: [&str; 7] = [FONT, HUD, BLOCK, ITEM, SOUND, SOUND_EMITTER, FURNITURE];
+pub const PACK_SCHEMAS: [&str; 9] = [
+    FONT,
+    HUD,
+    BLOCK,
+    ITEM,
+    RIG,
+    MOB,
+    SOUND,
+    SOUND_EMITTER,
+    FURNITURE,
+];
 /// Localized rich text with an entry-specific signature.
 pub const MESSAGE: &str = "atoll.message";
 /// Per-viewer sidebar.
@@ -230,6 +244,7 @@ impl BindingCatalog {
             block_schema(),
             font_schema(),
             hud_schema(),
+            rig_schema(),
             mob_schema(),
             sound_schema(),
             sound_emitter_schema(),
@@ -286,12 +301,13 @@ fn definition<T: schemars::JsonSchema>(id: &str, label: &str) -> Schema {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn pack_schemas() -> [Schema; 8] {
+pub(crate) fn pack_schemas() -> [Schema; 9] {
     [
         item_schema(),
         block_schema(),
         font_schema(),
         hud_schema(),
+        rig_schema(),
         mob_schema(),
         sound_schema(),
         sound_emitter_schema(),
@@ -355,6 +371,10 @@ fn strip_descriptions(schema: &mut Json) {
         }
         _ => {}
     }
+}
+
+fn rig_schema() -> Schema {
+    definition::<atoll_content::Rig>(RIG, "Animated model")
 }
 
 fn mob_schema() -> Schema {
@@ -505,6 +525,8 @@ pub(crate) fn validate(
             BLOCK => return block::dependencies(id, payload),
             FONT => return hud::font_dependencies(id, payload),
             HUD => return hud::hud_dependencies(id, payload),
+            RIG => return mob::rig_dependencies(id, payload),
+            MOB => return mob::mob_dependencies(id, payload),
             SOUND => return sound::dependencies(id, payload),
             SOUND_EMITTER => return sound::emitter_dependencies(id, payload),
             _ => {}

@@ -4,10 +4,10 @@ use std::io::{Cursor, Read, Write};
 
 use atoll_content::{
     AssetHash, BlockRegistry, ContentId, ContentSet, Definition, Furniture, GlyphAdvances,
-    HudRegistry, ItemComponents, ItemFallback, ItemRegistry, Key, Recording, SCHEMA_VERSION,
+    HudRegistry, ItemComponents, ItemFallback, ItemRegistry, Key, Mob, Recording, SCHEMA_VERSION,
     Severity, SoundArea, SoundError, SoundRegistry,
 };
-use atoll_model::{RigNode, RuntimeDisplay, RuntimeRig};
+use atoll_model::{AnimationClip, RigNode, RuntimeDisplay, RuntimeRig};
 use atoll_store::BlobId;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -157,6 +157,34 @@ pub struct CompiledPack {
     pub warnings: Vec<Diagnostic>,
 }
 
+/// What a server needs of an animated model besides its baked graph, so that
+/// it never has to read the Blockbench file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RigMotion {
+    /// Bone UUID by authored name. A name that several bones share is absent.
+    pub bones: BTreeMap<String, String>,
+    /// Clips in authored order.
+    pub clips: Vec<AnimationClip>,
+}
+
+/// One animated model of a release, ready for a server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReleaseRig {
+    /// Baked display graph with the selectors of the pack.
+    pub graph: RuntimeRig,
+    /// Named bones and clips.
+    pub motion: RigMotion,
+}
+
+/// The mobs of a release with everything they refer to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReleaseMobs {
+    /// Rigs by permanent ID, including those that no mob uses.
+    pub rigs: BTreeMap<ContentId, ReleaseRig>,
+    /// Mobs by permanent ID with their keys.
+    pub mobs: BTreeMap<ContentId, (Key, Mob)>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Registry {
     content: ContentSet,
@@ -164,6 +192,9 @@ struct Registry {
     allocations: Allocations,
     item_patches: BTreeMap<ContentId, ItemComponents>,
     rigs: BTreeMap<ContentId, RuntimeRig>,
+    // Absent in registries without rigs and in those of earlier compilers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    motions: BTreeMap<ContentId, RigMotion>,
     glyph_advances: GlyphAdvances,
     // Measured lengths by recording. Omitted without sounds, which keeps the
     // registry of every other release byte for byte.
@@ -323,6 +354,7 @@ pub(super) fn package(
         allocations,
         item_patches,
         rigs: renderer.rigs,
+        motions: renderer.motions,
         glyph_advances: renderer.glyph_advances,
         recordings: renderer.recordings,
         shader_profiles,
@@ -675,6 +707,57 @@ pub fn release_hud_registry(registry: &[u8]) -> Result<HudRegistry, Diagnostic> 
         &data.glyph_advances,
     )
     .map_err(|_| integrity("/registry/glyph_advances"))
+}
+
+/// Load the rigs and mobs from a release's private registry artifact whose
+/// digest the caller already verified. Checks the target and that every mob's
+/// rig, bones and clips are present.
+pub fn release_mobs(registry: &[u8]) -> Result<ReleaseMobs, Diagnostic> {
+    let mut data: Registry =
+        serde_json::from_slice(registry).map_err(|_| integrity("/registry"))?;
+    if data.target != data.target.target.profile() || data.target.target != data.allocations.target
+    {
+        return Err(integrity("/target"));
+    }
+    let mut release = ReleaseMobs::default();
+    for entry in data.content.entries {
+        if data.content.retired.contains(&entry.id) {
+            continue;
+        }
+        match entry.definition {
+            Definition::Rig(_) => {
+                let graph = data
+                    .rigs
+                    .remove(&entry.id)
+                    .ok_or_else(|| integrity("/registry/rigs"))?;
+                // A registry of an earlier compiler has none. That only
+                // matters to a mob that names a bone or a clip.
+                let motion = data.motions.remove(&entry.id).unwrap_or_default();
+                release.rigs.insert(entry.id, ReleaseRig { graph, motion });
+            }
+            Definition::Mob(mob) => {
+                release.mobs.insert(entry.id, (entry.key, mob));
+            }
+            _ => {}
+        }
+    }
+    let complete = release.mobs.values().all(|(_, mob)| {
+        release.rigs.get(&mob.model).is_some_and(|rig| {
+            let bones = mob
+                .hitboxes
+                .iter()
+                .filter_map(|hitbox| hitbox.bone.as_ref());
+            let clip = |name: &str| rig.motion.clips.iter().any(|clip| clip.name == name);
+            bones
+                .into_iter()
+                .all(|name| rig.motion.bones.contains_key(name))
+                && mob.animations.named().all(|(_, name)| clip(name))
+        })
+    });
+    if !complete {
+        return Err(integrity("/registry/motions"));
+    }
+    Ok(release)
 }
 
 /// Load the sounds and emitters from a release's private registry artifact

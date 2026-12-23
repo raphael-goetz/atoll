@@ -12,6 +12,7 @@ mod hud;
 mod item_behaviors;
 mod items;
 mod menus;
+mod mobs;
 mod proxy;
 mod reservations;
 mod sounds;

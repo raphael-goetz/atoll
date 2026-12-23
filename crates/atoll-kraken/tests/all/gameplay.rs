@@ -4,7 +4,8 @@ use atoll_kraken::{
     DraftEdit, Kraken, Schema,
     builtin::{
         BLOCK, BindingCatalog, FONT, FURNITURE, GAME, HUD, ITEM, KIT, MAP, MENU, MESSAGE, MOB,
-        MOTD, NETWORK_SETTINGS, NPC, REWARD, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, TAB_LIST,
+        MOTD, NETWORK_SETTINGS, NPC, REWARD, RIG, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER,
+        TAB_LIST,
     },
 };
 use atoll_store::{ReadTransaction, Storage, Store};
@@ -33,6 +34,7 @@ fn upgrade_preserves_all_existing_definitions_and_rolls_back_a_late_conflict() -
         BLOCK,
         FONT,
         HUD,
+        RIG,
         MOB,
         SOUND,
         SOUND_EMITTER,

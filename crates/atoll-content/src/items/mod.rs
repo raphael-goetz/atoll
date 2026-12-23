@@ -317,6 +317,18 @@ pub struct UseCooldown {
 }
 
 impl Item {
+    /// Pieces in one full stack, as the installed item has it.
+    pub(crate) fn stack_limit(&self) -> u8 {
+        let components = &self.components;
+        components.max_stack_size.unwrap_or_else(|| {
+            if components.durability.is_some() {
+                1
+            } else {
+                material(&self.material).map_or(64, |base| base.max_stack_size)
+            }
+        })
+    }
+
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
         inspect_tooltip(cx, &self.display_name, &self.lore);
         if self.translations.len() > 64 {

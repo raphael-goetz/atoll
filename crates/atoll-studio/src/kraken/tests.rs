@@ -414,6 +414,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
             "atoll.block",
             "atoll.font",
             "atoll.hud",
+            "atoll.rig",
             "atoll.mob",
             "atoll.sound",
             "atoll.sound_emitter",

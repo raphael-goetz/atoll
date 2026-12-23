@@ -19,6 +19,7 @@ pub mod items;
 mod lighting;
 mod lobby;
 mod menus;
+pub mod mobs;
 mod packs;
 mod settings;
 mod sounds;
@@ -258,6 +259,8 @@ impl Engine {
         let saved_blocks = Arc::clone(&blocks);
         let furniture = Arc::new(furniture::Slot::default());
         let saved_furniture = Arc::clone(&furniture);
+        let mobs = Arc::new(mobs::Slot::default());
+        let saved_mobs = Arc::clone(&mobs);
         let next_local_client = Arc::new(AtomicU64::new(u64::MAX));
         let local_clients = Arc::clone(&next_local_client);
         let task = tokio::spawn(async move {
@@ -291,6 +294,7 @@ impl Engine {
             if let Some(records) = saved_furniture.hold() {
                 records.close()?;
             }
+            saved_mobs.close()?;
             tokio::task::spawn_blocking(move || {
                 Arc::try_unwrap(storage)
                     .map_err(|_| {
@@ -310,6 +314,7 @@ impl Engine {
             storage: active_storage,
             blocks,
             furniture,
+            mobs,
             arena,
             items,
             outcome: None,
@@ -356,6 +361,7 @@ pub struct RunningEngine {
     storage: Weak<storage::Storage>,
     blocks: Arc<blocks::Slot>,
     furniture: Arc<furniture::Slot>,
+    mobs: Arc<mobs::Slot>,
     arena: Option<Arc<arena::Arena>>,
     items: Arc<items::ItemRuntime>,
     outcome: Option<SaveOutcome>,
@@ -409,6 +415,7 @@ impl RunningEngine {
         let server = Arc::clone(&self.server);
         let blocks = Arc::clone(&self.blocks);
         let furniture = Arc::clone(&self.furniture);
+        let mobs = Arc::clone(&self.mobs);
         let receipt = self.commands().try_enqueue(move |_| {
             let Some(writer) = &storage.writer else {
                 return Ok(SaveOutcome::Discarded);
@@ -423,6 +430,7 @@ impl RunningEngine {
                     if let Some(records) = &records {
                         records.save().map_err(|e| e.to_string())?;
                     }
+                    mobs.save().map_err(|e| e.to_string())?;
                     storage.publish().map_err(|e| e.to_string())
                 }))
                 .map_err(EngineError::Checkpoint)

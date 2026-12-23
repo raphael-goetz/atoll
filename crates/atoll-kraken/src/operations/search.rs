@@ -453,7 +453,7 @@ fn install_catalog(
     tx: &impl ReadTransaction,
     cms: &Kraken,
     actor: Actor,
-    schemas: Vec<Schema>,
+    mut schemas: Vec<Schema>,
 ) -> Result<Prepared<Installed>> {
     actor.require_staff()?;
     let n = cms.network;
@@ -461,11 +461,15 @@ fn install_catalog(
     for def in &schemas {
         def.check()?;
         match tx.get(storage::SCHEMAS, &(n, def.id.clone(), def.version))? {
+            // Versions are immutable. A network keeps the mob definition of an
+            // earlier build and still gets the schemas it lacks.
+            Some(_) if def.id == builtin::MOB => (),
             Some(saved) if !def.matches_saved(&saved.value) => return Err(def.conflict()),
             Some(_) => (),
             None => added.push(def.id.clone()),
         }
     }
+    schemas.retain(|def| def.id != builtin::MOB || added.contains(&def.id));
     let version = schemas.iter().map(|schema| schema.version).max();
     let mut impact = impact(n, json!({"add":added, "version":version}));
     impact.recovery =

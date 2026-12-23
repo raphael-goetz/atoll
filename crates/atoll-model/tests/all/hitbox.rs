@@ -49,8 +49,10 @@ fn each_mismatch_has_its_own_refusal() {
     let hit = Hit {
         hitbox: 0,
         distance: 2.,
+        sight: ahead[0],
     };
     assert_eq!(boxes.check(&valid), Ok(hit));
+    assert_eq!(hit.ray(), [[0.; 3], [0., 0., 2.]]);
     let cases = [
         (
             Attempt {
@@ -200,6 +202,7 @@ fn authored_bone_names_resolve_or_are_refused() {
             min: [0.; 3],
             max: [1.; 3],
             bone: name.map(str::to_owned),
+            damage: 1.,
         };
         HitboxShape::resolve(&source, &rig, &bones).map(|shape| shape.node)
     };
