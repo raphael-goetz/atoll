@@ -130,6 +130,21 @@ impl atoll_ops::social::PlayerReferences for crate::Authenticator {
             .store
             .read(|tx| Ok(tx.get(REFERENCES, &(network, player))?.is_some()))?)
     }
+
+    fn names(&self, network: NetworkId, player: PlayerRef) -> Result<Vec<String>, ApiError> {
+        Ok(self
+            .store
+            .read(|tx| match tx.get(REFERENCES, &(network, player))? {
+                Some(row) => Ok(known_names(
+                    tx,
+                    Subject {
+                        network,
+                        player: row.value,
+                    },
+                )?),
+                None => Ok(Vec::new()),
+            })?)
+    }
 }
 
 fn random<const N: usize>() -> Result<[u8; N], ApiError> {

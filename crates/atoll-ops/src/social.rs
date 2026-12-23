@@ -41,6 +41,10 @@ pub trait Directory: Send + Sync + 'static {
 pub trait PlayerReferences: Send + Sync + 'static {
     /// Whether the opaque reference belongs to a player of this network.
     fn known(&self, network: NetworkId, player: PlayerRef) -> Result<bool, ApiError>;
+
+    /// Every retained name of the player, so that callers can remove them
+    /// from text. Empty for an unknown player. Never show the result.
+    fn names(&self, network: NetworkId, player: PlayerRef) -> Result<Vec<String>, ApiError>;
 }
 
 fn denied() -> ApiError {

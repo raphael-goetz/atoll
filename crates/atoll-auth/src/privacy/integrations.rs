@@ -81,6 +81,7 @@ mod tests {
         Annotation {
             number: 0,
             advisory: true,
+            evidence: false,
             assessment: Assessment {
                 score: 40,
                 labels: vec![Label::Spam],

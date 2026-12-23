@@ -260,6 +260,18 @@ pub(crate) fn running(tx: &impl ReadTransaction, name: &str) -> Result<bool, Api
     Ok(false)
 }
 
+/// State of a job and, once it failed, the code of its diagnostic. For domain
+/// views with their own access check. `None` once the record was pruned.
+pub(crate) fn outcome(
+    tx: &impl ReadTransaction,
+    id: JobId,
+) -> Result<Option<(State, Option<ErrorCode>)>, ApiError> {
+    Ok(tx.get(JOBS, &id)?.map(|row| {
+        let job = row.value.job;
+        (job.state, job.diagnostic.map(|error| error.code))
+    }))
+}
+
 fn history(tx: &impl ReadTransaction, subject: &str) -> Result<Vec<JobId>, ApiError> {
     Ok(tx
         .get(HISTORY, subject)?

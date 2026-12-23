@@ -192,6 +192,13 @@ impl atoll_ops::moderation_staff::StaffAccounts for crate::Authenticator {
             .store
             .read(|tx| Ok(tx.get(ACCOUNTS, &account)?.is_some()))?)
     }
+
+    fn names(&self, account: AccountId) -> Result<Vec<String>, ApiError> {
+        let row = self.store.read(|tx| tx.get(ACCOUNTS, &account))?;
+        Ok(row.map_or_else(Vec::new, |row| {
+            vec![row.value.handle, row.value.display_name]
+        }))
+    }
 }
 
 impl Query<ListAccounts> for Service {

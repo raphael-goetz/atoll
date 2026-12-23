@@ -225,14 +225,20 @@ fn status(settings: Option<Settings>, usage: Ledger) -> Status {
 }
 
 pub(crate) fn load(store: &Store, network: &str) -> Result<(Option<Settings>, Ledger), ApiError> {
-    Ok(store.read(|tx| {
-        Ok((
-            tx.get(SETTINGS, network)?.map(|row| row.value),
-            tx.get(LEDGER, network)?
-                .map(|row| row.value)
-                .unwrap_or_default(),
-        ))
-    })?)
+    Ok(store.read(|tx| Ok(load_in(tx, network)?))?)
+}
+
+/// The same inside a transaction of the caller.
+pub(crate) fn load_in(
+    tx: &impl ReadTransaction,
+    network: &str,
+) -> Result<(Option<Settings>, Ledger), ApiError> {
+    Ok((
+        tx.get(SETTINGS, network)?.map(|row| row.value),
+        tx.get(LEDGER, network)?
+            .map(|row| row.value)
+            .unwrap_or_default(),
+    ))
 }
 
 /// The provider other approvals refer to: its kind, its origin (scheme, host
