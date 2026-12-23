@@ -6,3 +6,4 @@ mod hud;
 mod items;
 mod materials;
 mod rich_text;
+mod sounds;

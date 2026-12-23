@@ -222,17 +222,22 @@ fn failure(error: &atoll_types::ApiError) -> AssistantReply {
     }
 }
 
-/// Link a staged item to its typed editor. Other kinds keep the generic editor.
-fn item_editor(
+/// Link a staged entry to its editor: typed for an item, generic for a menu.
+fn staged_editor(
     network: Option<atoll_types::NetworkId>,
     environment: &str,
     input: &Value,
     staged: &Value,
     output: &Value,
-) -> Option<crate::Route> {
+) -> Option<(crate::Route, &'static str)> {
     let entry = output["entry_id"].as_str()?;
     let draft_id = input["draft_id"].as_str()?;
-    (staged["kind"] == "item").then(|| crate::Route::Kraken {
+    let label = match staged["kind"].as_str()? {
+        "item" => "Open the staged item in the item editor",
+        "menu" => "Open the staged menu in the entry editor",
+        _ => return None,
+    };
+    let route = crate::Route::Kraken {
         network: network.map(|id| id.to_string()),
         environment: (environment != "dev").then(|| environment.to_owned()),
         screen: Some("entry".into()),
@@ -240,7 +245,8 @@ fn item_editor(
         version: None,
         entry: Some(entry.to_owned()),
         draft: Some(draft_id.to_owned()),
-    })
+    };
+    Some((route, label))
 }
 
 /// Where the drawer stands between a turn and its applied plan.
@@ -350,7 +356,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
     let mut pending = use_signal(|| false);
     let mut applying = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    let mut editor = use_signal(|| None::<crate::Route>);
+    let mut editor = use_signal(|| None::<(crate::Route, &'static str)>);
     let session = try_consume_context::<crate::workspace::Session>();
     let network = session.as_ref().and_then(|s| s.network);
     let catalog = session.map(|s| s.catalog);
@@ -463,7 +469,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                 Next::Done(staged) => {
                     let note = applied_note(staged.is_some());
                     editor.set(staged.and_then(|staged| {
-                        item_editor(network, &environment(), &current["input"], &staged, &output)
+                        staged_editor(network, &environment(), &current["input"], &staged, &output)
                     }));
                     exchanges.write().push(AssistantExchange {
                         prompt: format!("Apply {operation}"),
@@ -509,7 +515,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                     Link { id: "studio-tern-setup", class: "ui-nav-link", to: settings::route(network),
                         onclick: move |_| on_dismiss.call(()), "Set up {ASSISTANT_NAME}" }
                 }) }
-            if let Some(to) = editor() { Link { class: "ui-nav-link", to, "Open the staged item in the item editor" } }
+            if let Some((to, label)) = editor() { Link { class: "ui-nav-link", to, {label} } }
         }
     }
 }
@@ -534,17 +540,22 @@ mod tests {
     }
 
     #[test]
-    fn a_staged_item_links_to_the_item_editor() {
+    fn a_staged_item_or_menu_links_to_its_editor() {
         let item = json!({"kind":"item","key":"demo:sword"});
         let input = json!({"draft_id":"d1"});
         let output = json!({"entry_id":"e1"});
-        let route = item_editor(None, "staging", &input, &item, &output).unwrap();
+        let (route, label) = staged_editor(None, "staging", &input, &item, &output).unwrap();
+        assert_eq!(label, "Open the staged item in the item editor");
         assert_eq!(
             route.to_string(),
             "/operations/kraken?environment=staging&screen=entry&entry=e1&draft=d1"
         );
+        let menu = json!({"kind":"menu"});
+        let (same, label) = staged_editor(None, "staging", &input, &menu, &output).unwrap();
+        assert_eq!(same.to_string(), route.to_string());
+        assert_eq!(label, "Open the staged menu in the entry editor");
         let mob = json!({"kind":"mob"});
-        assert!(item_editor(None, "dev", &input, &mob, &output).is_none());
+        assert!(staged_editor(None, "dev", &input, &mob, &output).is_none());
     }
 
     fn planned(operation: &str) -> Value {

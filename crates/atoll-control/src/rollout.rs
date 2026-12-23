@@ -184,6 +184,9 @@ pub enum GateFailure {
     Startup,
     /// The new lifetime failed or exited.
     Exited,
+    /// The new lifetime was drained or stopped on request, such as by a
+    /// shutdown of its host. This says nothing about the revision.
+    Interrupted,
     /// The old writer stopped without a verified checkpoint.
     Checkpoint,
     /// An operator requested the rollback.
@@ -648,8 +651,11 @@ fn gate(
     let Some(i) = instance.filter(|i| lifetime.matches(&i.assignment)) else {
         return Gate::Fail(GateFailure::Exited);
     };
-    if i.phase.terminal() || i.assignment.intent != Intent::Run {
+    if i.phase == Phase::Failed {
         return Gate::Fail(GateFailure::Exited);
+    }
+    if i.phase.terminal() || i.assignment.intent != Intent::Run {
+        return Gate::Fail(GateFailure::Interrupted);
     }
     if let Some(failure) = i.serving_runtime(now).and_then(|r| limits.failure(r)) {
         return Gate::Fail(failure.into());
@@ -869,7 +875,12 @@ pub(crate) fn check_report(
         .and_then(|g| g.rollout.as_ref())
         .is_some_and(|r| r.replacement(a));
     if replacement && phase.terminal() {
-        return roll_back(s, a.group_id, GateFailure::Exited, Some(Lifetime::of(a))).map(Some);
+        let gate = if phase == Phase::Stopped {
+            GateFailure::Interrupted
+        } else {
+            GateFailure::Exited
+        };
+        return roll_back(s, a.group_id, gate, Some(Lifetime::of(a))).map(Some);
     }
     Ok(None)
 }
@@ -890,6 +901,13 @@ pub struct BeginRollout {
     pub revision: u64,
     /// Canary, batch size, gates and migration declaration.
     pub settings: RolloutSettings,
+    /// The Kraken environment whose release this rollout brings, so that the
+    /// group keeps following it. Set by the installation's controller, and
+    /// refused when the group no longer follows that environment. A manual
+    /// rollout to another content release stops the group from following, or
+    /// the controller would undo it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub following: Option<String>,
 }
 
 impl Change for BeginRollout {
@@ -920,6 +938,11 @@ impl Change for BeginRollout {
                 "Finish the pending deployment and remove the manual override first",
             ));
         }
+        if self.following.is_some()
+            && self.following.as_ref() != group.content.as_ref().map(|c| &c.follow)
+        {
+            return Err(conflict("The group no longer follows this environment"));
+        }
         if group.revision != self.expected_revision || group.revision == self.revision {
             return Err(conflict(
                 "Check the current and proposed template revisions",
@@ -928,6 +951,7 @@ impl Change for BeginRollout {
         let before = s.desired.manifest(group.template_id, group.revision)?;
         let after = s.desired.manifest(group.template_id, self.revision)?;
         let strategy = compatible(&group, before, after, self.settings)?;
+        let repinned = before.content_release != after.content_release;
         // Both the rollback and the upgrade inputs must stay verifiable.
         before.validate_runtime(store, self.network_id)?;
         after.validate_runtime(store, self.network_id)?;
@@ -968,13 +992,28 @@ impl Change for BeginRollout {
             rollout.status = RolloutStatus::Completed;
             group_mut(&mut s, self.group_id)?.revision = self.revision;
         }
+        let mut unfollowed = None;
         let output = {
             let g = group_mut(&mut s, self.group_id)?;
             g.rollout = Some(rollout);
+            if self.following.is_some() {
+                if let Some(policy) = &mut g.content {
+                    policy.retry = false;
+                }
+            } else if repinned {
+                unfollowed = g.content.take();
+            }
             g.clone()
         };
         s.dirty = true;
         let mut impact = effects.finish(output.rollout.as_ref());
+        if let Some(policy) = unfollowed {
+            impact.changes["content"] = json!({"before": policy.follow, "after": null});
+            impact.warnings.push(format!(
+                "The target revision pins another content release, so the group stops following {}. Call group.content.set to follow it again",
+                policy.follow
+            ));
+        }
         impact.migration = Some(migration_note(strategy, self.settings.migration));
         impact.recovery.push(
             "Plan group.rollout.rollback to restore the previous revision at any time".into(),
@@ -1056,7 +1095,14 @@ pub fn pending_rollouts(
     let mut pending = BTreeMap::new();
     if let Some(networks) = tx.get(crate::repository::NETWORKS, &())? {
         for &network_id in networks.value.keys() {
-            let s = Snapshot::load(tx, network_id)?;
+            // One unreadable network must not stop the rollouts of the others.
+            let s = match Snapshot::load(tx, network_id) {
+                Ok(s) => s,
+                Err(error) => {
+                    tracing::error!(network = %network_id, code = ?error.code, "deployment state unreadable, its rollouts wait");
+                    continue;
+                }
+            };
             for group in s.desired.groups.values() {
                 if !group.rollout.as_ref().is_some_and(Rollout::running) {
                     continue;
@@ -1362,7 +1408,7 @@ impl Change for RollbackRollout {
             }
             Some(RolloutStatus::Completed) => {
                 return Err(conflict(
-                    "Begin another rollout to the previous revision instead",
+                    "Begin another rollout to the previous revision instead. If that pins another content release, the group stops following its Kraken environment",
                 ));
             }
             _ => return Err(conflict("No running rollout for this group")),

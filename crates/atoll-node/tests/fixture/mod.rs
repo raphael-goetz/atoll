@@ -16,6 +16,8 @@ use tokio::net::TcpListener;
 #[derive(Deserialize)]
 struct Launch {
     instance: atoll_types::InstanceId,
+    template: atoll_types::TemplateId,
+    map: Option<atoll_world::MapId>,
     generation: u64,
     port: u16,
     steady: atoll_control::Resources,
@@ -43,6 +45,7 @@ fn settings() -> io::Result<u16> {
     );
     for (name, value) in [
         ("ATOLL_INSTANCE_ID", launch.instance.to_string()),
+        ("ATOLL_TEMPLATE_ID", launch.template.to_string()),
         ("ATOLL_GENERATION", launch.generation.to_string()),
         ("TOKIO_WORKER_THREADS", threads.to_string()),
         ("RAYON_NUM_THREADS", threads.to_string()),
@@ -52,6 +55,9 @@ fn settings() -> io::Result<u16> {
                 "incorrect process identity or worker count",
             ));
         }
+    }
+    if env::var("ATOLL_MAP_ID").ok() != launch.map.map(|id| id.to_string()) {
+        return Err(io::Error::other("incorrect map identity"));
     }
     if env::vars_os().any(|(name, _)| name.to_string_lossy().contains("TOKEN")) {
         return Err(io::Error::other("unexpected inherited credential"));

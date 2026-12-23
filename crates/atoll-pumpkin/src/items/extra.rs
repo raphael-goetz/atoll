@@ -216,13 +216,13 @@ mod tests {
     fn movement_checks_the_whole_stack_and_creative_writes_reject_nested_copies() {
         use crate::items::{Hook, Installed, ItemHook, ItemRuntime};
         use pumpkin_data::data_component_impl::{BundleContentsImpl, ItemModelImpl};
-        use std::sync::{Arc, Mutex, RwLock};
+        use std::sync::{Arc, RwLock};
 
         let release = Installed::prepare(None, Arc::new(registry()), "en").unwrap();
         let original = release.stack(id(1), 1).unwrap();
         let hook = Hook(Arc::new(ItemRuntime {
             registry: RwLock::new(Some(Arc::new(release))),
-            listeners: Mutex::new(Vec::new()),
+            ..ItemRuntime::default()
         }));
         assert!(hook.allow_move(&original));
         assert!(!hook.allow_creative(&original));
@@ -252,6 +252,56 @@ mod tests {
             selected_item: -1,
         });
         assert!(!hook.allow_creative(&bundle));
+    }
+
+    #[test]
+    fn a_crossbow_keeps_only_a_load_that_the_engine_makes() {
+        use crate::items::Installed;
+        use atoll_content::ItemIdentity;
+        use pumpkin_data::data_component_impl::ChargedProjectilesImpl;
+        use std::{collections::BTreeMap, sync::Arc};
+
+        let set: ContentSet = serde_json::from_value(json!({
+            "assets": {"port:model.json": "a".repeat(64)},
+            "entries": [{"id": id(1), "key": "port:bow", "schema_version": 1, "definition": {
+                "kind": "item", "data": {
+                    "material": "minecraft:crossbow", "display_name": [{"text": "Bow"}],
+                    "model": {"path": "port:model.json", "hash": "a".repeat(64)}
+                }
+            }}]
+        }))
+        .unwrap();
+        let selectors = BTreeMap::from([(id(1), "port:bow".parse().unwrap())]);
+        let registry = ItemRegistry::compile(&set, &selectors).unwrap();
+        let release = Installed::prepare(None, Arc::new(registry), "en").unwrap();
+        let identity = ItemIdentity {
+            id: id(1),
+            schema_version: 1,
+        };
+        let empty = release.stack(id(1), 1).unwrap();
+        let load = |projectiles: &[ItemStack]| {
+            let mut stack = empty.clone();
+            stack.set_data_component(ChargedProjectilesImpl {
+                projectiles: projectiles.iter().filter_map(ItemStack::to_nbt).collect(),
+            });
+            stack
+        };
+        for projectile in [&Item::ARROW, &Item::FIREWORK_ROCKET] {
+            let mut stack = load(&[ItemStack::new(1, projectile)]);
+            assert!(release.matches(identity, &stack));
+            stack.set_damage(3);
+            assert!(release.matches(identity, &stack));
+        }
+        let arrow = || ItemStack::new(1, &Item::ARROW);
+        for forged in [
+            load(&[ItemStack::new(1, &Item::STONE)]),
+            load(&[ItemStack::new(2, &Item::ARROW)]),
+            load(&[arrow(), arrow()]),
+        ] {
+            assert!(!release.matches(identity, &forged));
+            let refreshed = release.canonical(identity, &forged).unwrap();
+            assert!(same_stack(&refreshed, &empty));
+        }
     }
 
     #[test]

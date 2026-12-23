@@ -32,6 +32,7 @@
 //! # }
 //! ```
 
+mod interactions;
 mod items;
 mod session;
 mod terrain;
@@ -52,6 +53,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub use atoll_wire::PROTOCOL_VERSION;
+pub use interactions::InteractionChange;
 
 /// Player identity and connection settings.
 #[derive(Clone, Debug)]
@@ -60,11 +62,17 @@ pub struct BotOptions {
     pub name: String,
     /// Handshake protocol. Override the pin to test a server's version rejection.
     pub protocol: i32,
+    /// Emit [`BotEvent::Effect`] for damage, equipment, entity state and sounds.
+    /// Off for load tests, where crowds produce many of them.
+    pub observe_effects: bool,
     /// Deadline for initial connection and for each subsequent reconfiguration.
     pub connect_timeout: Duration,
     /// Include decoded chunk coordinates and the original packet in the event stream.
     /// Off for load tests so idle bots do not retain terrain.
     pub observe_chunks: bool,
+    /// Report every sound packet as [`BotEvent::Heard`]. Off by default
+    /// because worlds with mobs send many.
+    pub observe_sounds: bool,
     /// One sequence of replies per resource pack push, in wire order across
     /// all phases and switches. Empty or exhausted scripts leave pushes
     /// unanswered. For a cached pack use `vec![vec![Status::Loaded]]`.
@@ -82,8 +90,10 @@ impl Default for BotOptions {
         Self {
             name: "AtollBot".into(),
             protocol: PROTOCOL_VERSION,
+            observe_effects: false,
             connect_timeout: Duration::from_secs(10),
             observe_chunks: false,
+            observe_sounds: false,
             pack_responses: Vec::new(),
             lenient: false,
             auto_respawn: true,
@@ -233,6 +243,8 @@ pub enum BotEvent {
     },
     /// An inventory slot, window or item cooldown update.
     Item(atoll_wire::items::ItemPacket),
+    /// Something this client sees or hears, when effect observation is enabled.
+    Effect(atoll_wire::effects::Effect),
     /// An item display entered view, such as one bone of a rigged actor.
     DisplaySpawned {
         /// Entity ID within this world.
@@ -242,6 +254,14 @@ pub enum BotEvent {
         /// Anchor coordinates.
         position: [f64; 3],
     },
+    /// An entity other than a player or an item display entered view, such as
+    /// a mob, a dropped item or a projectile.
+    OtherSpawned {
+        /// Entity ID within this world.
+        entity_id: i32,
+        /// Vanilla entity key without namespace, such as `slime`.
+        kind: &'static str,
+    },
     /// Item display fields changed.
     DisplayData {
         /// Entity ID within this world.
@@ -249,6 +269,8 @@ pub enum BotEvent {
         /// Fields present in the update.
         data: atoll_wire::DisplayData,
     },
+    /// A clickable box of an actor entered view, changed its size or moved.
+    Interaction(InteractionChange),
     /// The server released these entity IDs.
     EntitiesRemoved(Vec<i32>),
     /// The server changed this client's game mode (0 survival, 1 creative,
@@ -259,6 +281,8 @@ pub enum BotEvent {
     Camera(i32),
     /// An action bar, title, boss bar or sidebar packet as a stock client gets it.
     Hud(atoll_wire::hud::HudPacket),
+    /// A sound started or stopped, with [`BotOptions::observe_sounds`].
+    Heard(atoll_wire::sounds::SoundPacket),
     /// The bot entered a world, its health changed, or the server opened the
     /// death screen or showed text above its hotbar. That text follows as a
     /// system message too. Health of zero or less means the bot died.

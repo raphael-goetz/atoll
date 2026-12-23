@@ -3,6 +3,8 @@
 
 #[path = "control/actors.rs"]
 mod actors;
+#[path = "control/content.rs"]
+mod content;
 #[path = "control/deploy.rs"]
 mod deploy;
 #[path = "control/items.rs"]
@@ -334,7 +336,11 @@ impl Fixture {
     }
 
     async fn with_replicas(host: &Host, capacity: Value, distro: &str, replicas: u32) -> Self {
-        Self::with_game(host, capacity, distro, replicas, None).await
+        Self::build(host, "test", capacity, distro, replicas, None).await
+    }
+
+    async fn named(host: &Host, name: &str, capacity: Value, distro: &str, replicas: u32) -> Self {
+        Self::build(host, name, capacity, distro, replicas, None).await
     }
 
     /// A template that pins `game` under the name `ring`, or none.
@@ -345,12 +351,23 @@ impl Fixture {
         replicas: u32,
         game: Option<atoll_store::BlobId>,
     ) -> Self {
+        Self::build(host, "test", capacity, distro, replicas, game).await
+    }
+
+    async fn build(
+        host: &Host,
+        name: &str,
+        capacity: Value,
+        distro: &str,
+        replicas: u32,
+        game: Option<atoll_store::BlobId>,
+    ) -> Self {
         let op = host.operator();
         let created = op
             .change(
                 "network.create",
                 json!({
-                    "name":"test","budget":{"cpu_millis":8000,"memory_mib":8192}
+                    "name":name,"budget":{"cpu_millis":8000,"memory_mib":8192}
                 }),
             )
             .await;

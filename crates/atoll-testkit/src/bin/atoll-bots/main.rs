@@ -277,6 +277,7 @@ impl House {
         let options = BotOptions {
             connect_timeout: CONNECT,
             pack_responses: vec![answer; PACKS],
+            observe_sounds: true,
             lenient: true,
             auto_respawn: false,
             ..BotOptions::named(name)

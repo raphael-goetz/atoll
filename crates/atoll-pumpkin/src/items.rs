@@ -7,8 +7,9 @@
 //! registry on join, so renames and tooltip edits reach saved stacks while the
 //! identity stays fixed. See `docs/architecture/items.md`.
 
+mod clicks;
 #[cfg(test)]
-mod containers;
+pub(crate) mod containers;
 mod extra;
 
 use std::{
@@ -23,31 +24,45 @@ use atoll_content::{
 use atoll_types::{PlayerId, ReleaseId};
 use pumpkin_core::{
     entity::player::Player,
-    item::hooks::{ItemAction, ItemHook},
-    plugin::{BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent},
+    item::{
+        hooks::{ItemAction, ItemHook},
+        items::projectile_weapon::ProjectileWeaponItem,
+    },
+    net::ClientPlatform,
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler,
+        player::{
+            player_interact_at_entity::PlayerInteractAtEntityEvent, player_login::PlayerLoginEvent,
+        },
+    },
     server::Server,
 };
 use pumpkin_data::{
     data_component::DataComponent,
     data_component_impl::{
-        CustomDataImpl, CustomNameImpl, DamageImpl, DataComponentImpl, ItemModelImpl, LoreImpl,
-        read_data,
+        ChargedProjectilesImpl, CustomDataImpl, CustomNameImpl, DamageImpl, DataComponentImpl,
+        ItemModelImpl, LoreImpl, read_data,
     },
     item::Item,
     item_stack::ItemStack,
 };
-use pumpkin_inventory::Inventory;
+use pumpkin_inventory::{Inventory, player::player_inventory::PlayerInventory};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_util::{permission::PermissionLvl, text::TextComponent};
+use pumpkin_protocol::{
+    codec::item_stack_seralizer::ItemStackSerializer, java::client::play::CSetPlayerInventory,
+};
+use pumpkin_util::{Hand, permission::PermissionLvl, text::TextComponent};
 use uuid::Uuid;
 
 use crate::RunningEngine;
+use clicks::{Clicks, Outcome, TickEnd};
 
 pub use atoll_wire::items::SlotStack;
 
 const ID: &str = "atoll:id";
 const SCHEMA: &str = "atoll:schema_version";
 const INERT: &str = "atoll:inert";
+const ICON: &str = "atoll:menu_icon";
 /// Model shown for a stack whose definition is retired or unknown.
 pub const RETIRED_MODEL: &str = "minecraft:barrier";
 
@@ -124,6 +139,20 @@ fn classify(stack: &ItemStack) -> Classified {
         },
         _ => Classified::Malformed,
     }
+}
+
+/// Mark a menu icon that borrows a custom item's model. It has no identity, so
+/// it counts as malformed and is never usable, and a client cannot create it.
+pub(crate) fn icon() -> CustomDataImpl {
+    let mut data = NbtCompound::new();
+    data.put_byte(ICON, 1);
+    CustomDataImpl::new(data)
+}
+
+fn is_icon(stack: &ItemStack) -> bool {
+    stack
+        .get_data_component::<CustomDataImpl>()
+        .is_some_and(|data| data.data.child_tags.len() == 1 && data.data.get_byte(ICON).is_some())
 }
 
 fn component(id: DataComponent, data: Box<dyn DataComponentImpl>) -> ComponentEntry {
@@ -363,8 +392,9 @@ fn own_group(model: Option<&Key>, id: ContentId) -> String {
     )
 }
 
-/// A canonical stack with the server-recorded wear of `damage`. Wear is the
-/// only mutable state a custom stack carries. It is valid only below the
+/// A canonical stack with the server-recorded wear of `damage`. Wear and the
+/// load of a crossbow are the only mutable state a custom stack carries. Wear
+/// is valid only below the
 /// definition's durability, so neither a refresh nor a release switch can
 /// repair, break or invent it. Clients cannot write it: creative input of
 /// custom stacks is refused, and every other path copies server stacks.
@@ -379,6 +409,36 @@ fn worn(canonical: ItemStack, damage: i32) -> Option<ItemStack> {
     let mut stack = canonical;
     stack.set_data_component(DamageImpl { damage });
     Some(stack)
+}
+
+/// `canonical` with the projectile that the engine loaded into the crossbow
+/// `stack`: one arrow or firework rocket. Anything else is no valid load and is
+/// left out, so the stack does not match and a refresh unloads it. Clients
+/// cannot write a load, for the same reason as wear.
+fn loaded(mut canonical: ItemStack, stack: &ItemStack) -> ItemStack {
+    let load = stack
+        .patch
+        .iter()
+        .find(|(id, _)| *id == DataComponent::ChargedProjectiles)
+        .and_then(|(_, data)| data.as_ref());
+    let one_projectile = stack
+        .get_data_component::<ChargedProjectilesImpl>()
+        .is_some_and(|charged| match charged.projectiles.as_slice() {
+            [projectile] => ItemStack::read_item_stack(projectile).is_some_and(|projectile| {
+                projectile.item_count == 1
+                    && ProjectileWeaponItem::is_arrow_or_firework(projectile.item)
+            }),
+            _ => false,
+        });
+    if let Some(load) = load
+        && canonical.item.id == Item::CROSSBOW.id
+        && one_projectile
+    {
+        canonical
+            .patch
+            .push((DataComponent::ChargedProjectiles, Some(load.clone())));
+    }
+    canonical
 }
 
 /// The defined fallback for a retired or unknown definition. Material, count,
@@ -487,7 +547,7 @@ pub trait ItemListener: Send + Sync {
 
 /// Encode every definition off the tick thread before publishing a release.
 /// Never advertise a registry if a Java component cannot be represented.
-struct Installed {
+pub(crate) struct Installed {
     release: Option<ReleaseId>,
     registry: Arc<ItemRegistry>,
     templates: BTreeMap<ContentId, ItemStack>,
@@ -495,16 +555,27 @@ struct Installed {
 }
 
 impl Installed {
-    fn prepare(
+    pub(crate) fn prepare(
         release: Option<ReleaseId>,
         registry: Arc<ItemRegistry>,
         locale: &str,
+    ) -> Result<Self, ItemError> {
+        Self::prepare_only(release, registry, locale, |_| true)
+    }
+
+    /// Encode only the `wanted` definitions. Every other item stays unknown, so
+    /// one that the engine cannot encode does not fail the ones in use.
+    pub(crate) fn prepare_only(
+        release: Option<ReleaseId>,
+        registry: Arc<ItemRegistry>,
+        locale: &str,
+        wanted: impl Fn(ContentId) -> bool,
     ) -> Result<Self, ItemError> {
         let locale =
             atoll_content::rich_text::normalize_locale(locale).ok_or(StackError::InvalidLocale)?;
         let mut templates = BTreeMap::new();
         let mut selectors = BTreeSet::new();
-        for item in registry.iter() {
+        for item in registry.iter().filter(|item| wanted(item.id)) {
             let stack = registry.stack(item.id, 1, &locale)?;
             templates.insert(item.id, encode_inner(&registry, &locale, &stack, 0)?);
             // Items without a model reserve nothing: their stacks carry no
@@ -521,7 +592,7 @@ impl Installed {
         })
     }
 
-    fn stack(&self, id: ContentId, count: u8) -> Result<ItemStack, StackError> {
+    pub(crate) fn stack(&self, id: ContentId, count: u8) -> Result<ItemStack, StackError> {
         let template = self.templates.get(&id).ok_or(StackError::UnknownId)?;
         if count == 0 || count > template.get_max_stack_size() {
             return Err(StackError::Count);
@@ -552,7 +623,7 @@ impl Installed {
     }
 
     /// The stack this release defines for a saved or held stack: the same ID
-    /// and count, the template's components and the stack's valid wear.
+    /// and count, the template's components and the stack's valid wear and load.
     /// `None` when the definition is absent, incompatible or cannot hold
     /// the count or wear.
     fn canonical(&self, identity: ItemIdentity, stack: &ItemStack) -> Option<ItemStack> {
@@ -560,18 +631,39 @@ impl Installed {
             .get(identity.id)
             .filter(|item| item.schema_version == identity.schema_version)?;
         let canonical = self.stack(identity.id, stack.item_count).ok()?;
-        worn(canonical, stack.get_damage())
+        worn(loaded(canonical, stack), stack.get_damage())
+    }
+}
+
+/// A refused event for a stack without a usable definition.
+fn refusal(player: &Player, action: ItemActionKind, item: ContentId) -> ItemEvent {
+    ItemEvent {
+        player: player.gameprofile.id,
+        item,
+        key: None,
+        action,
+        refused: Some(Refusal::Inert),
     }
 }
 
 /// Definitions and listeners shared by the hook and the login handler.
+#[derive(Default)]
 pub(crate) struct ItemRuntime {
     registry: RwLock<Option<Arc<Installed>>>,
     listeners: Mutex<Vec<Arc<dyn ItemListener>>>,
+    clicks: Clicks,
+}
+
+/// A use that passed every check, before its effects.
+pub(crate) struct Accepted {
+    event: ItemEvent,
+    /// Cooldown group and ticks, if the definition has a cooldown.
+    cooldown: Option<(String, i32)>,
+    consumable: bool,
 }
 
 impl ItemRuntime {
-    fn current(&self) -> Option<Arc<Installed>> {
+    pub(crate) fn current(&self) -> Option<Arc<Installed>> {
         self.registry
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -616,6 +708,7 @@ impl ItemRuntime {
         changed
     }
 
+    /// Decide one interaction of the engine hook and report it.
     fn decide(&self, player: &Player, action: &ItemAction, stack: &ItemStack) -> bool {
         let kind = match action {
             ItemAction::Use(_) | ItemAction::UseOnBlock(_) => ItemActionKind::Use,
@@ -623,37 +716,131 @@ impl ItemRuntime {
             ItemAction::Consume(_) => ItemActionKind::Consume,
             ItemAction::Equip(_) => ItemActionKind::Equip,
         };
+        // Vanilla items too: the interact event of a use may name a custom
+        // block, which must not swallow the throw of an ordinary pearl.
+        if matches!(action, ItemAction::Use(_)) {
+            self.clicks.seen_use(player);
+        }
         let (identity, inert) = match classify(stack) {
             Classified::Vanilla => return !self.reserved_model(stack),
             // An Atoll marker without a valid identity never gets behavior.
             Classified::Malformed => return false,
             Classified::Custom { identity, inert } => (identity, inert),
         };
-        let uuid = player.gameprofile.id;
-        let mut event = ItemEvent {
-            player: uuid,
-            item: identity.id,
-            key: None,
-            action: kind,
-            refused: Some(Refusal::Inert),
+        // The second packet of one right click repeats no decision.
+        let earlier = match action {
+            ItemAction::Use(hand) => self.clicks.on_use(player, *hand, identity.id),
+            _ => None,
         };
-        let (Some(active), Some(server)) = (self.current(), player.world().server.upgrade()) else {
-            self.emit(&event);
+        if earlier == Some(Outcome::Done) {
             return false;
+        }
+        let consuming = match action {
+            ItemAction::Consume(hand) => Some(*hand),
+            _ => None,
+        };
+        let checked = if consuming
+            .is_some_and(|hand| !same_stack(stack, &player.inventory().get_stack_in_hand(hand)))
+        {
+            Err(refusal(player, kind, identity.id))
+        } else {
+            let again = earlier == Some(Outcome::Accepted);
+            self.check(self.current(), player, kind, identity, inert, stack, again)
+        };
+        if let ItemAction::UseOnBlock(hand) = action {
+            let outcome = if checked.is_ok() {
+                Outcome::Accepted
+            } else {
+                Outcome::Done
+            };
+            self.clicks.on_block(player, *hand, identity.id, outcome);
+        }
+        let accepted = match checked {
+            Ok(accepted) => accepted,
+            Err(event) => {
+                self.emit(&event);
+                return false;
+            }
+        };
+        // The engine starts the cooldown of consumables when they finish. For
+        // other uses it follows the carrier's own use, which a running
+        // cooldown would block. A click on a block may still have that use
+        // ahead of it, in its second packet. If nobody is eating by then, the
+        // use alone starts the cooldown of a consumable.
+        let meal = match action {
+            ItemAction::Use(hand) if accepted.consumable => Some(*hand),
+            _ => None,
+        };
+        if earlier.is_some() {
+            if let (Some((group, _)), Some(hand)) = (&accepted.cooldown, meal) {
+                self.clicks.may_eat(player, group, hand);
+            }
+            return true;
+        }
+        let on_block = matches!(action, ItemAction::UseOnBlock(_));
+        if let Some((group, ticks)) = accepted.cooldown {
+            self.clicks.note(player, group, ticks, on_block, meal);
+        }
+        self.emit(&accepted.event);
+        // An accepted custom block interaction belongs to the host. Placing
+        // or consuming the vanilla carrier would also spend the custom stack.
+        !on_block
+    }
+
+    /// Decide the use of a held stack on an entity and report it. An accepted
+    /// use goes on to the entity with the carrier's own effect.
+    fn decide_on_entity(&self, player: &Player, hand: Hand) -> bool {
+        let stack = player.inventory().get_stack_in_hand(hand);
+        let (identity, inert) = match classify(&stack) {
+            Classified::Vanilla => return !self.reserved_model(&stack),
+            Classified::Malformed => return false,
+            Classified::Custom { identity, inert } => (identity, inert),
+        };
+        let kind = ItemActionKind::Use;
+        let checked = self.check(self.current(), player, kind, identity, inert, &stack, false);
+        let outcome = if checked.is_ok() {
+            Outcome::Accepted
+        } else {
+            Outcome::Done
+        };
+        self.clicks.on_entity(player, hand, identity.id, outcome);
+        match checked {
+            Ok(accepted) => {
+                if let Some((group, ticks)) = accepted.cooldown {
+                    self.clicks.note(player, group, ticks, true, None);
+                }
+                self.emit(&accepted.event);
+                true
+            }
+            Err(event) => {
+                self.emit(&event);
+                false
+            }
+        }
+    }
+
+    /// Check the complete stack, the pack, the permission and, for a use that
+    /// is not `again` the same click, the cooldown. Reports and starts nothing.
+    #[expect(clippy::too_many_arguments)]
+    fn check(
+        &self,
+        active: Option<Arc<Installed>>,
+        player: &Player,
+        kind: ItemActionKind,
+        identity: ItemIdentity,
+        inert: bool,
+        stack: &ItemStack,
+        again: bool,
+    ) -> Result<Accepted, ItemEvent> {
+        let uuid = player.gameprofile.id;
+        let mut event = refusal(player, kind, identity.id);
+        let (Some(active), Some(server)) = (active, player.world().server.upgrade()) else {
+            return Err(event);
         };
         let Some(item) = active.registry.get(identity.id).filter(|_| {
-            !inert
-                && active.matches(identity, stack)
-                && active.visible(identity.id, &server, uuid)
-                && match action {
-                    ItemAction::Consume(hand) => {
-                        same_stack(stack, &player.inventory().get_stack_in_hand(*hand))
-                    }
-                    _ => true,
-                }
+            !inert && active.matches(identity, stack) && active.visible(identity.id, &server, uuid)
         }) else {
-            self.emit(&event);
-            return false;
+            return Err(event);
         };
         event.key = Some(item.key.clone());
         if let Some(node) = &item.item.permission {
@@ -661,29 +848,72 @@ impl ItemRuntime {
             let allowed = server.permission_manager.has_permission(&uuid, node, level);
             if !allowed {
                 event.refused = Some(Refusal::Permission);
-                self.emit(&event);
-                return false;
+                return Err(event);
             }
         }
-        if kind == ItemActionKind::Use
-            && let Some(cooldown) = &item.patch.use_cooldown
+        let cooldown = item
+            .patch
+            .use_cooldown
+            .as_ref()
+            .filter(|_| kind == ItemActionKind::Use)
+            .map(|cooldown| {
+                // Cut off a started tick, as the engine does when it starts the
+                // cooldown itself.
+                let ticks = (cooldown.seconds * 20.0) as i32;
+                let own = own_group(item.item_model.as_ref(), item.id);
+                (cooldown_group(&item.patch, &own), ticks)
+            });
+        if let Some((group, _)) = &cooldown
+            && !again
+            && (player.is_on_cooldown(group) || self.clicks.noted(player, group))
         {
-            let group = cooldown_group(&item.patch, &own_group(item.item_model.as_ref(), item.id));
-            if player.is_on_cooldown(&group) {
-                event.refused = Some(Refusal::Cooldown);
-                self.emit(&event);
-                return false;
-            }
-            // The engine starts the cooldown of consumables when they finish.
-            if item.patch.consumable.is_none() {
-                player.start_cooldown(group, (cooldown.seconds * 20.0).ceil() as i32);
-            }
+            event.refused = Some(Refusal::Cooldown);
+            return Err(event);
         }
         event.refused = None;
-        self.emit(&event);
-        // An accepted custom block interaction belongs to the host. Placing
-        // or consuming the vanilla carrier would also spend the custom stack.
-        !matches!(action, ItemAction::UseOnBlock(_))
+        Ok(Accepted {
+            event,
+            cooldown,
+            consumable: item.patch.consumable.is_some(),
+        })
+    }
+
+    /// Check the use that places a block with the stack in `hand`. A refusal
+    /// is reported here. Call [`Self::placed`] once the block is committed; a
+    /// placement that fails is no use, so it reports and starts nothing.
+    /// `fallback` defines the items of an engine without an item registry.
+    pub(crate) fn placing(
+        &self,
+        fallback: &Arc<Installed>,
+        player: &Player,
+        hand: pumpkin_util::Hand,
+        stack: &ItemStack,
+    ) -> Option<Accepted> {
+        let Classified::Custom { identity, inert } = classify(stack) else {
+            return None;
+        };
+        // Whatever happens to the block, the click ends here.
+        self.clicks
+            .on_block(player, hand, identity.id, Outcome::Done);
+        let active = self.current().unwrap_or_else(|| Arc::clone(fallback));
+        let kind = ItemActionKind::Use;
+        self.check(Some(active), player, kind, identity, inert, stack, false)
+            .inspect_err(|event| self.emit(event))
+            .ok()
+    }
+
+    /// Start the cooldown of a committed placement and report the use.
+    pub(crate) fn placed(&self, player: &Player, accepted: Accepted) {
+        if let Some((group, ticks)) = accepted.cooldown {
+            player.start_cooldown(group, ticks);
+        }
+        self.emit(&accepted.event);
+    }
+
+    /// Whether the engine is handling a use without a block target. Its
+    /// interact event may still name a block that the player looks at.
+    pub(crate) fn is_untargeted_use(&self, player: &Player) -> bool {
+        self.clicks.is_use(player)
     }
 
     fn reserved_model(&self, stack: &ItemStack) -> bool {
@@ -739,7 +969,8 @@ impl ItemHook for Hook {
     fn allow_move(&self, stack: &ItemStack) -> bool {
         match classify(stack) {
             Classified::Vanilla => !self.0.reserved_model(stack),
-            Classified::Malformed => false,
+            // Its menu answers the click and never lets the icon move.
+            Classified::Malformed => is_icon(stack),
             Classified::Custom {
                 identity,
                 inert: true,
@@ -762,6 +993,45 @@ impl ItemHook for Hook {
     }
 }
 
+/// Show the acting client what it really holds, in case it predicted a change.
+pub(crate) fn show_held(player: &Player, hand: Hand) {
+    let ClientPlatform::Java(client) = player.client.as_ref() else {
+        return;
+    };
+    let inventory = player.inventory();
+    let slot = match hand {
+        Hand::Right => i32::from(inventory.get_selected_slot()),
+        Hand::Left => PlayerInventory::OFF_HAND_SLOT as i32,
+    };
+    let held = ItemStackSerializer::from(inventory.get_stack_in_hand(hand));
+    client.try_send_packet(&CSetPlayerInventory::new(slot.into(), &held));
+}
+
+/// Right clicks on entities. The item hook of the engine does not cover them,
+/// but the pinned protocol always names the hand and a position on the entity,
+/// so this event sees every one before the entity or the item reacts. Actors
+/// of the host are no entities of the engine and never get here.
+struct OnEntity(Arc<ItemRuntime>);
+
+impl EventRwHandler<PlayerInteractAtEntityEvent> for OnEntity {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerInteractAtEntityEvent,
+    ) -> BoxFuture<'a, ()> {
+        let hand = if event.hand == 0 {
+            Hand::Right
+        } else {
+            Hand::Left
+        };
+        if !self.0.decide_on_entity(&event.player, hand) {
+            event.cancelled = true;
+            show_held(&event.player, hand);
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
 struct Login(Arc<ItemRuntime>);
 
 impl EventRwHandler<PlayerLoginEvent> for Login {
@@ -778,10 +1048,7 @@ impl EventRwHandler<PlayerLoginEvent> for Login {
 
 /// Install the hook and join refresh once per server.
 pub(crate) fn install(server: &Arc<Server>) -> Arc<ItemRuntime> {
-    let runtime = Arc::new(ItemRuntime {
-        registry: RwLock::new(None),
-        listeners: Mutex::new(Vec::new()),
-    });
+    let runtime = Arc::<ItemRuntime>::default();
     if server
         .item_hook
         .set(Arc::new(Hook(Arc::clone(&runtime))))
@@ -790,6 +1057,16 @@ pub(crate) fn install(server: &Arc<Server>) -> Arc<ItemRuntime> {
         server.plugin_manager.register_blocking(
             Arc::new(Login(Arc::clone(&runtime))),
             EventPriority::Highest,
+            None,
+        );
+        server.plugin_manager.register_blocking(
+            Arc::new(OnEntity(Arc::clone(&runtime))),
+            EventPriority::Highest,
+            None,
+        );
+        server.plugin_manager.register_blocking(
+            Arc::new(TickEnd(Arc::clone(&runtime))),
+            EventPriority::Normal,
             None,
         );
     }

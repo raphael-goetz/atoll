@@ -247,6 +247,18 @@ pub fn attack(entity_id: i32) -> Result<Vec<u8>, WireError> {
     })
 }
 
+/// Use an entity by its world-local ID with the main hand. The packet also
+/// claims a hit position, which a server must not trust.
+pub fn interact(entity_id: i32, claimed: [f64; 3]) -> Result<Vec<u8>, WireError> {
+    encode(&play::SInteract {
+        entity_id: VarInt(entity_id),
+        r#type: VarInt(play::ActionType::InteractAt as i32),
+        target_position: Some(coordinates(claimed)?),
+        hand: Some(VarInt(0)),
+        sneaking: false,
+    })
+}
+
 /// Ask to respawn after death.
 pub fn respawn() -> Result<Vec<u8>, WireError> {
     encode(&play::SClientCommand::new(VarInt(

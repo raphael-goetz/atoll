@@ -17,7 +17,7 @@ use std::{
 use atoll_api::Api;
 use atoll_auth::Authenticator;
 use atoll_control::{
-    Assignment, Group, GroupRef, Instance, Intent, Phase, RoutingPublication, Shutdown,
+    Assignment, Group, GroupRef, Instance, Intent, Phase, PortRange, RoutingPublication, Shutdown,
 };
 use atoll_node::Orphan;
 use atoll_ops::{Applied, Registry};
@@ -51,8 +51,12 @@ pub(super) fn command() -> Command {
                 .value_parser(value_parser!(atoll_api::PublicBaseUrl)),
         )
         .arg(
-            arg!(--"lobby-pack" <RELEASE> "Offer a published Java pack on the bundled lobby")
+            arg!(--"lobby-pack" <RELEASE> "Offer this published Java pack on the bundled lobby instead of the pack of its content")
                 .value_parser(value_parser!(atoll_types::ReleaseId)),
+        )
+        .arg(
+            arg!(--"game-ports" <RANGE> "Add loopback ports for more game servers on the local node, such as 25600-25631")
+                .value_parser(port_range),
         )
         .arg(arg!(--"offline-dev" "Skip Mojang verification for loopback development only"))
         .arg(
@@ -75,6 +79,20 @@ fn socket(value: &str) -> Result<SocketAddr, &'static str> {
             .into());
     }
     value.parse().map_err(|_| invalid)
+}
+
+fn port_range(value: &str) -> Result<PortRange, &'static str> {
+    let invalid = "Use the first and last port, such as 25600-25631";
+    let (first, last) = value.split_once('-').ok_or(invalid)?;
+    let port = |text: &str| text.parse::<u16>().map_err(|_| invalid);
+    let range = PortRange {
+        first: port(first)?,
+        last: port(last)?,
+    };
+    if range.first == 0 || range.last < range.first {
+        return Err(invalid);
+    }
+    Ok(range)
 }
 
 pub(super) fn status_command() -> Command {
@@ -147,6 +165,9 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let studio = studio::router(axum::Router::new(), origin.clone(), dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
     let (service, packs) = packs::configure(args, service, &store, &seed, public, &origin).await?;
+    if let Some(&range) = args.get_one::<PortRange>("game-ports") {
+        seed::add_ports(&registry, &auth, &seed, range).await?;
+    }
     // The listener checks the committed head over HTTP before accepting Java.
     let chat =
         atoll_proxy::ChatHandle::new(seed.network_id, Default::default()).map_err(proxy_error)?;
@@ -302,6 +323,30 @@ async fn reconcile(registry: &Registry, seed: &Seed) -> Result<(), ApiError> {
     )
     .await
     .map(drop)
+}
+
+/// Start the lobby again after a restart. A rollout that the previous
+/// shutdown interrupted owns the group's capacity, so its controller restores
+/// the lobby instead. Returns whether this call did it.
+async fn reconcile_startup(
+    registry: &Registry,
+    seed: &Seed,
+    startup: Instant,
+) -> Result<bool, ApiError> {
+    let Err(error) = reconcile(registry, seed).await else {
+        return Ok(true);
+    };
+    let target = json!({"network_id": seed.network_id, "group_id": seed.group_id});
+    let group: Group = seed::read(registry, &seed.context, "group.get", target).await?;
+    // Between the two calls the controller may also have finished it.
+    if error.code == ErrorCode::Conflict
+        && startup.elapsed() <= Duration::from_secs(90)
+        && group.rollout.is_some()
+    {
+        tracing::info!("Waiting for the interrupted rollout to restore the lobby");
+        return Ok(false);
+    }
+    Err(error)
 }
 
 async fn instances(
@@ -475,8 +520,7 @@ async fn supervise(
                     ));
                 }
                 if local_inventory(registry, seed, started).await? {
-                    reconcile(registry, seed).await?;
-                    reconciled = true;
+                    reconciled = reconcile_startup(registry, seed, startup).await?;
                 } else if startup.elapsed() > Duration::from_secs(90) {
                     return Err(unavailable("No local node heartbeat after restart"));
                 }
@@ -492,8 +536,7 @@ async fn supervise(
             {
                 // A previous host may have stopped mid-drain. Wait for the
                 // acknowledgement before asking for the next generation.
-                reconcile(registry, seed).await?;
-                reconciled = true;
+                reconciled = reconcile_startup(registry, seed, startup).await?;
             }
         }
         // A quiet network still needs to expire stale leases. Otherwise wait
@@ -589,6 +632,7 @@ mod tests {
             canary: false,
             retiring: false,
             spectator_limit: None,
+            content_release: None,
             phase,
             live_at: None,
             runtime: None,
