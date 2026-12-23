@@ -18,6 +18,7 @@ from an operation. `--json` turns both into machine-readable output. Set
 | Players see an authentication error | Online mode could not verify the account with Mojang. | Check outbound HTTPS from the host. The proxy denies logins while verification is unavailable. |
 | The loader reports a `GLIBC_2.x` version as not found | The Linux host's glibc is older than the archive needs. `manifest.json` records the minimum, at most 2.35. | Use a newer distribution. |
 | macOS refuses to open `atoll` | The archive is not notarized and the browser marked the download. | Run `xattr -d com.apple.quarantine atoll atoll-proxy` in the archive directory after verifying the checksum. |
+| "This build carries no game templates" | Only release archives embed them. | Run `cargo xtask games` first and start Atoll in the repository. |
 | A source build of `atoll up` asks for `target/studio` | Only release archives embed Studio. | Run `cargo xtask studio` first, or pass `--studio-dir`. |
 
 ## Services

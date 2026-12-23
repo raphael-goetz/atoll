@@ -305,6 +305,11 @@ impl Ready {
     }
 
     async fn studio(&self, password: &str) -> Result<Client> {
+        let session = self.session(password).await?;
+        Ok(Client::new(&self.origin())?.cookie(session))
+    }
+
+    async fn session(&self, password: &str) -> Result<String> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .timeout(WAIT)
@@ -337,7 +342,7 @@ impl Ready {
             .unwrap()
             .strip_prefix("atoll_session=")
             .context("missing Studio session")?;
-        Ok(Client::new(&origin)?.cookie(session))
+        Ok(session.to_owned())
     }
 
     async fn scale(&self, owner: &Client, replicas: u32) -> Result<()> {
@@ -3504,13 +3509,15 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
         .error_for_status()?
         .json()
         .await?;
+    // A draft from a token needs a person's approval, so the owner applies it.
+    let session = ready.session(&password).await?;
     let cli = |args: &[&str]| {
         let mut command = atoll();
         command
             .args(["--json", "--server", &ready.origin(), "--scope"])
             .arg(json!(scope).to_string())
             .args(args)
-            .env("ATOLL_TOKEN", &api);
+            .env("ATOLL_SESSION", &session);
         command
     };
     let shown = cli(&["ops", "call", "game.scaffold", "--plan", "--input"])
@@ -3538,6 +3545,10 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
     let written = cli(&["ops", "call", "game.scaffold", "--input"])
         .arg(input.to_string())
         .args(["--apply", plan["plan_id"].as_str().context("no plan")?])
+        .args([
+            "--approve-plan",
+            plan["digest"].as_str().context("no digest")?,
+        ])
         .output()
         .await?;
     ensure!(written.status.success(), "{written:?}");

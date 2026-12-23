@@ -7,6 +7,7 @@
 - [Installation](guide/installation.md)
 - [Quickstart](guide/quickstart.md)
 - [Publish content](guide/publish-content.md)
+- [Make a game](guide/make-a-game.md)
 - [Menus that reach the whole network](guide/menu-actions.md)
 - [Upload assets and worlds](guide/assets.md)
 - [Upgrades and backups](guide/upgrades.md)

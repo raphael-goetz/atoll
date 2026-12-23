@@ -644,22 +644,6 @@ fn Lifecycle(
 
 #[component]
 fn Outcome(tested: Tested) -> Element {
-    let rows = tested
-        .timeline
-        .iter()
-        .enumerate()
-        .map(|(index, moment)| TableRow {
-            id: index.to_string(),
-            label: format!("{} · tick {}", moment.part, moment.tick),
-            href: String::new(),
-            cells: vec![
-                TableCell::Text(moment.kind.clone()),
-                TableCell::Text(moment.text.clone()),
-            ],
-            selected: false,
-            actions: Vec::new(),
-        })
-        .collect::<Vec<_>>();
     rsx! {
         Card { title: if tested.passed { "Last test passed" } else { "Last test failed" },
             div { class: "ui-stack",
@@ -678,10 +662,14 @@ fn Outcome(tested: Tested) -> Element {
                 if let Some(limit) = &tested.report.limit { p { "Ended by a limit: {limit}" } }
             }
         }
-        if !rows.is_empty() {
-            DataTable { id: "game-timeline", title: "Transitions and effects", primary: "When",
-                columns: vec![column("Kind"), column("What happened")],
-                rows: ReadState::Ready(rows), on_intent: |_| {} }
+        if !tested.timeline.is_empty() {
+            Card { title: "Transitions and effects",
+                ol { id: "game-timeline", class: "studio-events",
+                    for (index, moment) in tested.timeline.iter().enumerate() {
+                        li { key: "{index}", "{moment.part}, tick {moment.tick} · {moment.kind}: {moment.text}" }
+                    }
+                }
+            }
         }
     }
 }
