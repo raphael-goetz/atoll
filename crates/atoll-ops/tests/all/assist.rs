@@ -41,6 +41,7 @@ use tokio::sync::Notify;
 const TRIAGE: &str = "moderation.assist.triage";
 const EVIDENCE: &str = "moderation.evidence";
 const LEDGER: Table<str, Value> = Table::new("assistant.ledger", 1);
+const CASES: Table<(NetworkId, CaseId), Value> = Table::new("moderation.cases", 1);
 
 /// Grants withdrawn after the principal was built.
 #[derive(Clone, Default)]
@@ -1095,32 +1096,24 @@ async fn a_case_with_an_erased_person_is_never_sent() {
     let case = f.file(first, subject, "He hit me", &[]);
     assert_eq!(f.file(second, subject, "Lena_X was hit", &[]), case);
 
-    // Chat of somebody who is neither, and staff who only moved the case.
-    let (author, reporter) = (PlayerRef::generate(), PlayerRef::generate());
+    // Staff who only moved a case, and chat of somebody else. A report takes
+    // only chat of the reported player, so such a case is stored directly.
+    let handled = f.report(PlayerRef::generate(), "spam", &["me too"]);
+    let author = PlayerRef::generate();
     let staff = [(); 3].map(|()| AccountId::generate());
     let [claimed, moved, assigned] = staff;
-    let handled = f
-        .store
+    f.store
         .write(|tx| {
-            let (at, statement) = (Timestamp::now(), CaseId::generate());
-            let filed = cases::report(
-                tx,
-                f.network,
-                Filing {
-                    statement,
-                    reporter: Reporter::Player(reporter),
-                    subject: PlayerRef::generate(),
-                    reason: "spam".into(),
-                    evidence: vec![snapshot(statement, author, reporter, "me too")],
-                    at,
-                },
-            )?;
-            let id = filed.case_id;
-            let revision = cases::get(tx, f.network, id)?.revision;
-            let case = cases::edit(tx, f.network, id, revision, claimed, Edit::Claim, at)?;
+            let (key, at) = ((f.network, handled), Timestamp::now());
+            let revision = cases::get(tx, f.network, handled)?.revision;
+            let case = cases::edit(tx, f.network, handled, revision, claimed, Edit::Claim, at)?;
             let to = Some(assigned);
-            cases::reassign(tx, f.network, id, case.revision, moved, to, at)?;
-            Ok(id)
+            cases::reassign(tx, f.network, handled, case.revision, moved, to, at)?;
+            let mut row = tx.get(CASES, &key)?.unwrap();
+            let sender = &mut row.value["evidence"][0]["evidence"]["dispatch"]["record"]["sender"];
+            assert!(sender.is_string());
+            *sender = json!(author);
+            tx.put(CASES, &key, &row.value, None)
         })
         .unwrap();
 

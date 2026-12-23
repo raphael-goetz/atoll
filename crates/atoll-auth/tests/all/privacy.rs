@@ -524,7 +524,9 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     let request = json!({"reference": f.reference, "reason": "subject_request"});
     let erase: JobRef =
         serde_json::from_value(host.change(&staff, "privacy.erase", request).await).unwrap();
-    let names = host.auth.names(network, f.reference).unwrap().unwrap();
+    let names = PlayerReferences::names(&host.auth, network, f.reference)
+        .unwrap()
+        .unwrap();
     assert!(names.contains(&"OwnProfile".into()), "{names:?}");
     host.finish(&staff, erase).await;
     assert!(host.auth.player_context(&f.game).is_err());
@@ -576,8 +578,11 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
         .unwrap();
     assert_eq!(returned, json!(f.reference));
     // The open case may still use the erased name, which nobody knows now.
-    assert!(host.auth.known(network, f.reference).unwrap());
-    assert_eq!(host.auth.names(network, f.reference).unwrap(), None);
+    assert!(PlayerReferences::known(&host.auth, network, f.reference).unwrap());
+    assert_eq!(
+        PlayerReferences::names(&host.auth, network, f.reference).unwrap(),
+        None
+    );
     host.change(
         &staff,
         "assistant.configure",
