@@ -14,11 +14,18 @@ fn player_and_session_payloads_preserve_types_and_timestamps() {
         "links":[{
             "account":{"provider":"test","subject":"fixture"},
             "generation":"link_01J00000000000000000000000",
-            "linked_at":"2026-01-01T00:00:00Z"
+            "linked_at":"2026-01-01T00:00:00Z",
+            "acts":true
         }]
     });
     let parsed: Identity = serde_json::from_value(identity.clone()).unwrap();
     assert_eq!(json!(parsed), identity);
+    // A link stored before the field existed never confirmed it.
+    let mut older = identity.clone();
+    let link = older["links"][0].as_object_mut().unwrap();
+    link.remove("acts");
+    let older: Identity = serde_json::from_value(older).unwrap();
+    assert!(!older.links[0].acts);
     let mut session = json!({
         "epoch":"epoch_01J00000000000000000000000",
         "destination":{

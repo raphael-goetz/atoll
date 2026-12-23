@@ -138,6 +138,7 @@ atoll-pumpkin = { path = "crates/atoll-pumpkin" }
 atoll-wire = { path = "crates/atoll-wire" }
 atoll-proxy = { path = "crates/atoll-proxy" }
 atoll-server = { path = "crates/atoll-server" }
+atoll-build = { path = "crates/atoll-build" }
 atoll-testkit = { path = "crates/atoll-testkit" }
 aes = { version = "0.9.4", default-features = false }
 cfb8 = { version = "0.9.1", default-features = false }

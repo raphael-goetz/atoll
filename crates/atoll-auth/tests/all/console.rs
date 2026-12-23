@@ -527,7 +527,24 @@ async fn observation_requires_a_linked_online_character_and_restores_on_disconne
 #[tokio::test]
 async fn a_code_from_studio_links_the_character_that_types_it_once() {
     let f = fixture().await;
-    // The fixture's moderator is linked already.
+    // The fixture links its moderator without asking whether the character
+    // acts for the account, like links from before that question. Such a link
+    // gives no rights in the game, until the same character confirms again.
+    let Subject { network, player } = f.staff.subject();
+    let acting = || f.host.auth.linked_staff(network, player.0);
+    assert!(acting().is_err());
+    let renewed = f
+        .host
+        .change(&f.moderator, "observe.link", json!({}))
+        .await
+        .unwrap();
+    let command = renewed["command"].as_str().unwrap();
+    let code = command.strip_prefix("/link ").unwrap().to_owned();
+    let answer = |command| f.host.auth.game_command(&f.staff, command).unwrap();
+    assert!(answer(Command::Link(code)).contains("acts for the account"));
+    assert!(acting().is_err());
+    assert!(answer(Command::ConfirmLink).contains("now linked"));
+    assert_eq!(acting().unwrap().id, f.moderator.principal.id);
     let linked = f.host.plan(&f.moderator, "observe.link", &json!({})).await;
     assert_eq!(linked.unwrap_err().code, ErrorCode::Conflict);
     let refused = f.host.plan(&f.supporter, "observe.link", &json!({})).await;
@@ -535,6 +552,17 @@ async fn a_code_from_studio_links_the_character_that_types_it_once() {
 
     let owner = f.host.auth.login("owner", &f.password, "fixture").unwrap();
     let admin = f.host.scoped(&owner, None);
+    // A builder links a character without the right to observe players.
+    let mason = f.host.account(&admin, "mason", "builder").await;
+    let mason = f.host.staff(&mason);
+    let refused = f.host.plan(&mason, "observe.link", &json!({})).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+    let own = f
+        .host
+        .change(&mason, "build.link", json!({}))
+        .await
+        .unwrap();
+    assert!(own["command"].as_str().unwrap().starts_with("/link "));
     let scout = f.host.account(&admin, "scout", "moderator").await;
     let staff = f.host.staff(&scout);
     let game = f
@@ -571,6 +599,7 @@ async fn a_code_from_studio_links_the_character_that_types_it_once() {
     // another player cannot answer for them.
     let question = redeem(code(&second));
     assert!(question.contains("scout") && question.contains("/link confirm"));
+    assert!(question.contains("acts for the account"), "{question}");
     assert!(f.host.plan(&staff, "observe.start", &start).await.is_err());
     let confirm = f.host.auth.game_command(&f.target, Command::ConfirmLink);
     assert!(confirm.unwrap().starts_with("Nothing to confirm"));
@@ -578,6 +607,8 @@ async fn a_code_from_studio_links_the_character_that_types_it_once() {
     assert!(run(Command::ConfirmLink).contains("now linked"));
     assert!(run(Command::ConfirmLink).starts_with("Nothing to confirm"));
     f.host.plan(&staff, "observe.start", &start).await.unwrap();
+    let linked = f.host.plan(&staff, "observe.link", &json!({})).await;
+    assert_eq!(linked.unwrap_err().code, ErrorCode::Conflict);
 
     // The player takes it back without any staff permission.
     assert!(run(Command::RemoveLink).contains("no longer linked"));

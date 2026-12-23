@@ -106,6 +106,42 @@ fn states_resolve_and_turn_with_the_registry() {
 }
 
 #[test]
+fn a_name_and_an_exported_display_are_read_back() {
+    for name in [
+        "minecraft:stone",
+        "minecraft:oak_stairs[facing=east,half=top,shape=inner_left,waterlogged=true]",
+        "minecraft:chest[facing=west,type=left,waterlogged=false]",
+    ] {
+        let state = state(name);
+        let complete = state_name(state).expect("a known state");
+        assert_eq!(state_from_name(&complete), Some(state), "{complete}");
+    }
+    assert_eq!(state_name(0).as_deref(), Some("minecraft:air"));
+    assert_eq!(state_name(u16::MAX), None);
+
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", "minecraft:block_display".into());
+    nbt.put_int("block_state", i32::from(state("minecraft:oak_log[axis=x]")));
+    nbt.put_string("text", r#"{"bold":true,"text":"hello"}"#.into());
+    let own = encode(&nbt).expect("encodable data");
+    let game = decode(&export_display(&own).expect("a known state")).expect("readable data");
+    let named = game.get_compound("block_state").expect("a named state");
+    assert_eq!(named.get_string("Name"), Some("minecraft:oak_log"));
+    assert!(matches!(
+        game.child_tags.get("text"),
+        Some(NbtTag::Compound(_))
+    ));
+    let back = import_display(&encode(&game).expect("encodable data")).expect("translated");
+    let back = decode(&back).expect("readable data");
+    assert_eq!(back.get_int("block_state"), nbt.get_int("block_state"));
+    let shown = back.get_string("text").expect("a text");
+    assert_eq!(
+        serde_json::from_str::<TextComponent>(shown).ok(),
+        serde_json::from_str::<TextComponent>(r#"{"bold":true,"text":"hello"}"#).ok()
+    );
+}
+
+#[test]
 fn block_entity_data_is_canonical_and_belongs_to_its_block() {
     let full = chest();
     let bytes = full.entity.clone().expect("chest data");
@@ -590,6 +626,15 @@ fn a_display_of_the_game_is_translated_or_refused() {
         let read = import(vec![("text", tag)])?;
         serde_json::from_str::<TextComponent>(read.get_string("text")?).ok()
     };
+    // A float keeps its short form.
+    let width = NbtTag::Compound(compound(vec![
+        ("text", text("hello")),
+        ("width", NbtTag::Float(0.1)),
+        ("whole", NbtTag::Float(2.0)),
+    ]));
+    let width = json(&width).expect("a JSON value");
+    assert_eq!(width["width"].to_string(), "0.1");
+    assert_eq!(width["whole"].as_f64(), Some(2.0));
     let hello = TextComponent::text("hello");
     let component = NbtTag::Compound(compound(vec![("text", text("hello"))]));
     // A component, the plain string of present versions, and JSON.

@@ -33,6 +33,7 @@ pub(super) struct Seats {
     pub(crate) network: Option<Network>,
     authority: Authority,
     pending: Arc<Mutex<Retirements>>,
+    hosted: bool,
 }
 
 impl Seats {
@@ -41,6 +42,16 @@ impl Seats {
             network: None,
             authority,
             pending: Arc::default(),
+            hosted: false,
+        }
+    }
+
+    /// Seats on engines inside this process. Nothing about them reaches the
+    /// network's authority, and they end with the process.
+    pub(super) fn hosted() -> Self {
+        Self {
+            hosted: true,
+            ..Self::new(Authority::standalone())
         }
     }
 
@@ -104,7 +115,7 @@ impl Seats {
                 seats.pending().failed.remove(&entry.key());
             }
             if authority.needs_reconciliation() {
-                let occupied = switches.occupied();
+                let occupied = switches.occupied_in(seats.hosted);
                 {
                     let pending = seats.pending();
                     if !pending.writers.is_empty() || !pending.failed.is_empty() {
@@ -172,7 +183,11 @@ impl Proxy {
         policy: Arc<CompiledPolicy>,
         reclaim: bool,
     ) -> Result<Seat, SeatError> {
-        let seats = self.seats.clone();
+        let seats = if backend.hosted {
+            self.hosted.clone()
+        } else {
+            self.seats.clone()
+        };
         let budget = self
             .packs
             .as_ref()
@@ -201,7 +216,8 @@ impl Proxy {
         let route = route.clone();
         let replica = backend.candidate();
         let includes_local = backend.includes_local;
-        self.seats
+        let authority = seats.clone();
+        authority
             .run(move |authority| {
                 let claim = authority.reserve_routed_with_packs(
                     id,
@@ -256,6 +272,11 @@ pub(super) struct Seat {
 }
 
 impl Seat {
+    /// Whether a runtime of the control plane must prove this arrival.
+    pub(super) fn managed(&self) -> bool {
+        self.seats.managed()
+    }
+
     /// A confirmed occupant no longer has an arrival deadline. Directory
     /// changes may trigger a live pack replacement much later in play.
     pub(super) fn expired(&self) -> bool {
@@ -344,7 +365,12 @@ impl Drop for Seat {
         let seats = self.seats.clone();
         let retirement = Retirement {
             claim: self.claim.clone(),
-            end: self.end,
+            // A hosted engine has no reconnect: a returning player starts in
+            // a lobby, so a lost connection keeps no seat for them.
+            end: match self.end {
+                End::EdgeLost if self.seats.hosted => End::Release,
+                end => end,
+            },
             at: Timestamp::now(),
         };
         let player = self.claim.member.player;
@@ -388,9 +414,13 @@ impl Drop for Seat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_routing::seats::{Allocation, Ledger, Limits};
+    use crate::{MojangVerifier, Profile, ProxyConfig, StaticDirectory};
+    use atoll_routing::{
+        Purpose,
+        seats::{Allocation, Ledger, Limits},
+    };
     use atoll_store::{Storage, Store, Table, WriteTransaction};
-    use atoll_types::NetworkId;
+    use atoll_types::{GroupId, InstanceId, NetworkId};
     use serde_json::Value;
     use std::net::Ipv4Addr;
     use uuid::Uuid;
@@ -484,6 +514,87 @@ mod tests {
             seats.run(Authority::available).await,
             Err(SeatError::Unavailable)
         );
+        Ok(())
+    }
+
+    /// The network's ledger is unreadable for the whole test, so any use of
+    /// it would fail the hosted seat and demand a reconciliation.
+    #[tokio::test]
+    async fn a_hosted_seat_never_touches_the_networks_authority() -> anyhow::Result<()> {
+        const ROW: Table<NetworkId, Value> = Table::new("control.seats", 1);
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().to_owned();
+        let network = NetworkId::generate();
+        let store = spawn_blocking(move || -> anyhow::Result<Store> {
+            let store = Store::open(path)?;
+            store.write(|tx| {
+                tx.put(ROW, &network, &Value::Null, None)?;
+                Ok(())
+            })?;
+            Ok(store)
+        })
+        .await??;
+        let instance = InstanceId::generate();
+        let hosted = Backend::hosted(
+            GroupId::generate(),
+            instance,
+            1,
+            (Ipv4Addr::LOCALHOST, 25567).into(),
+            1,
+        );
+        let proxy = Proxy::new(
+            ProxyConfig::default(),
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(StaticDirectory::new(vec![Backend::ready(
+                "lobby",
+                1,
+                (Ipv4Addr::LOCALHOST, 25566).into(),
+                2,
+            )])?),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?
+        .with_authority(Authority::managed(store, network));
+        let mut session = proxy.switches().register(&Profile::offline("Builder"))?;
+        let member = session.member()?;
+        let route = RouteRequest {
+            instance: Some(instance.to_string()),
+            purpose: Purpose::StaffMove,
+            ..Default::default()
+        };
+        let reserve = || {
+            proxy.reserve(
+                RequestId::generate(),
+                member,
+                &route,
+                &hosted,
+                Arc::new(CompiledPolicy::default()),
+                false,
+            )
+        };
+        let mut seat = reserve().await?;
+        assert!(proxy.seats.managed() && !seat.managed());
+        seat.redeem().await?;
+        seat.entering();
+        seat.confirm(member.epoch).await?;
+        seat.established();
+        session.located_in(true);
+        session.confirm(Some(&seat.claim));
+        assert!(proxy.switches().occupied().is_empty());
+        assert_eq!(proxy.switches().occupied_in(true).len(), 1);
+        proxy.hosted.refresh(proxy.switches()).await?;
+        let state = proxy.hosted.run(Authority::inspect).await?;
+        assert_eq!(state.occupied, 1);
+
+        // A lost connection frees the place at once and leaves no grant.
+        drop(seat);
+        proxy.hosted.settled(member.player).await?;
+        let state = proxy.hosted.run(Authority::inspect).await?;
+        assert_eq!((state.held, state.occupied), (0, 0));
+        assert!(proxy.hosted.authority.grant(member.player)?.is_none());
+        assert!(proxy.seats.pending().failed.is_empty());
+        assert!(!proxy.seats.authority.needs_reconciliation());
+        drop(reserve().await?);
         Ok(())
     }
 }

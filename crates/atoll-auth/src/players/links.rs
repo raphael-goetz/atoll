@@ -5,6 +5,7 @@
 use std::{sync::Arc, time::Duration};
 
 mod authority;
+mod staff;
 pub(crate) use authority::verify_request;
 
 use atoll_ops::{
@@ -528,6 +529,7 @@ fn bind(
     tx: &mut WriteTx,
     subject: Subject,
     account: ExternalAccount,
+    acts: bool,
     now: Timestamp,
 ) -> Result<(), ApiError> {
     tx.put(
@@ -546,9 +548,22 @@ fn bind(
         account,
         generation,
         linked_at: now,
+        acts,
     });
     tx.put(LINKS, &subject, &links, None)?;
     Ok(())
+}
+
+/// Whether this account's character was linked with a confirmation that it acts
+/// for the account.
+pub(super) fn acts(tx: &impl ReadTransaction, id: AccountId) -> Result<bool, ApiError> {
+    let Some(row) = tx.get(STAFF_LINKS, &id)? else {
+        return Ok(false);
+    };
+    let (subject, generation) = row.value;
+    Ok(accounts(tx, subject)?
+        .iter()
+        .any(|link| link.generation == generation && link.acts))
 }
 
 /// Whether the staff account linked to this character is active and still
@@ -578,7 +593,8 @@ pub(super) fn staff_allows(
 
 /// Bind a staff account to the character whose live session presented that
 /// account's code and confirmed it. The interactive staff session that created the code must
-/// still be valid.
+/// still be valid. The confirmation says that the character acts for the
+/// account, so it also renews an older link of the same two that never said so.
 pub(super) fn link_staff(
     tx: &mut WriteTx,
     subject: Subject,
@@ -591,8 +607,20 @@ pub(super) fn link_staff(
         subject: id.to_string(),
     };
     staff.check(tx, id)?;
+    if let Some(row) = tx.get(STAFF_LINKS, &id)?
+        && row.value.0 == subject
+    {
+        let mut links = accounts(tx, subject)?;
+        let link = links
+            .iter_mut()
+            .find(|link| link.account == account && link.generation == row.value.1 && !link.acts)
+            .ok_or_else(|| conflict("Account already linked"))?;
+        (link.acts, link.linked_at) = (true, now);
+        tx.put(LINKS, &subject, &links, None)?;
+        return Ok(());
+    }
     available(tx, subject, &account)?;
-    bind(tx, subject, account, now)
+    bind(tx, subject, account, true, now)
 }
 
 /// Link the player who proved control in the game to a third-party account
@@ -667,7 +695,8 @@ impl Mutation for Confirm {
             // Refusal must commit consumption rather than rolling it back.
             return Ok(Outcome::Refused);
         }
-        bind(tx, subject, row.value.account, now)?;
+        // This question names a provider, not what a linked character may do.
+        bind(tx, subject, row.value.account, false, now)?;
         Ok(Outcome::Linked)
     }
 }

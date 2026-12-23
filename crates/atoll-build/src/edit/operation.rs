@@ -46,6 +46,20 @@ pub enum Operation {
     },
 }
 
+impl Operation {
+    /// One word for logs and records.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Fill(_) => "fill",
+            Self::Replace { .. } => "replace",
+            Self::Outline(_) => "outline",
+            Self::Hollow { .. } => "hollow",
+            Self::Clear => "clear",
+            Self::Paste { .. } => "paste",
+        }
+    }
+}
+
 /// An operation with its blocks checked and its clipboard turned.
 pub(super) struct Ready {
     pub(super) area: Selection,
@@ -140,7 +154,8 @@ impl Operation {
             Self::Replace { from, to } => write(from, to, Part::Whole)?,
             Self::Outline(to) => write(&Mask::Any, to, Part::Faces)?,
             Self::Hollow { walls, inside } => {
-                write(&Mask::Any, inside, Part::Within(shrunk(selection, *walls)))?
+                let inner = selection.shrunk((*walls).max(1));
+                write(&Mask::Any, inside, Part::Within(inner))?
             }
             Self::Clear => Kind::Clear,
             Self::Paste {
@@ -155,16 +170,6 @@ impl Operation {
         };
         Ok(Ready { area, kind })
     }
-}
-
-/// The part of a selection behind its outer layers, if there is any.
-fn shrunk(selection: &Selection, walls: u32) -> Option<Selection> {
-    let walls = walls.max(1);
-    let min = selection.min().map(|n| n.saturating_add_unsigned(walls));
-    let max = selection.max().map(|n| n.saturating_sub_unsigned(walls));
-    (0..3)
-        .all(|i| min[i] <= max[i])
-        .then(|| Selection::new(min, max))
 }
 
 impl Ready {

@@ -313,6 +313,11 @@ impl Journal {
         Ok(is_unfinished(&self.world)?)
     }
 
+    /// Whether this world is close to the largest size that can be saved.
+    pub fn is_nearly_full(&self) -> Result<bool> {
+        Ok(atoll_world::nearly_full(&self.world)?)
+    }
+
     /// The edit this world holds a part of, if any.
     pub fn unfinished(&self) -> Result<Option<Unfinished>> {
         let folder = self.folder();

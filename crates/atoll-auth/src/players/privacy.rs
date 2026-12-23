@@ -692,6 +692,7 @@ mod tests {
             },
             generation: LinkId::generate(),
             linked_at: now,
+            acts: false,
         };
         let external_key = (subject.network, link.account.clone());
         let pending = Pending {

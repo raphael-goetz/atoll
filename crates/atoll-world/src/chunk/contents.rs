@@ -290,6 +290,19 @@ impl Schematic {
     }
 }
 
+/// Find a text field of an unnamed compound: where the whole field starts and
+/// ends, and its value. `None` if it is missing or the data is damaged.
+pub fn text_field<'a>(data: &'a [u8], name: &str) -> Option<(usize, usize, &'a str)> {
+    let compound = nbt::document(data, false).ok()?;
+    let field = compound.fields.get(name.as_bytes())?;
+    let Tag::Text(value) = &field.value else {
+        return None;
+    };
+    // The type, the length of the name and the name come before the value.
+    let start = field.span.start.checked_sub(name.len() + 3)?;
+    Some((start, field.span.end, str::from_utf8(value).ok()?))
+}
+
 fn head(out: &mut Vec<u8>, kind: u8, name: &[u8]) {
     out.push(kind);
     // The parser read names and strings with a 16-bit length.

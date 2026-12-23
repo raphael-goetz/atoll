@@ -58,6 +58,10 @@ pub struct AccountLink {
     pub generation: LinkId,
     /// Confirmation time.
     pub linked_at: Timestamp,
+    /// Whether the player confirmed that this character also acts for the
+    /// staff account and builds with its rights. Older links never asked.
+    #[serde(default)]
+    pub acts: bool,
 }
 
 /// Privileged lookup result.

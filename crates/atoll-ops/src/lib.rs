@@ -14,6 +14,7 @@ pub mod audit;
 pub mod auth;
 pub mod backups;
 mod blocks;
+pub mod build;
 mod cases;
 pub mod chat;
 mod context;
@@ -252,6 +253,8 @@ impl Registry {
         secrets::register(&mut registry)?;
         uploads::register(&mut registry)?;
         assets::register(&mut registry)?;
+        build::register(&mut registry)?;
+        discord::register(&mut registry)?;
         assist::register(&mut registry)?;
         Ok(registry)
     }

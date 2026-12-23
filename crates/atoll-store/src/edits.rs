@@ -257,6 +257,22 @@ pub fn list(tx: &impl ReadTransaction, branch: &EditBranch) -> Result<Vec<(u64, 
     Ok(rows)
 }
 
+/// An entry of the index as the last revision has it, or the open world of the
+/// writer generation `live`. An edit that was lost with its world is absent,
+/// and an undo or redo that was lost did not happen.
+pub fn current(mut row: EditRow, live: Option<u64>) -> Option<EditRow> {
+    if !row.published && Some(row.generation) != live {
+        return None;
+    }
+    if let Some(last) = row.switched
+        && Some(last.generation) != live
+    {
+        row.state = last.before;
+        row.switched = None;
+    }
+    finished(&row).then_some(row)
+}
+
 /// Drop the oldest finished edits beyond the limits. A single edit above the
 /// byte limit keeps no history at all. Returns the number of dropped entries.
 pub fn prune(

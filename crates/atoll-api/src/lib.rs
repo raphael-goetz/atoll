@@ -88,6 +88,7 @@ pub struct Api {
     pack_base: Option<PublicBaseUrl>,
     pack_observations: Option<PackObservations>,
     chat_history: Option<atoll_chat::evidence::History>,
+    builds: Option<atoll_ops::build::Builds>,
     pack_limits: packs::PackLimits,
     mcp: Option<mcp::Listener>,
     limits: Limits,
@@ -110,6 +111,7 @@ impl Api {
             pack_base: None,
             pack_observations: None,
             chat_history: None,
+            builds: None,
             pack_limits: packs::PackLimits::default(),
             mcp: None,
             limits: Limits::default(),
@@ -151,6 +153,12 @@ impl Api {
         self
     }
 
+    /// Let the build operations reach the build worlds that this process hosts.
+    pub fn with_builds(mut self, builds: atoll_ops::build::Builds) -> Self {
+        self.builds = Some(builds);
+        self
+    }
+
     /// Override upload size limits, quotas and expiry for this host. The
     /// registry's background sweep uses the same limits.
     pub fn with_upload_limits(self, limits: atoll_ops::uploads::UploadLimits) -> Self {
@@ -166,6 +174,9 @@ impl Api {
         ));
         if let Some(history) = &self.chat_history {
             ctx = ctx.with_service(history.clone());
+        }
+        if let Some(builds) = &self.builds {
+            ctx = ctx.with_service(builds.clone());
         }
         if let Some(observations) = &self.pack_observations {
             ctx = ctx.with_service(observations.clone());
