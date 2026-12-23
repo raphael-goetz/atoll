@@ -34,7 +34,7 @@ use crate::{
     Risk, WriteServices, assistant, cases,
     jobs::{self, JobId},
 };
-pub use history::{append, discover, erase, expired, export, retain};
+pub use history::{append, discover, erase, erase_case, expired, export, retain};
 pub use triage::AssistDeadline;
 
 /// Grant to turn AI moderation assist on or off. The provider itself is
@@ -45,6 +45,9 @@ pub const RUN: &str = "moderation.assist";
 /// Most annotations kept per case. Older ones are never overwritten; a full
 /// history refuses further triage of that case.
 pub const MAX_HISTORY: usize = 64;
+/// Most assessments one person may have open at a time. Fewer than the jobs
+/// per person, so that a slow provider never keeps them from other jobs.
+pub const MAX_OPEN: usize = 2;
 const EVIDENCE: &str = "moderation.evidence";
 /// Longest time one triage job waits for the provider.
 pub const TRIAGE_BUDGET: Duration = Duration::from_secs(120);
@@ -124,6 +127,12 @@ pub enum FailureReason {
     TimedOut,
     /// The case text is longer than one request may be.
     TooLong,
+    /// The case needs more of the budget than is left. A shorter case may
+    /// still fit.
+    BudgetTooSmall,
+    /// Somebody in the case is unknown, for example because their data was
+    /// erased, so their name could not be masked. Nothing was sent.
+    PersonUnknown,
     /// The provider would not process this request.
     RequestRejected,
     /// The provider asked to slow down.
@@ -456,7 +465,9 @@ pub struct RequestView {
     /// Its state. A committed job left an annotation or a failure.
     pub state: jobs::State,
     /// Why a failed job was refused: `forbidden` when a grant or an approval
-    /// was withdrawn, `conflict` when triage was off.
+    /// was withdrawn, `unauthorized` when the requester's session or account
+    /// ended, `conflict` when triage was turned off or paused or the provider
+    /// was replaced.
     pub refused: Option<ErrorCode>,
     /// Staff member who asked.
     pub requested_by: String,
@@ -677,7 +688,9 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read(Status)?;
     registry.register_read(Get)?;
     // Triage spends budget and sends case material to a model. Keep it off MCP.
-    registry.register_job(triage::Triage::default())?;
+    let triage = triage::Triage::default();
+    registry.maintenance.push(triage.maintenance());
+    registry.register_job(triage)?;
     registry.hide_from_models(triage::Triage::NAME);
     registry.register_mutation(Configure)?;
     registry.register_mutation(ReviewOp)

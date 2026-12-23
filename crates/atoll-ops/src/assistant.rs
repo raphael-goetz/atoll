@@ -611,6 +611,19 @@ impl StoreMeter {
             .map(|row| row.value)
             .unwrap_or_default()
     }
+
+    /// Does the settled usage alone leave too little for this request?
+    /// Reservations of open requests do not count, most of them come back.
+    pub(crate) fn spent(&self, estimate: Estimate) -> bool {
+        let mut ledger = Ledger {
+            tokens_reserved: 0,
+            cost_reserved_micros: 0,
+            ..self.ledger()
+        };
+        ledger
+            .reserve(self.kind, &self.limits, &self.pricing, estimate)
+            .is_err()
+    }
 }
 
 impl Meter for StoreMeter {

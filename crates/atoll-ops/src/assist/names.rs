@@ -2,10 +2,13 @@
 //!
 //! Reasons and chat lines are free text, and people write names into them.
 //! Before an excerpt leaves for a model, every current and earlier name of
-//! the reported player, of the reporters and of the authors of preserved
-//! chat becomes a placeholder such as `Player A`, in any letter case. The
-//! reported player is always `Player A`. Nothing is mapped back: an answer
-//! keeps the placeholders.
+//! the reported player, of the reporters, of the authors of preserved chat
+//! and of the staff who handled the case becomes a placeholder such as
+//! `Player A`, in any letter case. The reported player is always `Player A`.
+//! Nothing is mapped back: an answer keeps the placeholders.
+//!
+//! Erasure removes a person's names, but an unresolved case keeps its text.
+//! A case with a person nobody knows any more is therefore never sent.
 
 use std::sync::Arc;
 
@@ -35,10 +38,14 @@ fn letters(mut index: usize) -> String {
 }
 
 impl Names {
-    /// Look up the names of everyone in the case. Fails when the host has no
-    /// directory of names: text is never sent with names that were not
-    /// looked for.
-    pub(super) fn of(ctx: &Context, network: NetworkId, case: &Case) -> Result<Self, ApiError> {
+    /// Look up the names of everyone in the case. `None` when one of them is
+    /// unknown, an error when the host has no directory of names: text is
+    /// never sent with names that were not looked for.
+    pub(super) fn of(
+        ctx: &Context,
+        network: NetworkId,
+        case: &Case,
+    ) -> Result<Option<Self>, ApiError> {
         let players = ctx.service::<Arc<dyn PlayerReferences>>()?;
         Self::collect(case, |person| match person {
             Reporter::Player(player) => players.names(network, player),
@@ -48,8 +55,8 @@ impl Names {
 
     fn collect(
         case: &Case,
-        lookup: impl Fn(Reporter) -> Result<Vec<String>, ApiError>,
-    ) -> Result<Self, ApiError> {
+        lookup: impl Fn(Reporter) -> Result<Option<Vec<String>>, ApiError>,
+    ) -> Result<Option<Self>, ApiError> {
         let reporters = case.timeline.iter().filter_map(|event| match event.kind {
             EventKind::Reported { reporter, .. } => Some(reporter),
             _ => None,
@@ -58,11 +65,24 @@ impl Names {
             .evidence
             .iter()
             .map(|snapshot| Reporter::Player(snapshot.evidence.dispatch.record.sender));
+        let handlers = case
+            .timeline
+            .iter()
+            .filter_map(|event| match event.kind {
+                EventKind::Claimed { by }
+                | EventKind::Commented { by, .. }
+                | EventKind::Resolved { by, .. }
+                | EventKind::AppealDecided { by, .. } => Some(by),
+                _ => None,
+            })
+            .chain(case.assignee)
+            .map(Reporter::Staff);
         let (mut people, mut names) = (Vec::new(), Vec::new());
         let (mut players, mut staff) = (0, 0);
         for person in std::iter::once(Reporter::Player(case.subject))
             .chain(reporters)
             .chain(authors)
+            .chain(handlers)
         {
             if people.iter().any(|(known, _)| *known == person) {
                 continue;
@@ -73,7 +93,10 @@ impl Names {
             };
             let label = format!("{kind} {}", letters(*count));
             *count += 1;
-            for name in lookup(person)? {
+            let Some(known) = lookup(person)? else {
+                return Ok(None);
+            };
+            for name in known {
                 let name: Vec<char> = name.trim().chars().collect();
                 if !name.is_empty() {
                     names.push((name, label.clone()));
@@ -82,7 +105,7 @@ impl Names {
             people.push((person, label));
         }
         names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
-        Ok(Self { people, names })
+        Ok(Some(Self { people, names }))
     }
 
     /// Who said it: the placeholder and the role in the case.
@@ -100,7 +123,7 @@ impl Names {
     }
 
     /// Replace every known name that stands as a word of its own, also with
-    /// an attached `s` or behind a color code.
+    /// an attached `s`, behind a color code or between underscores.
     pub(super) fn mask(&self, text: &str) -> String {
         let chars: Vec<char> = text.chars().collect();
         let mut out = String::with_capacity(text.len());
@@ -119,8 +142,19 @@ impl Names {
     }
 }
 
+/// Only letters and digits join a name to more text. An underscore does not:
+/// players decorate names with it.
 fn word(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+    c.is_ascii_alphanumeric()
+}
+
+/// Does the text end in a color code, such as `&c`, `§c` or `&#ff0000`?
+fn color(before: &[char]) -> bool {
+    match before {
+        [.., '§' | '&', _] => true,
+        [.., '#', a, b, c, d, e, f] => [a, b, c, d, e, f].iter().all(|c| c.is_ascii_hexdigit()),
+        _ => false,
+    }
 }
 
 fn fits(text: &[char], at: usize, name: &[char]) -> bool {
@@ -133,8 +167,7 @@ fn fits(text: &[char], at: usize, name: &[char]) -> bool {
         return false;
     }
     let free = |index: usize| text.get(index).is_none_or(|c| !word(*c));
-    let color = at >= 2 && matches!(text[at - 2], '§' | '&');
-    let starts = at == 0 || free(at - 1) || color || !word(name[0]);
+    let starts = at == 0 || free(at - 1) || color(&text[..at]) || !word(name[0]);
     let genitive = matches!(text.get(end), Some('s' | 'S')) && free(end + 1);
     starts && (free(end) || genitive || !word(name[name.len() - 1]))
 }
@@ -171,7 +204,23 @@ mod tests {
             ),
             ("§cSteve &lsteve @steve", "§cPlayer A &lPlayer A @Player A"),
             ("ask .öko max now", "ask Player C now"),
-            ("Steven and xSteve stay", "Steven and xSteve stay"),
+            (
+                "_Steve_ __STEVE__ _&cSteve_ Steve_x",
+                "_Player A_ __Player A__ _&cPlayer A_ Player A_x",
+            ),
+            (
+                "&#ff0000Steve §#00FF7fSteve #abcdefsteve",
+                "&#ff0000Player A §#00FF7fPlayer A #abcdefPlayer A",
+            ),
+            (
+                "§x§f§f§0§0§0§0Steve <red>Steve</red>",
+                "§x§f§f§0§0§0§0Player A <red>Player A</red>",
+            ),
+            // Joined to letters or digits it is another word.
+            (
+                "Steven xSteve Steve123 #ff00Steve stay",
+                "Steven xSteve Steve123 #ff00Steve stay",
+            ),
             ("", ""),
         ] {
             assert_eq!(names.mask(text), masked, "{text}");

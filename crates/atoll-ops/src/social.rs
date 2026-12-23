@@ -43,8 +43,10 @@ pub trait PlayerReferences: Send + Sync + 'static {
     fn known(&self, network: NetworkId, player: PlayerRef) -> Result<bool, ApiError>;
 
     /// Every retained name of the player, so that callers can remove them
-    /// from text. Empty for an unknown player. Never show the result.
-    fn names(&self, network: NetworkId, player: PlayerRef) -> Result<Vec<String>, ApiError>;
+    /// from text. `None` for an unknown player, such as one whose data was
+    /// erased: their names can no longer be looked for. Never show the result.
+    fn names(&self, network: NetworkId, player: PlayerRef)
+    -> Result<Option<Vec<String>>, ApiError>;
 }
 
 fn denied() -> ApiError {

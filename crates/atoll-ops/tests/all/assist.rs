@@ -39,6 +39,7 @@ use tokio::sync::Notify;
 
 const TRIAGE: &str = "moderation.assist.triage";
 const EVIDENCE: &str = "moderation.evidence";
+const LEDGER: Table<str, Value> = Table::new("assistant.ledger", 1);
 
 /// Grants withdrawn after the principal was built.
 #[derive(Clone, Default)]
@@ -64,18 +65,23 @@ impl AuditSink for Quiet {
     }
 }
 
-/// Names the identity service would know.
+/// Names the identity service would know. Everybody is known, most without
+/// a name, until a test forgets them.
 #[derive(Clone, Default)]
-struct People(Arc<Mutex<BTreeMap<String, Vec<String>>>>);
+struct People(Arc<Mutex<BTreeMap<String, Option<Vec<String>>>>>);
 
 impl People {
     fn name(&self, who: impl ToString, names: &[&str]) {
         let names = names.iter().map(|name| (*name).to_owned()).collect();
-        self.0.lock().unwrap().insert(who.to_string(), names);
+        self.0.lock().unwrap().insert(who.to_string(), Some(names));
     }
-    fn of(&self, who: impl ToString) -> Vec<String> {
+    /// As after an erasure.
+    fn forget(&self, who: impl ToString) {
+        self.0.lock().unwrap().insert(who.to_string(), None);
+    }
+    fn of(&self, who: impl ToString) -> Option<Vec<String>> {
         let known = self.0.lock().unwrap();
-        known.get(&who.to_string()).cloned().unwrap_or_default()
+        known.get(&who.to_string()).cloned().unwrap_or(Some(vec![]))
     }
 }
 
@@ -83,7 +89,7 @@ impl PlayerReferences for People {
     fn known(&self, _: NetworkId, _: PlayerRef) -> Result<bool, ApiError> {
         Ok(true)
     }
-    fn names(&self, _: NetworkId, player: PlayerRef) -> Result<Vec<String>, ApiError> {
+    fn names(&self, _: NetworkId, player: PlayerRef) -> Result<Option<Vec<String>>, ApiError> {
         Ok(self.of(player))
     }
 }
@@ -92,7 +98,7 @@ impl StaffAccounts for People {
     fn known(&self, _: AccountId) -> Result<bool, ApiError> {
         Ok(true)
     }
-    fn names(&self, account: AccountId) -> Result<Vec<String>, ApiError> {
+    fn names(&self, account: AccountId) -> Result<Option<Vec<String>>, ApiError> {
         Ok(self.of(account))
     }
 }
@@ -167,6 +173,7 @@ impl Fixture {
                 "assistant.private",
                 "assistant.use",
                 "jobs.read",
+                "jobs.cancel",
                 "moderation.read",
                 "moderation.sanction",
                 "moderation.assist",
@@ -365,6 +372,30 @@ impl Fixture {
         self.change_as(&self.ctx, TRIAGE, json!({"id": self.case}))
             .await
             .unwrap_err()
+    }
+
+    /// Tokens charged and tokens held by open requests.
+    fn tokens(&self) -> (u64, u64) {
+        let network = self.network.to_string();
+        let row = self.store.read(|tx| tx.get(LEDGER, network.as_str()));
+        row.unwrap().map_or((0, 0), |row| {
+            let count = |field: &str| row.value[field].as_u64().unwrap();
+            (count("tokens_used"), count("tokens_reserved"))
+        })
+    }
+
+    /// Job events so far.
+    async fn job_events(&self) -> usize {
+        let tail = self.store.read(|tx| tx.outbox_tail()).unwrap();
+        let mut events = self.store.subscribe_from(0);
+        let mut count = 0;
+        loop {
+            let event = events.recv().await.unwrap().unwrap();
+            count += usize::from(event.topic == "job.changed");
+            if event.seq >= tail {
+                return count;
+            }
+        }
     }
 
     fn sanctions(&self) -> usize {
@@ -574,7 +605,12 @@ async fn invalid_answers_stay_with_their_case() {
     assert_eq!(assessed["failures"], json!([]));
 
     // A refusal of the content and a request to slow down do not pause either.
-    for (status, reason) in [(400, "request_rejected"), (429, "provider_busy")] {
+    // Some gateways answer 403 when their own filter flags the text.
+    for (status, reason) in [
+        (400, "request_rejected"),
+        (403, "request_rejected"),
+        (429, "provider_busy"),
+    ] {
         fake.push(Reply::Status(status));
         let failed = f.assess(third).await;
         let failures = failed["failures"].as_array().unwrap();
@@ -882,7 +918,7 @@ async fn an_approved_request_holds_exactly_the_redacted_excerpts() {
                     statement: CaseId::generate(),
                     reporter: Reporter::Player(other),
                     subject: f.subject,
-                    reason: "ZED saw it, oldname did it".into(),
+                    reason: "ZED saw it, oldname did it, MIRA and _Jonas_ know".into(),
                     evidence: vec![],
                     at: Timestamp::now(),
                 },
@@ -907,6 +943,15 @@ async fn an_approved_request_holds_exactly_the_redacted_excerpts() {
             "change": {"comment": "internal-note-marker"}}),
     )
     .await;
+    // Staff who handle the case are named in reports too.
+    f.people.name(&f.ctx.principal.id, &["Mira"]);
+    let assignee = f.colleague(&["moderation.read"]);
+    f.people.name(&assignee.principal.id, &["jonas"]);
+    let claim = json!({"id": f.case, "change": "claim",
+        "expected_revision": revision.as_u64().unwrap() + 1});
+    f.change_as(&assignee, "moderation.case.claim", claim)
+        .await
+        .unwrap();
 
     let fake = FakeProvider::start([assessment()]).await.unwrap();
     f.remote(&fake).await;
@@ -923,7 +968,7 @@ async fn an_approved_request_holds_exactly_the_redacted_excerpts() {
         {"index": 0, "speaker": "Player B", "kind": "report",
             "text": "Player A and Player B stole from me, ask [address] or [email]"},
         {"index": 1, "speaker": "Player C", "kind": "report",
-            "text": "Player C saw it, Player A did it"},
+            "text": "Player C saw it, Player A did it, Staff B and _Staff C_ know"},
         {"index": 2, "speaker": "Staff A", "kind": "report", "text": "Seen by Staff A"},
         {"index": 3, "speaker": "Player A (reported)", "kind": "chat",
             "text": "Player A hates Player B"},
@@ -954,6 +999,8 @@ async fn an_approved_request_holds_exactly_the_redacted_excerpts() {
         "grimbert".into(),
         "lena".into(),
         "berger".into(),
+        "mira".into(),
+        "jonas".into(),
     ] {
         assert!(!body.contains(&private.to_lowercase()), "{private}");
     }
@@ -1022,6 +1069,233 @@ async fn an_erasure_ends_a_running_assessment_without_a_trace() {
         .unwrap();
     assert!(!found);
     assert_eq!(f.get(f.case).await["annotations"], json!([]));
+}
+
+/// The messages of every request the provider got. A repair holds more than
+/// the instructions and the excerpts.
+fn lengths(fake: &FakeProvider) -> Vec<usize> {
+    let length = |body: &Value| body["messages"].as_array().unwrap().len();
+    fake.requests().iter().map(|r| length(&r.body)).collect()
+}
+
+#[tokio::test]
+async fn a_case_with_an_erased_person_is_never_sent() {
+    let f = Fixture::with("Grimbert stole from me", &[]);
+    let fake = FakeProvider::start([]).await.unwrap();
+    f.provider(&fake, 100_000).await;
+    f.enable(false).await;
+    f.people.name(f.subject, &["Grimbert"]);
+    // Two reporters of a case about somebody else, a colleague's statement.
+    let (first, second) = (PlayerRef::generate(), PlayerRef::generate());
+    let subject = PlayerRef::generate();
+    let case = f.file(first, subject, "He hit me", &[]);
+    assert_eq!(f.file(second, subject, "Lena_X was hit", &[]), case);
+
+    // The reported player, a reporter: their names cannot be looked for.
+    for (case, erased) in [(f.case, f.subject), (case, first)] {
+        f.people.forget(erased);
+        let refused = f
+            .change_as(&f.ctx, TRIAGE, json!({"id": case}))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(refused.message.contains("no longer known"), "{refused:?}");
+        assert_eq!(f.get(case).await["request"], Value::Null);
+        f.people.name(erased, &[]);
+    }
+
+    // Erased after the request was accepted, before it was sent.
+    for (case, erased) in [(f.case, f.subject), (case, second)] {
+        let job = f.submit(case).await;
+        f.people.forget(erased);
+        assert_eq!(f.settle(&job).await["state"], "committed");
+        let seen = f.get(case).await;
+        assert_eq!(seen["failures"][0]["reason"], "person_unknown", "{seen}");
+        assert_eq!(seen["annotations"], json!([]));
+        assert_eq!(f.status().await["active"], true, "only this case");
+        f.people.name(erased, &[]);
+    }
+    assert!(fake.requests().is_empty(), "nothing left the server");
+}
+
+#[tokio::test]
+async fn a_cancelled_or_erased_job_sends_no_repair() {
+    for erase in [false, true] {
+        let f = Fixture::new();
+        let release = Arc::new(Notify::new());
+        let fake = FakeProvider::start([
+            Reply::Held(release.clone(), "not an assessment".into()),
+            assessment(),
+        ])
+        .await
+        .unwrap();
+        f.provider(&fake, 100_000).await;
+        f.enable(false).await;
+        let job = f.submit(f.case).await;
+        f.drive(&f.ops, || fake.requests().len() == 1).await;
+        if erase {
+            f.store
+                .write(|tx| Ok(assist::erase(tx, f.network, f.subject)?))
+                .unwrap();
+        } else {
+            f.change("job.cancel", job.clone()).await;
+        }
+        release.notify_one();
+        let ended = f.settle(&job).await;
+        assert_eq!(ended["state"], if erase { "failed" } else { "cancelled" });
+
+        // The next request waits until the first one is over, so by its end
+        // a repair would have been sent.
+        let assessed = f.triage().await;
+        assert_eq!(assessed["annotations"].as_array().unwrap().len(), 1);
+        assert_eq!(lengths(&fake), [2, 2], "erased: {erase}");
+        assert_eq!(f.tokens().1, 0, "nothing stays reserved");
+    }
+}
+
+#[tokio::test]
+async fn cancel_and_start_again_never_opens_a_second_request() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([Reply::Stall, Reply::Stall])
+        .await
+        .unwrap();
+    f.provider(&fake, 100_000).await;
+    f.enable(false).await;
+    let first = f.submit(f.case).await;
+    f.drive(&f.ops, || fake.requests().len() == 1).await;
+    let (used, held) = f.tokens();
+    assert_eq!(used, 0);
+    assert!(held > 0);
+
+    f.change("job.cancel", first).await;
+    let second = f.submit(f.case).await;
+    f.drive(&f.ops, || fake.requests().len() == 2).await;
+    // The first request was given up and charged before the second began.
+    assert_eq!(f.tokens(), (held, held));
+
+    // Without a new request a cancelled one ends by itself as well.
+    f.change("job.cancel", second).await;
+    f.drive(&f.ops, || f.tokens() == (2 * held, 0)).await;
+    assert_eq!(fake.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_pause_for_the_budget_hides_no_missing_approval() {
+    const ASSIST: Table<NetworkId, Value> = Table::new("moderation.assist.settings", 1);
+    let f = Fixture::new();
+    let fake = FakeProvider::start([assessment()]).await.unwrap();
+    f.provider(&fake, 100_000).await;
+    f.enable(false).await;
+    let job = f.submit(f.case).await;
+    // Before this job gets its turn, another one ends with a spent budget
+    // and a manager saves a new, remote provider.
+    f.store
+        .write(|tx| {
+            let mut row = tx.get(ASSIST, &f.network)?.unwrap();
+            row.value["paused"] = json!({"reason": "budget_exhausted", "at": Timestamp::now()});
+            tx.put(ASSIST, &f.network, &row.value, Some(row.version))?;
+            Ok(())
+        })
+        .unwrap();
+    f.remote(&fake).await;
+    assert_eq!(f.status().await["off_reason"], "budget_exhausted");
+    let ended = f.settle(&job).await;
+    assert_eq!(ended["state"], "failed", "{ended}");
+    assert_eq!(f.get(f.case).await["request"]["refused"], "conflict");
+    assert!(fake.requests().is_empty(), "nobody approved this provider");
+}
+
+#[tokio::test]
+async fn triage_turned_off_during_a_request_is_no_withdrawn_permission() {
+    let f = Fixture::new();
+    let release = Arc::new(Notify::new());
+    let fake = FakeProvider::start([Reply::Held(release.clone(), "no".into()), assessment()])
+        .await
+        .unwrap();
+    f.provider(&fake, 100_000).await;
+    f.enable(false).await;
+    let job = f.submit(f.case).await;
+    f.drive(&f.ops, || fake.requests().len() == 1).await;
+    f.change("moderation.assist.configure", json!({"enabled": false}))
+        .await;
+    release.notify_one();
+    assert_eq!(f.settle(&job).await["state"], "failed");
+    assert_eq!(f.get(f.case).await["request"]["refused"], "conflict");
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_long_case_leaves_a_small_budget_to_the_shorter_ones() {
+    let lines = vec!["la ".repeat(80); 8];
+    let lines: Vec<_> = lines.iter().map(String::as_str).collect();
+    let f = Fixture::with("sings all day", &lines);
+    let short = f.report(PlayerRef::generate(), "spams the lobby", &[]);
+    let fake = FakeProvider::start([assessment()]).await.unwrap();
+    // Enough for the instructions, a short reason and the longest answer.
+    f.provider(&fake, 650).await;
+    f.enable(false).await;
+    let failed = f.triage().await;
+    assert_eq!(failed["failures"][0]["reason"], "budget_too_small");
+    assert_eq!(f.status().await["active"], true, "no pause");
+    let assessed = f.assess(short).await;
+    assert_eq!(assessed["annotations"][0]["assessment"]["score"], 72);
+    assert_eq!(fake.requests().len(), 1);
+
+    // Now not even the shortest case fits, and that is a pause.
+    let failed = f.assess(short).await;
+    assert_eq!(failed["failures"][0]["reason"], "budget_exhausted");
+    assert_eq!(f.status().await["off_reason"], "budget_exhausted");
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn one_person_has_at_most_two_open_assessments() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([]).await.unwrap();
+    f.provider(&fake, 100_000).await;
+    f.enable(false).await;
+    let more: Vec<_> = (0..2)
+        .map(|_| f.report(PlayerRef::generate(), "spam", &[]))
+        .collect();
+    let first = f.submit(f.case).await;
+    f.submit(more[0]).await;
+    let input = json!({"id": more[1]});
+    let refused = f
+        .change_as(&f.ctx, TRIAGE, input.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::RateLimited);
+    assert!(refused.message.contains("two assessments"), "{refused:?}");
+    // It counts per person, and an ended one no longer counts.
+    let colleague = f.colleague(&["moderation.assist"]);
+    f.change_as(&colleague, TRIAGE, input).await.unwrap();
+    f.change("job.cancel", first).await;
+    f.submit(f.case).await;
+}
+
+#[tokio::test]
+async fn waiting_for_an_answer_writes_no_events() {
+    let f = Fixture::new();
+    let release = Arc::new(Notify::new());
+    let fake = FakeProvider::start([Reply::Held(release.clone(), answer())])
+        .await
+        .unwrap();
+    f.provider(&fake, 100_000).await;
+    f.enable(false).await;
+    let job = f.submit(f.case).await;
+    f.drive(&f.ops, || fake.requests().len() == 1).await;
+    let mut looks = 0;
+    f.drive(&f.ops, || {
+        // One more look of the worker, each a claim and a yield.
+        let looked = f.ops.run_job_step(&f.store, |_| Ok(f.ctx.clone()));
+        looks += usize::from(looked.unwrap());
+        looks >= 3
+    })
+    .await;
+    assert_eq!(f.job_events().await, 2, "queued and running");
+    release.notify_one();
+    assert_eq!(f.settle(&job).await["state"], "committed");
+    assert_eq!(f.job_events().await, 3);
 }
 
 /// One scripted case: language, report reason, chat, label, score, claimed

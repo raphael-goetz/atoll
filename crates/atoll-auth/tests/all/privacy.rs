@@ -18,6 +18,8 @@ use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configure};
 use atoll_ops::{
     AuditEvent, AuditSink, Call, Context, Mode, Plan, PlanId, PrincipalKind, Registry, Risk,
     jobs::{Job, JobRef, State},
+    moderation_staff::StaffAccounts,
+    social::PlayerReferences,
 };
 use atoll_store::{BlobId, EventStream, ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{
@@ -713,7 +715,17 @@ async fn verified_privacy_jobs_resume_once_redact_downloads_and_erase_sources() 
     )
     .unwrap();
     let cursor = host.store.read(|tx| tx.outbox_tail()).unwrap();
+    // Afterwards nobody can look for the names, which is not "no names".
+    let names = || {
+        let player = PlayerReferences::names(&host.auth, network, f.reference).unwrap();
+        let account = StaffAccounts::names(&host.auth, f.account.account_id).unwrap();
+        (player, account)
+    };
+    let (player_names, account_names) = names();
+    assert!(player_names.is_some_and(|names| names.contains(&"OwnProfile".to_owned())));
+    assert!(account_names.is_some_and(|names| names.contains(&"OwnAccount".to_owned())));
     host.finish(&staff, erasure).await;
+    assert_eq!(names(), (None, None));
     let mut events = host.store.subscribe_from(cursor);
     let end = host.store.read(|tx| tx.outbox_tail()).unwrap();
     let mut scheduled = 0;

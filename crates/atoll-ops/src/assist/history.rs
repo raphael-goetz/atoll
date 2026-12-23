@@ -39,19 +39,17 @@ pub(super) fn decisions(
         days: 30,
         ..Decisions::default()
     };
-    tx.visit(ANNOTATIONS, |(owner, _), row| {
-        if owner == network {
-            for annotation in row.value {
-                match annotation.review {
-                    Some(review) if since.is_none_or(|since| annotation.at >= since) => {
-                        if review.accepted {
-                            counts.accepted += 1;
-                        } else {
-                            counts.overridden += 1;
-                        }
+    tx.visit_group(ANNOTATIONS, &network, |_, row| {
+        for annotation in row.value {
+            match annotation.review {
+                Some(review) if since.is_none_or(|since| annotation.at >= since) => {
+                    if review.accepted {
+                        counts.accepted += 1;
+                    } else {
+                        counts.overridden += 1;
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
         Ok(())
@@ -66,16 +64,12 @@ fn own_cases(
     player: PlayerRef,
 ) -> Result<Vec<(CaseId, Vec<Annotation>)>, ApiError> {
     let mut cases = BTreeSet::new();
-    tx.visit(ANNOTATIONS, |(owner, case), _| {
-        if owner == network {
-            cases.insert(case);
-        }
+    tx.visit_group(ANNOTATIONS, &network, |case, _| {
+        cases.insert(case);
         Ok(())
     })?;
-    tx.visit(ATTEMPTS, |(owner, case), _| {
-        if owner == network {
-            cases.insert(case);
-        }
+    tx.visit_group(ATTEMPTS, &network, |case, _| {
+        cases.insert(case);
         Ok(())
     })?;
     let mut found = Vec::new();
@@ -120,7 +114,10 @@ pub fn discover(
     Ok(!own_cases(tx, network, player)?.is_empty())
 }
 
-/// The player's annotations, without requester or reviewer identities.
+/// The player's annotations, without requester or reviewer identities. The
+/// summary stays out: it retells reports of other people, which the export of
+/// a case leaves out too. An annotation made from preserved chat shows only
+/// that it exists, as for every reader without the evidence duty.
 pub fn export(
     tx: &impl ReadTransaction,
     network: NetworkId,
@@ -130,16 +127,19 @@ pub fn export(
         .into_iter()
         .flat_map(|(_, history)| history)
         .map(|a| {
-            json!({
+            let mut row = json!({
                 "advisory": true,
                 "at": a.at,
                 "model": a.model,
-                "score": a.assessment.score,
-                "labels": a.assessment.labels,
-                "summary": a.assessment.summary,
-                "uncertainty": a.assessment.uncertainty,
+                "evidence": a.evidence,
                 "accepted": a.review.map(|r| r.accepted),
-            })
+            });
+            if !a.evidence {
+                row["score"] = json!(a.assessment.score);
+                row["labels"] = json!(a.assessment.labels);
+                row["uncertainty"] = json!(a.assessment.uncertainty);
+            }
+            row
         })
         .collect())
 }
@@ -149,10 +149,17 @@ pub fn export(
 pub fn erase(tx: &mut WriteTx, network: NetworkId, player: PlayerRef) -> Result<usize, ApiError> {
     let found = own_cases(tx, network, player)?;
     for (case, _) in &found {
-        tx.delete(ANNOTATIONS, &(network, *case), None)?;
-        tx.delete(ATTEMPTS, &(network, *case), None)?;
+        erase_case(tx, network, *case)?;
     }
     Ok(found.iter().map(|(_, h)| h.len()).sum())
+}
+
+/// Delete every annotation and attempt of one case, for example because the
+/// case was redacted for a reporter: a summary may retell what they wrote.
+pub fn erase_case(tx: &mut WriteTx, network: NetworkId, case: CaseId) -> Result<(), ApiError> {
+    tx.delete(ANNOTATIONS, &(network, case), None)?;
+    tx.delete(ATTEMPTS, &(network, case), None)?;
+    Ok(())
 }
 
 /// A case key, the annotations to keep and how many were dropped.
