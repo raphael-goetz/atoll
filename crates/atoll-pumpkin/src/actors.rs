@@ -311,6 +311,10 @@ struct Actor {
     clock: Driver,
     program: Arc<Program>,
     chunk: Vector2<i32>,
+    /// Set by the first [`Actors::place`]. Every later display update then
+    /// carries the anchor, because distant viewers skip ticks and may have
+    /// missed any number of moves.
+    travels: bool,
     release: Option<ReleaseId>,
     /// Entity ID and UUID per display node, shared by all viewers.
     entities: BTreeMap<usize, (i32, Uuid)>,
@@ -402,7 +406,7 @@ impl Actors {
         if matches!(spec.audience, Audience::Party(_)) {
             return Err(ActorError::Invalid("party audiences are unsupported"));
         }
-        let transform = Affine::trs(spec.position, [0., spec.yaw, 0.], [1.; 3]);
+        let transform = facing(spec.position, spec.yaw);
         // Discover the display nodes once and check the rig can be posed at all.
         let nodes: Vec<usize> = spec
             .rig
@@ -466,10 +470,7 @@ impl Actors {
         let mut instance = RigInstance::new(id, world, spec.rig, transform, spec.audience);
         instance.tracking = spec.tracking;
         instance.options = spec.display;
-        let chunk = Vector2::new(
-            (spec.position[0] / 16.).floor() as i32,
-            (spec.position[2] / 16.).floor() as i32,
-        );
+        let chunk = chunk_of(spec.position);
         state.actors.insert(
             id,
             Actor {
@@ -477,6 +478,7 @@ impl Actors {
                 clock,
                 program,
                 chunk,
+                travels: false,
                 release: spec.release,
                 entities,
                 children,
@@ -517,6 +519,25 @@ impl Actors {
             return Err(ActorError::UnknownClip);
         }
         actor.pending = Some(Program::input(clip));
+        Ok(())
+    }
+
+    /// Move and turn an actor from the next tick on, with the same meaning of
+    /// position and yaw as in [`ActorSpec`]. Its hitboxes move along. Viewers
+    /// see the way as one smooth motion.
+    pub fn place(&self, actor: ActorId, position: [f64; 3], yaw: f64) -> Result<(), ActorError> {
+        if !position.iter().all(|v| v.is_finite()) || !yaw.is_finite() {
+            return Err(ActorError::Invalid("non-finite position or facing"));
+        }
+        let mut state = lock(&self.inner.state);
+        let actor = state
+            .actors
+            .get_mut(&actor)
+            .filter(|a| !a.removing)
+            .ok_or(ActorError::UnknownActor)?;
+        actor.instance.transform = facing(position, yaw);
+        actor.chunk = chunk_of(position);
+        actor.travels = true;
         Ok(())
     }
 
@@ -654,6 +675,14 @@ impl std::fmt::Debug for Actors {
             .field("stats", &self.stats())
             .finish_non_exhaustive()
     }
+}
+
+fn facing(position: [f64; 3], yaw: f64) -> Affine {
+    Affine::trs(position, [0., yaw, 0.], [1.; 3])
+}
+
+fn chunk_of([x, _, z]: [f64; 3]) -> Vector2<i32> {
+    Vector2::new((x / 16.).floor() as i32, (z / 16.).floor() as i32)
 }
 
 struct TickEnd(Weak<Inner>);
@@ -828,6 +857,11 @@ impl Inner {
                         {
                             packets.push(packet);
                             updates += 1;
+                            if actor.travels
+                                && let Some(way) = wire::travel(entity, display, *interpolation)
+                            {
+                                packets.extend(way);
+                            }
                         }
                     }
                     DisplayChange::Remove(node) => {

@@ -6,7 +6,7 @@ use std::{collections::HashMap, env, fs, io::Cursor, path::PathBuf};
 use atoll_content::{ContentId, ContentSet, Key};
 use atoll_pack::{
     assets::{AssetPipeline, DeclaredKind, Limits},
-    compiler::{CompileOptions, DiagnosticCode, Target, compile},
+    compiler::{CompileOptions, DiagnosticCode, Target, compile, release_mobs},
 };
 use atoll_store::{BlobId, BlobStore};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -470,4 +470,67 @@ fn a_mob_hitbox_on_an_unknown_bone_blocks_the_build() {
     );
     assert_eq!(finding.path, "/entries/2/definition/data/hitboxes/1/bone");
     assert!(finding.message.contains("demo:golem"));
+}
+
+#[test]
+fn a_server_gets_mobs_bones_and_clips_from_the_registry_alone() {
+    let mut source = project();
+    source["animations"] = json!([{"name":"stride","length":1,"loop":"loop","animators":{"arm":{
+        "type":"bone", "keyframes":[
+            {"time":0,"channel":"rotation","data_points":[{"x":0,"y":0,"z":0}]},
+            {"time":1,"channel":"rotation","data_points":[{"x":0,"y":0,"z":30}]}
+    ]}}}]);
+    let build = |walk: &str| {
+        let (mut set, blobs) = fixture(&source);
+        set.entries.push(
+            serde_json::from_value(json!({
+                "id":id(3), "schema_version":1, "key":"demo:golem",
+                "definition":{"kind":"mob","data":{
+                    "model":id(1), "animations":{"walk":walk},
+                    "stats":{"max_health":20,"movement_speed":0.1,"attack_damage":2},
+                    "hitboxes":[{"min":[0,0,0],"max":[1,1,1],"bone":"arm","damage":2}]
+                }}
+            }))
+            .unwrap(),
+        );
+        compile(&set, &blobs, CompileOptions::new(Target::Java26_4_1))
+    };
+    let pack = build("stride").unwrap();
+    pack.verify().unwrap();
+    let release = release_mobs(&pack.registry).unwrap();
+    // Furniture has a baked graph too, but no server poses it.
+    assert_eq!(release.rigs.keys().collect::<Vec<_>>(), [&id(1)]);
+    let rig = &release.rigs[&id(1)];
+    assert_eq!(rig.graph, pack.manifest.rigs[&id(1)]);
+    assert_eq!(rig.motion.clips[0].name, "stride");
+    assert_eq!(rig.motion.bones["arm"], "arm");
+    let (key, mob) = &release.mobs[&id(3)];
+    assert_eq!((key.as_str(), mob.model), ("demo:golem", id(1)));
+    assert_eq!(mob.hitboxes[0].damage, 2.);
+
+    let error = build("gallop").unwrap_err();
+    assert_eq!(
+        error.diagnostics[0].path,
+        "/entries/2/definition/data/animations/walk"
+    );
+
+    // One curve that servers cannot play blocks the build, even in a clip
+    // that no mob names.
+    let mut curved = source.clone();
+    let mut second = curved["animations"][0].clone();
+    second["name"] = json!("curl");
+    second["animators"]["arm"]["keyframes"][0]["interpolation"] = json!("bezier");
+    curved["animations"].as_array_mut().unwrap().push(second);
+    let (set, blobs) = fixture(&curved);
+    let error = compile(&set, &blobs, CompileOptions::new(Target::Java26_4_1)).unwrap_err();
+    assert_eq!(
+        error.diagnostics[0].path,
+        "/entries/0/definition/data/model/animations/1"
+    );
+    assert!(error.diagnostics[0].message.contains("curl"), "{error:?}");
+
+    // Without its rig data the registry is not complete.
+    let mut registry: Value = serde_json::from_slice(&pack.registry).unwrap();
+    registry.as_object_mut().unwrap().remove("motions").unwrap();
+    assert!(release_mobs(&serde_json::to_vec(&registry).unwrap()).is_err());
 }
