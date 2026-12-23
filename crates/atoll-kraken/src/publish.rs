@@ -465,7 +465,7 @@ pub(crate) fn deploy(
 ) -> Result<()> {
     let mut all = environments(tx, network)?;
     if !all.contains_key(&item.environment) {
-        return Err(unknown_environment(&all).into());
+        return Err(unknown_environment(&all));
     }
     let env = all
         .get_mut(&item.environment)
