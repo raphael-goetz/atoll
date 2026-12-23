@@ -15,6 +15,7 @@ mod client;
 #[cfg(not(target_arch = "wasm32"))]
 mod content;
 mod equipment;
+mod furniture;
 mod game;
 #[cfg(not(target_arch = "wasm32"))]
 mod hud;
@@ -48,6 +49,7 @@ pub use atoll_content::rich_text::{Kind, Rendered, Value, Values};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use content::check_key;
 pub use equipment::*;
+pub use furniture::*;
 pub use game::*;
 pub use interactions::*;
 pub use locale::{CompiledMessage, LocalePolicy, Localized, Message};
@@ -76,7 +78,7 @@ pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
 pub const MOB: &str = "atoll.mob";
 /// Schemas whose definitions become part of a Java pack. A release without
 /// any of them needs no pack.
-pub const PACK_SCHEMAS: [&str; 6] = [FONT, HUD, BLOCK, ITEM, SOUND, SOUND_EMITTER];
+pub const PACK_SCHEMAS: [&str; 7] = [FONT, HUD, BLOCK, ITEM, SOUND, SOUND_EMITTER, FURNITURE];
 /// Localized rich text with an entry-specific signature.
 pub const MESSAGE: &str = "atoll.message";
 /// Per-viewer sidebar.
@@ -231,6 +233,7 @@ impl BindingCatalog {
             mob_schema(),
             sound_schema(),
             sound_emitter_schema(),
+            furniture_schema(&self.actions),
             definition::<Game>(GAME, "Game"),
             definition::<Map>(MAP, "Released map"),
             definition::<Kit>(KIT, "Kit"),
@@ -283,7 +286,7 @@ fn definition<T: schemars::JsonSchema>(id: &str, label: &str) -> Schema {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn pack_schemas() -> [Schema; 7] {
+pub(crate) fn pack_schemas() -> [Schema; 8] {
     [
         item_schema(),
         block_schema(),
@@ -292,7 +295,15 @@ pub(crate) fn pack_schemas() -> [Schema; 7] {
         mob_schema(),
         sound_schema(),
         sound_emitter_schema(),
+        furniture_schema(&ActionCatalog::default()),
     ]
+}
+
+fn furniture_schema(actions: &ActionCatalog) -> Schema {
+    let mut schema = definition::<Furniture>(FURNITURE, "Furniture");
+    schema.version = FURNITURE_VERSION;
+    schema.json_schema[ACTIONS] = json!(actions);
+    schema
 }
 
 fn sound_schema() -> Schema {

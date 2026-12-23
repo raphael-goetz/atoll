@@ -656,6 +656,7 @@ fn activation(schema: &mut Schema) -> Option<Value> {
         (ITEM | FONT | HUD | SOUND | SOUND_EMITTER, atoll_content::SCHEMA_VERSION) => {
             Some(json!("pack_ready"))
         }
+        (builtin::FURNITURE, builtin::FURNITURE_VERSION) => Some(json!("pack_ready")),
         _ => declared,
     }
 }

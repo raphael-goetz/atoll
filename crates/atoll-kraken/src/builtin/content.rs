@@ -8,7 +8,7 @@ use atoll_store::{BlobId, Storage};
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;
 
-use super::{BLOCK, FONT, HUD, ITEM, SOUND, SOUND_EMITTER};
+use super::{BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HUD, ITEM, SOUND, SOUND_EMITTER};
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
 fn key(row: &RevisionMetadata) -> Result<Key> {
@@ -22,7 +22,7 @@ fn key(row: &RevisionMetadata) -> Result<Key> {
 pub(crate) fn check_key(row: &RevisionMetadata) -> Result<()> {
     if matches!(
         row.schema.as_str(),
-        ITEM | BLOCK | FONT | HUD | SOUND | SOUND_EMITTER
+        ITEM | BLOCK | FONT | HUD | SOUND | SOUND_EMITTER | FURNITURE
     ) {
         key(row)?;
     }
@@ -65,6 +65,13 @@ pub(super) fn dependencies(
         .collect()
 }
 
+// The pack needs the look and the boxes. The item, permission and action stay
+// with the authored entry, which the server reads.
+fn shape(bytes: &[u8]) -> serde_json::Result<Definition> {
+    serde_json::from_slice::<super::Furniture>(bytes)
+        .map(|piece| Definition::Furniture(piece.shape))
+}
+
 impl<S: Storage> Kraken<S> {
     pub(super) fn frozen_content(
         &self,
@@ -84,7 +91,13 @@ impl<S: Storage> Kraken<S> {
                     .get(&id)
                     .filter(|row| row.id == id && !row.tombstone)
                     .ok_or_else(|| field_error(id, "/id", "select a live release entry"))?;
-                pending.extend(row.dependencies.iter().map(|edge| edge.id));
+                // What a click on furniture leads to is no part of its look.
+                pending.extend(
+                    row.dependencies
+                        .iter()
+                        .filter(|edge| row.schema != FURNITURE || edge.schema == ITEM)
+                        .map(|edge| edge.id),
+                );
             }
         }
 
@@ -94,7 +107,11 @@ impl<S: Storage> Kraken<S> {
         };
         for id in selected {
             let row = &graph[&id];
-            if row.schema_version != SCHEMA_VERSION {
+            let known = match row.schema.as_str() {
+                FURNITURE => FURNITURE_VERSION,
+                _ => SCHEMA_VERSION,
+            };
+            if row.schema_version != known {
                 return Err(field_error(
                     id,
                     "/schema_version",
@@ -119,13 +136,14 @@ impl<S: Storage> Kraken<S> {
                 HUD => serde_json::from_slice(&bytes).map(Definition::Hud),
                 SOUND => serde_json::from_slice(&bytes).map(Definition::Sound),
                 SOUND_EMITTER => serde_json::from_slice(&bytes).map(Definition::SoundEmitter),
+                FURNITURE => shape(&bytes),
                 _ => return Err(field_error(id, "/schema", "unsupported content dependency")),
             }
             .map_err(|_| field_error(id, "/payload", "invalid release payload"))?;
             content.entries.push(Entry {
                 id,
                 key: key(row)?,
-                schema_version: row.schema_version,
+                schema_version: SCHEMA_VERSION,
                 definition,
             });
         }

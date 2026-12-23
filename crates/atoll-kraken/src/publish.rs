@@ -573,12 +573,12 @@ impl<S: Storage> Kraken<S> {
         kind: ReleaseKind,
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<()> {
-        use crate::builtin::{FONT, GAME, ITEM, MENU, NPC};
+        use crate::builtin::{FONT, FURNITURE, GAME, ITEM, MENU, NPC};
         if matches!(kind, ReleaseKind::Rollback(_))
             || !manifest
                 .content
                 .values()
-                .any(|r| matches!(r.schema.as_str(), MENU | NPC | GAME))
+                .any(|r| matches!(r.schema.as_str(), MENU | NPC | FURNITURE | GAME))
         {
             return self.verify(manifest);
         }
@@ -592,7 +592,7 @@ impl<S: Storage> Kraken<S> {
         if let Some(previous) = &parent {
             let before = &previous.content;
             for row in manifest.content.values() {
-                if matches!(row.schema.as_str(), MENU | NPC)
+                if matches!(row.schema.as_str(), MENU | NPC | FURNITURE)
                     && before.get(&row.id) == Some(row)
                     && row.dependencies.iter().all(|edge| {
                         matches!(edge.schema.as_str(), ITEM | FONT)

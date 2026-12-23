@@ -23,6 +23,7 @@
 mod actors;
 mod blocks;
 mod carrier;
+mod furniture;
 mod hud;
 mod identity;
 mod items;
@@ -37,6 +38,7 @@ pub use actors::*;
 pub use atoll_types::ContentId;
 pub use blocks::*;
 pub use carrier::*;
+pub use furniture::*;
 pub use hud::*;
 pub use identity::*;
 pub use items::*;

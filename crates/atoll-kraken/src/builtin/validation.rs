@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 
 use super::{
-    ACTIONS, BINDINGS, GAME, GROUPS, Game, INTERACTION_VERSION, KIT, Kit, MAP, MENU, Map, Menu,
-    NETWORK_SETTINGS, NPC, NetworkSettings, Npc, Problem, REWARD, Reward, VERSION,
+    ACTIONS, BINDINGS, FURNITURE, FURNITURE_VERSION, Furniture, GAME, GROUPS, Game,
+    INTERACTION_VERSION, KIT, Kit, MAP, MENU, Map, Menu, NETWORK_SETTINGS, NPC, NetworkSettings,
+    Npc, Problem, REWARD, Reward, VERSION,
 };
 use crate::{Dependency, Schema, canonical_json};
 
@@ -60,7 +61,7 @@ pub(super) fn decode<T: DeserializeOwned>(payload: &Json) -> Result<T, Problem> 
 pub(crate) fn supported(id: &str) -> bool {
     matches!(
         id,
-        GAME | MAP | KIT | REWARD | NETWORK_SETTINGS | MENU | NPC
+        GAME | MAP | KIT | REWARD | NETWORK_SETTINGS | MENU | NPC | FURNITURE
     )
 }
 
@@ -144,6 +145,7 @@ pub(crate) fn local(
             &catalog(schema, BINDINGS)?,
             allows,
         ),
+        FURNITURE => decode::<Furniture>(payload)?.validate(&catalog(schema, ACTIONS)?, allows),
         _ => Err(Problem::new(
             "/schema",
             "select a gameplay or network definition",
@@ -156,6 +158,7 @@ pub(crate) fn local(
 fn newest(schema: &str) -> u32 {
     match schema {
         MENU | NPC => INTERACTION_VERSION,
+        FURNITURE => FURNITURE_VERSION,
         _ => VERSION,
     }
 }
@@ -184,6 +187,7 @@ fn resolved(
         REWARD => decode::<Reward>(payload)?.check_resolved(targets),
         MENU => decode::<Menu>(payload)?.check_resolved(targets),
         NPC => decode::<Npc>(payload)?.check_resolved(targets),
+        FURNITURE => decode::<Furniture>(payload)?.check_resolved(targets),
         _ => Ok(()),
     }
 }
@@ -257,6 +261,7 @@ mod native {
             resolved(&row.schema, &target.payload, &row.dependencies, &targets)
                 .map_err(|problem| problem.api(row.id))?;
         }
+        crate::builtin::check_items(&targets).map_err(|(id, problem)| problem.api(id))?;
         Ok(())
     }
 }

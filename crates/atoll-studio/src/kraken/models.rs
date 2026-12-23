@@ -109,7 +109,6 @@ pub(super) fn Models() -> Element {
                 Placeholder {}
             }
             PreviewInGame { clip: timeline.read().clip.clone() }
-            FurnitureSetup {}
             if !cms.can("schema.list") { p { "Kraken access is required to save models as drafts." } }
         }
     }
@@ -309,40 +308,6 @@ fn PreviewInGame(clip: String) -> Element {
                         on_press: { let network = cms.network(); move |_| plan("actor.remove", target.read().request(&network)) } }
                 }
             }
-        }
-    }
-}
-
-/// Register the furniture family once, through the standard schema operation.
-#[component]
-fn FurnitureSetup() -> Element {
-    let cms = use_context::<Cms>();
-    let mut state = use_signal(|| None::<Result<String, String>>);
-    let mut pending = use_signal(|| false);
-    let register = move |_| {
-        pending.set(true);
-        spawn(async move {
-            let input = json!({"schema": content::furniture_schema()});
-            state.set(Some(
-                cms.write("schema.register", input)
-                    .await
-                    .map(|_| "Registered atoll.furniture version 1. Create furniture entries from the explorer.".to_owned())
-                    .map_err(|e| e.message),
-            ));
-            pending.set(false);
-        });
-    };
-    rsx! {
-        Card { title: "Furniture",
-            tag: rsx! { Tag { label: "Not in game yet", tone: TagTone::Amber } },
-            p { "Furniture definitions carry a model, a display transform, collision and interaction boxes, seats and a rotation step. Placing furniture in game is not available yet." }
-            match state() {
-                Some(Ok(message)) => rsx! { p { role: "status", "{message}" } },
-                Some(Err(message)) => rsx! { p { class: "ui-field-error", role: "alert", "{message}" } },
-                None => rsx! {},
-            }
-            Button { label: "Register furniture schema", icon: Glyph::Plus, disabled: pending() || !cms.can("schema.register"),
-                on_press: register }
         }
     }
 }

@@ -7,6 +7,7 @@ mod builtin_sdk;
 mod content;
 mod distribution;
 mod drafts;
+mod furniture;
 mod gameplay;
 mod grants;
 mod hud;
