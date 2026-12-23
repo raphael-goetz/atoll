@@ -229,11 +229,12 @@ impl Children {
     }
 }
 
-pub(super) fn viewer_id(player: &Player) -> ViewerId {
+pub(crate) fn viewer_id(player: &Player) -> ViewerId {
     ViewerId(u64::from(player.get_entity().entity_id.cast_unsigned()))
 }
 
-fn sight(player: &Player) -> Option<Sight> {
+/// Where the player looks from now.
+pub(crate) fn sight(player: &Player) -> Option<Sight> {
     let eye = player.eye_position();
     let (yaw, pitch) = player.rotation();
     Sight::new([eye.x, eye.y, eye.z], yaw, pitch)

@@ -31,6 +31,10 @@ works inside is described in [HUD and menu runtime](../architecture/hud-menu-run
 5. Publish the draft. The lobby restarts with the new release. The plan names
    the kind and environment of the group behind each route.
 
+The same actions work on an [NPC, a reply in its dialogue or a
+hologram](../development/kraken-interactions.md#npc). The approvals and limits
+below hold for all of them together.
+
 Moving players works with `atoll up`. A proxy in its own process does not move
 players yet. Players can be sent to groups of the same environment only, never
 to a `build` or `dev` group, and not past a waiting room.
@@ -44,7 +48,7 @@ An operation in a menu does nothing until it is approved. The built-in roles
 `developer` and `admin` can approve, if they also hold the operation's own
 grant. A person has to confirm it.
 
-**The approval holds for every player who can open the menu.** You cannot
+**The approval holds for every player who can open the menu or click the NPC or hologram.** You cannot
 limit it to some players until Atoll has ranks that can set permission nodes.
 
 Run `menu.actions.approve` and confirm it, for example with the input shown

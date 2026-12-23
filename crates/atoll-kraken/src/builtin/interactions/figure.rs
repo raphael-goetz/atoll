@@ -1,0 +1,347 @@
+//! Figures that a server shows at authored places: NPCs and holograms.
+
+use std::collections::BTreeSet;
+
+use atoll_content::{
+    Key, SoundPlacement,
+    rich_text::{Value, Values},
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+
+use super::{Action, ActionCatalog, Check, LABEL, Limits, LocalePolicy, Localized, Npc};
+use crate::{
+    Dependency,
+    builtin::{Problem, Types, locale::CompiledText, validation::Targets},
+};
+
+/// Text display with an optional click action.
+pub const HOLOGRAM: &str = "atoll.hologram";
+/// Most places of one NPC or hologram.
+pub const MAX_PLACEMENTS: usize = 16;
+/// Most NPCs and holograms together on one map or server template, counted
+/// over a whole release.
+pub const MAX_FIGURES_PER_PLACE: usize = 128;
+/// Most lines of one hologram.
+pub const MAX_HOLOGRAM_LINES: usize = 16;
+/// Most dialogue nodes from the opening to an end, for a placed NPC.
+pub const MAX_DIALOGUE_DEPTH: usize = 16;
+
+const WORLD_LIMIT: f64 = 30_000_000.0;
+const LINE: Limits = Limits::new(1, 256, 2048);
+
+/// One spot in the world where a figure stands.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    /// Map or server template that the coordinates belong to, as for a
+    /// placed sound.
+    pub place: SoundPlacement,
+    /// Dimension such as `minecraft:the_nether`. Absent for the default world
+    /// of a server and for the world of a match.
+    pub world: Option<Key>,
+    /// Absolute world coordinates in blocks. An NPC stands on this point. A
+    /// hologram has the middle of its lowest line there.
+    pub position: [f64; 3],
+    /// Facing in degrees: 0 south, 90 west, 180 north, -90 east.
+    #[serde(default)]
+    #[schemars(range(min = -180, max = 180))]
+    pub yaw: f32,
+}
+
+fn default_view_range() -> u16 {
+    48
+}
+
+pub(super) fn npc_view_range() -> u16 {
+    default_view_range()
+}
+
+fn default_line_width() -> u16 {
+    200
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Localized lines that float at a point.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hologram {
+    /// Fallback policy shared by all lines.
+    pub locales: LocalePolicy,
+    /// Lines from top to bottom, each shown in the viewer's language.
+    #[schemars(length(min = 1, max = 16))]
+    pub lines: Vec<Localized>,
+    /// Pixels after which the client wraps a line.
+    #[serde(default = "default_line_width")]
+    #[schemars(range(min = 16, max = 1024))]
+    pub line_width: u16,
+    /// Distance in blocks up to which a player sees it.
+    #[serde(default = "default_view_range")]
+    #[schemars(range(min = 4, max = 128))]
+    pub view_range: u16,
+    /// Turn to each viewer. Otherwise it keeps the facing of its place.
+    #[serde(default = "yes")]
+    pub follow_viewer: bool,
+    /// Optional click binding.
+    pub on_click: Option<Action>,
+    /// Where it is shown. Without a place it is not shown.
+    #[serde(default)]
+    #[schemars(length(max = 16))]
+    pub placements: Vec<Placement>,
+}
+
+pub(super) fn check_view(view_range: u16) -> Result<(), Problem> {
+    if !(4..=128).contains(&view_range) {
+        return Err(Problem::new(
+            "/view_range",
+            "show it within 4 to 128 blocks",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_placements(placements: &[Placement]) -> Result<(), Problem> {
+    if placements.len() > MAX_PLACEMENTS {
+        return Err(Problem::new("/placements", "use at most 16 places"));
+    }
+    for (i, placement) in placements.iter().enumerate() {
+        let path = format!("/placements/{i}");
+        if !placement.place.valid() {
+            return Err(Problem::new(
+                format!("{path}/place/map"),
+                "use a map ID or a map name of a match template",
+            ));
+        }
+        if !placement
+            .position
+            .iter()
+            .all(|axis| axis.is_finite() && axis.abs() <= WORLD_LIMIT)
+        {
+            return Err(Problem::new(
+                format!("{path}/position"),
+                "stay within 30 million blocks of the origin",
+            ));
+        }
+        if !(-180.0..=180.0).contains(&placement.yaw) {
+            return Err(Problem::new(
+                format!("{path}/yaw"),
+                "use an angle from -180 to 180 degrees",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Count the NPCs and holograms of a snapshot on each place.
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::builtin) fn check_places(
+    targets: &Targets,
+) -> Result<(), (atoll_types::ContentId, Problem)> {
+    let mut places: std::collections::BTreeMap<SoundPlacement, usize> = BTreeMap::new();
+    for (id, target) in targets {
+        if ![super::NPC, HOLOGRAM].contains(&target.schema.as_str()) {
+            continue;
+        }
+        let Some(placements) = target.payload["placements"].as_array() else {
+            continue;
+        };
+        for (i, placement) in placements.iter().enumerate() {
+            let Ok(place) = SoundPlacement::deserialize(&placement["place"]) else {
+                continue;
+            };
+            let count = places.entry(place).or_default();
+            *count += 1;
+            if *count > MAX_FIGURES_PER_PLACE {
+                return Err((
+                    *id,
+                    Problem::new(
+                        format!("/placements/{i}/place"),
+                        "show at most 128 NPCs and holograms on one map or template",
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Hologram {
+    pub(in crate::builtin) fn validate(
+        &self,
+        actions: &ActionCatalog,
+        viewer: &Types,
+        allows: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<Dependency>, Problem> {
+        self.locales.validate()?;
+        let mut check = Check {
+            locales: &self.locales,
+            actions,
+            viewer,
+            allows,
+            edges: Vec::new(),
+        };
+        if !(1..=MAX_HOLOGRAM_LINES).contains(&self.lines.len()) {
+            return Err(Problem::new("/lines", "provide 1 to 16 lines"));
+        }
+        for (i, line) in self.lines.iter().enumerate() {
+            check.text(line, &format!("/lines/{i}"), LINE)?;
+        }
+        if !(16..=1024).contains(&self.line_width) {
+            return Err(Problem::new("/line_width", "wrap at 16 to 1024 pixels"));
+        }
+        check_view(self.view_range)?;
+        check_placements(&self.placements)?;
+        if let Some(action) = &self.on_click {
+            check.action(action, "/on_click")?;
+        }
+        Ok(check.edges)
+    }
+
+    pub(in crate::builtin) fn check_resolved(&self, targets: &Targets) -> Result<(), Problem> {
+        match &self.on_click {
+            Some(action) => action.check_resolved(targets, "/on_click"),
+            None => Ok(()),
+        }
+    }
+
+    /// Parse all lines once for repeated reads.
+    pub fn caption(&self, types: &Types) -> Result<Caption, Problem> {
+        Caption::new(&self.locales, &self.lines, types, "/lines", LINE)
+    }
+}
+
+impl Npc {
+    /// Parse the nameplate once for repeated reads.
+    pub fn caption(&self, types: &Types) -> Result<Caption, Problem> {
+        let name = std::slice::from_ref(&self.name);
+        Caption::new(&self.locales, name, types, "/name", LABEL)
+    }
+
+    /// Render one dialogue node in the viewer's locale: the speech and the
+    /// label of every reply.
+    pub fn render_node(
+        &self,
+        node: usize,
+        locale: &str,
+        values: &Values,
+    ) -> Result<RenderedNode, Problem> {
+        let source = self
+            .dialogue
+            .get(node)
+            .ok_or_else(|| Problem::new("/dialogue", "no such dialogue node"))?;
+        let types: Types = values
+            .iter()
+            .map(|(name, value)| (name.clone(), value.kind()))
+            .collect();
+        let text = |field: &Localized, path: String, limits: Limits| {
+            field
+                .compile(&self.locales, &types, &path, limits)?
+                .render(&self.locales, locale, values)
+                .map(|rendered| rendered.component)
+        };
+        let path = format!("/dialogue/{node}");
+        Ok(RenderedNode {
+            title: text(&self.name, "/name".into(), LABEL)?,
+            text: text(&source.text, format!("{path}/text"), Limits::MESSAGE)?,
+            choices: source
+                .choices
+                .iter()
+                .enumerate()
+                .map(|(i, choice)| text(&choice.label, format!("{path}/choices/{i}/label"), LABEL))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// Index of the node that a reply leads to.
+    pub fn next(&self, node: usize, choice: usize) -> Option<usize> {
+        let next = self
+            .dialogue
+            .get(node)?
+            .choices
+            .get(choice)?
+            .next
+            .as_ref()?;
+        self.dialogue.iter().position(|node| &node.id == next)
+    }
+}
+
+/// One dialogue node for one viewer, as JSON text components.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderedNode {
+    /// Name of the speaker.
+    pub title: Json,
+    /// Speech.
+    pub text: Json,
+    /// Labels of the replies in authored order.
+    pub choices: Vec<Json>,
+}
+
+/// The parsed text above an NPC or of a hologram.
+#[derive(Clone, Debug)]
+pub struct Caption {
+    locales: LocalePolicy,
+    lines: Vec<CompiledText>,
+    uses: BTreeSet<String>,
+    pixels: Vec<usize>,
+}
+
+impl Caption {
+    fn new(
+        locales: &LocalePolicy,
+        lines: &[Localized],
+        types: &Types,
+        path: &str,
+        limits: Limits,
+    ) -> Result<Self, Problem> {
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|line| line.compile(locales, types, path, limits))
+            .collect::<Result<_, _>>()?;
+        let sample: Values = types
+            .iter()
+            .map(|(name, kind)| (name.clone(), Value::Unknown(*kind)))
+            .collect();
+        let pixels = lines.iter().map(|line| line.pixels(&sample)).collect();
+        let uses = lines
+            .iter()
+            .flat_map(CompiledText::placeholders)
+            .map(str::to_owned)
+            .collect();
+        Ok(Self {
+            locales: locales.clone(),
+            lines,
+            uses,
+            pixels,
+        })
+    }
+
+    /// Estimated pixels of the widest line and the number of lines after
+    /// wrapping at `line_width`, over all languages.
+    pub fn extent(&self, line_width: u16) -> (usize, usize) {
+        let limit = usize::from(line_width).max(1);
+        let widest = self.pixels.iter().copied().max().unwrap_or_default();
+        let lines = self.pixels.iter().map(|px| px.div_ceil(limit).max(1)).sum();
+        (widest.min(limit), lines)
+    }
+
+    /// Names of the bindings whose values can change the text.
+    pub fn uses(&self) -> &BTreeSet<String> {
+        &self.uses
+    }
+
+    /// Render for one viewer as a single JSON text component.
+    pub fn render(&self, locale: &str, values: &Values) -> Result<Json, Problem> {
+        let mut parts = Vec::with_capacity(self.lines.len() * 2);
+        for (i, line) in self.lines.iter().enumerate() {
+            if i > 0 {
+                parts.push(json!({"text": "\n"}));
+            }
+            parts.push(line.render(&self.locales, locale, values)?.component);
+        }
+        Ok(json!({"text": "", "extra": parts}))
+    }
+}

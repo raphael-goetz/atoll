@@ -20,12 +20,15 @@ use std::{
 };
 
 use atoll_control::{
-    Boundary, CLICK_LIFETIME_MS, CLICKS_PER_EXCHANGE, ClickAnswer, ClickOutcome, LiveExchange,
-    LiveValues, MenuClick,
+    Boundary, CLICK_LIFETIME_MS, CLICKS_PER_EXCHANGE, ClickAnswer, ClickOutcome, DIRECT_CLICK,
+    LiveExchange, LiveValues, MenuClick,
 };
 use atoll_kraken::{
     Kraken,
-    builtin::{Action, MENU, Menu, NETWORK_SETTINGS, NetworkSettings, Parameter, Values},
+    builtin::{
+        Action, HOLOGRAM, Hologram, MENU, Menu, NETWORK_SETTINGS, NPC, NetworkSettings, Npc,
+        Parameter, Values,
+    },
 };
 use atoll_ops::{
     Call, Changes, Context, Impact, Mode, Mutation, Operation, Plan, PlanId, Preview, Principal,
@@ -269,7 +272,33 @@ impl Clicks {
     }
 }
 
-/// The action of the clicked slot, from the release and nothing else.
+/// The action a stored entry has at the clicked place.
+fn bound(schema: &str, payload: Value, click: &MenuClick) -> Option<Action> {
+    let (page, slot) = (usize::from(click.page), click.slot);
+    let direct = slot == DIRECT_CLICK && page == 0;
+    match schema {
+        MENU => {
+            let menu: Menu = serde_json::from_value(payload).ok()?;
+            let page = menu.pages.into_iter().nth(page)?;
+            page.slots.into_iter().find(|s| s.index == slot)?.action
+        }
+        NPC => {
+            let npc: Npc = serde_json::from_value(payload).ok()?;
+            if direct {
+                return npc.on_click;
+            }
+            let node = npc.dialogue.into_iter().nth(page)?;
+            node.choices.into_iter().nth(slot.into())?.action
+        }
+        HOLOGRAM => {
+            let hologram: Hologram = serde_json::from_value(payload).ok()?;
+            hologram.on_click.filter(|_| direct)
+        }
+        _ => None,
+    }
+}
+
+/// The action of the clicked place, from the release and nothing else.
 fn action(cms: &Kraken, release: ReleaseId, click: &MenuClick) -> Result<Option<Task>, ApiError> {
     let manifest = cms.release(release)?;
     let entry = |id, schema: &str| -> Result<Option<Value>, ApiError> {
@@ -278,14 +307,11 @@ fn action(cms: &Kraken, release: ReleaseId, click: &MenuClick) -> Result<Option<
         };
         Ok(cms.get(id, Some(row.revision))?.map(|row| row.payload))
     };
-    let Some(menu) = entry(click.menu, MENU)? else {
+    let Some(row) = manifest.content.get(&click.menu) else {
         return Ok(None);
     };
-    let action = serde_json::from_value::<Menu>(menu)
-        .ok()
-        .and_then(|menu| menu.pages.into_iter().nth(click.page.into()))
-        .and_then(|page| page.slots.into_iter().find(|slot| slot.index == click.slot))
-        .and_then(|slot| slot.action);
+    let action =
+        entry(click.menu, &row.schema)?.and_then(|payload| bound(&row.schema, payload, click));
     Ok(match action {
         Some(Action::Transfer { network, route }) => entry(network, NETWORK_SETTINGS)?
             .and_then(|payload| serde_json::from_value::<NetworkSettings>(payload).ok())
@@ -311,7 +337,7 @@ impl Operation for Live {
     const CAPABILITY: &'static str = NODE_ASSIGNMENTS;
     const SUMMARY: &'static str =
         "Hand over menu clicks and read the network values that a node's servers show";
-    const DESCRIPTION: &'static str = "Each click names a slot of a menu in the server's pinned release and runs at most once. The answer has the player counts, names and queue places of each running server and how recent clicks ended.";
+    const DESCRIPTION: &'static str = "Each click names a slot of a menu, an NPC or a hologram in the server's pinned release and runs at most once. The answer has the player counts, names and queue places of each running server and how recent clicks ended.";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
 }
@@ -2156,5 +2182,50 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), fresh)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn a_click_on_a_figure_finds_only_its_own_actions() {
+        let click = |page, slot| MenuClick {
+            instance_id: InstanceId::generate(),
+            generation: 1,
+            sequence: 1,
+            player: serde_json::from_value(json!("00000000-0000-4000-8000-000000000001")).unwrap(),
+            menu: ContentId::generate(),
+            page,
+            slot,
+            at: Timestamp::now(),
+        };
+        let run = |name: &str| json!({"kind":"run_operation","operation":name,"parameters":{}});
+        let text = json!({"translations":{},"packaged":"Text"});
+        let locales = json!({"network_default":"en","required":[]});
+        let npc = json!({"locales":locales,"name":text,"on_click":run("direct"),"dialogue":[
+            {"id":"a","text":text,"choices":[{"label":text,"next":"b"}]},
+            {"id":"b","text":text,"choices":[{"label":text,"action":run("reply")}]}]});
+        let hologram = json!({"locales":locales,"lines":[text],"on_click":run("direct")});
+        let found = |schema, payload: &Value, page, slot| match bound(
+            schema,
+            payload.clone(),
+            &click(page, slot),
+        ) {
+            Some(Action::RunOperation { operation, .. }) => Some(operation.to_string()),
+            _ => None,
+        };
+        for (page, slot, expected) in [
+            (0, DIRECT_CLICK, Some("direct")),
+            (1, DIRECT_CLICK, None),
+            (0, 0, None),
+            (1, 0, Some("reply")),
+            (1, 1, None),
+            (2, 0, None),
+        ] {
+            assert_eq!(found(NPC, &npc, page, slot).as_deref(), expected);
+        }
+        assert_eq!(
+            found(HOLOGRAM, &hologram, 0, DIRECT_CLICK).as_deref(),
+            Some("direct")
+        );
+        assert_eq!(found(HOLOGRAM, &hologram, 0, 0), None);
+        assert_eq!(found(MENU, &npc, 0, DIRECT_CLICK), None);
     }
 }

@@ -8,7 +8,7 @@ use atoll_store::{BlobId, Storage};
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;
 
-use super::{BLOCK, FONT, HUD, ITEM, SOUND, SOUND_EMITTER};
+use super::{BLOCK, FONT, HUD, ITEM, NPC, NPC_VERSION, Npc, SOUND, SOUND_EMITTER, in_pack};
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
 fn key(row: &RevisionMetadata) -> Result<Key> {
@@ -23,7 +23,8 @@ pub(crate) fn check_key(row: &RevisionMetadata) -> Result<()> {
     if matches!(
         row.schema.as_str(),
         ITEM | BLOCK | FONT | HUD | SOUND | SOUND_EMITTER
-    ) {
+    ) || in_pack(&row.schema, row.schema_version)
+    {
         key(row)?;
     }
     Ok(())
@@ -65,6 +66,16 @@ pub(super) fn dependencies(
         .collect()
 }
 
+// Only the look of an NPC goes into the pack. Its text, places and actions
+// stay with the authored entry, which the server reads.
+fn figure(bytes: &[u8]) -> serde_json::Result<Definition> {
+    let npc: Npc = serde_json::from_slice(bytes)?;
+    Ok(Definition::Npc(atoll_content::Npc {
+        skin: npc.skin,
+        slim: npc.slim,
+    }))
+}
+
 impl<S: Storage> Kraken<S> {
     pub(super) fn frozen_content(
         &self,
@@ -74,7 +85,10 @@ impl<S: Storage> Kraken<S> {
     ) -> Result<ContentSet> {
         let mut pending: Vec<_> = graph
             .values()
-            .filter(|row| roots.contains(&row.schema.as_str()))
+            .filter(|row| {
+                roots.contains(&row.schema.as_str())
+                    && (row.schema != NPC || row.schema_version >= NPC_VERSION)
+            })
             .map(|row| row.id)
             .collect();
         let mut selected = BTreeSet::new();
@@ -84,7 +98,10 @@ impl<S: Storage> Kraken<S> {
                     .get(&id)
                     .filter(|row| row.id == id && !row.tombstone)
                     .ok_or_else(|| field_error(id, "/id", "select a live release entry"))?;
-                pending.extend(row.dependencies.iter().map(|edge| edge.id));
+                // What an NPC's clicks lead to is no part of its look.
+                if row.schema != NPC {
+                    pending.extend(row.dependencies.iter().map(|edge| edge.id));
+                }
             }
         }
 
@@ -94,7 +111,7 @@ impl<S: Storage> Kraken<S> {
         };
         for id in selected {
             let row = &graph[&id];
-            if row.schema_version != SCHEMA_VERSION {
+            if row.schema != NPC && row.schema_version != SCHEMA_VERSION {
                 return Err(field_error(
                     id,
                     "/schema_version",
@@ -119,13 +136,14 @@ impl<S: Storage> Kraken<S> {
                 HUD => serde_json::from_slice(&bytes).map(Definition::Hud),
                 SOUND => serde_json::from_slice(&bytes).map(Definition::Sound),
                 SOUND_EMITTER => serde_json::from_slice(&bytes).map(Definition::SoundEmitter),
+                NPC => figure(&bytes),
                 _ => return Err(field_error(id, "/schema", "unsupported content dependency")),
             }
             .map_err(|_| field_error(id, "/payload", "invalid release payload"))?;
             content.entries.push(Entry {
                 id,
                 key: key(row)?,
-                schema_version: row.schema_version,
+                schema_version: SCHEMA_VERSION,
                 definition,
             });
         }

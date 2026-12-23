@@ -5,6 +5,7 @@ mod carrier_pin;
 mod compiler;
 mod fonts;
 mod hosting;
+mod npcs;
 mod offer;
 mod pack_allocations;
 mod rigs;

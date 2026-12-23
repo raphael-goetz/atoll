@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(install(delegated).unwrap_err().code, ErrorCode::Forbidden);
         assert_eq!(
             install(staff).unwrap()["added"],
-            json!([builtin::MENU, builtin::NPC])
+            json!([builtin::MENU, builtin::NPC, builtin::HOLOGRAM])
         );
         // A repeat installs nothing new and succeeds.
         assert_eq!(install(staff).unwrap()["added"], json!([]));

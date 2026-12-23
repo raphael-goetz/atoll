@@ -28,6 +28,8 @@ pub(crate) enum Action {
     Hotbar(i16),
     Use,
     Attack(i32),
+    Interact(i32),
+    Answer(usize),
     Respawn,
     Leave,
     Join,
@@ -115,6 +117,8 @@ pub(crate) fn parse(line: &str) -> Result<Option<Line>, String> {
                     Action::Hotbar(slot)
                 }
                 "attack" => Action::Attack(number(words.next(), "the entity ID")?),
+                "interact" => Action::Interact(number(words.next(), "the entity ID")?),
+                "answer" => Action::Answer(number(words.next(), "the button")?),
                 "jump" => Action::Jump,
                 "close" => Action::Close,
                 "use" => Action::Use,
@@ -217,6 +221,8 @@ mod tests {
             parse("A click 4 shift"),
             bot("A", Action::Click(4, 0, ClickMode::QuickMove))
         );
+        assert_eq!(parse("A interact 12"), bot("A", Action::Interact(12)));
+        assert_eq!(parse("A answer 1"), bot("A", Action::Answer(1)));
         assert_eq!(parse("A hotbar 8"), bot("A", Action::Hotbar(8)));
     }
 

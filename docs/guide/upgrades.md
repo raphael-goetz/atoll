@@ -193,6 +193,14 @@ back must keep every entry's schema version:
   it could not go back by itself. Publish that release directly, and use
   guarded rollouts again for the ones after it.
 
+### After the upgrade: add NPCs with a place and holograms
+
+Install the menu and NPC schemas again, as above. This adds version 3 of
+`atoll.npc` and the new schema `atoll.hologram`. NPCs of earlier versions stay
+valid and are not shown, because they have no place. To show one, bring it to
+version 3 with `kraken.draft.patch` and add `placements`. The two consequences
+above hold for this step as well. In version 3 a skin must be 64 by 64 pixels.
+
 ### Store versions and migrations
 
 | Check | What happens |

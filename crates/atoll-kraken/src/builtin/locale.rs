@@ -217,6 +217,25 @@ impl Localized {
 }
 
 impl CompiledText {
+    /// Placeholder names of every variant, with repetitions.
+    pub(super) fn placeholders(&self) -> impl Iterator<Item = &str> {
+        self.translations
+            .values()
+            .chain([&self.packaged])
+            .flat_map(|(_, template)| template.placeholders().map(|(name, _)| name))
+    }
+
+    /// Estimated pixels of the widest variant, with unknown bindings.
+    pub(super) fn pixels(&self, sample: &Values) -> usize {
+        self.translations
+            .values()
+            .chain([&self.packaged])
+            .filter_map(|(_, template)| template.render(sample).ok())
+            .map(|rendered| rendered.pixels)
+            .max()
+            .unwrap_or_default()
+    }
+
     pub(super) fn render(
         &self,
         policy: &LocalePolicy,

@@ -211,6 +211,7 @@ fn reserved(id: &str) -> bool {
             | "atoll.network_settings"
             | "atoll.menu"
             | "atoll.npc"
+            | "atoll.hologram"
     )
 }
 

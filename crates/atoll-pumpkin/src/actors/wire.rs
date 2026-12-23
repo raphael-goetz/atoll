@@ -31,14 +31,23 @@ use uuid::Uuid;
 /// The client rejects larger bundles.
 pub(crate) const MAX_BUNDLE: usize = 4096;
 
-fn encode(packet: &impl ClientPacket) -> Option<Bytes> {
+pub(crate) fn encode(packet: &impl ClientPacket) -> Option<Bytes> {
     serialize_packet(packet, &CURRENT_MC_VERSION).ok()
 }
 
-struct Entries(Vec<u8>);
+/// Metadata of one entity in the client's format.
+pub(crate) struct Entries(Vec<u8>);
 
 impl Entries {
-    fn put(&mut self, tracked: TrackedData, value: impl MetadataSerializer) -> Option<()> {
+    pub(crate) fn new() -> Self {
+        Self(Vec::with_capacity(64))
+    }
+
+    pub(crate) fn put(
+        &mut self,
+        tracked: TrackedData,
+        value: impl MetadataSerializer,
+    ) -> Option<()> {
         Metadata::new(tracked, value)
             .write(&mut self.0, &CURRENT_MC_VERSION)
             .ok()
@@ -64,7 +73,7 @@ impl Entries {
         self.put(field::DATA_RIGHT_ROTATION_ID, t.right_rotation)
     }
 
-    fn finish(mut self, entity: i32) -> Option<Bytes> {
+    pub(crate) fn finish(mut self, entity: i32) -> Option<Bytes> {
         self.0.push(0xff);
         encode(&CSetEntityMetadata::new(
             VarInt(entity),

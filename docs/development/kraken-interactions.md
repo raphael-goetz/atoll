@@ -1,9 +1,11 @@
-# Kraken menus and NPCs
+# Kraken menus, NPCs and holograms
 
 The [interaction types](../../crates/atoll-kraken/src/builtin/interactions/mod.rs)
-describe inventory pages, skins and conversations. Both version 1 schemas use
-the [Kraken draft, review and release flow](kraken-operations.md). Rendering,
-player admission and spawning belong to the host. Replace the sample IDs
+describe inventory pages, NPCs with skins and conversations, and floating text.
+All schemas use the
+[Kraken draft, review and release flow](kraken-operations.md). How a server
+shows them is described under
+[NPCs, holograms and dialogues](../architecture/hud-menu-runtime.md#npcs-holograms-and-dialogues). Replace the sample IDs
 and asset hash with real entries and a verified skin in the same network.
 
 ## Menu
@@ -77,6 +79,13 @@ opens the menu above. The second continues the conversation.
     "path": "hub:skins/guide.png",
     "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
+  "placements": [
+    {
+      "place": {"kind": "map", "map": "duel"},
+      "position": [8.5, 64, 12.5],
+      "yaw": 180
+    }
+  ],
   "dialogue": [
     {
       "id": "welcome",
@@ -106,15 +115,68 @@ opens the menu above. The second continues the conversation.
 }
 ```
 
-A skin uses the [asset reference format](../../crates/atoll-content/src/identity.rs)
-and a namespaced PNG path of at most 256 bytes. The asset pipeline verifies the
-image bytes. Optional `on_click` binds a direct interaction. Dialogue starts
-at the first node. Each of the 1–64 nodes has a unique ID and up to eight
+The optional `skin` uses the [asset reference format](../../crates/atoll-content/src/identity.rs)
+and a namespaced PNG path of at most 256 bytes. The image must be 64 by 64
+pixels. It travels in the release's resource pack, and nothing is fetched from
+an account service. `slim` selects slim arms. Without a skin, and for a player
+without the pack, the client shows a default player look.
+
+Optional `on_click` binds a direct interaction and takes the place of the
+dialogue. Dialogue starts at the first node. Each of the 1–64 nodes has a unique ID and up to eight
 replies. Each reply either visits a child by ID or ends with one action.
 A leaf ends the conversation. The validator rejects cycles, shared children,
-missing links and orphan nodes.
+missing links and orphan nodes. A placed NPC may have at most 16 nodes from the
+opening to an end.
 
-Both schemas reuse [viewer bindings, required locales and packaged fallback
+`placements` lists up to 16 spots. `place` names a permanent map, a match map
+or a server template, as for a [sound emitter](sounds.md). `position`
+holds world coordinates in blocks, and `yaw` the facing in degrees: 0 south, 90
+west, 180 north, -90 east. `world` names another dimension than the server's
+default one. `view_range` limits how far players see the NPC, from 4 to 128
+blocks, 48 by default. An NPC without a placement is not shown.
+
+Skins from the pack, `placements` and `view_range` need version 3 of the schema.
+
+## Hologram
+
+Save this sign under `hub:welcome` with schema `atoll.hologram`. It shows two
+lines in the viewer's language and opens the menu on a click.
+
+```json
+{
+  "locales": {"network_default": "en", "required": ["en", "de"]},
+  "lines": [
+    {
+      "translations": {"en": "<gold>Welcome, <player></gold>", "de": "<gold>Willkommen, <player></gold>"},
+      "packaged": "<gold>Welcome, <player></gold>"
+    },
+    {
+      "translations": {"en": "Click to play", "de": "Klicke zum Spielen"},
+      "packaged": "Click to play"
+    }
+  ],
+  "line_width": 200,
+  "view_range": 32,
+  "on_click": {"kind": "open_menu", "menu": "cnt_01J00000000000000000000010"},
+  "placements": [
+    {
+      "place": {"kind": "map", "map": "duel"},
+      "position": [8.5, 66, 8.5]
+    }
+  ]
+}
+```
+
+A hologram has 1–16 lines of at most 256 UTF-16 units each. The client wraps
+a line after `line_width` pixels, from 16 to 1024 and 200 by default. The text
+turns to each viewer unless `follow_viewer` is false. Then it keeps the `yaw`
+of its place. The position is the middle of the lowest line. Placements and
+`view_range` work as for an NPC.
+
+One map or server template holds at most 128 NPCs and holograms, counted over
+all entries of a release. Validation refuses a release with more.
+
+All schemas reuse [viewer bindings, required locales and packaged fallback
 text](kraken-presentations.md). Titles, names and labels fit one line of
 64 UTF-16 units and 270 estimated pixels. Dialogue uses the message budget.
 Use a typed action for each click. Inline click tags are rejected in every

@@ -1,0 +1,226 @@
+//! NPCs, holograms and dialogues in front of protocol bots.
+
+use atoll_types::TemplateId;
+use atoll_wire::figures::{DialogScreen, FigurePacket};
+
+use super::*;
+use crate::menus::cast::Cast;
+
+/// What a bot sees of the cast: entity IDs by text, and the skin of an NPC.
+#[derive(Default)]
+struct Scene {
+    entities: BTreeMap<String, i32>,
+    skins: BTreeMap<i32, Option<String>>,
+    /// Click entity of the one clickable hologram.
+    click: Option<i32>,
+}
+
+impl Scene {
+    async fn read(bot: &mut Bot, texts: usize) -> Result<Self> {
+        let mut scene = Self::default();
+        while scene.entities.len() < texts || scene.click.is_none() {
+            let event = bot
+                .wait_for(
+                    |e| matches!(e, BotEvent::Figure(_) | BotEvent::Interaction(_)),
+                    WAIT,
+                )
+                .await?;
+            match event {
+                BotEvent::Interaction(atoll_testkit::InteractionChange::Spawned(id, _)) => {
+                    scene.click = Some(id);
+                }
+                BotEvent::Figure(FigurePacket::Data { entity, data }) => {
+                    if let Some(skin) = data.skin {
+                        scene.skins.insert(entity, skin);
+                    }
+                    if let Some(text) = data.name.or(data.text) {
+                        scene.entities.insert(text, entity);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(scene)
+    }
+
+    fn entity(&self, text: &str) -> Result<i32> {
+        let seen: Vec<_> = self.entities.keys().collect();
+        let entity = self.entities.get(text).copied();
+        entity.with_context(|| format!("{text:?} not among {seen:?}"))
+    }
+}
+
+async fn dialogue(bot: &mut Bot) -> Result<DialogScreen> {
+    let event = bot
+        .wait_for(
+            |e| matches!(e, BotEvent::Figure(FigurePacket::Dialog(_))),
+            WAIT,
+        )
+        .await?;
+    let BotEvent::Figure(FigurePacket::Dialog(screen)) = event else {
+        unreachable!()
+    };
+    Ok(screen)
+}
+
+/// The next answer to a click: a line of chat or the title of a window.
+async fn answer(bot: &mut Bot) -> Result<String> {
+    let event = bot
+        .wait_for(
+            |e| {
+                matches!(e, BotEvent::SystemMessage(text) if [NOT_ALLOWED, UNAVAILABLE].contains(&text.as_str()))
+                    || matches!(e, BotEvent::Window(WindowPacket::Open { .. }))
+            },
+            WAIT,
+        )
+        .await?;
+    match event {
+        BotEvent::SystemMessage(text) => Ok(text),
+        BotEvent::Window(WindowPacket::Open { title, .. }) => Ok(title),
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn figures_speak_the_viewers_language_and_clicks_pass_the_menu_checks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = engine(dir.path()).await?;
+    let probe = Bot::connect(engine.local_addr(), BotOptions::named("Probe")).await?;
+    let [x, y, z] = probe.position();
+    probe.disconnect().await?;
+    online(&engine, 0).await;
+
+    let ids: [ContentId; 5] = std::array::from_fn(|_| ContentId::generate());
+    let [shop, guide, clerk, board, item] = ids;
+    let template = TemplateId::generate();
+    let text = |en: &str, de: &str| json!({"translations": {"en": en, "de": de}, "packaged": en});
+    let locales = json!({"network_default": "en", "required": ["en", "de"], "fallbacks": {}});
+    let place = |position: [f64; 3]| json!([{"place": {"kind": "template", "template": template}, "position": position}]);
+    let menus = BTreeMap::from([(
+        shop,
+        menu(
+            json!([{"title": {"translations": {}, "packaged": "Shop"}, "rows": 1, "slots": [
+            {"index": 0, "item": item, "label": {"translations": {}, "packaged": "Gold"}}]}]),
+        )?,
+    )]);
+    let open = json!({"kind": "open_menu", "menu": shop});
+    let npcs = BTreeMap::from([
+        (
+            guide,
+            serde_json::from_value(json!({
+                "locales": locales, "name": text("Guide", "Führer"),
+                "skin": {"path": "demo:guide.png", "hash": "a".repeat(64)},
+                "placements": place([x, y, z + 2.]),
+                "dialogue": [
+                    {"id": "welcome", "text": text("Welcome, <player>!", "Willkommen, <player>!"),
+                        "choices": [
+                            {"label": text("Games", "Spiele"), "action": open},
+                            {"label": text("Help", "Hilfe"), "next": "help"}]},
+                    {"id": "help", "text": text("Step on the plate.", "Tritt auf die Platte.")}]
+            }))?,
+        ),
+        (
+            clerk,
+            serde_json::from_value(json!({
+                "locales": locales, "name": text("Clerk", "Beamter"), "dialogue": [],
+                "placements": place([x, y, z - 2.]),
+                "on_click": {"kind": "run_operation", "operation": "system.info", "parameters": {}}
+            }))?,
+        ),
+    ]);
+    let holograms = BTreeMap::from([(
+        board,
+        serde_json::from_value(json!({
+            "locales": locales, "lines": [text("Hello <player>", "Hallo <player>"), text("Click", "Klick")],
+            "placements": place([x + 2., y + 1.4, z]), "on_click": open
+        }))?,
+    )]);
+    let (cast, events) = Cast::of(&engine, template, npcs, holograms)?;
+    let mut state = state(only(menus));
+    state.cast = cast;
+    let commands = start(&engine, state, None, Some(events));
+    let (_, shared) = commands.runtime.as_ref().context("no menu runtime")?;
+
+    let german = BotOptions {
+        locale: "de_de".into(),
+        ..BotOptions::named("Denied")
+    };
+    let mut viewer = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+    let mut denied = Bot::connect(engine.local_addr(), german).await?;
+    engine.set_player_permission(denied.uuid(), OPERATION_PERMISSION, false);
+    for bot in [&mut viewer, &mut denied] {
+        bot.move_to(x, y, z).await?;
+        bot.look(0., 0.).await?;
+    }
+
+    // Everyone reads their own language, and the skin comes from the pack.
+    let seen = Scene::read(&mut viewer, 3).await?;
+    let other = Scene::read(&mut denied, 3).await?;
+    seen.entity("Hello Viewer\nClick")?;
+    other.entity("Hallo Denied\nKlick")?;
+    let (guide_id, clerk_id) = (seen.entity("Guide")?, seen.entity("Clerk")?);
+    assert_eq!(other.entity("Führer")?, guide_id);
+    let skin = format!("atoll:npc/{}", "a".repeat(64));
+    assert_eq!(seen.skins.get(&guide_id), Some(&Some(skin)));
+    assert_eq!(seen.skins.get(&clerk_id), Some(&None));
+
+    // One branch of the dialogue leads on, the other opens the menu.
+    viewer.interact(guide_id).await?;
+    let screen = dialogue(&mut viewer).await?;
+    assert_eq!(
+        (screen.title.as_str(), screen.text.as_str()),
+        ("Guide", "Welcome, Viewer!")
+    );
+    let labels: Vec<_> = screen.buttons.iter().map(|(label, _)| label).collect();
+    assert_eq!(labels, ["Games", "Help"]);
+    viewer.answer_dialog(&screen.buttons[1].1).await?;
+    let help = dialogue(&mut viewer).await?;
+    assert_eq!(
+        (help.text.as_str(), help.buttons.len()),
+        ("Step on the plate.", 0)
+    );
+    denied.interact(guide_id).await?;
+    let screen = dialogue(&mut denied).await?;
+    assert_eq!(screen.text, "Willkommen, Denied!");
+    denied.answer_dialog(&screen.buttons[0].1).await?;
+    assert_eq!(answer(&mut denied).await?, "Shop");
+
+    // An answer counts once.
+    let refused = || lock(shared).cast.stats().refused;
+    let before = refused();
+    denied.answer_dialog(&screen.buttons[0].1).await?;
+    timeout(WAIT, async {
+        while refused() != before + 1 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+
+    // The permission is read at the click. Without a control plane an
+    // allowed operation is unavailable.
+    for (bot, expected) in [(&mut denied, NOT_ALLOWED), (&mut viewer, UNAVAILABLE)] {
+        bot.look(180., 0.).await?;
+        bot.interact(clerk_id).await?;
+        assert_eq!(answer(bot).await?, expected);
+    }
+
+    // A click on a figure that is gone does nothing. The answer to the click
+    // after it comes first.
+    lock(shared).cast.withdraw(clerk);
+    viewer
+        .wait_for(
+            |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&clerk_id)),
+            WAIT,
+        )
+        .await?;
+    viewer.interact(clerk_id).await?;
+    viewer.look(-90., 0.).await?;
+    let click = seen.click.context("no click entity")?;
+    viewer.interact(click).await?;
+    assert_eq!(answer(&mut viewer).await?, "Shop");
+
+    viewer.disconnect().await?;
+    denied.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}

@@ -40,13 +40,14 @@ Options (defaults in brackets):
   --host ADDR          Java address of the proxy [127.0.0.1:25565]
   --names LIST         player names, separated by commas
   --commands FILE      file with one command per line, followed as it grows
+  --locale TAG         language of the clients, such as de_de [en_us]
   --packs ANSWER       accept or decline resource packs [decline]
   --stay SECS          leave and end after this time [until `quit`]
 
 Commands:
   <name|all> say TEXT | command TEXT | look YAW PITCH | walk DX DZ | jump
   <name|all> click SLOT [left|right|shift] | close | hotbar 0-8 | use
-  <name|all> attack ENTITY | respawn | leave | join
+  <name|all> attack ENTITY | interact ENTITY | answer NUMBER | respawn | leave | join
   wait SECS
   quit
 ";
@@ -71,6 +72,7 @@ struct Args {
     names: Vec<String>,
     commands: PathBuf,
     accept: bool,
+    locale: String,
     stay: Option<Duration>,
 }
 
@@ -79,6 +81,7 @@ impl Args {
         let mut host = "127.0.0.1:25565".to_owned();
         let (mut names, mut commands) = (Vec::new(), None);
         let (mut accept, mut stay) = (false, None);
+        let mut locale = "en_us".to_owned();
         let mut input = std::env::args().skip(1);
         while let Some(flag) = input.next() {
             if flag == "--help" || flag == "-h" {
@@ -99,6 +102,7 @@ impl Args {
                         _ => bail!("--packs takes accept or decline"),
                     }
                 }
+                "--locale" => locale = value,
                 "--stay" => {
                     let seconds = value.parse::<f64>().context("--stay takes seconds")?;
                     stay =
@@ -127,6 +131,7 @@ impl Args {
             names,
             commands: commands.context("--commands is missing, see --help")?,
             accept,
+            locale,
             stay,
         })
     }
@@ -178,6 +183,7 @@ struct Note {
 struct House {
     host: String,
     accept: bool,
+    locale: String,
     seats: BTreeMap<String, Option<(u64, Live)>>,
     /// Names of the bots by profile ID.
     names: HashMap<Uuid, String>,
@@ -227,6 +233,7 @@ impl House {
         Self {
             host: args.host.clone(),
             accept: args.accept,
+            locale: args.locale.clone(),
             seats: args.names.iter().map(|name| (name.clone(), None)).collect(),
             names: args
                 .names
@@ -280,6 +287,7 @@ impl House {
             observe_sounds: true,
             lenient: true,
             auto_respawn: false,
+            locale: self.locale.clone(),
             ..BotOptions::named(name)
         };
         let mut bot = Bot::connect(address, options).await?;
@@ -474,6 +482,12 @@ impl Live {
                 self.uses += 1;
                 let (yaw, pitch) = self.facing();
                 self.bot.use_item_facing(0, self.uses, yaw, pitch).await?;
+            }
+            Action::Interact(entity) => self.bot.interact(*entity).await?,
+            Action::Answer(number) => {
+                let id = lock(&self.view).button(*number);
+                let id = id.context("no such button on an open dialogue")?;
+                self.bot.answer_dialog(&id).await?;
             }
             Action::Attack(entity) => self.bot.attack(*entity).await?,
             Action::Respawn => {

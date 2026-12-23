@@ -137,7 +137,7 @@ impl std::fmt::Display for SoundPlacement {
 
 impl SoundPlacement {
     /// A map ID, or the rule that match templates apply to their map name.
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         match self {
             Self::Map { map } => {
                 map_id(map)

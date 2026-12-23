@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     Schema,
     builtin::{
-        BindingCatalog, GAME, NETWORK_SETTINGS, Value,
+        BindingCatalog, GAME, NETWORK_SETTINGS, NPC_VERSION, Scope, Value,
         validation::{self, Target},
     },
 };
@@ -380,7 +380,7 @@ fn reopened_catalog_guards_the_draft_then_publishes_the_authorized_interaction()
         json!({"kind":"run_operation","operation":"system.info","parameters":{}});
     let add: AddEntry = serde_json::from_value(json!({
         "draft_id": draft.id, "expected": draft.edit_version,
-        "key": "hub:desk", "schema": NPC, "version": 2, "payload": payload
+        "key": "hub:desk", "schema": NPC, "version": NPC_VERSION, "payload": payload
     }))?;
     let denied = store.read(|tx| Ok(add.preview(tx, &cms, actor).err().unwrap()))?;
     assert_eq!(
@@ -481,7 +481,7 @@ fn inherited_interactions_recheck_changed_action_targets_but_not_icons()
     let menu = writer.create("hub:daily".parse()?, MENU, 2, menu)?;
     let mut npc = example(GUIDE, 2);
     npc["dialogue"][0]["choices"][0]["action"]["menu"] = json!(menu.id);
-    let npc = author.create("hub:guide".parse()?, NPC, 2, npc)?;
+    let npc = author.create("hub:guide".parse()?, NPC, NPC_VERSION, npc)?;
     let account = AccountId::generate();
     let pin = |reference: RevisionRef| -> crate::Result<_> {
         let draft = cms.create_draft("dev", "Daily bonus", account)?;
@@ -570,4 +570,106 @@ fn items_that_open_a_menu_are_distinct_typed_references() {
     assert_eq!((edge.schema.as_str(), json!(edge.id)), (ITEM, item.clone()));
     menu["opened_by"] = json!([item, item]);
     assert!(local(&schema, &menu, &|_| true).is_err());
+}
+
+#[test]
+fn placed_figures_stay_within_their_limits() {
+    let catalog = BindingCatalog::default();
+    let (npc, hologram) = (schema(&catalog, NPC), schema(&catalog, HOLOGRAM));
+    let all = |_: &str| true;
+    let place = |name: &str| json!({"place": {"kind": "map", "map": name}, "position": [0, 64, 0], "yaw": -90});
+    let board = example(GUIDE, 3);
+    local(&hologram, &board, &all).unwrap();
+    for (path, value, refused) in [
+        ("/lines", json!([]), "/lines"),
+        (
+            "/lines",
+            json!(vec![board["lines"][0].clone(); 17]),
+            "/lines",
+        ),
+        (
+            "/lines/0/packaged",
+            json!("x".repeat(257)),
+            "/lines/0/packaged",
+        ),
+        ("/line_width", json!(15), "/line_width"),
+        ("/view_range", json!(129), "/view_range"),
+        ("/placements", json!(vec![place("duel"); 17]), "/placements"),
+        (
+            "/placements/0/position/1",
+            json!(3.1e7),
+            "/placements/0/position",
+        ),
+        ("/placements/0/yaw", json!(181), "/placements/0/yaw"),
+    ] {
+        let mut board = board.clone();
+        *board.pointer_mut(path).unwrap() = value;
+        let error = local(&hologram, &board, &all).unwrap_err();
+        assert!(error.starts_with(refused), "{path}: {error}");
+    }
+    let mut unnamed = board.clone();
+    unnamed["placements"][0]["place"] = json!({"kind": "map", "map": "Not A Name"});
+    assert!(local(&hologram, &unnamed, &all).is_err());
+
+    // Only what stands somewhere has a limit on the length of a talk.
+    let mut guide = example(GUIDE, 2);
+    let line = guide["dialogue"][1]["text"].clone();
+    let talk = |depth: usize| -> Vec<Json> {
+        (1..=depth)
+            .map(|n| {
+                let next = json!([{"label": line, "next": format!("n{}", n + 1)}]);
+                let choices = if n == depth { json!([]) } else { next };
+                json!({"id": format!("n{n}"), "text": line, "choices": choices})
+            })
+            .collect()
+    };
+    guide["placements"] = json!([place("duel")]);
+    guide["dialogue"] = json!(talk(16));
+    local(&npc, &guide, &all).unwrap();
+    guide["dialogue"] = json!(talk(17));
+    assert!(local(&npc, &guide, &all).is_err());
+    guide["placements"] = json!([]);
+    local(&npc, &guide, &all).unwrap();
+}
+
+#[test]
+fn a_place_holds_a_bounded_number_of_figures() {
+    let figure = |schema: &str, count: usize| Target {
+        schema: schema.into(),
+        payload: json!({"placements": vec![
+            json!({"place": {"kind": "map", "map": "duel"}, "position": [0, 0, 0]}); count
+        ]}),
+        schema_version: 1,
+        revision: 1,
+    };
+    let mut targets: validation::Targets = (0..8)
+        .map(|n| {
+            (
+                ContentId::generate(),
+                figure(if n < 4 { NPC } else { HOLOGRAM }, 16),
+            )
+        })
+        .collect();
+    assert!(check_places(&targets).is_ok());
+    targets.insert(ContentId::generate(), figure(HOLOGRAM, 1));
+    let (_, problem) = check_places(&targets).unwrap_err();
+    assert!(problem.path.ends_with("/place"), "{}", problem.path);
+}
+
+#[test]
+fn captions_and_dialogue_nodes_use_the_viewers_language() {
+    let catalog = BindingCatalog::default();
+    let board: Hologram = serde_json::from_value(example(GUIDE, 3)).unwrap();
+    let values = [("player".to_owned(), Value::Text("Ada".into()))].into();
+    let caption = board.caption(catalog.types(Scope::Viewer)).unwrap();
+    let shown = |locale: &str| caption.render(locale, &values).unwrap().to_string();
+    assert_ne!(shown("en"), shown("de-AT"));
+    assert_eq!(caption.extent(board.line_width).1, board.lines.len());
+
+    let guide: Npc = serde_json::from_value(example(GUIDE, 2)).unwrap();
+    let node = guide.render_node(0, "en", &values).unwrap();
+    assert!(node.text.to_string().contains("Ada"));
+    assert_eq!(node.choices.len(), 2);
+    assert_eq!((guide.next(0, 0), guide.next(0, 1)), (None, Some(1)));
+    assert!(guide.render_node(2, "en", &values).is_err());
 }

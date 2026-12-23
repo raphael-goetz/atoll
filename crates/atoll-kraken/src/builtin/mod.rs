@@ -60,6 +60,9 @@ pub const VERSION: u32 = 1;
 /// Version of the menu and NPC schemas. Version 1 could not name an operation
 /// and needed grants that no built-in role holds. Its entries stay valid.
 pub const INTERACTION_VERSION: u32 = 2;
+/// Version of the NPC schema. Version 3 adds places, a view range and slim
+/// arms, and makes the skin optional. Entries of the first two stay valid.
+pub const NPC_VERSION: u32 = 3;
 /// Permanent custom item identity.
 pub const ITEM: &str = "atoll.item";
 /// Custom block definition.
@@ -74,9 +77,15 @@ pub const SOUND: &str = "atoll.sound";
 pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
 /// Custom mob with stats, hitboxes, goals, drops and spawn rules.
 pub const MOB: &str = "atoll.mob";
-/// Schemas whose definitions become part of a Java pack. A release without
-/// any of them needs no pack.
+/// Schemas whose definitions become part of a Java pack. See [in_pack] for
+/// NPCs, which only join it since [NPC_VERSION].
 pub const PACK_SCHEMAS: [&str; 6] = [FONT, HUD, BLOCK, ITEM, SOUND, SOUND_EMITTER];
+/// Whether an entry of this schema and version becomes part of a Java pack.
+/// A release without any of them needs no pack.
+pub fn in_pack(schema: &str, version: u32) -> bool {
+    PACK_SCHEMAS.contains(&schema) || schema == NPC && version >= NPC_VERSION
+}
+
 /// Localized rich text with an entry-specific signature.
 pub const MESSAGE: &str = "atoll.message";
 /// Per-viewer sidebar.
@@ -239,12 +248,15 @@ impl BindingCatalog {
         let mut network = definition::<NetworkSettings>(NETWORK_SETTINGS, "Network settings");
         network.json_schema[GROUPS] = json!(self.groups);
         schemas.push(network);
-        for mut schema in [
-            definition::<Menu>(MENU, "Menu"),
-            definition::<Npc>(NPC, "NPC"),
+        for (mut schema, version) in [
+            (definition::<Menu>(MENU, "Menu"), INTERACTION_VERSION),
+            (definition::<Npc>(NPC, "NPC"), NPC_VERSION),
+            (definition::<Hologram>(HOLOGRAM, "Hologram"), VERSION),
         ] {
-            schema.version = INTERACTION_VERSION;
-            schema.migrations = BTreeMap::from([(VERSION, "unchanged".into())]);
+            schema.version = version;
+            schema.migrations = (VERSION..version)
+                .map(|older| (older, "unchanged".into()))
+                .collect();
             schema.json_schema[BINDINGS] = json!(self.viewer);
             schema.json_schema[ACTIONS] = json!(self.actions);
             schemas.push(schema);

@@ -48,10 +48,12 @@ use uuid::Uuid;
 
 use crate::RunningEngine;
 use driver::{Driver, Program, Request};
-use hitboxes::{Children, Click, Clicks, viewer_id};
+use hitboxes::{Children, Click, Clicks};
 
 pub use atoll_model::rig::{ActorId, Interaction};
 pub use hitboxes::{ActorHit, HitboxEvent, HitboxId, HitboxListener, MAX_CLICKS};
+pub(crate) use hitboxes::{sight, viewer_id};
+pub(crate) use wire::{Entries, encode, interaction, remove};
 
 /// Clip time advanced per server tick, independent of tick jitter.
 pub const TICK: Duration = Duration::from_millis(50);
