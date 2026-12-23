@@ -463,15 +463,23 @@ fn install_catalog(
     }
     let version = schemas.iter().map(|schema| schema.version).max();
     let sync = builtin::BuiltinSync::compare(tx, n, schemas)?;
-    if !keep_differing && !sync.differing.is_empty() {
+    // Versions are immutable. A network keeps the mob definition of an earlier
+    // build and still gets the schemas it lacks.
+    let refused: Vec<_> = sync
+        .differing
+        .iter()
+        .filter(|id| !keep_differing && *id != builtin::MOB)
+        .cloned()
+        .collect();
+    if !refused.is_empty() {
         let mut error = ApiError::new(
             ErrorCode::Conflict,
             format!(
                 "these installed types differ from this build: {}",
-                sync.differing.join(", ")
+                refused.join(", ")
             ),
         );
-        error.details = json!({"differing": sync.differing});
+        error.details = json!({"differing": refused});
         return Err(error);
     }
     let added = sync.added();

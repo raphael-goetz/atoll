@@ -103,6 +103,22 @@ pub struct JobOwner {
     pub generation: Option<String>,
     /// Opaque version of the enforcing project policy.
     pub policy_revision: String,
+    /// The work belongs to the staff account and goes on when the session that
+    /// started it has ended. Its account and grants still have to be live.
+    /// Set from [JobOperation::OUTLIVES_SESSION], never for a token.
+    #[serde(default)]
+    pub outlives_session: bool,
+}
+
+impl JobOwner {
+    /// Is this the exact identity that started the work?
+    pub fn matches(&self, principal: &Principal) -> bool {
+        *self
+            == Self {
+                outlives_session: self.outlives_session,
+                ..Self::from(principal)
+            }
+    }
 }
 
 impl From<&Principal> for JobOwner {
@@ -114,6 +130,7 @@ impl From<&Principal> for JobOwner {
             credential: p.credential(),
             generation: p.generation(),
             policy_revision: p.policy_revision(),
+            outlives_session: false,
         }
     }
 }

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AssetHash, AssetRef, Block, ContentId, ContentSet, Definition, Font, Furniture, Glyph,
-    GlyphRef, Hud, Item, JAVA_VERSION, Key, Kind, RichText, SCHEMA_VERSION, Sound, SoundEmitter,
-    Vec3,
+    GlyphRef, Hud, Item, JAVA_VERSION, Key, Kind, Mob, RichText, Rig, SCHEMA_VERSION, Sound,
+    SoundEmitter, Vec3,
 };
 
 /// Whether a finding blocks publication.
@@ -183,6 +183,21 @@ impl Furniture {
     }
 }
 
+impl Rig {
+    /// Validate one draft rig and collect its model and texture bindings.
+    /// The pack compiler reads the bones and clips from the model file.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
+impl Mob {
+    /// Validate one draft mob and collect its rig and drop dependencies.
+    pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
+        analyze_draft(|cx| self.inspect(cx))
+    }
+}
+
 impl Font {
     /// Validate one draft font and collect its bitmap dependencies.
     pub fn analyze(&self) -> (Dependencies, Vec<Diagnostic>) {
@@ -327,6 +342,33 @@ impl ContentSet {
         }
         diagnostics
     }
+
+    /// Check the clips every mob names. `clips` holds the clip names of each
+    /// imported rig, for the same reason as in [`Self::check_hitbox_bones`].
+    #[must_use]
+    pub fn check_mob_clips(&self, clips: &BTreeMap<ContentId, Vec<String>>) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        for (i, entry) in self.entries.iter().enumerate() {
+            let Definition::Mob(mob) = &entry.definition else {
+                continue;
+            };
+            let known = clips.get(&mob.model);
+            for (field, clip) in mob.animations.named() {
+                if known.is_some_and(|names| names.iter().any(|name| name == clip)) {
+                    continue;
+                }
+                diagnostics.push(Diagnostic::error(
+                    DiagnosticCode::UnresolvedReference,
+                    format!("/entries/{i}/definition/data/animations/{field}"),
+                    format!(
+                        "Animation of {}: rig {} has no clip named {clip:?}",
+                        entry.key, mob.model
+                    ),
+                ));
+            }
+        }
+        diagnostics
+    }
 }
 
 /// Escape one dynamic RFC 6901 reference token, before joining it to a path.
@@ -393,6 +435,14 @@ impl Inspect<'_> {
                 ),
             ),
             Some(_) => {}
+        }
+    }
+
+    /// Pieces per stack of an item, 64 if it is not among the entries.
+    pub(crate) fn stack_limit(&self, item: ContentId) -> u8 {
+        match self.definitions.get(&item) {
+            Some(Definition::Item(item)) => item.stack_limit(),
+            _ => 64,
         }
     }
 

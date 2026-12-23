@@ -70,6 +70,13 @@ pub struct FiredEvent<'a> {
     pub payload: &'a EventPayload,
 }
 
+/// Check that a [`Player`](super::Player) can run an imported clip on this rig.
+/// [`Machine::new`](super::Machine::new) applies the same rules, so a build can
+/// refuse a clip before any server meets it.
+pub fn check_clip(rig: &Rig, clip: &AnimationClip) -> Result<(), AnimationError> {
+    Prepared::new(rig, clip.into()).map(|_| ())
+}
+
 #[derive(Debug)]
 pub(super) struct Prepared<'a> {
     pub sampler: Sampler<'a>,

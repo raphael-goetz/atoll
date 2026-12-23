@@ -12,7 +12,7 @@ use std::{
 use atoll_api::Api;
 use atoll_auth::{Authenticator, Scope};
 use atoll_mcp::OperationServer;
-use atoll_ops::{Call, Context, Mode, Plan, Principal, PrincipalKind, Registry};
+use atoll_ops::{Call, Context, Mode, Plan, Principal, PrincipalKind, Registry, build::MAPS_AUDIT};
 use atoll_store::Store;
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId, Timestamp};
 use reqwest::header::{HeaderName, HeaderValue};
@@ -65,15 +65,17 @@ async fn confirmed(registry: &Registry, staff: &Context, name: &str, input: Valu
     registry.dispatch(&ctx, name, call).await.unwrap()
 }
 
-// The delegation ceiling of crates/atoll-auth: staff administration, audit,
-// privacy, player records, approvals and node enrollment never transfer.
+// The delegation ceiling of crates/atoll-auth: staff administration, audit (of
+// build projects too), privacy, player records, approvals and node enrollment
+// never transfer.
 fn delegable(grant: &str) -> bool {
     !(["auth.", "audit.", "privacy.", "players."]
         .iter()
         .any(|prefix| grant.starts_with(prefix))
         || matches!(
             grant,
-            "ops.production"
+            MAPS_AUDIT
+                | "ops.production"
                 | "plans.approve"
                 | "webhooks.private"
                 | "assistant.private"

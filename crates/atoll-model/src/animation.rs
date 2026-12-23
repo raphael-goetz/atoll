@@ -29,7 +29,7 @@ mod machine;
 mod player;
 mod timeline;
 
-pub use clips::{Clip, EventPayload, FiredEvent, TimedEvent};
+pub use clips::{Clip, EventPayload, FiredEvent, TimedEvent, check_clip};
 pub use controllers::*;
 pub use machine::*;
 pub use player::{Frame, Player};

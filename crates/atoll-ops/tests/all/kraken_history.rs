@@ -308,7 +308,7 @@ async fn differing_built_in_types_are_named_and_the_others_installed() -> TestRe
     let done = f.registry.dispatch(&staff.fresh(), install, call).await?;
     assert_eq!(done["differing"], json!(["atoll.motd"]));
     let added = done["added"].as_array().ok_or("missing list")?;
-    assert_eq!(added.len(), 18);
+    assert_eq!(added.len(), 19);
     assert!(!added.contains(&json!("atoll.motd")));
     assert_eq!(f.cms.schema("atoll.motd", 1)?, Some(old));
     let sync = f.cms.install_missing_builtins(&catalog)?;

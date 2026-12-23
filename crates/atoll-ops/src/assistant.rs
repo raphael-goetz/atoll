@@ -847,8 +847,8 @@ impl LibraryModels {
     }
 }
 
-/// Family of a rigged model entry. No operation or editor creates one yet.
-const RIG: &str = "atoll.rig";
+/// Family of a rigged model entry.
+const RIG: &str = builtin::RIG;
 
 /// The family a draft of this kind cannot do without: a menu shows items as
 /// icons and a mob stands on a rigged model.
@@ -1170,7 +1170,7 @@ fn draftable(
             }
             let mut error = unavailable(match kind {
                 DraftKind::Mob => {
-                    "A mob needs a rigged model entry (atoll.rig), and this network has none. Atoll has no operation or editor that creates one yet, so mob drafts are not available here. A .bbmodel file in the asset library is not enough"
+                    "A mob needs a rigged model entry (atoll.rig), and this network has none. Upload the .bbmodel file to the asset library, add an atoll.rig entry that names it with kraken.draft.add, then ask for the mob again. The file in the library alone is not enough"
                 }
                 _ => {
                     "A menu shows items as icons, and this network has no released item yet. Draft an item, have it released, then ask for the menu again"

@@ -335,6 +335,7 @@ impl Change for RegisterSchema {
                     | builtin::FONT
                     | builtin::HUD
                     | builtin::MOB
+                    | builtin::RIG
                     | builtin::SOUND
                     | builtin::SOUND_EMITTER
             )

@@ -278,7 +278,9 @@ async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
         {"kind": "text", "packaged": "Hello", "translations": {}}
     ]}]});
     add("port:hello", "atoll.hud", hud).await?;
-    let mob = json!({"model": atoll_types::ContentId::generate(), "hitboxes": [],
+    let rig = json!({"model": asset("port:crab.bbmodel")});
+    let rig = add("port:crab_rig", "atoll.rig", rig).await?;
+    let mob = json!({"model": rig, "hitboxes": [],
                      "stats": {"max_health": 20, "movement_speed": 0.25, "attack_damage": 2}});
     add("port:crab", "atoll.mob", mob).await?;
     let sound = json!({"variants": [{"source": {"kind": "file",

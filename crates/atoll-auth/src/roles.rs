@@ -8,6 +8,7 @@ use std::{
 
 use atoll_ops::{
     auth::{Assignment, Role, Scope},
+    build::MAPS_AUDIT,
     control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
 use atoll_store::{ReadTransaction, Table, WriteTransaction, WriteTx};
@@ -72,7 +73,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("duty.sanctions", &["players.read", "moderation.sanction"]);
     add("duty.appeals", &["players.read", "moderation.appeal"]);
     add("duty.privacy", &["privacy.export", "privacy.erase"]);
-    add("duty.audit", &["audit.read"]);
+    add("duty.audit", &["audit.read", MAPS_AUDIT]);
     add("duty.identity", &["players.read", "players.identity"]);
     add("duty.links", &["players.read", "players.links"]);
     add("duty.social", &["social.inspect", "social.moderate"]);
@@ -126,6 +127,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "maps.read",
             "maps.write",
             "maps.release",
+            MAPS_AUDIT,
             "webhooks.read",
             "webhooks.manage",
             "webhooks.replay",
@@ -278,6 +280,10 @@ mod tests {
         assert!(has("admin", "auth.admin"));
         assert!(has("admin", "audit.read"));
         assert!(!has("admin", "audit.export"));
+        // Whoever may read the audit log may see who built what, nobody else.
+        for &name in BUILTINS.keys() {
+            assert_eq!(has(name, MAPS_AUDIT), has(name, "audit.read"), "{name}");
+        }
         assert!(has("admin", "webhooks.manage"));
         assert!(!has("viewer", "webhooks.read"));
         for &name in BUILTINS.keys() {
@@ -439,6 +445,7 @@ mod tests {
                 }];
                 let allowed = grants(tx, &scoped, Some(&scope))?;
                 assert!(allowed.contains("network.write"));
+                assert!(allowed.contains(MAPS_AUDIT));
                 assert!(!allowed.contains("auth.admin"));
                 assert!(!allowed.contains("auth.tokens"));
                 assert!(!allowed.contains("audit.read"));
