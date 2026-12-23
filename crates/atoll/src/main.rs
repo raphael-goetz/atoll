@@ -209,13 +209,13 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         .subcommand(
             Command::new("upload")
                 .about("Upload a file to a running host and register it as an asset")
-                .arg(arg!(<file> "PNG, OGG, model JSON or .bbmodel file").value_parser(clap::value_parser!(std::path::PathBuf)))
+                .arg(arg!(<file> "PNG, OGG, model JSON, .bbmodel or .schem file").value_parser(clap::value_parser!(std::path::PathBuf)))
                 .arg(arg!(--path <KEY> "Library path, for example mynetwork:models/lantern.bbmodel").required(true))
                 .arg(
                     clap::Arg::new("as")
                         .long("as")
                         .value_name("USE")
-                        .help("texture, item_texture, block_texture, font, sound, model or blockbench (guessed from the file name)"),
+                        .help("texture, item_texture, block_texture, font, sound, model, blockbench or schematic (guessed from the file name)"),
                 )
                 .arg(arg!(--replace "Overwrite the asset already stored at this path")),
         )

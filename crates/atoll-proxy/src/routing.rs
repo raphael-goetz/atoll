@@ -61,6 +61,7 @@ impl Assignment<'_> {
                 || b.release != old.release
                 || b.phase != old.phase
                 || b.includes_local != old.includes_local
+                || b.hosted != old.hosted
             {
                 return false;
             }
@@ -129,6 +130,7 @@ impl Proxy {
         let identity = registration.identity.as_ref();
         let member = registration.member()?;
         self.seats.settled(member.player).await?;
+        self.hosted.settled(member.player).await?;
         let view = self.directory.snapshot();
         // Standalone directories can give a trusted instance a short replica
         // name. Managed directories already use the canonical instance ID.
@@ -146,6 +148,10 @@ impl Proxy {
         let mut admitted = Vec::with_capacity(view.backends().len());
         let mut denial = None;
         for b in view.backends() {
+            // Another process may host it. A shared authority knows no seats.
+            if b.hosted && self.seats.network.is_some() {
+                continue;
+            }
             if source == Some(b.endpoint)
                 || failed
                     .iter()
@@ -186,11 +192,24 @@ impl Proxy {
             )
             .await
             .map_err(|_| ProxyError::Backend)?;
+        let hosted = if admitted.iter().any(|b| b.hosted) {
+            let pressure = self
+                .hosted
+                .run(move |authority| authority.pressure(member.player))
+                .await
+                .map_err(|_| ProxyError::Backend)?;
+            Some(pressure)
+        } else {
+            None
+        };
         let candidates: Vec<_> = admitted
             .iter()
             .map(|b| {
                 let mut replica = b.candidate();
-                pressure.apply(&mut replica, b.includes_local);
+                match &hosted {
+                    Some(hosted) if b.hosted => hosted.apply(&mut replica, b.includes_local),
+                    _ => pressure.apply(&mut replica, b.includes_local),
+                }
                 replica
             })
             .collect();

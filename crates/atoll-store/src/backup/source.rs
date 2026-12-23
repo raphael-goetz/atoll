@@ -7,6 +7,7 @@
 //! | `atoll.redb` | Replaced by the consistent logical snapshot. |
 //! | `blobs/private-exports/` | Short-lived privacy exports must not outlive their expiry in backups. |
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
+//! | `build/` | Working copies of open build worlds. Their revisions are in the store. |
 //! | `.partial-*`, `.tmp*`, `.backup-*` | Staging files carry no state. |
 //! | live files of a persistent world | Only the published checkpoint is consistent. |
 //!
@@ -39,7 +40,8 @@ fn skipped_name(name: &str) -> bool {
 }
 
 fn skipped_path(relative: &str) -> bool {
-    matches!(relative, "atoll.redb" | "blobs/private-exports") || node_dir(relative, "cache")
+    matches!(relative, "atoll.redb" | "blobs/private-exports" | "build")
+        || node_dir(relative, "cache")
 }
 
 /// `node/<name>` or `node/<environment>/<name>`.

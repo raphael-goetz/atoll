@@ -23,6 +23,8 @@ use crate::{
     state_from_name,
 };
 
+mod network;
+
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const GRACE: Duration = Duration::from_secs(10);
 const WAIT: Duration = Duration::from_secs(25);
@@ -299,10 +301,38 @@ async fn branch_grants_and_physics_are_local_and_revocable() -> Result {
             .await,
         Err(Error::Forbidden)
     ));
-    let reader = host.visit(writer(), id("Visitor")).await?;
-    assert!(matches!(reader.begin_edit(), Err(Error::Forbidden)));
+    // Barred from one region: a visitor with tools in hand, whose neighbor
+    // updates could cross the border, but a builder with bulk edits elsewhere.
+    let barred = host.visit(writer(), id("Visitor")).await?;
+    assert_eq!(barred.access.role(), Some(crate::BuildRole::Visitor));
+    let edit = barred.begin_edit()?;
+    for beside in [[5, 0, 0], [6, 0, 0]] {
+        assert!(matches!(
+            edit.set_block(beside, STONE).await,
+            Err(Error::Forbidden)
+        ));
+    }
+    edit.set_block([20, 0, 0], STONE).await?;
+    let crossing = Selection::new([5, 0, 0], [9, 0, 0]);
+    let wish = plan(&edit, crossing, fill("minecraft:stone")).await?;
+    assert!(matches!(
+        edit.prepare(wish, Arc::default()).await,
+        Err(Error::Edit(crate::edit::EditError::Forbidden))
+    ));
+    let seen = edit
+        .copy(crossing, Mask::Any, crossing.min(), Arc::default())
+        .await?;
+    assert!((0..5).all(|x| seen.get([x, 0, 0]).is_some_and(|cell| cell.state == 0)));
+    let outside = Selection::new([8, 0, 0], [12, 0, 0]);
+    let wish = plan(&edit, outside, fill("minecraft:stone")).await?;
+    let allowed = edit.prepare(wish, Arc::default()).await?;
+    let done = edit.apply(allowed, Arc::default()).await?;
+    assert_eq!(done.changed, outside.volume());
+    let number = done.number.ok_or("no number")?;
+    assert_eq!(edit.undo(number, Arc::default()).await?.changed, 5);
+    drop((edit, barred));
     assert!(second.begin_edit().is_ok());
-    drop((pending, first, reader, second));
+    drop((pending, first, second));
     for host in [host, other] {
         let now = Instant::now();
         assert!(host.evict_idle(now).await?.is_none());
@@ -784,6 +814,67 @@ async fn an_unfinished_edit_is_taken_back_before_the_last_save() -> Result {
         assert_eq!(visit.block(pos)?, 0);
     }
     assert!(visit.begin_edit()?.history().await?.is_empty());
+    Ok(())
+}
+
+/// Prints how long a save stops the game. Run it alone, with
+/// `--ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "a measurement, not a check"]
+async fn measure_a_save() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Plain", Generator::Void)?;
+    let host = fixture.host(map, Physics::default());
+    let edit = host.edit(writer()).await?;
+    let instances = fixture.root.path().join("instances");
+    let session = std::fs::read_dir(instances)?.next().ok_or("no session")??;
+    let regions = session.path().join("instance/world/filler");
+    std::fs::create_dir_all(&regions)?;
+    // Files of the size of a full region. A save copies and hashes bytes and
+    // reads nothing else in them, so noise stands for chunks.
+    const REGION: usize = 8 << 20;
+    let mut noise = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut written = 0;
+    for size in [8_usize, 64, 256, 512] {
+        while written < size << 20 {
+            let bytes: Vec<u8> = (0..REGION / 8)
+                .flat_map(|_| {
+                    noise ^= noise << 13;
+                    noise ^= noise >> 7;
+                    noise ^= noise << 17;
+                    noise.to_le_bytes()
+                })
+                .collect();
+            std::fs::write(regions.join(written.to_string()), bytes)?;
+            written += REGION;
+        }
+        for _ in 0..2 {
+            // The longest time that a command waited for its tick.
+            let engine = edit.engine.clone();
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop = done.clone();
+            let clock = tokio::spawn(async move {
+                let mut longest = Duration::ZERO;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let start = Instant::now();
+                    if let Ok(receipt) = engine.commands().try_enqueue(|_| ()) {
+                        let _ = receipt.wait().await;
+                    }
+                    longest = longest.max(start.elapsed());
+                }
+                longest
+            });
+            let start = Instant::now();
+            host.save().await?;
+            let whole = start.elapsed();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            println!(
+                "measured: {size} MiB, whole save {whole:?}, the game stood still for {:?}",
+                clock.await?
+            );
+        }
+    }
+    drop(edit);
     Ok(())
 }
 

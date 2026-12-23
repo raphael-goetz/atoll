@@ -376,7 +376,8 @@ write, so concurrent turns cannot overspend the network budget together.
 The reported usage then replaces the reservation. Without a usage report,
 or when a request fails after it may have been accepted, the reservation
 stays charged, is counted under `uncertain_micros` and is never retried
-automatically.
+automatically. Reservations that a stopped control process left behind are
+charged the same way when it starts again, before it serves any request.
 
 A turn sends this to the provider, and nothing else:
 
@@ -398,7 +399,8 @@ A turn sends this to the provider, and nothing else:
 
 A remote provider also receives the API key in the `Authorization` header.
 Moderation assist uses the same provider and has its own
-[approval for evidence](moderation-integrations.md). The preview of
+[approval for evidence](moderation-integrations.md#what-leaves-the-server). It
+runs as a job, so it never holds up a turn. The preview of
 `assistant.configure` names what will be sent and to which host.
 
 ### The provider form in Studio

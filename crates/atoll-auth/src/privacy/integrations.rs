@@ -2,10 +2,12 @@
 //!
 //! A Discord link is the subject's own data: export shows it, erasure
 //! removes it and open codes, and retention purges expired codes. Model
-//! annotations are derived from a case about the subject: export shows the
-//! assessments without staff identities, erasure removes them, and
-//! retention removes those older than `policy.annotations` or whose case
-//! is gone.
+//! annotations are derived from a case about the subject: export shows them
+//! without staff identities and without the summary, which retells reports of
+//! other people. An annotation made from preserved chat shows only that it
+//! exists, because the export needs no evidence duty. Erasure removes them,
+//! those of cases redacted for a reporter too (see `cases`), and retention
+//! removes those older than `policy.annotations` or whose case is gone.
 
 use atoll_ops::{assist, discord};
 use serde_json::{Value, json};
@@ -46,9 +48,9 @@ pub(super) fn annotations() -> Source {
                     "advisory",
                     "at",
                     "model",
+                    "evidence",
                     "score",
                     "labels",
-                    "summary",
                     "uncertainty",
                     "accepted",
                 ],
@@ -66,10 +68,10 @@ pub(super) fn annotations() -> Source {
 #[cfg(test)]
 mod tests {
     use atoll_ai::triage::{Assessment, Label, Uncertainty};
-    use atoll_moderation::cases::{self, Filing, Reporter};
+    use atoll_moderation::cases::{self, Edit, Filing, Reporter, Resolution};
     use atoll_ops::{assist::Annotation, jobs::JobId};
     use atoll_store::{Storage, Store};
-    use atoll_types::{CaseId, NetworkId, Timestamp, players::PlayerRef};
+    use atoll_types::{AccountId, CaseId, NetworkId, Timestamp, players::PlayerRef};
 
     use super::*;
     use crate::{
@@ -81,6 +83,7 @@ mod tests {
         Annotation {
             number: 0,
             advisory: true,
+            evidence: false,
             assessment: Assessment {
                 score: 40,
                 labels: vec![Label::Spam],
@@ -137,7 +140,9 @@ mod tests {
                     },
                 )?;
                 assist::append(tx, network, filed.case_id, annotation("Repeated adverts."))?;
-                assist::append(tx, network, filed.case_id, annotation("Second run."))?;
+                let mut chat = annotation("Second run.");
+                chat.evidence = true;
+                assist::append(tx, network, filed.case_id, chat)?;
                 Ok(())
             })
             .unwrap();
@@ -154,8 +159,19 @@ mod tests {
             .unwrap();
         assert_eq!(exported.0["discord_user"], "123456789012345678");
         assert_eq!(exported.1.as_array().unwrap().len(), 2);
-        assert_eq!(exported.1[0]["summary"], "Repeated adverts.");
-        assert!(!exported.1.to_string().contains("staff-marker"));
+        assert_eq!(exported.1[0]["score"], 40);
+        assert_eq!(exported.1[0]["labels"], json!(["spam"]));
+        // Made from preserved chat: only that it exists.
+        let row = exported.1[1].as_object().unwrap();
+        // Another crate may enable serde_json's preserve_order.
+        let mut fields: Vec<_> = row.keys().map(String::as_str).collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["accepted", "advisory", "at", "evidence", "model"]);
+        // A summary retells what other people reported.
+        let text = exported.1.to_string();
+        for private in ["staff-marker", "Repeated adverts", "Second run"] {
+            assert!(!text.contains(private), "{private}: {text}");
+        }
 
         store
             .write(|tx| {
@@ -172,6 +188,66 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn an_erased_reporter_takes_the_annotations_of_the_redacted_case_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let (reporter, staff) = (PlayerRef::generate(), AccountId::generate());
+        let who = Target {
+            subject: Subject {
+                network,
+                player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+            },
+            reference: reporter,
+            account: None,
+        };
+        let now = Timestamp::now();
+        let (redacted, open, other) = store
+            .write(|tx| {
+                let mut file = |by: PlayerRef| {
+                    let filing = Filing {
+                        statement: CaseId::generate(),
+                        reporter: Reporter::Player(by),
+                        subject: PlayerRef::generate(),
+                        reason: "He hit me".into(),
+                        evidence: vec![],
+                        at: now,
+                    };
+                    let id = cases::report(tx, network, filing)?.case_id;
+                    assist::append(tx, network, id, annotation("Somebody was hit."))?;
+                    Ok::<_, atoll_types::ApiError>(id)
+                };
+                let (redacted, open) = (file(reporter)?, file(reporter)?);
+                let other = file(PlayerRef::generate())?;
+                cases::edit(tx, network, redacted, 1, staff, Edit::Claim, now)?;
+                let done = Edit::Resolve(Resolution::NoAction, "Done".into());
+                cases::edit(tx, network, redacted, 2, staff, done, now)?;
+                Ok((redacted, open, other))
+            })
+            .unwrap();
+        let count = |case| {
+            let subject = store
+                .read(|tx| Ok(cases::get(tx, network, case)?.subject))
+                .unwrap();
+            store
+                .read(|tx| Ok(assist::export(tx, network, subject)?.len()))
+                .unwrap()
+        };
+        assert_eq!([redacted, open, other].map(count), [1, 1, 1]);
+        store
+            .write(|tx| {
+                let limits = Retention::load(tx, now)?;
+                for source in [annotations(), super::super::cases::source()] {
+                    (source.erase)(tx, who, &limits, JobId::generate())?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        // An unresolved case is kept as it is until it is resolved.
+        assert_eq!([redacted, open, other].map(count), [0, 1, 1]);
     }
 
     #[test]

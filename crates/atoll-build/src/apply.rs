@@ -36,6 +36,10 @@ pub enum Authority {
 /// A world that edits are written to. The caller owns the writer lease for as
 /// long as this exists.
 pub trait Target: View {
+    /// Whether the builder may change every place in here. Asked before the
+    /// first write.
+    fn permits(&self, changes: &Changes) -> bool;
+
     /// Make these chunks readable and writable. It may release others.
     /// Saved displays in them become readable too. A builder's hold stops
     /// when the edit is cancelled, a recovery's never does.
@@ -238,6 +242,10 @@ fn run(
     physics: PhysicsPolicy,
     progress: &Progress,
 ) -> Result<Outcome> {
+    // Also for an undo: the regions may have changed since the edit.
+    if !target.permits(&changes) {
+        return Err(edit::EditError::Forbidden.into());
+    }
     let total = (changes.blocks.len() + changes.displays.len()) as u64;
     progress.total.store(total, Relaxed);
     if progress.is_cancelled() {

@@ -3072,6 +3072,11 @@
                 "const": "blockbench",
                 "description": "Blockbench project.",
                 "type": "string"
+              },
+              {
+                "const": "schematic",
+                "description": "Structure for the build tools. No pack contains it, and the host\nvalidates it outside this pipeline.",
+                "type": "string"
               }
             ]
           },
@@ -3164,6 +3169,42 @@
                   "model"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Extents of a schematic.",
+                "properties": {
+                  "schematic": {
+                    "properties": {
+                      "data_version": {
+                        "description": "Java format version of its blocks and entities.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
+                      "size": {
+                        "description": "Blocks along X, Y and Z.",
+                        "items": {
+                          "format": "uint16",
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "size",
+                      "data_version"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "schematic"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -3203,6 +3244,11 @@
               {
                 "const": "blockbench",
                 "description": "A Blockbench project (`.bbmodel`).",
+                "type": "string"
+              },
+              {
+                "const": "schematic",
+                "description": "A Sponge v3 schematic for the build tools (`.schem`).",
                 "type": "string"
               }
             ]
@@ -3439,6 +3485,11 @@
                 "const": "blockbench",
                 "description": "Blockbench project.",
                 "type": "string"
+              },
+              {
+                "const": "schematic",
+                "description": "Structure for the build tools. No pack contains it, and the host\nvalidates it outside this pipeline.",
+                "type": "string"
               }
             ]
           }
@@ -3508,6 +3559,11 @@
               {
                 "const": "blockbench",
                 "description": "Blockbench project.",
+                "type": "string"
+              },
+              {
+                "const": "schematic",
+                "description": "Structure for the build tools. No pack contains it, and the host\nvalidates it outside this pipeline.",
                 "type": "string"
               }
             ]
@@ -3583,6 +3639,11 @@
               {
                 "const": "blockbench",
                 "description": "A Blockbench project (`.bbmodel`).",
+                "type": "string"
+              },
+              {
+                "const": "schematic",
+                "description": "A Sponge v3 schematic for the build tools (`.schem`).",
                 "type": "string"
               }
             ]
@@ -3662,6 +3723,11 @@
               {
                 "const": "blockbench",
                 "description": "A Blockbench project (`.bbmodel`).",
+                "type": "string"
+              },
+              {
+                "const": "schematic",
+                "description": "A Sponge v3 schematic for the build tools (`.schem`).",
                 "type": "string"
               }
             ]
@@ -3834,6 +3900,11 @@
                 "const": "blockbench",
                 "description": "Blockbench project.",
                 "type": "string"
+              },
+              {
+                "const": "schematic",
+                "description": "Structure for the build tools. No pack contains it, and the host\nvalidates it outside this pipeline.",
+                "type": "string"
               }
             ]
           },
@@ -3926,6 +3997,42 @@
                   "model"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Extents of a schematic.",
+                "properties": {
+                  "schematic": {
+                    "properties": {
+                      "data_version": {
+                        "description": "Java format version of its blocks and entities.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
+                      "size": {
+                        "description": "Blocks along X, Y and Z.",
+                        "items": {
+                          "format": "uint16",
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "size",
+                      "data_version"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "schematic"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -3965,6 +4072,11 @@
               {
                 "const": "blockbench",
                 "description": "A Blockbench project (`.bbmodel`).",
+                "type": "string"
+              },
+              {
+                "const": "schematic",
+                "description": "A Sponge v3 schematic for the build tools (`.schem`).",
                 "type": "string"
               }
             ]
@@ -8702,6 +8814,1502 @@
           "carrier"
         ],
         "title": "BlockPreview",
+        "type": "object"
+      },
+      "build.abandon.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "default": "main",
+            "description": "Its branch.",
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/build.abandon.Input/$defs/MapId",
+            "description": "The map."
+          }
+        },
+        "required": [
+          "map"
+        ],
+        "title": "AbandonInput",
+        "type": "object"
+      },
+      "build.abandon.Output": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "branch": {
+            "description": "Its branch.",
+            "type": "string"
+          },
+          "files_kept": {
+            "description": "Whether the files are there. After a restore they are gone, because a\nbackup does not hold them.",
+            "type": "boolean"
+          },
+          "folder": {
+            "description": "Folder of the session's files, relative to the host's data directory.",
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/build.abandon.Output/$defs/MapId",
+            "description": "The map."
+          }
+        },
+        "required": [
+          "map",
+          "branch",
+          "folder",
+          "files_kept"
+        ],
+        "title": "Abandoned",
+        "type": "object"
+      },
+      "build.cancel.Input": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Handle of an admitted edit.",
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/build.cancel.Input/$defs/OperationId",
+            "description": "Follow it with `build.run`, stop it with `build.cancel`."
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "RunRef",
+        "type": "object"
+      },
+      "build.cancel.Output": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Handle of an admitted edit.",
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/build.cancel.Output/$defs/OperationId",
+            "description": "Follow it with `build.run`, stop it with `build.cancel`."
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "RunRef",
+        "type": "object"
+      },
+      "build.edit.Input": {
+        "$defs": {
+          "Area": {
+            "additionalProperties": false,
+            "description": "Two opposite corners of a cuboid, both included, as X, Y, Z.",
+            "properties": {
+              "from": {
+                "description": "One corner.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "to": {
+                "description": "The opposite corner.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "BuildEdit": {
+            "description": "One bulk edit. Patterns and masks use the syntax of the builder's guide.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Write a pattern into every block of an area.",
+                "properties": {
+                  "action": {
+                    "const": "fill",
+                    "type": "string"
+                  },
+                  "area": {
+                    "$ref": "#/components/schemas/build.edit.Input/$defs/Area",
+                    "description": "Blocks to fill."
+                  },
+                  "mask": {
+                    "default": null,
+                    "description": "Only change blocks that match.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "pattern": {
+                    "description": "What to write.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action",
+                  "area",
+                  "pattern"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Write a pattern into the six faces of an area.",
+                "properties": {
+                  "action": {
+                    "const": "outline",
+                    "type": "string"
+                  },
+                  "area": {
+                    "$ref": "#/components/schemas/build.edit.Input/$defs/Area",
+                    "description": "The area."
+                  },
+                  "mask": {
+                    "default": null,
+                    "description": "Only change blocks that match.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "pattern": {
+                    "description": "What to write.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action",
+                  "area",
+                  "pattern"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Replace the inside of an area and keep its outer layers.",
+                "properties": {
+                  "action": {
+                    "const": "hollow",
+                    "type": "string"
+                  },
+                  "area": {
+                    "$ref": "#/components/schemas/build.edit.Input/$defs/Area",
+                    "description": "The area."
+                  },
+                  "pattern": {
+                    "default": null,
+                    "description": "What replaces the inside. Air by default.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "walls": {
+                    "default": 1,
+                    "description": "Layers that stay.",
+                    "format": "uint32",
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "action",
+                  "area"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Remove the blocks and displays of an area.",
+                "properties": {
+                  "action": {
+                    "const": "clear",
+                    "type": "string"
+                  },
+                  "area": {
+                    "$ref": "#/components/schemas/build.edit.Input/$defs/Area",
+                    "description": "The area."
+                  }
+                },
+                "required": [
+                  "action",
+                  "area"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Copy an area to another place in the same world.",
+                "properties": {
+                  "action": {
+                    "const": "copy",
+                    "type": "string"
+                  },
+                  "area": {
+                    "$ref": "#/components/schemas/build.edit.Input/$defs/Area",
+                    "description": "What to copy."
+                  },
+                  "placement": {
+                    "$ref": "#/components/schemas/build.edit.Input/$defs/Placement",
+                    "default": {
+                      "mirror": false,
+                      "skip_air": false,
+                      "turns": 0
+                    },
+                    "description": "Turn and mirror."
+                  },
+                  "to": {
+                    "description": "Where the area's `from` corner goes.",
+                    "items": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "action",
+                  "area",
+                  "to"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Paste a schematic of the asset library.",
+                "properties": {
+                  "action": {
+                    "const": "schematic",
+                    "type": "string"
+                  },
+                  "asset": {
+                    "description": "Library path, for example `mynetwork:schematics/tower.schem`.",
+                    "type": "string"
+                  },
+                  "placement": {
+                    "$ref": "#/components/schemas/build.edit.Input/$defs/Placement",
+                    "default": {
+                      "mirror": false,
+                      "skip_air": false,
+                      "turns": 0
+                    },
+                    "description": "Turn and mirror."
+                  },
+                  "to": {
+                    "description": "Where the schematic's origin goes. Its own offset applies.",
+                    "items": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "action",
+                  "asset",
+                  "to"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Placement": {
+            "additionalProperties": false,
+            "description": "How a pasted copy is turned about its origin: mirrored first, then turned.",
+            "properties": {
+              "mirror": {
+                "default": false,
+                "description": "Swap east and west before turning.",
+                "type": "boolean"
+              },
+              "skip_air": {
+                "default": false,
+                "description": "Do not write the air of the copy.",
+                "type": "boolean"
+              },
+              "turns": {
+                "default": 0,
+                "description": "Clockwise quarter turns as seen from above.",
+                "format": "uint8",
+                "maximum": 3,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "default": "main",
+            "description": "Its branch.",
+            "type": "string"
+          },
+          "edit": {
+            "$ref": "#/components/schemas/build.edit.Input/$defs/BuildEdit",
+            "description": "What to change."
+          },
+          "map": {
+            "$ref": "#/components/schemas/build.edit.Input/$defs/MapId",
+            "description": "The map."
+          },
+          "seed": {
+            "default": 0,
+            "description": "Seed of random patterns. The same seed gives the same blocks.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "map",
+          "edit"
+        ],
+        "title": "EditInput",
+        "type": "object"
+      },
+      "build.edit.Output": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Handle of an admitted edit.",
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/build.edit.Output/$defs/OperationId",
+            "description": "Follow it with `build.run`, stop it with `build.cancel`."
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "RunRef",
+        "type": "object"
+      },
+      "build.edits.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "default": "main",
+            "description": "Its branch.",
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/build.edits.Input/$defs/MapId",
+            "description": "The map."
+          }
+        },
+        "required": [
+          "map"
+        ],
+        "title": "HistoryInput",
+        "type": "object"
+      },
+      "build.edits.Output": {
+        "$defs": {
+          "IndexedEdit": {
+            "description": "One bulk edit of any builder, as the index keeps it.",
+            "properties": {
+              "actor": {
+                "description": "Subject ID of the builder.",
+                "type": "string"
+              },
+              "area": {
+                "description": "Two corners of the changed area.",
+                "items": {
+                  "items": {
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "at": {
+                "$ref": "#/components/schemas/build.edits.Output/$defs/Timestamp",
+                "description": "When it was made."
+              },
+              "blocks": {
+                "description": "Blocks changed.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "displays": {
+                "description": "Displays changed.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "number": {
+                "description": "Number in the branch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "saved": {
+                "description": "Whether a revision of the branch holds it. Otherwise it is in the open\nworld only. Edits that were lost with a world are not listed.",
+                "type": "boolean"
+              },
+              "undone": {
+                "description": "Whether it is taken back at the moment.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "number",
+              "actor",
+              "at",
+              "area",
+              "blocks",
+              "displays",
+              "undone",
+              "saved"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/build.edits.Output/$defs/IndexedEdit"
+        },
+        "title": "Array_of_IndexedEdit",
+        "type": "array"
+      },
+      "build.export.Input": {
+        "$defs": {
+          "Area": {
+            "additionalProperties": false,
+            "description": "Two opposite corners of a cuboid, both included, as X, Y, Z.",
+            "properties": {
+              "from": {
+                "description": "One corner.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "to": {
+                "description": "The opposite corner.",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "area": {
+            "$ref": "#/components/schemas/build.export.Input/$defs/Area",
+            "description": "Blocks and displays to export."
+          },
+          "asset": {
+            "description": "Library path, for example `mynetwork:schematics/tower.schem`.",
+            "type": "string"
+          },
+          "branch": {
+            "default": "main",
+            "description": "Its branch.",
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/build.export.Input/$defs/MapId",
+            "description": "The map."
+          },
+          "origin": {
+            "default": null,
+            "description": "Block that a later paste puts at its target. Defaults to `area.from`.",
+            "items": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "replace": {
+            "default": false,
+            "description": "Replace an existing asset at this path.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "map",
+          "area",
+          "asset"
+        ],
+        "title": "ExportInput",
+        "type": "object"
+      },
+      "build.export.Output": {
+        "$defs": {
+          "Animation": {
+            "description": "Java animation metadata, with dimensions and timings resolved in pixels and ticks.",
+            "properties": {
+              "frame_count": {
+                "description": "Total number of cells in the sheet, regardless of playback order.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "frame_height": {
+                "description": "Height of one sprite cell.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "frame_width": {
+                "description": "Width of one sprite cell.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "frames": {
+                "description": "Ordered playback instructions. An empty list means all cells in row-major order.",
+                "items": {
+                  "$ref": "#/components/schemas/build.export.Output/$defs/AnimationFrame"
+                },
+                "type": "array"
+              },
+              "frametime": {
+                "description": "Default duration of each frame in ticks.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "interpolate": {
+                "description": "Blend between consecutive frames.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "frame_width",
+              "frame_height",
+              "frame_count",
+              "frametime",
+              "interpolate",
+              "frames"
+            ],
+            "type": "object"
+          },
+          "AnimationFrame": {
+            "description": "One entry in a texture's playback sequence.",
+            "properties": {
+              "index": {
+                "description": "Zero-based index in the sheet.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "time": {
+                "description": "Duration in ticks, including any inherited default.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "time"
+            ],
+            "type": "object"
+          },
+          "AssetKind": {
+            "description": "Format and use established by validation.",
+            "oneOf": [
+              {
+                "const": "texture",
+                "description": "PNG texture.",
+                "type": "string"
+              },
+              {
+                "const": "font_bitmap",
+                "description": "Bitmap font sheet.",
+                "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "Ogg Vorbis sound.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "Vanilla block or item model.",
+                "type": "string"
+              },
+              {
+                "const": "blockbench",
+                "description": "Blockbench project.",
+                "type": "string"
+              },
+              {
+                "const": "schematic",
+                "description": "Structure for the build tools. No pack contains it, and the host\nvalidates it outside this pipeline.",
+                "type": "string"
+              }
+            ]
+          },
+          "AssetMetadata": {
+            "description": "Format-specific facts derived from an upload.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A texture and any validated playback instructions.",
+                "properties": {
+                  "texture": {
+                    "properties": {
+                      "animation": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/build.export.Output/$defs/Animation"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Absent for static textures."
+                      },
+                      "image": {
+                        "$ref": "#/components/schemas/build.export.Output/$defs/ImageMetadata",
+                        "description": "Complete PNG, before slicing it into frames."
+                      }
+                    },
+                    "required": [
+                      "image",
+                      "animation"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "texture"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A sheet of HUD glyphs.",
+                "properties": {
+                  "font_bitmap": {
+                    "properties": {
+                      "grid": {
+                        "$ref": "#/components/schemas/build.export.Output/$defs/GlyphGrid",
+                        "description": "Validated layout within this bitmap."
+                      },
+                      "image": {
+                        "$ref": "#/components/schemas/build.export.Output/$defs/ImageMetadata",
+                        "description": "Complete PNG."
+                      }
+                    },
+                    "required": [
+                      "image",
+                      "grid"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "font_bitmap"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Sound stream properties.",
+                "properties": {
+                  "sound": {
+                    "$ref": "#/components/schemas/build.export.Output/$defs/SoundMetadata"
+                  }
+                },
+                "required": [
+                  "sound"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Texture dependencies of a vanilla model or a Blockbench project.",
+                "properties": {
+                  "model": {
+                    "$ref": "#/components/schemas/build.export.Output/$defs/ModelMetadata"
+                  }
+                },
+                "required": [
+                  "model"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Extents of a schematic.",
+                "properties": {
+                  "schematic": {
+                    "properties": {
+                      "data_version": {
+                        "description": "Java format version of its blocks and entities.",
+                        "format": "int32",
+                        "type": "integer"
+                      },
+                      "size": {
+                        "description": "Blocks along X, Y and Z.",
+                        "items": {
+                          "format": "uint16",
+                          "maximum": 65535,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "size",
+                      "data_version"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "schematic"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "AssetUse": {
+            "description": "What a file is meant to be. The bytes must match.",
+            "oneOf": [
+              {
+                "const": "item_texture",
+                "description": "An item texture (PNG, square power-of-two frames).",
+                "type": "string"
+              },
+              {
+                "const": "block_texture",
+                "description": "A block texture (PNG, square power-of-two frames).",
+                "type": "string"
+              },
+              {
+                "const": "texture",
+                "description": "Any other PNG, such as a HUD image.",
+                "type": "string"
+              },
+              {
+                "const": "font",
+                "description": "A bitmap font sheet (PNG). Requires `grid`.",
+                "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "An Ogg Vorbis sound.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "A Java block or item model (JSON).",
+                "type": "string"
+              },
+              {
+                "const": "blockbench",
+                "description": "A Blockbench project (`.bbmodel`).",
+                "type": "string"
+              },
+              {
+                "const": "schematic",
+                "description": "A Sponge v3 schematic for the build tools (`.schem`).",
+                "type": "string"
+              }
+            ]
+          },
+          "ColorType": {
+            "description": "Original PNG sample layout before palette or transparency expansion.",
+            "oneOf": [
+              {
+                "const": "grayscale",
+                "description": "Grayscale.",
+                "type": "string"
+              },
+              {
+                "const": "grayscale_alpha",
+                "description": "Grayscale with alpha.",
+                "type": "string"
+              },
+              {
+                "const": "rgb",
+                "description": "RGB.",
+                "type": "string"
+              },
+              {
+                "const": "rgba",
+                "description": "RGB with alpha.",
+                "type": "string"
+              },
+              {
+                "const": "indexed",
+                "description": "Palette indices.",
+                "type": "string"
+              }
+            ]
+          },
+          "EmbeddedTexture": {
+            "description": "A texture that was embedded in a Blockbench project and is stored in the\nlibrary as an asset of its own.",
+            "properties": {
+              "hash": {
+                "description": "BLAKE3 digest of the PNG.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Library path of the stored PNG.",
+                "type": "string"
+              },
+              "variable": {
+                "description": "Texture variable inside the project.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "variable",
+              "path",
+              "hash"
+            ],
+            "type": "object"
+          },
+          "Finding": {
+            "description": "One finding of the validator, such as a model importer diagnostic.",
+            "properties": {
+              "code": {
+                "description": "Stable machine-readable code.",
+                "type": "string"
+              },
+              "path": {
+                "description": "JSON Pointer or field inside the file, or a path inside an archive.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "path"
+            ],
+            "type": "object"
+          },
+          "GlyphGrid": {
+            "description": "Dimensions of a regular grid in glyphs.",
+            "properties": {
+              "columns": {
+                "description": "Glyphs across the sheet.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "description": "Glyphs down the sheet.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "columns",
+              "rows"
+            ],
+            "type": "object"
+          },
+          "ImageMetadata": {
+            "description": "Verified properties of a single PNG.",
+            "properties": {
+              "color_type": {
+                "$ref": "#/components/schemas/build.export.Output/$defs/ColorType",
+                "description": "Encoded color type."
+              },
+              "has_alpha": {
+                "description": "True for an alpha channel or a transparency chunk, even if all pixels are opaque.",
+                "type": "boolean"
+              },
+              "height": {
+                "description": "Image height in pixels.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "width": {
+                "description": "Image width in pixels.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "width",
+              "height",
+              "color_type",
+              "has_alpha"
+            ],
+            "type": "object"
+          },
+          "ModelMetadata": {
+            "description": "Texture dependencies discovered before resolving parents or importing a rig.",
+            "properties": {
+              "textures": {
+                "description": "Sorted, distinct resource names including their namespace and folders.\nLocal vanilla texture variables such as `#layer0` are omitted.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "textures"
+            ],
+            "type": "object"
+          },
+          "SoundMetadata": {
+            "description": "Audio properties read from Vorbis identification and Ogg page headers.",
+            "properties": {
+              "channels": {
+                "description": "Number of audio channels.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "duration_ms": {
+                "description": "Duration in milliseconds, rounded up.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sample_rate": {
+                "description": "Samples per second per channel.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "samples": {
+                "description": "Final PCM sample position per channel.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "channels",
+              "sample_rate",
+              "samples",
+              "duration_ms"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A registered asset.",
+        "properties": {
+          "file_name": {
+            "description": "Original file name, if the uploader gave one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "findings": {
+            "description": "Warnings found during validation. They do not block registration.",
+            "items": {
+              "$ref": "#/components/schemas/build.export.Output/$defs/Finding"
+            },
+            "type": "array"
+          },
+          "hash": {
+            "description": "BLAKE3 digest of the bytes.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/build.export.Output/$defs/AssetKind",
+            "description": "Validated format."
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/build.export.Output/$defs/AssetMetadata",
+            "description": "Facts derived by validation, such as image dimensions."
+          },
+          "path": {
+            "description": "Namespaced path, for example `demo:models/lantern.bbmodel`.",
+            "type": "string"
+          },
+          "registered_at": {
+            "$ref": "#/components/schemas/build.export.Output/$defs/Timestamp",
+            "description": "When the asset was registered."
+          },
+          "registered_by": {
+            "description": "Opaque subject who registered it.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "textures": {
+            "default": [],
+            "description": "Textures embedded in a Blockbench project, registered with it. Content\nthat uses the model gets them without binding them again.",
+            "items": {
+              "$ref": "#/components/schemas/build.export.Output/$defs/EmbeddedTexture"
+            },
+            "type": "array"
+          },
+          "used_as": {
+            "$ref": "#/components/schemas/build.export.Output/$defs/AssetUse",
+            "description": "Declared use."
+          }
+        },
+        "required": [
+          "path",
+          "hash",
+          "kind",
+          "used_as",
+          "size",
+          "metadata",
+          "findings",
+          "textures",
+          "file_name",
+          "registered_at",
+          "registered_by"
+        ],
+        "title": "AssetEntry",
+        "type": "object"
+      },
+      "build.history.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "default": "main",
+            "description": "Its branch.",
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/build.history.Input/$defs/MapId",
+            "description": "The map."
+          }
+        },
+        "required": [
+          "map"
+        ],
+        "title": "HistoryInput",
+        "type": "object"
+      },
+      "build.history.Output": {
+        "$defs": {
+          "HistoryEntry": {
+            "description": "One of the caller's own edits on a branch.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/build.history.Output/$defs/Timestamp",
+                "description": "When it was made."
+              },
+              "blocks": {
+                "description": "Blocks changed.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "displays": {
+                "description": "Displays changed.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "number": {
+                "description": "Number for undo and redo.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "undone": {
+                "description": "Whether it is taken back at the moment.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "number",
+              "at",
+              "blocks",
+              "displays",
+              "undone"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/build.history.Output/$defs/HistoryEntry"
+        },
+        "title": "Array_of_HistoryEntry",
+        "type": "array"
+      },
+      "build.link.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "build.link.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Single-use code for the staff member's own character.",
+        "properties": {
+          "command": {
+            "description": "Type this in the game chat while connected with that character.",
+            "type": "string"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/build.link.Output/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "command",
+          "expires_at"
+        ],
+        "title": "LinkCode",
+        "type": "object"
+      },
+      "build.redo.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "default": "main",
+            "description": "Its branch.",
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/build.redo.Input/$defs/MapId",
+            "description": "The map."
+          },
+          "number": {
+            "description": "Number from `build.history`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "map",
+          "number"
+        ],
+        "title": "RedoInput",
+        "type": "object"
+      },
+      "build.redo.Output": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Handle of an admitted edit.",
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/build.redo.Output/$defs/OperationId",
+            "description": "Follow it with `build.run`, stop it with `build.cancel`."
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "RunRef",
+        "type": "object"
+      },
+      "build.run.Input": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Handle of an admitted edit.",
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/build.run.Input/$defs/OperationId",
+            "description": "Follow it with `build.run`, stop it with `build.cancel`."
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "RunRef",
+        "type": "object"
+      },
+      "build.run.Output": {
+        "description": "Progress of an admitted run.",
+        "oneOf": [
+          {
+            "description": "Admitted, not started yet.",
+            "properties": {
+              "state": {
+                "const": "waiting",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Writing.",
+            "properties": {
+              "done": {
+                "description": "Changes written.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "const": "running",
+                "type": "string"
+              },
+              "total": {
+                "description": "Changes in total.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "done",
+              "total"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Complete.",
+            "properties": {
+              "changed": {
+                "description": "Blocks and displays changed.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "left": {
+                "description": "Places left alone, because somebody changed them meanwhile.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "number": {
+                "description": "Number in the caller's history. Absent if nothing had to change.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "const": "done",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "number",
+              "changed",
+              "left"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Cancelled. The world is as it was before.",
+            "properties": {
+              "state": {
+                "const": "cancelled",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Stopped and taken back.",
+            "properties": {
+              "reason": {
+                "description": "Why.",
+                "type": "string"
+              },
+              "state": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "RunState"
+      },
+      "build.undo.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "default": "main",
+            "description": "Its branch.",
+            "type": "string"
+          },
+          "map": {
+            "$ref": "#/components/schemas/build.undo.Input/$defs/MapId",
+            "description": "The map."
+          },
+          "number": {
+            "description": "Number from `build.history`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "map",
+          "number"
+        ],
+        "title": "UndoInput",
+        "type": "object"
+      },
+      "build.undo.Output": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Handle of an admitted edit.",
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/build.undo.Output/$defs/OperationId",
+            "description": "Follow it with `build.run`, stop it with `build.cancel`."
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "RunRef",
         "type": "object"
       },
       "chat.config.get.Input": {
@@ -54142,15 +55750,22 @@
       },
       "moderation.assist.get.Output": {
         "$defs": {
-          "Annotation": {
-            "description": "One advisory model assessment of a case.",
+          "AnnotationView": {
+            "description": "One annotation as its reader may see it.",
             "properties": {
               "advisory": {
                 "description": "Always true.",
                 "type": "boolean"
               },
               "assessment": {
-                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Assessment",
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Assessment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
                 "description": "The validated answer."
               },
               "at": {
@@ -54163,8 +55778,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "evidence": {
+                "description": "Whether the model read preserved chat.",
+                "type": "boolean"
+              },
               "model": {
-                "description": "Model that answered.",
+                "description": "Model that answered, as the provider reported it.",
                 "type": "string"
               },
               "number": {
@@ -54197,12 +55816,21 @@
                 "items": {
                   "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/SourceRef"
                 },
-                "type": "array"
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "withheld": {
+                "description": "True when `assessment` and `sources` are left out because reading them\nneeds `moderation.evidence`.",
+                "type": "boolean"
               }
             },
             "required": [
               "number",
               "advisory",
+              "evidence",
+              "withheld",
               "assessment",
               "sources",
               "provider",
@@ -54259,6 +55887,138 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "Failure": {
+            "description": "An attempt that produced no annotation. Holds no case or answer text.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Timestamp",
+                "description": "When the attempt ended."
+              },
+              "job_id": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/JobId",
+                "description": "The job."
+              },
+              "reason": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/FailureReason",
+                "description": "What went wrong."
+              },
+              "requested_by": {
+                "description": "Staff member who asked.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "job_id",
+              "reason",
+              "requested_by",
+              "at"
+            ],
+            "type": "object"
+          },
+          "FailureReason": {
+            "description": "Why an attempt produced no annotation. Only `provider_failed` and\n`budget_exhausted` also pause triage for the network. Every other reason\ncan come from the text of one case and stays with that case.",
+            "oneOf": [
+              {
+                "const": "invalid_answer",
+                "description": "The model did not answer in the closed format.",
+                "type": "string"
+              },
+              {
+                "const": "timed_out",
+                "description": "No complete answer arrived before the deadline.",
+                "type": "string"
+              },
+              {
+                "const": "too_long",
+                "description": "The case text is longer than one request may be.",
+                "type": "string"
+              },
+              {
+                "const": "budget_too_small",
+                "description": "The case needs more of the budget than is left. A shorter case may\nstill fit.",
+                "type": "string"
+              },
+              {
+                "const": "person_unknown",
+                "description": "Somebody in the case is unknown, for example because their data was\nerased, so their name could not be masked. Nothing was sent, or nothing\nmore if it happened during the attempt.",
+                "type": "string"
+              },
+              {
+                "const": "request_rejected",
+                "description": "The provider would not process this request.",
+                "type": "string"
+              },
+              {
+                "const": "provider_busy",
+                "description": "The provider asked to slow down.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The control process stopped or lost its storage during the request.\nIt is not repeated, because the provider may have charged for it.",
+                "type": "string"
+              },
+              {
+                "const": "provider_failed",
+                "description": "The provider failed; triage is paused.",
+                "type": "string"
+              },
+              {
+                "const": "budget_exhausted",
+                "description": "The budget is spent; triage is paused.",
+                "type": "string"
+              }
+            ]
+          },
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "Label": {
             "description": "Behavior categories a model may assign.",
             "oneOf": [
@@ -54313,6 +56073,46 @@
                 "type": "string"
               }
             ]
+          },
+          "RequestView": {
+            "description": "The newest triage request of a case and the state of its job.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Timestamp",
+                "description": "Time of the request."
+              },
+              "job_id": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/JobId",
+                "description": "The job."
+              },
+              "refused": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/ErrorCode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why a failed job was refused: `forbidden` when a grant or an approval\nwas withdrawn, `unauthorized` when the requester's session or account\nended, `conflict` when triage was turned off or paused or the provider\nwas replaced."
+              },
+              "requested_by": {
+                "description": "Staff member who asked.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/State",
+                "description": "Its state. A committed job left an annotation or a failure."
+              }
+            },
+            "required": [
+              "job_id",
+              "state",
+              "refused",
+              "requested_by",
+              "at"
+            ],
+            "type": "object"
           },
           "Review": {
             "description": "A staff decision about a suggestion.",
@@ -54355,6 +56155,36 @@
             ],
             "type": "object"
           },
+          "State": {
+            "description": "Lifecycle of an accepted request.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waiting for an available worker.",
+                "type": "string"
+              },
+              {
+                "const": "running",
+                "description": "In progress, possibly waiting for a lost lease to expire.",
+                "type": "string"
+              },
+              {
+                "const": "committed",
+                "description": "Published once in the same transaction as the terminal record.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "Cancelled before publication. No staged work remains.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Check the redacted diagnostic and plan again if appropriate.",
+                "type": "string"
+              }
+            ]
+          },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
@@ -54381,11 +56211,41 @@
             ]
           }
         },
-        "items": {
-          "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Annotation"
+        "description": "What `moderation.assist.get` returns: the newest request, every\nannotation and the recent attempts that produced none.",
+        "properties": {
+          "annotations": {
+            "description": "Advisory assessments, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/AnnotationView"
+            },
+            "type": "array"
+          },
+          "failures": {
+            "description": "Attempts without a usable answer, oldest first, at most 16.",
+            "items": {
+              "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Failure"
+            },
+            "type": "array"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/RequestView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest triage request, absent when there was none."
+          }
         },
-        "title": "Array_of_Annotation",
-        "type": "array"
+        "required": [
+          "request",
+          "annotations",
+          "failures"
+        ],
+        "title": "CaseAssist",
+        "type": "object"
       },
       "moderation.assist.review.Input": {
         "$defs": {
@@ -54425,106 +56285,6 @@
       },
       "moderation.assist.review.Output": {
         "$defs": {
-          "Assessment": {
-            "additionalProperties": false,
-            "description": "A validated, advisory assessment.",
-            "properties": {
-              "labels": {
-                "description": "Assigned categories, at least one.",
-                "items": {
-                  "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Label"
-                },
-                "type": "array"
-              },
-              "score": {
-                "description": "Toxicity from 0 (none) to 100 (severe).",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "sources": {
-                "description": "Zero-based indexes of the excerpts the assessment relies on.",
-                "items": {
-                  "format": "uint",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "type": "array"
-              },
-              "summary": {
-                "description": "Neutral case summary in at most 600 characters.",
-                "type": "string"
-              },
-              "uncertainty": {
-                "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Uncertainty",
-                "description": "Claimed uncertainty."
-              }
-            },
-            "required": [
-              "score",
-              "labels",
-              "summary",
-              "uncertainty",
-              "sources"
-            ],
-            "type": "object"
-          },
-          "Label": {
-            "description": "Behavior categories a model may assign.",
-            "oneOf": [
-              {
-                "const": "harassment",
-                "description": "Insults or targeted harassment.",
-                "type": "string"
-              },
-              {
-                "const": "hate",
-                "description": "Attacks on protected characteristics.",
-                "type": "string"
-              },
-              {
-                "const": "threat",
-                "description": "Threats of violence.",
-                "type": "string"
-              },
-              {
-                "const": "spam",
-                "description": "Repeated or commercial spam.",
-                "type": "string"
-              },
-              {
-                "const": "sexual",
-                "description": "Sexual content.",
-                "type": "string"
-              },
-              {
-                "const": "self_harm",
-                "description": "Self-harm content.",
-                "type": "string"
-              },
-              {
-                "const": "none",
-                "description": "Nothing problematic.",
-                "type": "string"
-              }
-            ]
-          },
-          "ProviderKind": {
-            "description": "Where inference runs.",
-            "oneOf": [
-              {
-                "const": "remote",
-                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
-                "type": "string"
-              },
-              {
-                "const": "local",
-                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
-                "type": "string"
-              }
-            ]
-          },
           "Review": {
             "description": "A staff decision about a suggestion.",
             "properties": {
@@ -54548,120 +56308,30 @@
             ],
             "type": "object"
           },
-          "SourceRef": {
-            "description": "A source the model saw.",
-            "properties": {
-              "kind": {
-                "description": "`report` or `chat`.",
-                "type": "string"
-              },
-              "reference": {
-                "description": "Case timeline revision of a report, or the preserved message ID.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "reference"
-            ],
-            "type": "object"
-          },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
-          },
-          "Uncertainty": {
-            "description": "How sure the model claims to be.",
-            "oneOf": [
-              {
-                "const": "low",
-                "description": "The excerpts are clear.",
-                "type": "string"
-              },
-              {
-                "const": "medium",
-                "description": "Context is missing or the language is ambiguous.",
-                "type": "string"
-              },
-              {
-                "const": "high",
-                "description": "The model could not judge the excerpts.",
-                "type": "string"
-              }
-            ]
           }
         },
-        "description": "One advisory model assessment of a case.",
+        "description": "The recorded decision.",
         "properties": {
-          "advisory": {
-            "description": "Always true.",
-            "type": "boolean"
-          },
-          "assessment": {
-            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Assessment",
-            "description": "The validated answer."
-          },
-          "at": {
-            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Timestamp",
-            "description": "Time of the answer."
-          },
-          "case_revision": {
-            "description": "Case revision the assessment saw.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "model": {
-            "description": "Model that answered.",
-            "type": "string"
-          },
           "number": {
-            "description": "Position in the case's history, starting at zero.",
+            "description": "Annotation number.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
           },
-          "provider": {
-            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/ProviderKind",
-            "description": "Provider kind that answered."
-          },
-          "requested_by": {
-            "description": "Staff member who asked.",
-            "type": "string"
-          },
           "review": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Review"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Absent until a staff member reviews the suggestion."
-          },
-          "sources": {
-            "description": "What the indexes in `assessment.sources` refer to, without text.",
-            "items": {
-              "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/SourceRef"
-            },
-            "type": "array"
+            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Review",
+            "description": "The decision."
           }
         },
         "required": [
           "number",
-          "advisory",
-          "assessment",
-          "sources",
-          "provider",
-          "model",
-          "case_revision",
-          "requested_by",
-          "at",
           "review"
         ],
-        "title": "Annotation",
+        "title": "Reviewed",
         "type": "object"
       },
       "moderation.assist.status.Input": {
@@ -54672,6 +56342,35 @@
       },
       "moderation.assist.status.Output": {
         "$defs": {
+          "Decisions": {
+            "description": "Staff decisions about recent suggestions, so that a manager can judge the\nmodel. Numbers only.",
+            "properties": {
+              "accepted": {
+                "description": "Annotations of the period that staff accepted.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "days": {
+                "description": "Length of the period in days.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "overridden": {
+                "description": "Annotations of the period that staff overrode.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "days",
+              "accepted",
+              "overridden"
+            ],
+            "type": "object"
+          },
           "OffReason": {
             "description": "Why triage is not running.",
             "oneOf": [
@@ -54702,7 +56401,7 @@
               },
               {
                 "const": "provider_failed",
-                "description": "The provider failed or answered invalidly. Turn triage on again to retry.",
+                "description": "The provider could not be reached, refused the request or reported an\nerror of its own. Turn triage on again to retry.",
                 "type": "string"
               }
             ]
@@ -54762,6 +56461,10 @@
             "description": "Always true: results never take effect on their own.",
             "type": "boolean"
           },
+          "decisions": {
+            "$ref": "#/components/schemas/moderation.assist.status.Output/$defs/Decisions",
+            "description": "What staff decided about the annotations of the last 30 days."
+          },
           "enabled": {
             "description": "The manager's setting.",
             "type": "boolean"
@@ -54813,7 +56516,8 @@
           "off_reason",
           "paused_at",
           "provider",
-          "remaining_tokens"
+          "remaining_tokens",
+          "decisions"
         ],
         "title": "AssistStatus",
         "type": "object"
@@ -54841,398 +56545,23 @@
       },
       "moderation.assist.triage.Output": {
         "$defs": {
-          "Annotation": {
-            "description": "One advisory model assessment of a case.",
-            "properties": {
-              "advisory": {
-                "description": "Always true.",
-                "type": "boolean"
-              },
-              "assessment": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Assessment",
-                "description": "The validated answer."
-              },
-              "at": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Timestamp",
-                "description": "Time of the answer."
-              },
-              "case_revision": {
-                "description": "Case revision the assessment saw.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "model": {
-                "description": "Model that answered.",
-                "type": "string"
-              },
-              "number": {
-                "description": "Position in the case's history, starting at zero.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "provider": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/ProviderKind",
-                "description": "Provider kind that answered."
-              },
-              "requested_by": {
-                "description": "Staff member who asked.",
-                "type": "string"
-              },
-              "review": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Review"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Absent until a staff member reviews the suggestion."
-              },
-              "sources": {
-                "description": "What the indexes in `assessment.sources` refer to, without text.",
-                "items": {
-                  "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/SourceRef"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "number",
-              "advisory",
-              "assessment",
-              "sources",
-              "provider",
-              "model",
-              "case_revision",
-              "requested_by",
-              "at",
-              "review"
-            ],
-            "type": "object"
-          },
-          "Assessment": {
-            "additionalProperties": false,
-            "description": "A validated, advisory assessment.",
-            "properties": {
-              "labels": {
-                "description": "Assigned categories, at least one.",
-                "items": {
-                  "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Label"
-                },
-                "type": "array"
-              },
-              "score": {
-                "description": "Toxicity from 0 (none) to 100 (severe).",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "sources": {
-                "description": "Zero-based indexes of the excerpts the assessment relies on.",
-                "items": {
-                  "format": "uint",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "type": "array"
-              },
-              "summary": {
-                "description": "Neutral case summary in at most 600 characters.",
-                "type": "string"
-              },
-              "uncertainty": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Uncertainty",
-                "description": "Claimed uncertainty."
-              }
-            },
-            "required": [
-              "score",
-              "labels",
-              "summary",
-              "uncertainty",
-              "sources"
-            ],
-            "type": "object"
-          },
-          "AssistStatus": {
-            "description": "Whether triage runs, and why not.",
-            "properties": {
-              "active": {
-                "description": "Whether a triage request would be sent now.",
-                "type": "boolean"
-              },
-              "advisory": {
-                "description": "Always true: results never take effect on their own.",
-                "type": "boolean"
-              },
-              "enabled": {
-                "description": "The manager's setting.",
-                "type": "boolean"
-              },
-              "off_reason": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/OffReason"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Why not, when inactive."
-              },
-              "paused_at": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Timestamp"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "When triage turned itself off."
-              },
-              "provider": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/ProviderSettings"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "The network's provider, shared with Tern."
-              },
-              "remaining_tokens": {
-                "description": "Tokens left in the shared budget.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "advisory",
-              "enabled",
-              "active",
-              "off_reason",
-              "paused_at",
-              "provider",
-              "remaining_tokens"
-            ],
-            "type": "object"
-          },
-          "Label": {
-            "description": "Behavior categories a model may assign.",
-            "oneOf": [
-              {
-                "const": "harassment",
-                "description": "Insults or targeted harassment.",
-                "type": "string"
-              },
-              {
-                "const": "hate",
-                "description": "Attacks on protected characteristics.",
-                "type": "string"
-              },
-              {
-                "const": "threat",
-                "description": "Threats of violence.",
-                "type": "string"
-              },
-              {
-                "const": "spam",
-                "description": "Repeated or commercial spam.",
-                "type": "string"
-              },
-              {
-                "const": "sexual",
-                "description": "Sexual content.",
-                "type": "string"
-              },
-              {
-                "const": "self_harm",
-                "description": "Self-harm content.",
-                "type": "string"
-              },
-              {
-                "const": "none",
-                "description": "Nothing problematic.",
-                "type": "string"
-              }
-            ]
-          },
-          "OffReason": {
-            "description": "Why triage is not running.",
-            "oneOf": [
-              {
-                "const": "disabled",
-                "description": "Nobody turned it on. The default.",
-                "type": "string"
-              },
-              {
-                "const": "no_provider",
-                "description": "The network has no model provider.",
-                "type": "string"
-              },
-              {
-                "const": "provider_needs_owner",
-                "description": "The provider has a loopback or private address and was saved before\nthat needed permission. An owner of the installation must save it again;\ntriage then resumes by itself.",
-                "type": "string"
-              },
-              {
-                "const": "remote_not_approved",
-                "description": "The provider is remote and sending moderation material to it was not approved.",
-                "type": "string"
-              },
-              {
-                "const": "budget_exhausted",
-                "description": "The token or cost budget is spent. Raise it and turn triage on again.",
-                "type": "string"
-              },
-              {
-                "const": "provider_failed",
-                "description": "The provider failed or answered invalidly. Turn triage on again to retry.",
-                "type": "string"
-              }
-            ]
-          },
-          "ProviderKind": {
-            "description": "Where inference runs.",
-            "oneOf": [
-              {
-                "const": "remote",
-                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
-                "type": "string"
-              },
-              {
-                "const": "local",
-                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
-                "type": "string"
-              }
-            ]
-          },
-          "ProviderSettings": {
-            "additionalProperties": false,
-            "description": "Non-secret provider configuration. Safe to show to any assistant user.",
-            "properties": {
-              "endpoint": {
-                "description": "Base URL of the API, such as `https://api.example.com/v1`. The client\nappends `/chat/completions`.",
-                "type": "string"
-              },
-              "kind": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/ProviderKind",
-                "description": "Where inference runs."
-              },
-              "model": {
-                "description": "Model name sent with each request.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "endpoint",
-              "model"
-            ],
-            "type": "object"
-          },
-          "Review": {
-            "description": "A staff decision about a suggestion.",
-            "properties": {
-              "accepted": {
-                "description": "Whether the staff member agreed.",
-                "type": "boolean"
-              },
-              "at": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Timestamp",
-                "description": "When."
-              },
-              "by": {
-                "description": "Who reviewed.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "accepted",
-              "by",
-              "at"
-            ],
-            "type": "object"
-          },
-          "SourceRef": {
-            "description": "A source the model saw.",
-            "properties": {
-              "kind": {
-                "description": "`report` or `chat`.",
-                "type": "string"
-              },
-              "reference": {
-                "description": "Case timeline revision of a report, or the preserved message ID.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "reference"
-            ],
-            "type": "object"
-          },
-          "Timestamp": {
-            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
-            "format": "date-time",
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
-          },
-          "Uncertainty": {
-            "description": "How sure the model claims to be.",
-            "oneOf": [
-              {
-                "const": "low",
-                "description": "The excerpts are clear.",
-                "type": "string"
-              },
-              {
-                "const": "medium",
-                "description": "Context is missing or the language is ambiguous.",
-                "type": "string"
-              },
-              {
-                "const": "high",
-                "description": "The model could not judge the excerpts.",
-                "type": "string"
-              }
-            ]
           }
         },
-        "description": "Result of a triage request.",
+        "additionalProperties": false,
+        "description": "Durable receipt. Pass this exact object to `job.get` or `job.cancel`.",
         "properties": {
-          "advisory": {
-            "description": "Always true: nothing here takes effect.",
-            "type": "boolean"
-          },
-          "annotation": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Annotation"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The new annotation, absent when triage is off."
-          },
-          "status": {
-            "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/AssistStatus",
-            "description": "State after the request."
+          "job_id": {
+            "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/JobId",
+            "description": "Opaque job identifier. It is not an authorization credential."
           }
         },
         "required": [
-          "advisory",
-          "status",
-          "annotation"
+          "job_id"
         ],
-        "title": "Triaged",
+        "title": "JobRef",
         "type": "object"
       },
       "moderation.case.claim.Input": {
@@ -69202,6 +70531,11 @@
                 "$ref": "#/components/schemas/player.resolve.Output/$defs/ExternalAccount",
                 "description": "Account controlled by this player."
               },
+              "acts": {
+                "default": false,
+                "description": "Whether the player confirmed that this character also acts for the\nstaff account and builds with its rights. Older links never asked.",
+                "type": "boolean"
+              },
               "generation": {
                 "$ref": "#/components/schemas/player.resolve.Output/$defs/LinkId",
                 "description": "Identifies this particular binding."
@@ -69214,7 +70548,8 @@
             "required": [
               "account",
               "generation",
-              "linked_at"
+              "linked_at",
+              "acts"
             ],
             "type": "object"
           },
@@ -84000,7 +85335,7 @@
     },
     "/v1/operations/asset.register": {
       "post": {
-        "description": "Checks the file for its declared use (texture, font, sound, model JSON or Blockbench project) and returns its path and hash for content to reference, with any findings. Textures embedded in a Blockbench project are stored next to it and bound to it. Set replace to overwrite the asset at that path. A rejected file stores nothing.",
+        "description": "Checks the file for its declared use (texture, font, sound, model JSON, Blockbench project or schematic) and returns its path and hash for content to reference, with any findings. Textures embedded in a Blockbench project are stored next to it and bound to it. Set replace to overwrite the asset at that path. A rejected file stores nothing.",
         "operationId": "asset.register",
         "parameters": [
           {
@@ -86178,6 +87513,1192 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/build.abandon": {
+      "post": {
+        "description": "A project whose last save failed stays closed, so that nobody builds on without the lost work. This opens it again from its last saved revision. The files of the lost session stay in the folder that the plan names. After a restore they are gone, because a backup does not hold them, and the plan says so. The confirmation requires ops.production.",
+        "operationId": "build.abandon",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/build.abandon.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/build.abandon.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Give up a build session whose last save failed",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "destructive",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/build.cancel": {
+      "post": {
+        "description": "The host takes back what the edit has written so far. An edit that finishes first stays; take it back with build.undo.",
+        "operationId": "build.cancel",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/build.cancel.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/build.cancel.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Stop one of your running edits of a build project",
+        "x-capability": "maps.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/build.edit": {
+      "post": {
+        "description": "Fill, outline, hollow, clear or copy an area, or paste a schematic of the asset library. The plan names the area, the number of changes and the chunks. Apply starts the edit and returns a run for build.run. A world that changed since the plan refuses it. The caller can take the edit back with build.undo. A schematic requires content.read as well.",
+        "operationId": "build.edit",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/build.edit.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/build.edit.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Change many blocks of a build project in one edit",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/build.edits": {
+      "post": {
+        "description": "Who changed how much, where and when, oldest first, from the game and the API. The index keeps the last 100 edits of each builder and branch. Blocks placed by hand are not in it.",
+        "operationId": "build.edits",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/build.edits.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/build.edits.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List every builder's bulk edits of a build project",
+        "x-capability": "audit.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/build.export": {
+      "post": {
+        "description": "Adds a Sponge v3 file with the blocks, block entities and displays of the area to the network's asset library. Requires content.write as well. Set replace to overwrite the asset at that path. The world stays as it is.",
+        "operationId": "build.export",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/build.export.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/build.export.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Save an area of a build project as a schematic",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/build.history": {
+      "post": {
+        "description": "Oldest first, with the number that build.undo and build.redo take.",
+        "operationId": "build.history",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/build.history.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/build.history.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List your own edits of a build project",
+        "x-capability": "maps.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/build.link": {
+      "post": {
+        "description": "Returns a command to type in the game with your own character. From then on your account can move that character and change its game mode, and the character acts for your account: whoever plays it opens build projects and edits them with your rights. The game names your account and what the link means, and asks the player to confirm. A character that was linked before links meant this needs a new code and confirmation before it can build. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.",
+        "operationId": "build.link",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/build.link.Input"
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/build.link.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Create a code that links your staff character",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/build.redo": {
+      "post": {
+        "description": "Name the edit by its number from build.history. Blocks that somebody changed since stay as they are. Apply starts the work and returns a run for build.run.",
+        "operationId": "build.redo",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/build.redo.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/build.redo.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Repeat one of your own edits that was taken back",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/build.run": {
+      "post": {
+        "description": "Returns whether the edit waits, runs, is done, was cancelled or failed, with its progress and its number in the history. The host forgets a run some time after its end.",
+        "operationId": "build.run",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/build.run.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/build.run.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Follow one of your edits of a build project",
+        "x-capability": "maps.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/build.undo": {
+      "post": {
+        "description": "Name the edit by its number from build.history. Blocks that somebody changed since stay as they are. Apply starts the work and returns a run for build.run.",
+        "operationId": "build.undo",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/build.undo.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/build.undo.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Take back one of your own edits of a build project",
+        "x-capability": "maps.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
@@ -102164,7 +104685,7 @@
     },
     "/v1/operations/moderation.assist.get": {
       "post": {
-        "description": "Returns every advisory model assessment of the case, oldest first, with its sources, requester, provider kind, model, time and staff review.",
+        "description": "Returns the newest triage request with its state, every advisory model assessment, oldest first, with its sources, requester, model, time and staff review, and recent attempts without a usable answer. Also needs moderation.read. The assessment and sources of an annotation made from preserved chat need moderation.evidence and are withheld without it.",
         "operationId": "moderation.assist.get",
         "parameters": [
           {
@@ -102250,7 +104771,7 @@
     },
     "/v1/operations/moderation.assist.review": {
       "post": {
-        "description": "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. Changes neither the case nor any sanction.",
+        "description": "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. Also needs moderation.read, and moderation.evidence for an annotation made from preserved chat. Changes neither the case nor any sanction.",
         "operationId": "moderation.assist.review",
         "parameters": [
           {
@@ -102383,7 +104904,7 @@
     },
     "/v1/operations/moderation.assist.status": {
       "post": {
-        "description": "Returns the setting, whether triage would run now, the reason it is off (disabled, no provider, remote disclosure not approved, budget exhausted or provider failed) and the shared provider. Results are always advisory.",
+        "description": "Returns the setting, whether triage would run now, the reason it is off (disabled, no provider, remote disclosure not approved, budget exhausted or provider failed), the shared provider and how many annotations of the last 30 days staff accepted and overrode. Results are always advisory.",
         "operationId": "moderation.assist.status",
         "parameters": [
           {
@@ -102466,7 +104987,7 @@
     },
     "/v1/operations/moderation.assist.triage": {
       "post": {
-        "description": "Sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Returns an advisory annotation that never sanctions, replies or changes the case. When triage is off, returns why instead of failing. Spends the shared assistant budget.",
+        "description": "Queues a job that sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Read moderation.assist.get for its state and result, an advisory annotation that never sanctions, replies or changes the case. Refused while triage is off, while another request for the same case or two of your own run, and when somebody in the case is no longer known, because their name could not be masked. Also needs moderation.read. Spends the shared assistant budget.",
         "operationId": "moderation.assist.triage",
         "parameters": [
           {
@@ -102474,6 +104995,12 @@
           },
           {
             "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -102485,7 +105012,27 @@
                     "$ref": "#/components/schemas/CallRequest"
                   },
                   {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
                     "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
                       "input": {
                         "$ref": "#/components/schemas/moderation.assist.triage.Input"
                       }
@@ -102493,6 +105040,16 @@
                     "required": [
                       "input"
                     ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
                     "type": "object"
                   }
                 ]
@@ -102513,7 +105070,18 @@
                     {
                       "properties": {
                         "output": {
-                          "$ref": "#/components/schemas/moderation.assist.triage.Output"
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.assist.triage.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
                         }
                       },
                       "type": "object"
@@ -102545,8 +105113,8 @@
         "summary": "Ask for an advisory toxicity score and case summary",
         "x-capability": "moderation.assist",
         "x-idempotent": false,
-        "x-risk": "read",
-        "x-supports-plan": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
@@ -105908,7 +108476,7 @@
     },
     "/v1/operations/observe.link": {
       "post": {
-        "description": "Returns a command to type in the game with the character you want to use for spectate and teleport. The game then names your account and asks that player to confirm. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.",
+        "description": "Returns a command to type in the game with your own character. From then on your account can move that character and change its game mode, and the character acts for your account: whoever plays it opens build projects and edits them with your rights. The game names your account and what the link means, and asks the player to confirm. A character that was linked before links meant this needs a new code and confirmation before it can build. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.",
         "operationId": "observe.link",
         "parameters": [
           {

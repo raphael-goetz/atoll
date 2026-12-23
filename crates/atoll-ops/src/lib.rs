@@ -14,6 +14,7 @@ pub mod audit;
 pub mod auth;
 pub mod backups;
 mod blocks;
+pub mod build;
 mod cases;
 pub mod chat;
 mod context;
@@ -253,6 +254,7 @@ impl Registry {
         secrets::register(&mut registry)?;
         uploads::register(&mut registry)?;
         assets::register(&mut registry)?;
+        build::register(&mut registry)?;
         discord::register(&mut registry)?;
         assist::register(&mut registry)?;
         Ok(registry)
@@ -303,6 +305,13 @@ impl Registry {
             entry.confirmed = mutation::always_confirmed::<O>();
         }
         Ok(())
+    }
+
+    /// Keep an already registered operation away from model-facing surfaces.
+    pub(crate) fn hide_from_models(&mut self, name: &str) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.mcp_allowed = false;
+        }
     }
 
     /// Extend the request deadline of an already registered operation whose

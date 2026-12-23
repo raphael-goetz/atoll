@@ -28,6 +28,12 @@ pub const MANAGE: &str = "moderation.staff";
 pub trait StaffAccounts: Send + Sync + 'static {
     /// Whether this staff account exists.
     fn known(&self, account: AccountId) -> Result<bool, ApiError>;
+
+    /// Login and display name of the account, so that callers can remove them
+    /// from text. `None` for an unknown account, such as an erased one. Never
+    /// show the result.
+    fn names(&self, account: AccountId) -> Result<Option<Vec<String>>, ApiError>;
+
     /// Whether this account is active and holds both `moderation.read` and
     /// `moderation.sanction` in the network. Handling a case needs the first,
     /// deciding it or its appeal the second.
