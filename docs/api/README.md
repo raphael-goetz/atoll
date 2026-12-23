@@ -296,7 +296,7 @@ patterns and masks is in the [builder's guide](../guide/building.md).
 | `build.cancel` | `maps.write` | Stops a `run`. What it wrote is taken back. |
 | `build.run` | `maps.read` | `waiting`, `running` with progress, `done` with number, changes and places left alone, `cancelled` or `failed`. Kept for ten minutes. |
 | `build.history` | `maps.read` | The caller's own edits, oldest first. Opens no world. |
-| `build.edits` | `audit.read` | The bulk edits of every builder, with author, area, counts and whether a revision holds them. |
+| `build.edits` | `audit.read` | The bulk edits of every builder, with author, area, counts and whether a revision holds them. Like `build.history`, it leaves out what was lost with a world that was never saved. |
 | `build.abandon` | `maps.write` | Gives up a session whose last save failed. The branch continues from its last revision, and the plan names the folder that keeps the files. Needs a confirmation with `ops.production`. |
 | `build.export` | `maps.write`, `content.write` | Saves an `area` as a schematic at the library path `asset`. `origin` is the block that a paste puts at its target. |
 | `build.link` | `maps.write` | A code that links the caller's character. The account can then move the character, and the character acts for the account: whoever plays it builds with its rights. Needs the caller's own signed-in session. |

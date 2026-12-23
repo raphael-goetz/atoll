@@ -27,6 +27,9 @@ Someone who may only read the map can enter and look around while a builder is
 inside. A minute after the last builder has left, visitors go back to the
 lobby and the project closes.
 
+Without a builder inside, plans of `build.edit` and exports through the API
+open at most two projects per account at a time.
+
 A host has at most eight projects open at a time. If you read that eight are
 open, wait until one closes.
 
@@ -45,7 +48,9 @@ which you may notice in a large one.
 
 While a project is open, nobody can change the metadata, the regions or the
 dependencies of its branch, or archive the map. Such a change is refused and
-names the open build session. A branch or copy of the map made meanwhile holds
+names the open build session. It is possible again about a minute after the
+last builder or edit, and after a crash as soon as the network runs again. A
+branch or copy of the map made meanwhile holds
 the last saved state, and its plan says so.
 
 If the last save of a project fails, the project stays closed, so that nobody
@@ -54,6 +59,9 @@ to change production decides with the operation `build.abandon`, which opens
 the project again from its last saved revision and names the folder with the
 rest. `atoll up` names such projects and their folders when it stops, and ends
 with an error.
+
+You need not leave before the network stops. It saves every open project
+first. An edit or undo that still runs then is taken back.
 
 A map can hold 1 GiB and 32,768 files. At nine tenths of either, commands that
 write are refused. Undo still works. Blocks that you place by hand are not

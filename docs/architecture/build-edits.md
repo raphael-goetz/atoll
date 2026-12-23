@@ -242,8 +242,13 @@ them:
   and open none. It is saved and closed 60 seconds after the last visit, edit
   and checked plan. The host looks every five seconds.
 - Visitors do not count. If only visitors are in a world for 60 seconds, they
-  are sent to a lobby and it closes. They cannot open one. So a right to read
-  never keeps a branch claimed.
+  are told so once and sent to a lobby, and it closes. If no lobby takes them,
+  the host tries again every five seconds. They cannot open a world, and
+  neither can a plan or an export of an account without edit access. So a right
+  to read never keeps a branch claimed.
+- At most two worlds are open only because of one account's plans and exports.
+  A third is refused with a conflict. A visit or an admitted edit makes a world
+  count no longer.
 - At most eight worlds are open at a time (`MAX_OPEN` in `network.rs`). The
   next one is answered with `unavailable` and that number. Each world is a
   whole engine in the process that also runs the proxy and the API. An idle
@@ -260,8 +265,8 @@ them:
 - `crates/atoll/src/up/build.rs` joins the three. `atoll-build` does not know
   the proxy or the account system.
 - The host is the only one of its store. A branch that is still claimed when it
-  opens was left by a host that was killed. The host takes the claim over and
-  continues from the last saved revision. The files of the lost session stay
+  starts was left by a host that was killed. The host retires the claim, and
+  the project continues from the last saved revision. The files of the lost session stay
   under `build/` in the data directory. After a failed last save it does not,
   see [Saves](#saves).
 
@@ -305,7 +310,10 @@ any more.
 
 An open world is published every five minutes and on `/build save`. The host
 holds back the next bulk edit, lets the engine write a checkpoint at a tick
-boundary, makes it the next revision of the branch and removes the copy. The
+boundary and makes it the next revision of the branch. It keeps this newest
+checkpoint, which `.atoll/CURRENT` names, and deletes the older ones, also when
+the save failed. So the folder of a session is complete at every moment, and
+an open world takes its size on the disk twice, never more often. The
 session goes on, and its next save continues from that revision. The edits up
 to there are marked as published, so their undo survives a crash as well. A
 running bulk edit is never interrupted: the save on the clock waits for the
@@ -314,16 +322,37 @@ inside are told, and the next one has everything.
 
 The last save starts with a note in the store that names the session and its
 folder. Closing the session removes the note. If the save fails, or the process
-dies during it, the note stays. A world that does not close within 30 seconds
-when `atoll up` stops, for example because its engine stopped with players
-inside, gets the same note. Then
+dies during it, the note stays.
+
+When `atoll up` stops, the host takes no more edits from the moment its loop
+ends. An edit that the API admitted before and that has not started is dropped,
+and its transaction is refused, so it leaves no record. Running edits, undos
+and redos are cancelled and taken back. Every world is saved and closed at
+once. A player whom only the engine still lists does not hold it up, because
+its stop saves and disconnects them. If something else still uses a world after
+30 seconds, it is saved as it is and its claim ends. Only if that fails too, it
+gets the same note as after a failed last save. The log says what holds a
+world: the number of handles and of listed players, or the unfinished edit that
+could not be taken back.
+
+With such a note
 
 - the project answers `unavailable` and is not taken over by a later start,
+- a change of the branch is refused and names `build.abandon`,
 - `atoll up` names the project and the folder of its world when it stops, and
   does not exit with success,
 - `build.abandon` gives the session up. It is a destructive operation and needs
   the confirmation of somebody with `ops.production`. It keeps the files. The
   folder `instance/world` in it can be imported as a new map.
+
+A claim without a note belongs to a host that was killed. The next one retires
+all of them when it starts, so the metadata of those projects can be changed
+again at once.
+
+**A backup contains the working copies of open build worlds**, each as its last
+checkpoint, and those of killed or given up sessions until somebody deletes
+their folder under `build/`. A restore does not need them: the published
+revision is in the store.
 
 A new bulk edit is refused when the world folder has reached nine tenths of the
 1 GiB or the 32,768 files that a revision can hold. Undo and redo are not. The
