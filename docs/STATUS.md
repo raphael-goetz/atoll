@@ -7,6 +7,18 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 23 December
 
+- **Custom mobs (46)**. A [custom mob](architecture/mobs.md) is one definition in a release: an
+  animated model from a `.bbmodel` upload, health and damage, goals, drops and spawn rules
+  ([guide](guide/publish-content.md#publish-a-custom-mob)). A server installs the mobs of its release
+  before it accepts players. On a network started with `atoll up`, with a bot as the player: a model
+  and its texture were uploaded, a rig, an item and a mob were published, `mob.spawn` placed the mob
+  in front of the player, two hits killed it, the player picked up the drop under the item's name,
+  and `mob.clear` removed a second mob after its plan was confirmed. Goals, spawn rules and the
+  saving of mobs are covered by tests, goals and rules with protocol bots; on a running network they
+  have not been looked at yet, and no stock client has drawn a mob. A group that is pinned to a
+  release does not get the mobs of a later one, the count of live mobs in the instance report lags
+  by one heartbeat, and the bundled lobby has natural spawning off, so spawn rules place nothing
+  there.
 - **AI moderation assist (89)**. It is optional and off until someone turns it on. A moderator asks for a
   [triage](architecture/moderation-integrations.md#ai-moderation-assist) of one case. It runs as a
   background job against the provider that Tern uses, and its answer is advice only: a score, labels, a
@@ -41,8 +53,8 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   Tern answered a question, proposed one change that was applied after its review, and drafted an item
   that opened in the item editor. Studio offers the Item and the Menu kind. A menu draft is refused
   before any model is asked while the menu schema is missing, the content explorer has a button that
-  installs it, and the staged menu opens in the entry editor. A mob draft waits for custom mobs (46),
-  so step 96 stays open. No test used a real provider or a real key.
+  installs it, and the staged menu opens in the entry editor. Mob drafts are not built yet, so step 96
+  stays open. No test used a real provider or a real key.
 - **Discord links and webhook addresses (88 part)**. Only an API token of the Discord integration may
   [confirm a link](architecture/moderation-integrations.md#who-may-confirm-a-link); the supporter and
   moderator roles lost that grant. Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
@@ -81,7 +93,7 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 - **Hitboxes (45)**. An actor carries up to 64 [hitboxes](architecture/actor-runtime.md#hitboxes) that
   follow its bones. A click only selects the actor: the server itself checks the player's view ray
   against the exact boxes, the reach and an optional permission. Protocol bots cover it. Custom mobs
-  (46) will be the first content that uses them.
+  (46) use them.
 - **Edit core for build worlds (76 part)**. The library for
   [bulk edits](architecture/build-edits.md) of a build project's world is on main, with a journal, undo
   and schematics. The commands and operations that use it came later the same day (see "Build in the
@@ -322,11 +334,11 @@ as not started there, but a large part of their code is on main (see
 | Area | In progress | Not started |
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
-| Content creation | 39 fonts and HUD | 38 furniture, 46 custom mobs, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | 39 fonts and HUD | 38 furniture, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main) |
 | Games | | 94 scaffolder |
-| AI workflow | 96 Tern (mob drafts wait for custom mobs, 46) | |
+| AI workflow | 96 Tern (mob drafts are missing) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
@@ -383,8 +395,9 @@ On 22 December an audit drove a fresh `atoll up` installation through the comman
 Several finished steps pass their tests and still cannot be used end to end. The roadmap keeps them as
 built. A point leaves this list once it has been seen working on a running network.
 
-- **Some published content still stops at the server (46, 66).** Servers load no mobs and none of a
-  network's own schemas, and a game entry that refers to a mob keeps its whole release off the servers.
+- **Some published content still stops at the server (66).** Servers load none of a network's own
+  schemas. Whether a game entry that refers to a mob still keeps its whole release off the servers
+  has not been checked again since custom mobs landed.
   A kit reaches a player only through a [menu click](guide/menu-actions.md), and no server code hands
   out rewards.
 - **Following a release has gaps (63, 65).** A group in an environment that needs staff approval cannot
@@ -440,10 +453,9 @@ built. A point leaves this list once it has been seen working on a running netwo
   clans would be a step of their own after v0.1.
 - AI moderation assist: a provider that cannot be reached, refuses the key or answers with an error
   pauses it for the whole network until someone turns it on again with `moderation.assist.configure`.
-  An unusable answer, a timeout or a rate limit fails only that case. A triage is lost, and charged in
-  full, when the person who asked signs out before the answer arrives.
-- Build tools: `build.edits`, the list of every builder's edits, cannot be called yet: it is refused
-  with a network selected and finds no map without one. Your own edits are in `build.history`, and
+  An unusable answer, a timeout or a rate limit fails only that case.
+- Build tools: `build.edits`, the list of every builder's edits in a map, is for staff who hold
+  `maps.audit` (owner, admin and the audit duty). Your own edits are in `build.history`, and
   every edit is in the audit log. Blocks placed or broken by hand are not recorded, and in a map with a
   region that is closed to a builder that builder cannot build by hand at all. Build worlds run inside
   the control process of `atoll up`. A save stops its world for about 0.4 seconds per 100 MiB. A backup
