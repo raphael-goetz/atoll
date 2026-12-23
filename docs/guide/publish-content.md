@@ -22,9 +22,9 @@ safe.
 
 `dev` and `staging` need no approval for a draft made by a staff member.
 `production` needs one from somebody other than the author: the status stays
-`in_review` until that person calls `kraken.review.approve`. A draft made by
-an AI client or another agent token needs a person's approval in every
-environment. This policy is part of the environment's settings, which
+`in_review` until that person calls `kraken.review.approve`. A draft made
+with an agent or API token, for example by an AI client, needs a person's
+approval in every environment. This policy is part of the environment's settings, which
 `kraken.environment.get` shows. No operation changes it yet, only Rust code
 with
 [`Kraken::configure_environment`](../../crates/atoll-kraken/src/release.rs).
