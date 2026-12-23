@@ -80,6 +80,22 @@ impl From<Unusable> for ApiError {
     }
 }
 
+/// Whether another local user could have written the file, or put another one
+/// in its place.
+#[cfg(unix)]
+fn others_can_change(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    [Some(path), path.parent()]
+        .into_iter()
+        .flatten()
+        .any(|path| fs::metadata(path).is_ok_and(|data| data.permissions().mode() & 0o022 != 0))
+}
+
+#[cfg(not(unix))]
+fn others_can_change(_: &Path) -> bool {
+    false
+}
+
 impl Saved {
     /// Read the saved sessions. A missing file or home is an empty store.
     pub(super) fn load() -> Result<Self, ApiError> {
@@ -231,7 +247,14 @@ async fn login(matches: &ArgMatches, args: &ArgMatches) -> Result<Value, ApiErro
     let path = file()?;
     // A damaged or exposed file must not block the sign-in that replaces it,
     // but the password goes to no address that is only a guess.
-    let server = match Saved::read(&path) {
+    let saved = Saved::read(&path);
+    let server = match saved {
+        Ok(_) | Err(Unusable::Exposed(_)) if others_can_change(&path) => named(matches)?
+            .ok_or_else(|| {
+                invalid(
+                    "Other users can change ~/.atoll or the sessions.json in it, so the server saved there may not be yours. Name the server with --server or ATOLL_SERVER; the sign-in then replaces the file. Run chmod 700 ~/.atoll to close the directory",
+                )
+            })?,
         Ok(saved) | Err(Unusable::Exposed(saved)) => server(matches, &saved)?,
         Err(Unusable::Damaged | Unusable::Unreadable) => named(matches)?.ok_or_else(|| {
             invalid(
