@@ -215,6 +215,8 @@ impl<I: Change + serde::Serialize> Mutation for Write<I>
 where
     Self: Operation<Input = I, Output = I::Output>,
 {
+    const REPORTED: &'static [&'static str] = I::REPORTED;
+
     fn normalized_input(input: &I, _: &Value) -> Result<Value, ApiError> {
         let value = crate::encode(input)?;
         // The runtime shares this queue with typed grants. Reserve their

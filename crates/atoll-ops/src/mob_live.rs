@@ -73,6 +73,9 @@ trait Action: Serialize + serde::de::DeserializeOwned + JsonSchema + Send + 'sta
         scope: Boundary,
     ) -> Result<Command, ApiError>;
 
+    /// See [`Change::REPORTED`].
+    const REPORTED: &'static [&'static str] = &[];
+
     /// How to undo it.
     const RECOVERY: &'static str;
 
@@ -108,6 +111,7 @@ impl Action for Spawn {
 }
 
 impl Action for Clear {
+    const REPORTED: &'static [&'static str] = &["mobs"];
     const RECOVERY: &'static str = "Removed mobs do not come back. Their places and health are lost. Place new ones with mob.spawn.";
 
     fn affected(&self, report: Option<&RuntimeReport>, impact: &mut Impact) {
@@ -116,26 +120,26 @@ impl Action for Clear {
         } else {
             "mobs of every kind"
         };
-        let Some(mobs) = report.and_then(|report| report.mobs.as_ref()) else {
-            impact.changes["mobs"] = serde_json::Value::Null;
-            impact.warnings.push(format!(
-                "Removes all {which} for good. The server has not reported how many it has."
-            ));
-            return;
-        };
-        let (live, saved) = mobs
-            .iter()
-            .filter(|(kind, _)| self.mob.is_none_or(|mob| mob == **kind))
-            .fold((0_u32, 0_u32), |(live, saved), (_, mobs)| {
-                (
-                    live.saturating_add(mobs.live),
-                    saved.saturating_add(mobs.saved),
-                )
-            });
-        impact.changes["mobs"] = json!({"live": live, "saved": saved});
+        // The number is not part of the fingerprint, so it has no place in a
+        // text that is.
         impact.warnings.push(format!(
-            "Removes all {which} for good: {live} in the world and {saved} saved for a later release."
+            "Removes all {which} for good, those in the world and those saved for a later release. The number is from the server's last report and can change until then."
         ));
+        impact.changes["mobs"] = report.and_then(|report| report.mobs.as_ref()).map_or(
+            serde_json::Value::Null,
+            |mobs| {
+                let (live, saved) = mobs
+                    .iter()
+                    .filter(|(kind, _)| self.mob.is_none_or(|mob| mob == **kind))
+                    .fold((0_u32, 0_u32), |(live, saved), (_, mobs)| {
+                        (
+                            live.saturating_add(mobs.live),
+                            saved.saturating_add(mobs.saved),
+                        )
+                    });
+                json!({"live": live, "saved": saved})
+            },
+        );
     }
 
     fn command(
@@ -150,6 +154,7 @@ impl Action for Clear {
 
 impl<A: Action> Change for Request<A> {
     type Output = ConsoleReceipt;
+    const REPORTED: &'static [&'static str] = A::REPORTED;
 
     fn preview(
         &self,

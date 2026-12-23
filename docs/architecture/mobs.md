@@ -139,8 +139,9 @@ map saves nothing.
 | `mob.clear` | Optional `mob` | Removes all mobs or those of one kind for good, without drops. That includes saved mobs of kinds that the release lacks |
 
 The plan of `mob.clear` shows how many mobs the server last reported, in the
-world and saved. A plan is valid for that number: if it changes before the
-approval, plan again. The operation counts as destructive, so its
+world and saved. That number is only shown: the plan stays valid when it
+changes before the approval, and removes the mobs that are there then. The
+instance, its generation and the kind are fixed. The operation counts as destructive, so its
 approval also needs `ops.production`.
 
 Both need `instance.console` and use the queue of the

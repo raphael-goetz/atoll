@@ -283,7 +283,8 @@ async fn mobs_require_a_published_definition_and_reach_the_node_once_approved() 
         mob.to_string(): {"live": 3, "saved": 0},
         gone.to_string(): {"live": 0, "saved": 2},
     });
-    node.change(control::NODE_HEARTBEAT, heartbeat).await;
+    node.change(control::NODE_HEARTBEAT, heartbeat.clone())
+        .await;
     for (kind, live, saved) in [(Some(mob), 3, 0), (Some(gone), 0, 2), (None, 3, 2)] {
         let mut input = target.clone();
         input["mob"] = json!(kind);
@@ -300,4 +301,16 @@ async fn mobs_require_a_published_definition_and_reach_the_node_once_approved() 
                 .any(|text| text.contains("do not come back"))
         );
     }
+
+    // The number is only shown. The plan stays valid when a mob dies.
+    let plan = staff.plan("mob.clear", &target).await;
+    heartbeat["instances"][0]["runtime"]["mobs"][mob.to_string()]["live"] = json!(1);
+    node.change(control::NODE_HEARTBEAT, heartbeat).await;
+    let now = staff.plan("mob.clear", &target).await.impact;
+    assert_eq!(now.changes["mobs"], json!({"live": 1, "saved": 2}));
+    let mut other = target.clone();
+    other["mob"] = json!(mob);
+    let refused = staff.apply("mob.clear", other, &plan).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Conflict);
+    staff.apply("mob.clear", target, &plan).await.unwrap();
 }

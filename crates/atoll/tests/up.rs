@@ -1911,7 +1911,7 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_for_its_drop() -
         "instance_id": row["id"], "generation": row["generation"],
     });
     clear["mob"] = json!(kind);
-    replanned(&staff, "mob.clear", clear).await?;
+    change(&staff, "mob.clear", clear).await?;
     bot.wait_for(
         |event| {
             matches!(event, BotEvent::EntitiesRemoved(gone)
