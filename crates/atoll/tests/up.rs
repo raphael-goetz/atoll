@@ -2169,12 +2169,13 @@ async fn publish_entries(
     let draft = &created["draft_id"];
     let mut ids = Vec::new();
     for (key, schema, payload) in entries {
+        let version = if *schema == "atoll.menu" { 2 } else { 1 };
         let added = change(
             staff,
             "kraken.draft.add",
             json!({
                 "draft_id": draft, "expected": ids.len(), "key": key, "schema": schema,
-                "version": 1, "payload": payload(&ids),
+                "version": version, "payload": payload(&ids),
             }),
         )
         .await
@@ -2191,31 +2192,107 @@ async fn publish_entries(
     Ok((release, ids))
 }
 
+/// The window's ID, state and the name in its first slot.
+async fn page(bot: &mut Bot) -> Result<(i32, i32, String)> {
+    use atoll_wire::menus::WindowPacket;
+
+    let event = bot
+        .wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Content { window, .. }) if *window != 0),
+            WAIT,
+        )
+        .await?;
+    let BotEvent::Window(WindowPacket::Content {
+        window,
+        state,
+        slots,
+        ..
+    }) = event
+    else {
+        anyhow::bail!("no window");
+    };
+    let name = slots.first().and_then(|slot| slot.as_ref()?.name.clone());
+    Ok((window, state, name.unwrap_or_default()))
+}
+
+// Step 40: the count of a group covers all of its servers. A bot joins the
+// other server, and the page that is open on the first one changes.
+#[tokio::test]
+async fn an_open_page_counts_the_players_on_every_server_of_the_group() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let (network, ready) = Network::start(dir.path(), true).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    for schemas in ["install_packs", "install_interactions"] {
+        change(&staff, &format!("kraken.schema.{schemas}"), json!({})).await?;
+    }
+    let text = |text: &str| json!({"translations": {}, "packaged": text});
+    let item =
+        |_: &[Value]| json!({"display_name": [{"text": "Gem"}], "material": "minecraft:emerald"});
+    let menu = |ids: &[Value]| {
+        json!({"locales": {"network_default": "en", "required": []},
+            "pages": [{"title": text("Group"), "rows": 1, "slots": [{"index": 0, "item": ids[0],
+                "label": text("<server_online:int> of <group_online:int>"), "action": null}]}]})
+    };
+    let (release, ids) = publish_entries(
+        &staff,
+        &[
+            ("hub:gem", "atoll.item", &item),
+            ("hub:menu", "atoll.menu", &menu),
+        ],
+    )
+    .await?;
+    ready.serving_release(&staff, &release).await?;
+    ready.scale(&staff, 2).await?;
+    let rows = timeout(WAIT, async {
+        loop {
+            let rows = ready.instances(&staff).await?;
+            if rows.iter().filter(|row| row["phase"] == "ready").count() == 2 {
+                return anyhow::Ok(rows);
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .context("waiting for two lobbies")??;
+
+    let mut bot = Bot::connect(ready.public, collector("Viewer")).await?;
+    let home = located(&staff, "Viewer").await?["server"].clone();
+    let row = rows
+        .iter()
+        .find(|row| row["id"] == home)
+        .context("the player's server is not in the group")?;
+    let mut open = ready.group();
+    open["instance_id"] = home.clone();
+    open["generation"] = row["generation"].clone();
+    open["player"] = json!(bot.uuid());
+    open["menu"] = ids[1].clone();
+    change(&staff, "menu.open", open).await?;
+    while page(&mut bot).await?.2 != "1 of 1" {}
+
+    // Placement spreads players over the lobbies. Find one on the other.
+    let (mut here, mut others) = (1, Vec::new());
+    loop {
+        ensure!(others.len() < 4, "every player joined the same lobby");
+        let name = format!("Other{}", others.len());
+        others.push(Bot::connect(ready.public, collector(&name)).await?);
+        if located(&staff, &name).await?["server"] != home {
+            break;
+        }
+        here += 1;
+    }
+    let expected = format!("{here} of {}", others.len() + 1);
+    while page(&mut bot).await?.2 != expected {}
+    network.shutdown().await
+}
+
 // Step 40: every action that leaves the game, on a deployed network.
 #[tokio::test]
 async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Result<()> {
     use atoll_wire::menus::{ClickMode, WindowPacket};
-
-    /// The window's ID, state and the name in its first slot.
-    async fn page(bot: &mut Bot) -> Result<(i32, i32, String)> {
-        let event = bot
-            .wait_for(
-                |e| matches!(e, BotEvent::Window(WindowPacket::Content { window, .. }) if *window != 0),
-                WAIT,
-            )
-            .await?;
-        let BotEvent::Window(WindowPacket::Content {
-            window,
-            state,
-            slots,
-            ..
-        }) = event
-        else {
-            anyhow::bail!("no window");
-        };
-        let name = slots.first().and_then(|slot| slot.as_ref()?.name.clone());
-        Ok((window, state, name.unwrap_or_default()))
-    }
 
     /// Click a slot and wait for the new contents and for a chat line with one
     /// of these texts, in any order. Returns which text it was.
