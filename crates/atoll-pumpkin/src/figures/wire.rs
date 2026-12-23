@@ -204,6 +204,7 @@ mod tests {
             position: [1.5, 64., -2.5],
             yaw: 90.,
             view_range: 48.,
+            hidden: false,
         }
     }
 

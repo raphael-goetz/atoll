@@ -146,6 +146,24 @@ impl Cast {
         Ok(cast)
     }
 
+    /// Lets a game show and hide figures by content ID in its match's world.
+    pub(super) fn switch(&self) -> Option<crate::games::FigureSwitch> {
+        let figures = self.figures.clone()?;
+        let mut entries: BTreeMap<ContentId, Vec<FigureId>> = BTreeMap::new();
+        for (figure, entry) in &self.shown {
+            entries.entry(*entry).or_default().push(*figure);
+        }
+        Some(Box::new(move |world, entry, shown| {
+            let entry = entry.parse().ok().and_then(|id| entries.get(&id));
+            entry.is_some_and(|placed| {
+                placed.iter().for_each(|figure| {
+                    figures.switch(*figure, world, shown);
+                });
+                true
+            })
+        }))
+    }
+
     fn figures(&self) -> Result<&Figures> {
         self.figures.as_ref().context("no figures on this server")
     }
@@ -160,13 +178,14 @@ impl Role {
     }
 
     fn spec(&self, caption: &Caption, placement: &Placement) -> FigureSpec {
-        let (body, view_range) = match self {
+        let (body, view_range, hidden) = match self {
             Self::Npc(npc) => (
                 Body::Character {
                     skin: npc.skin.as_ref().map(atoll_content::Npc::texture),
                     slim: npc.slim,
                 },
                 npc.view_range,
+                npc.hidden,
             ),
             Self::Hologram(hologram) => (
                 Body::Text {
@@ -179,6 +198,7 @@ impl Role {
                     }),
                 },
                 hologram.view_range,
+                hologram.hidden,
             ),
         };
         FigureSpec {
@@ -188,6 +208,7 @@ impl Role {
             position: placement.position,
             yaw: placement.yaw,
             view_range: view_range.into(),
+            hidden,
         }
     }
 }

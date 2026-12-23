@@ -83,6 +83,9 @@ pub struct Hologram {
     #[serde(default = "default_view_range")]
     #[schemars(range(min = 4, max = 128))]
     pub view_range: u16,
+    /// Hidden until a game shows it in its match.
+    #[serde(default)]
+    pub hidden: bool,
     /// Turn to each viewer. Otherwise it keeps the facing of its place.
     #[serde(default = "yes")]
     pub follow_viewer: bool,

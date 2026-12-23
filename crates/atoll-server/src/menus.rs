@@ -835,6 +835,9 @@ fn start(
     games: Option<Arc<MatchGames>>,
     clicks: Option<mpsc::UnboundedReceiver<FigureEvent>>,
 ) -> Commands {
+    if let (Some(games), Some(switch)) = (&games, state.cast.switch()) {
+        games.set_figures(switch);
+    }
     // Without figures nothing ever arrives here.
     let mut figures = clicks.unwrap_or_else(|| mpsc::unbounded_channel().1);
     let (menus, mut events) = engine.install_menus();
@@ -1665,7 +1668,9 @@ mod tests {
         config.simulation_distance = 2;
         let engine = Engine::start(config).await?;
         let games = MatchGames::new(HostPolicy::default())?;
-        let manifest = GameManifest::new("fixture", "1").with_capability(Capability::Messages);
+        let manifest = GameManifest::new("fixture", "1")
+            .with_capability(Capability::Messages)
+            .with_capability(Capability::Figures);
         let component = games.host().activate(manifest, &bytes)?.0.digest();
         let template = MatchTemplate {
             map: "duel".into(),
@@ -1708,7 +1713,28 @@ mod tests {
             games: BTreeMap::from([(game, definition)]),
             ..Content::default()
         };
-        let mut commands = start(&engine, state(content), Some(Arc::clone(&games)), None);
+        // Every player of the match starts at the same point.
+        engine.place_player(offline_uuid("Probe"), played)?;
+        let probe = Bot::connect(engine.local_addr(), BotOptions::named("Probe")).await?;
+        let [x, y, z] = probe.position();
+        probe.disconnect().await?;
+        online(&engine, 0).await;
+        let guide = ContentId::generate();
+        let npc = serde_json::from_value(json!({
+            "locales": {"network_default": "en", "required": [], "fallbacks": {}},
+            "name": {"translations": {}, "packaged": "Guide"}, "dialogue": [], "hidden": true,
+            "on_click": emit("greet"),
+            "placements": [{"place": {"kind": "map", "map": "duel"}, "position": [x, y, z + 2.]}]
+        }))?;
+        let (cast, clicks) = Cast::of(
+            &engine,
+            atoll_types::TemplateId::generate(),
+            BTreeMap::from([(guide, npc)]),
+            BTreeMap::new(),
+        )?;
+        let mut state = state(content);
+        state.cast = cast;
+        let mut commands = start(&engine, state, Some(Arc::clone(&games)), Some(clicks));
         engine.place_player(offline_uuid("Alpha"), played)?;
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Alpha")).await?;
         let deadline = Instant::now() + WAIT;
@@ -1740,6 +1766,36 @@ mod tests {
         engine.set_player_permission(bot.uuid(), EMIT_PERMISSION, true);
         press(&mut bot, window, 0).await?;
         assert!(game_text(&mut bot).await?.contains("greet ok"));
+
+        // The hidden NPC stands there once the game shows it. Its click is an
+        // event for the same game, which then takes it away.
+        use atoll_wire::figures::FigurePacket;
+        bot.move_to(x, y, z).await?;
+        bot.look(0., 0.).await?;
+        games.signal(played, "show", &guide.to_string());
+        let event = bot
+            .wait_for(
+                |e| matches!(e, BotEvent::Figure(FigurePacket::Spawned { .. })),
+                WAIT,
+            )
+            .await?;
+        let BotEvent::Figure(FigurePacket::Spawned { entity, .. }) = event else {
+            unreachable!()
+        };
+        // Its name arrives after the server knows that the bot sees it.
+        bot.wait_for(
+            |e| matches!(e, BotEvent::Figure(FigurePacket::Data { data, .. }) if data.name.is_some()),
+            WAIT,
+        )
+        .await?;
+        bot.interact(entity).await?;
+        assert!(game_text(&mut bot).await?.contains("greet ok"));
+        games.signal(played, "remove", &guide.to_string());
+        bot.wait_for(
+            |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&entity)),
+            WAIT,
+        )
+        .await?;
         driver.abort();
         bot.disconnect().await?;
         engine.shutdown().await?;

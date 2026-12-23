@@ -96,6 +96,8 @@ pub struct FigureSpec {
     pub yaw: f32,
     /// Range in blocks.
     pub view_range: f64,
+    /// Stays away from every world until [`Figures::switch`] shows it there.
+    pub hidden: bool,
 }
 
 /// One shown figure of this run. IDs are never used again.
@@ -192,6 +194,8 @@ struct State {
     tick: u64,
     next: u64,
     figures: BTreeMap<FigureId, Arc<FigureSpec>>,
+    /// Worlds in which a figure was shown or hidden on purpose.
+    switched: HashMap<(FigureId, Uuid), bool>,
     /// Every figure in every world that shows it.
     shown: BTreeMap<(FigureId, Uuid), Shown>,
     /// Entity IDs that can be clicked.
@@ -440,6 +444,9 @@ impl Inner {
         state
             .maps
             .retain(|uuid, _| worlds.iter().any(|world| world.uuid == *uuid));
+        state
+            .switched
+            .retain(|(_, uuid), _| worlds.iter().any(|world| world.uuid == *uuid));
         let mut wanted = BTreeSet::new();
         for (index, world) in worlds.iter().enumerate() {
             if !state.maps.contains_key(&world.uuid)
@@ -458,7 +465,12 @@ impl Inner {
                     .map_or(map.is_some() || index == 0, |w| {
                         w.as_str() == world.dimension.minecraft_name
                     });
-                if here && spec.place == *place {
+                let on = state
+                    .switched
+                    .get(&(*id, world.uuid))
+                    .copied()
+                    .unwrap_or(!spec.hidden);
+                if here && on && spec.place == *place {
                     wanted.insert((*id, world.uuid));
                 }
             }
@@ -707,12 +719,24 @@ impl Figures {
             let before = state.clicks.len();
             state.clicks.retain(|click| click.target.0 != id);
             state.targets.retain(|_, target| target.0 != id);
+            state.switched.retain(|(figure, _), _| *figure != id);
             state.stats.refused += (before - state.clicks.len()) as u64;
             // The entry stays until the tick closes the screen, but no
             // answer to it counts any more.
             for open in state.dialogues.values_mut().filter(|o| o.figure == id) {
                 open.choices = 0;
             }
+        }
+        known
+    }
+
+    /// Show or hide a figure in one world of its place from the next tick on.
+    /// This holds until the world closes. Returns false for an unknown figure.
+    pub fn switch(&self, id: FigureId, world: Uuid, shown: bool) -> bool {
+        let mut state = lock(&self.inner.state);
+        let known = state.figures.contains_key(&id);
+        if known {
+            state.switched.insert((id, world), shown);
         }
         known
     }

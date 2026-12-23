@@ -391,8 +391,11 @@ new release replaces the server, so nothing of an old release can be clicked.
 | Nodes from the opening to an end, for a placed NPC | 16 |
 | View range in blocks | 4 to 128 |
 
-A game cannot show or remove a figure yet. It gets the `emit_event` action of a
-figure like that of a menu.
+A game gets the `emit_event` action of a figure like that of a menu. With the
+capability `figures` it can show and remove a figure by content ID in the world
+of its own match, at the places the entry names for that map. An entry with
+`hidden` stays away until then. Both hold until the world closes, so the next
+match starts as authored.
 
 ### Operator commands
 

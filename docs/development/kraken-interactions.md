@@ -173,6 +173,16 @@ turns to each viewer unless `follow_viewer` is false. Then it keeps the `yaw`
 of its place. The position is the middle of the lowest line. Placements and
 `view_range` work as for an NPC.
 
+## Shown by a game
+
+An NPC or hologram with `"hidden": true` stays away until the game of a match
+shows it: `ctx.show_figure("cnt_…")` in the [game SDK](kraken-games.md), with
+the capability `figures` in the game's manifest. `ctx.remove_figure` takes it
+away again. Both reach only the game's own match and only entries of the same
+release that have a place on its map.
+
+## Limits per place
+
 One map or server template holds at most 128 NPCs and holograms, counted over
 all entries of a release. Validation refuses a release with more.
 

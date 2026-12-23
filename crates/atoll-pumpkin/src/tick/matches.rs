@@ -33,6 +33,11 @@ impl TickContext<'_> {
         self.arena?.world(id).ok()
     }
 
+    /// World UUID of one match, or none for an unknown match.
+    pub fn match_world_id(&self, id: MatchId) -> Option<Uuid> {
+        Some(self.match_world(id)?.uuid)
+    }
+
     /// Players currently in one match world, or none for an unknown match.
     pub fn match_players(&self, id: MatchId) -> Option<Vec<MatchPlayer>> {
         let world = self.match_world(id)?;

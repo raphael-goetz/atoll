@@ -174,6 +174,9 @@ pub struct Npc {
     #[serde(default)]
     #[schemars(length(max = 16))]
     pub placements: Vec<Placement>,
+    /// Hidden until a game shows it in its match.
+    #[serde(default)]
+    pub hidden: bool,
     /// Optional binding on direct interaction. The dialogue opens on a click
     /// only without one.
     pub on_click: Option<Action>,
