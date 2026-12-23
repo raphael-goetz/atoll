@@ -88,6 +88,20 @@ impl ApiError {
         }
     }
 
+    /// Name the caller's next step. It replaces the generic advice that
+    /// [`Self::with_trace`] adds for the error category.
+    pub fn with_guidance(mut self, next_step: impl Into<String>) -> Self {
+        if !self.details.is_object() {
+            self.details = if self.details.is_null() {
+                json!({})
+            } else {
+                json!({"cause": self.details})
+            };
+        }
+        self.details["guidance"] = Value::String(next_step.into());
+        self
+    }
+
     /// Correlate a wire failure and add corrective guidance, preserving domain diagnostics.
     pub fn with_trace(mut self, id: OperationId) -> Self {
         let guidance = match self.code {

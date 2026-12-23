@@ -84,7 +84,8 @@ atoll ops call player.resolve --input '{"name":"Player1"}' \
 It needs the grant `players.identity`, which the roles `owner` and
 `duty.identity` hold, and a staff session. API and agent tokens cannot call
 it. Without a network in `--scope`, all `player.*` operations are refused and
-`atoll ops list` leaves them out.
+`atoll ops list` leaves them out. Its last line says how many operations are
+missing and which `--scope` shows them.
 
 With real accounts this is the Mojang UUID. Under `--offline-dev` it is the
 offline UUID that Minecraft derives from the name, including its upper and

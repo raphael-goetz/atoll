@@ -24,7 +24,8 @@ use serde_json::{Value, json};
 
 use crate::{
     Context, Impact, Mutation, Operation, Preview, PrincipalKind, ReadOperation, RegistrationError,
-    Registry, ReviewRules, Risk, WriteServices, encode, mutation::VerifiedReview,
+    Registry, ReviewRules, Risk, WriteServices, context::needs_network, encode,
+    mutation::VerifiedReview,
 };
 
 const PERMANENT: &str = "moderation.permanent";
@@ -45,7 +46,7 @@ fn identity(ctx: &Context) -> Result<(NetworkId, AccountId), ApiError> {
         .scope
         .strip_prefix("network:")
         .and_then(|id| id.parse().ok())
-        .ok_or_else(denied)?;
+        .ok_or_else(|| needs_network(denied(), principal))?;
     Ok((network, principal.id.parse().map_err(|_| denied())?))
 }
 

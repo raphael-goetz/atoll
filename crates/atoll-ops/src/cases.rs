@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 
 use crate::{
     Context, Impact, Mutation, Operation, Preview, PrincipalKind, ReadOperation, RegistrationError,
-    Registry, Risk, WriteServices, encode,
+    Registry, Risk, WriteServices,
+    context::needs_network,
+    encode,
     moderation_staff::{MANAGE, StaffAccounts},
 };
 
@@ -33,7 +35,7 @@ pub(super) fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
         .scope
         .strip_prefix("network:")
         .and_then(|id| id.parse().ok())
-        .ok_or_else(denied)
+        .ok_or_else(|| needs_network(denied(), &ctx.principal))
 }
 
 pub(super) fn staff(ctx: &Context) -> Result<(NetworkId, AccountId), ApiError> {
