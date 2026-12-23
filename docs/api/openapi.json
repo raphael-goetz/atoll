@@ -8853,6 +8853,10 @@
             "description": "Its branch.",
             "type": "string"
           },
+          "files_kept": {
+            "description": "Whether the files are there. After a restore they are gone, because a\nbackup does not hold them.",
+            "type": "boolean"
+          },
           "folder": {
             "description": "Folder of the session's files, relative to the host's data directory.",
             "type": "string"
@@ -8865,7 +8869,8 @@
         "required": [
           "map",
           "branch",
-          "folder"
+          "folder",
+          "files_kept"
         ],
         "title": "Abandoned",
         "type": "object"
@@ -87792,7 +87797,7 @@
     },
     "/v1/operations/build.abandon": {
       "post": {
-        "description": "A project whose last save failed stays closed, so that nobody builds on without the lost work. This opens it again from its last saved revision. The files of the lost session stay in the folder that the plan names. The confirmation requires ops.production.",
+        "description": "A project whose last save failed stays closed, so that nobody builds on without the lost work. This opens it again from its last saved revision. The files of the lost session stay in the folder that the plan names. After a restore they are gone, because a backup does not hold them, and the plan says so. The confirmation requires ops.production.",
         "operationId": "build.abandon",
         "parameters": [
           {
