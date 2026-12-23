@@ -524,6 +524,8 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     let request = json!({"reference": f.reference, "reason": "subject_request"});
     let erase: JobRef =
         serde_json::from_value(host.change(&staff, "privacy.erase", request).await).unwrap();
+    let names = host.auth.names(network, f.reference).unwrap().unwrap();
+    assert!(names.contains(&"OwnProfile".into()), "{names:?}");
     host.finish(&staff, erase).await;
     assert!(host.auth.player_context(&f.game).is_err());
     assert!(
@@ -573,6 +575,23 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
         .await
         .unwrap();
     assert_eq!(returned, json!(f.reference));
+    // The open case may still use the erased name, which nobody knows now.
+    assert!(host.auth.known(network, f.reference).unwrap());
+    assert_eq!(host.auth.names(network, f.reference).unwrap(), None);
+    host.change(
+        &staff,
+        "assistant.configure",
+        json!({"provider": {"kind": "local", "endpoint": "http://127.0.0.1:9", "model": "none"}}),
+    )
+    .await;
+    let enable = json!({"enabled": true});
+    host.change(&staff, "moderation.assist.configure", enable)
+        .await;
+    let triage = json!({"id": case});
+    match host.plan(&staff, "moderation.assist.triage", &triage).await {
+        Err(error) => assert!(error.message.contains("no longer known"), "{error:?}"),
+        Ok(_) => panic!("the case of an erased player would be sent"),
+    }
     let check = json!({"context": CheckContext::new(f.reference, Check::Login)});
     let denial = host
         .read(&staff, "sanction.preview", check.clone())
