@@ -237,9 +237,20 @@ block could otherwise start by itself, if its place has redstone power.
 owns the store. `BuildNetwork` in `crates/atoll-build/src/network.rs` keeps
 them:
 
-- A world opens on the first visit or operation. It is saved and closed 60
-  seconds after the last visit, edit and checked plan. The host looks every
-  five seconds.
+- A world opens on the first visit of a builder or the first operation that
+  needs blocks. `build.history` and `build.edits` read the index in the store
+  and open none. It is saved and closed 60 seconds after the last visit, edit
+  and checked plan. The host looks every five seconds.
+- Visitors do not count. If only visitors are in a world for 60 seconds, they
+  are sent to a lobby and it closes. They cannot open one. So a right to read
+  never keeps a branch claimed.
+- At most eight worlds are open at a time (`MAX_OPEN` in `network.rs`). The
+  next one is answered with `unavailable` and that number. Each world is a
+  whole engine in the process that also runs the proxy and the API. An idle
+  build server was [measured](distros.md) at about 47.5 MiB, without the
+  chunks that builders load, and its tick threads compete with the proxy. The
+  number itself is a cautious choice, not a measurement. A build instance on a
+  node of its own would lift it.
 - An open world is a server of its own in the proxy's directory, marked as
   hosted. It takes no lobby traffic and is named only by `/build open`. The
   engine accepts only logins that the proxy forwards.
@@ -249,28 +260,72 @@ them:
 - `crates/atoll/src/up/build.rs` joins the three. `atoll-build` does not know
   the proxy or the account system.
 - The host is the only one of its store. A branch that is still claimed when it
-  opens was left by a host that has stopped. The host takes the claim over and
+  opens was left by a host that was killed. The host takes the claim over and
   continues from the last saved revision. The files of the lost session stay
-  under `build/` in the data directory.
+  under `build/` in the data directory. After a failed last save it does not,
+  see [Saves](#saves).
 
 An operation prepares the edit, which gives the plan, and prepares it again to
 apply it. The transaction that writes the audit record also puts the start of
 the run into the outbox. The host starts a run only from there, so no edit
 changes a block without a record. A checked edit that nobody starts is dropped
-after 60 seconds, and each caller has at most two.
+after 60 seconds, and each caller has at most two. A third is refused. It never
+takes the place of an earlier one, whose record may exist already. A plan alone
+takes no place.
 
 A command in the game takes the same way without a stored plan. If the edit
 covers more than 32,768 blocks, the builder reads volume, changes, displays and
 chunks and has to type `/build confirm`. The number is a cube of 32 blocks:
 larger than what one places by eye, small enough that a slip with a corner is
 noticed. An undo does not ask. An edit through the API always has its plan.
-Edits in the game are in the edit history, not in the audit log.
+
+Every bulk edit, undo and redo in the game that has ended leaves one audit
+record under the name of the operation that does the same: account, map,
+branch, kind, box, counts and result. An undo and a redo name the number of
+the edit instead of the box. Entering a project leaves `build.open`. The record
+of an edit is written after the edit, because its result is part of it. So a
+crash in between loses the record, and if the store fails, the log of the
+process says that one is missing. The world is saved after that, so the crash
+usually takes the edit too. Blocks placed by hand leave no record.
+`build.edits` lists the index for holders of `audit.read`.
 
 The [builder's guide](../guide/building.md) has the commands and the grammar of
 patterns and masks. `crates/atoll-build/src/syntax.rs` reads both.
 
 A ball or a column is a fill of its bounding box with a mask for the shape. So
 it is one edit, one undo, and subject to the same checks.
+
+## Saves
+
+The claim on a branch keeps everybody else from moving its head. A change of
+metadata, regions or dependencies and the archiving of the map are refused with
+a conflict that names the build session, in the plan and again in the
+transaction that would commit it. Otherwise the session could not be published
+any more.
+
+An open world is published every five minutes and on `/build save`. The host
+holds back the next bulk edit, lets the engine write a checkpoint at a tick
+boundary, makes it the next revision of the branch and removes the copy. The
+session goes on, and its next save continues from that revision. The edits up
+to there are marked as published, so their undo survives a crash as well. A
+running bulk edit is never interrupted: the save on the clock waits for the
+next round, `/build save` waits for the edit. If a save fails, the builders
+inside are told, and the next one has everything.
+
+The last save starts with a note in the store that names the session and its
+folder. Closing the session removes the note. If the save fails, or the process
+dies during it, the note stays and
+
+- the project answers `unavailable` and is not taken over by a later start,
+- `atoll up` names the project and the folder of its world when it stops, and
+  does not exit with success,
+- `build.abandon` gives the session up. It is a destructive operation and needs
+  the confirmation of somebody with `ops.production`. It keeps the files. The
+  folder `instance/world` in it can be imported as a new map.
+
+A new bulk edit is refused when the world folder has reached nine tenths of the
+1 GiB or the 32,768 files that a revision can hold. Undo and redo are not. The
+rest is room for what is built by hand, which nothing stops.
 
 ## Regions
 
@@ -297,9 +352,13 @@ Air inside the area is written as air.
 
 ## Known limits
 
+- A save copies the whole world and reads it several times inside one tick. The
+  world stands still meanwhile. This was not measured for a large world.
+- Blocks placed by hand and newly generated chunks can still take a world past
+  the size that can be saved. The saves then fail and say so, and the world has
+  to shrink before the last one.
 - An error while the last save sets the published mark stops the publication.
-  The save then stays in its directory, which no host opens again. The next
-  visit continues from the revision before.
+  The project then waits for `build.abandon`, as after every failed last save.
 - One world has one bulk edit at a time. Others wait.
 - After an edit, map previews are not drawn again until the world is saved.
 

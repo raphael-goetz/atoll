@@ -1932,9 +1932,10 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
     let scope = Scope::Network(ready.network_id);
     let staff = owner.clone().with_scope(scope.clone());
 
-    let mut builders = Vec::new();
+    let (mut builders, mut secrets) = (Vec::new(), Vec::new());
     for handle in ["mason", "carver"] {
         let secret = OperationId::generate().to_string();
+        secrets.push((handle, secret.clone()));
         let account = change(
             &owner,
             "account.create",
@@ -2025,6 +2026,59 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
     let pasted = answer(carver, "build paste turn 1", "Done: ").await?;
     ensure!(pasted.contains("Done: 3 changes"), "{pasted}");
     answer(carver, "build undo", "3 changes").await?;
+
+    // Nobody moves the head of the branch away from the open world: its last
+    // save would fail, and what was built would be lost.
+    let shown = staff
+        .read::<Value>("map.metadata", &json!({"map": map, "branch": "main"}))
+        .await?
+        .output;
+    let input = json!({"map": map, "branch": "main",
+        "revision": shown["revision"], "metadata": shown["metadata"]});
+    let refused = change(&staff, "map.metadata.update", input)
+        .await
+        .err()
+        .context("the metadata of an open project changed")?;
+    ensure!(
+        format!("{refused:#}").contains("build session"),
+        "{refused:#}"
+    );
+
+    // Two blocks more, a save, and the whole network starts again.
+    let kept = [[x + 2, y + 7, z], [x + 3, y + 7, z]];
+    let edit = json!({"map": map, "edit": {"action": "fill", "pattern": "gold_block",
+        "area": {"from": kept[0], "to": kept[1]}}});
+    let run = change(mason_api, "build.edit", edit).await?;
+    assert_eq!(build_run(mason_api, &run).await?["state"], "done");
+    answer(mason, "build save", "Saved.").await?;
+    for bot in bots {
+        bot.disconnect().await?;
+    }
+    stranger.disconnect().await?;
+    network.shutdown().await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(scope.clone());
+    let mut bots = Vec::new();
+    for (name, (handle, secret)) in ["Mason", "Carver"].into_iter().zip(&secrets) {
+        staff_login(&ready, handle, secret).await?;
+        let options = BotOptions {
+            observe_chunks: true,
+            ..BotOptions::named(name)
+        };
+        let mut bot = Bot::connect(ready.public, options).await?;
+        located(&staff, name).await?;
+        answer(&mut bot, "build open Castle", "You are in Castle.").await?;
+        bots.push(bot);
+    }
+    let [mason, carver] = &mut bots[..] else {
+        anyhow::bail!("two builders");
+    };
+    // A fill with the same block finds nothing to change.
+    for (n, [x, y, z]) in [(1, kept[0]), (2, kept[1])] {
+        answer(mason, &format!("build corner {n} {x} {y} {z}"), "Corner").await?;
+    }
+    answer(mason, "build fill gold_block", "Nothing had to change").await?;
 
     // Everybody leaves, the world is saved, and the owner closes a region.
     for bot in [&mut *mason, &mut *carver] {
@@ -2117,6 +2171,5 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
     for bot in bots {
         bot.disconnect().await?;
     }
-    stranger.disconnect().await?;
     network.shutdown().await
 }

@@ -1,5 +1,5 @@
 //! A character linked to a staff account acts for that account in game. The
-//! link and the live game session are the proof. No password, token or
+//! link, confirmed for exactly this, and the live game session are the proof. No password, token or
 //! interactive session is involved, so approvals and identity data stay out.
 
 use std::collections::BTreeSet;
@@ -36,6 +36,10 @@ fn linked(tx: &impl ReadTransaction, subject: Subject) -> Result<Linked, ApiErro
         let Some(id) = verified_account(tx, subject, &link)? else {
             continue;
         };
+        // Links from before characters acted for accounts never asked for it.
+        if !link.acts {
+            return Err(denied());
+        }
         let account = match crate::accounts::account(tx, id) {
             Ok(row) => row.value,
             Err(error) if error.code == ErrorCode::NotFound => return Err(denied()),
@@ -106,6 +110,8 @@ impl Authority for Proof {
 impl Authenticator {
     /// The staff account linked to a player who is in game on this network,
     /// with its grants there. The caller must have authenticated the player.
+    /// A link whose confirmation did not say that the character acts for the
+    /// account is refused.
     /// Every later check reads the link, the account and its roles again.
     /// Identity, privacy, access, audit and node grants are never included.
     ///

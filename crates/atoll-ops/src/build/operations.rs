@@ -1,20 +1,30 @@
-use std::{marker::PhantomData, sync::Arc, time::Duration};
+use std::{
+    marker::PhantomData,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use atoll_pack::assets::AssetRecord;
-use atoll_store::{BlobId, ReadTransaction, Storage, WriteTransaction, WriteTx};
+use atoll_store::{
+    BlobId, ReadTransaction, Storage, WriteTransaction, WriteTx,
+    edits::{self, EditState},
+};
 use atoll_types::{ApiError, ErrorCode, OperationId};
-use atoll_world::MapId;
+use atoll_world::{MapAction, MapId, MapStore};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
 use super::{
-    Area, BuildAction, BuildEdit, BuildHost, Builds, HistoryEntry, PreparedRun, ProjectRef,
-    RUN_TOPIC, RunRequest, RunState,
+    Area, BuildAction, BuildEdit, BuildHost, Builds, HistoryEntry, IndexedEdit, LostSession,
+    PreparedRun, ProjectRef, RUN_TOPIC, RunRequest, RunState,
 };
 use crate::{
-    Context, Impact, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry,
-    Risk, WriteServices,
+    Context, Impact, Mutation, Operation, Preview, Principal, ReadOperation, RegistrationError,
+    Registry, Risk, WriteServices,
     assets::{self, AssetEntry},
 };
 
@@ -105,6 +115,11 @@ trait Request: DeserializeOwned + Serialize + JsonSchema + Clone + Send + Sync +
 
     fn project(&self) -> ProjectRef;
     fn action(&self, ctx: &Context) -> Result<Resolved, ApiError>;
+
+    /// Grants needed besides `maps.write`.
+    fn related(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl Request for EditInput {
@@ -122,6 +137,12 @@ impl Request for EditInput {
     fn action(&self, ctx: &Context) -> Result<Resolved, ApiError> {
         let (hash, file) = match &self.edit {
             BuildEdit::Schematic { asset, .. } => {
+                if !ctx.principal.allows(READ_LIBRARY) {
+                    return Err(ApiError::new(
+                        ErrorCode::Forbidden,
+                        "Pasting a file of the asset library requires content.read",
+                    ));
+                }
                 let store = &ctx.service::<WriteServices>()?.store;
                 let (hash, bytes) = assets::schematic(store, &ctx.principal.scope, asset)?;
                 (Some(hash), Some(Arc::new(bytes)))
@@ -134,6 +155,13 @@ impl Request for EditInput {
             seed: self.seed,
         };
         Ok((action, hash))
+    }
+
+    fn related(&self) -> Vec<String> {
+        match &self.edit {
+            BuildEdit::Schematic { .. } => vec![READ_LIBRARY.into()],
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -177,17 +205,44 @@ struct Start<R>(PhantomData<fn() -> R>);
 struct Checked {
     run: PreparedRun,
     asset: Option<BlobId>,
+    claim: Option<Arc<Claim>>,
+}
+
+/// A run that waits at the host for this request. If the request fails, the
+/// run makes room at once.
+struct Claim {
+    host: Arc<dyn BuildHost>,
+    caller: Principal,
+    run: OperationId,
+    admitted: AtomicBool,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if !*self.admitted.get_mut() {
+            // It may have expired already.
+            let _ = self.host.cancel(&self.caller, self.run);
+        }
+    }
 }
 
 /// The host's answer, computed before the write transaction. An error waits
 /// for the preview, so that a repeated request still finds its receipt.
 struct Admission(Result<Checked, ApiError>);
 
-fn check<R: Request>(ctx: &Context, input: &R) -> Result<Checked, ApiError> {
+fn check<R: Request>(ctx: &Context, input: &R, admit: bool) -> Result<Checked, ApiError> {
     let host = host(ctx)?;
     let (action, asset) = input.action(ctx)?;
-    let run = host.prepare(&ctx.principal, &input.project(), action)?;
-    Ok(Checked { run, asset })
+    let run = host.prepare(&ctx.principal, &input.project(), action, admit)?;
+    let claim = run.run.map(|run| {
+        Arc::new(Claim {
+            host,
+            caller: ctx.principal.clone(),
+            run,
+            admitted: AtomicBool::new(false),
+        })
+    });
+    Ok(Checked { run, asset, claim })
 }
 
 impl<R: Request> Operation for Start<R> {
@@ -202,8 +257,12 @@ impl<R: Request> Operation for Start<R> {
 }
 
 impl<R: Request> Mutation for Start<R> {
+    fn related_grants(input: &R, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(input.related())
+    }
+
     fn prepare(&self, ctx: &Context, input: &R) -> Result<Context, ApiError> {
-        Ok(ctx.clone().with_service(Admission(check(ctx, input))))
+        Ok(ctx.clone().with_service(Admission(check(ctx, input, true))))
     }
 
     fn preview(
@@ -214,14 +273,14 @@ impl<R: Request> Mutation for Start<R> {
     ) -> Result<Preview, ApiError> {
         // Only an apply is admitted beforehand. A plan or dry run reads a
         // snapshot, which blocks nobody while the host loads chunks.
-        let Checked { run, asset } = match ctx.service::<Admission>() {
+        let Checked { run, asset, .. } = match ctx.service::<Admission>() {
             Ok(Admission(result)) => result.clone()?,
-            Err(_) => check(ctx, input)?,
+            Err(_) => check(ctx, input, false)?,
         };
         let project = input.project();
         let warnings = run.effect.notes.clone();
         Ok(Preview {
-            // Every check gets a run of its own. It is no part of the plan.
+            // The run is no part of the plan: only an apply has one.
             observed: json!({
                 "revision": run.revision,
                 "effect": run.effect,
@@ -244,8 +303,15 @@ impl<R: Request> Mutation for Start<R> {
     }
 
     fn apply(&self, ctx: &Context, _: R, tx: &mut WriteTx) -> Result<RunRef, ApiError> {
-        let run = ctx.service::<Admission>()?.0.clone()?.run.run;
+        let claim = ctx
+            .service::<Admission>()?
+            .0
+            .clone()?
+            .claim
+            .ok_or_else(|| ApiError::new(ErrorCode::Internal, "This edit was not admitted"))?;
+        let run = claim.run;
         tx.append(RUN_TOPIC, RunRequest { run })?;
+        claim.admitted.store(true, Ordering::Release);
         Ok(RunRef { run })
     }
 }
@@ -403,6 +469,7 @@ struct Exported {
 struct Artifact(Result<Exported, ApiError>);
 
 const LIBRARY_GRANT: &str = "content.write";
+const READ_LIBRARY: &str = "content.read";
 
 fn export(ctx: &Context, input: &ExportInput) -> Result<Exported, ApiError> {
     let host = host(ctx)?;
@@ -431,7 +498,7 @@ impl Operation for Export {
     const NAME: &'static str = "build.export";
     const SUMMARY: &'static str = "Save an area of a build project as a schematic";
     const DESCRIPTION: &'static str = "Adds a Sponge v3 file with the blocks, block entities and displays of the area to the network's asset library. Requires content.write as well. Set replace to overwrite the asset at that path. The world stays as it is.";
-    const CAPABILITY: &'static str = "maps.read";
+    const CAPABILITY: &'static str = "maps.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
 }
@@ -442,16 +509,9 @@ impl Mutation for Export {
     }
 
     fn prepare(&self, ctx: &Context, input: &ExportInput) -> Result<Context, ApiError> {
-        let exported = (|| {
-            let exported = export(ctx, input)?;
-            let store = &ctx.service::<WriteServices>()?.store;
-            store
-                .blobs()
-                .put(&exported.bytes)
-                .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Asset storage failed"))?;
-            Ok(exported)
-        })();
-        Ok(ctx.clone().with_service(Artifact(exported)))
+        // The bytes stay in memory until the plan, the path and the room in
+        // the library are checked.
+        Ok(ctx.clone().with_service(Artifact(export(ctx, input))))
     }
 
     fn preview(
@@ -490,12 +550,193 @@ impl Mutation for Export {
         input: ExportInput,
         tx: &mut WriteTx,
     ) -> Result<AssetEntry, ApiError> {
-        let Exported { record, .. } = ctx.service::<Artifact>()?.0.clone()?;
-        assets::insert_schematic(ctx, tx, input.asset, &record, input.replace)
+        let Exported { record, bytes, .. } = ctx.service::<Artifact>()?.0.clone()?;
+        let entry = assets::insert_schematic(ctx, tx, input.asset, &record, input.replace)?;
+        ctx.service::<WriteServices>()?
+            .store
+            .blobs()
+            .put(&bytes)
+            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Asset storage failed"))?;
+        Ok(entry)
     }
 
     fn audit_target(output: &AssetEntry, _: &Impact) -> String {
         output.hash.to_string()
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AbandonInput {
+    /// The map.
+    map: MapId,
+    /// Its branch.
+    #[serde(default = "super::main_branch")]
+    branch: String,
+}
+
+impl AbandonInput {
+    fn project(&self) -> ProjectRef {
+        ProjectRef {
+            map: self.map,
+            branch: self.branch.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct Abandoned {
+    /// The map.
+    map: MapId,
+    /// Its branch.
+    branch: String,
+    /// Folder of the session's files, relative to the host's data directory.
+    folder: String,
+}
+
+struct Abandon;
+
+/// The lost session, looked up before the write transaction: the host may
+/// have to wait for a save that needs a transaction itself.
+struct Found(Result<LostSession, ApiError>);
+
+fn lost(ctx: &Context, input: &AbandonInput) -> Result<LostSession, ApiError> {
+    host(ctx)?.unsaved(&ctx.principal, &input.project())
+}
+
+impl Operation for Abandon {
+    type Input = AbandonInput;
+    type Output = Abandoned;
+    const NAME: &'static str = "build.abandon";
+    const SUMMARY: &'static str = "Give up a build session whose last save failed";
+    const DESCRIPTION: &'static str = "A project whose last save failed stays closed, so that nobody builds on without the lost work. This opens it again from its last saved revision. The files of the lost session stay in the folder that the plan names.";
+    const CAPABILITY: &'static str = "maps.write";
+    const RISK: Risk = Risk::Destructive;
+    const IDEMPOTENT: bool = false;
+}
+
+impl Mutation for Abandon {
+    fn prepare(&self, ctx: &Context, input: &AbandonInput) -> Result<Context, ApiError> {
+        Ok(ctx.clone().with_service(Found(lost(ctx, input))))
+    }
+
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &AbandonInput,
+        tx: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let session = match ctx.service::<Found>() {
+            Ok(Found(result)) => result.clone()?,
+            Err(_) => lost(ctx, input)?,
+        };
+        MapStore::new(ctx.service::<WriteServices>()?.store.clone()).authorize_branch(
+            tx,
+            &ctx.principal.scope,
+            input.map,
+            &input.branch,
+            &ctx.principal.id,
+            MapAction::Edit,
+        )?;
+        Ok(Preview {
+            observed: json!(session),
+            impact: Impact {
+                changes: json!({
+                    "map": input.map,
+                    "branch": input.branch,
+                    "folder": session.folder,
+                    "save_began": session.at,
+                }),
+                resources: vec![input.map.to_string()],
+                warnings: vec![
+                    "What was built since the last saved revision is not in the project any more"
+                        .into(),
+                ],
+                recovery: vec![format!(
+                    "The world stays in {}/instance/world in the data directory. As a ZIP it can be imported as a new map",
+                    session.folder
+                )],
+                ..Impact::default()
+            },
+        })
+    }
+
+    fn apply(
+        &self,
+        ctx: &Context,
+        input: AbandonInput,
+        tx: &mut WriteTx,
+    ) -> Result<Abandoned, ApiError> {
+        let session = ctx.service::<Found>()?.0.clone()?;
+        MapStore::new(ctx.service::<WriteServices>()?.store.clone()).abandon_session(
+            tx,
+            &ctx.principal.scope,
+            input.map,
+            &input.branch,
+            session.generation,
+        )?;
+        Ok(Abandoned {
+            map: input.map,
+            branch: input.branch,
+            folder: session.folder,
+        })
+    }
+
+    fn audit_target(output: &Abandoned, _: &Impact) -> String {
+        output.map.to_string()
+    }
+}
+
+struct ListEdits;
+
+impl Operation for ListEdits {
+    type Input = HistoryInput;
+    type Output = Vec<IndexedEdit>;
+    const NAME: &'static str = "build.edits";
+    const SUMMARY: &'static str = "List every builder's bulk edits of a build project";
+    const DESCRIPTION: &'static str = "Who changed how much, where and when, oldest first, from the game and the API. The index keeps the last 100 edits of each builder and branch. Blocks placed by hand are not in it.";
+    const CAPABILITY: &'static str = "audit.read";
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for ListEdits {
+    async fn execute(
+        &self,
+        ctx: &Context,
+        input: HistoryInput,
+    ) -> Result<Vec<IndexedEdit>, ApiError> {
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        let scope = ctx.principal.scope.clone();
+        on_worker(move || {
+            // An unknown map or branch is an error, not an empty history.
+            MapStore::new(store.clone())
+                .get(&scope, input.map)?
+                .revision(&input.branch)?;
+            let branch = (scope, input.map.to_string(), input.branch);
+            let rows = store.read(|tx| edits::list(tx, &branch))?;
+            Ok(rows
+                .into_iter()
+                .filter(|(_, row)| matches!(row.state, EditState::Done | EditState::Undone))
+                .map(|(number, row)| {
+                    let count = |name: &str| row.plan[name].as_u64().unwrap_or_default();
+                    let corner = |name: &str| serde_json::from_value(row.plan[name].clone()).ok();
+                    IndexedEdit {
+                        number,
+                        at: row.at,
+                        area: corner("min")
+                            .zip(corner("max"))
+                            .map(|(min, max)| [min, max]),
+                        blocks: count("blocks"),
+                        displays: count("displays"),
+                        undone: row.state == EditState::Undone,
+                        saved: row.published,
+                        actor: row.actor,
+                    }
+                })
+                .collect())
+        })
+        .await
     }
 }
 
@@ -505,14 +746,16 @@ pub(crate) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(Start::<RedoInput>(PhantomData))?;
     registry.register_mutation(Cancel)?;
     registry.register_mutation(Export)?;
+    registry.register_mutation(Abandon)?;
     registry.register_read(ReadRun)?;
     registry.register_read(History)?;
+    registry.register_read(ListEdits)?;
     for name in [
         EditInput::NAME,
         UndoInput::NAME,
         RedoInput::NAME,
         <Export as Operation>::NAME,
-        <History as Operation>::NAME,
+        <Abandon as Operation>::NAME,
     ] {
         registry.set_budget(name, BUDGET);
     }

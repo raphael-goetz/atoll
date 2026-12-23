@@ -205,6 +205,7 @@ async fn an_existing_provider_string_cannot_assert_a_local_account() {
                 account: account.clone(),
                 generation: LinkId::generate(),
                 linked_at: Timestamp::now(),
+                acts: false,
             };
             tx.put(LINKS, &subject, &vec![link], None)?;
             tx.put(EXTERNAL, &(subject.network, account), &subject.player, None)?;
@@ -587,6 +588,7 @@ impl Fixture {
                     tx,
                     self.game.subject(),
                     account.clone(),
+                    true,
                     Timestamp::now(),
                 )?)
             })
@@ -709,4 +711,31 @@ async fn an_issued_character_principal_ends_with_its_link_role_or_account() {
     assert!(f.in_game().unwrap().allows("maps.write"));
     f.unlink();
     assert!(f.in_game().is_err());
+}
+
+#[tokio::test]
+async fn an_older_link_acts_for_nobody_until_its_owner_confirms_again() {
+    let f = Fixture::new().await;
+    let id = f.link();
+    let subject = f.game.subject();
+    f.auth
+        .store
+        .write(|tx| {
+            // As rows are that were written before the field existed.
+            let mut links = accounts(tx, subject)?;
+            links[0].acts = false;
+            tx.put(LINKS, &subject, &links, None)?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(f.in_game().is_err());
+    f.auth
+        .store
+        .read(|tx| {
+            assert!(!acts(tx, id)?);
+            // Observing still finds the character.
+            assert!(staff_allows(tx, subject, "maps.write")?);
+            Ok(())
+        })
+        .unwrap();
 }

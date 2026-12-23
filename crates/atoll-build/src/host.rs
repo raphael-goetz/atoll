@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -12,11 +12,19 @@ use atoll_pumpkin::{
     WorldKind,
 };
 use atoll_store::{BlobId, Storage, Store, edits::EditHistory};
-use atoll_world::{Generator, MapAction, MapId, MapStore, Workspace};
-use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
+use atoll_world::{Generator, MapAction, MapId, MapStore, UnsavedSession, Workspace};
+use tokio::{
+    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore},
+    task::spawn_blocking,
+};
 use uuid::Uuid;
 
-use crate::{Access, Edit, Error, Physics, Result, Visit, bulk::Bulk, edit::Limits, journal};
+use crate::{
+    Access, Edit, Error, Physics, Result, Visit,
+    bulk::{Bulk, Pause},
+    edit::Limits,
+    journal,
+};
 
 pub(super) type Roster = Mutex<HashMap<Uuid, Arc<Access>>>;
 
@@ -33,10 +41,39 @@ pub struct Hosting {
     /// Receives the clicks with the selection wand.
     pub wand: Option<Arc<WandListener>>,
     /// This process is the only host of the store. A world that is still
-    /// claimed when it opens here was left by a host that has stopped. The
+    /// claimed when it opens here was left by a host that was killed. The
     /// claim is taken over, and the project continues from its last saved
-    /// revision. The files of the lost session stay in its folder.
+    /// revision. The files of the lost session stay in its folder. A session
+    /// whose last save failed is not taken over: the project answers
+    /// [`Error::Unsaved`] until an operator has given that session up.
     pub sole: bool,
+    /// Worlds that may be open at the same time in this process, shared by its
+    /// projects. Without it, nothing limits them.
+    pub slots: Option<Slots>,
+}
+
+/// How many build worlds may be open at the same time.
+#[derive(Clone)]
+pub struct Slots {
+    limit: usize,
+    free: Arc<Semaphore>,
+}
+
+impl Slots {
+    /// Allow this many open worlds.
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            free: Arc::new(Semaphore::new(limit)),
+        }
+    }
+
+    fn take(&self) -> Result<OwnedSemaphorePermit> {
+        self.free
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Full { limit: self.limit })
+    }
 }
 
 /// One project branch owned by this host. Share clones between visitors.
@@ -71,6 +108,11 @@ struct Loaded {
     roster: Arc<Roster>,
     bulk: Arc<Bulk>,
     idle: Option<Instant>,
+    /// Revision that the last save of this session made, or its base.
+    head: BlobId,
+    /// When it was opened, saved or last tried to.
+    saved: Instant,
+    _slot: Option<OwnedSemaphorePermit>,
 }
 
 impl Project {
@@ -189,6 +231,11 @@ impl Project {
             Ok(principal)
         })
         .await??;
+        if matches!(*state, State::Failed) && self.config.hosting.sole {
+            // An operator may have given the lost session up meanwhile.
+            self.config.unsaved().await?;
+            *state = State::Cold;
+        }
         if matches!(*state, State::Cold) {
             *state = State::Failed;
             match self.config.open().await {
@@ -257,21 +304,124 @@ impl Project {
             // save. If that fails too, the session stays for the next poll.
             let (bulk, engine) = (session.bulk.clone(), session.engine.clone());
             spawn_blocking(move || bulk.repair(engine)).await??;
+            // Whatever stops the save from here on leaves this note behind.
+            let maps = MapStore::new(project.config.store.clone());
+            let (notes, workspace) = (maps.clone(), session.workspace.clone());
+            let folder = session.folder();
+            spawn_blocking(move || notes.begin_close(&workspace, &folder)).await??;
             let State::Live(session) = std::mem::replace(&mut *state, State::Failed) else {
                 return Err(Error::Unavailable);
             };
-            let revision = session
-                .save(MapStore::new(project.config.store.clone()))
-                .await?;
+            let revision = session.save(maps).await?;
             *state = State::Cold;
             Ok(Some(revision))
         })
         .await?
     }
+
+    /// Publish what the open world holds and keep it open. Waits for a running
+    /// bulk edit. Returns nothing if the world is closed. After an error the
+    /// session goes on, and a later save has everything.
+    pub async fn save(&self) -> Result<Option<BlobId>> {
+        let bulk = match &*self.state.lock().await {
+            State::Live(session) => session.bulk.clone(),
+            State::Cold => return Ok(None),
+            State::Failed => return Err(Error::Unavailable),
+        };
+        let pause = bulk.pause().await;
+        self.publish(bulk, pause).await
+    }
+
+    /// [`Self::save`], if the last one is older than `interval` and no bulk
+    /// edit runs. A failed one is tried again after the next interval.
+    pub async fn save_if_due(&self, now: Instant, interval: Duration) -> Result<Option<BlobId>> {
+        let bulk = match &*self.state.lock().await {
+            State::Live(session) if now.saturating_duration_since(session.saved) >= interval => {
+                session.bulk.clone()
+            }
+            _ => return Ok(None),
+        };
+        match bulk.try_pause() {
+            Some(pause) => self.publish(bulk, pause).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn publish(&self, bulk: Arc<Bulk>, pause: Pause) -> Result<Option<BlobId>> {
+        let project = self.clone();
+        tokio::spawn(async move {
+            // No bulk edit may finish between the engine's save and the
+            // revision, which marks the finished ones as published.
+            let _pause = pause;
+            let mut state = project.state.lock().await;
+            let State::Live(session) = &mut *state else {
+                return Ok(None);
+            };
+            if !Arc::ptr_eq(&session.bulk, &bulk) {
+                return Ok(None);
+            }
+            session.saved = Instant::now();
+            let engine = session.engine.clone();
+            spawn_blocking(move || bulk.repair(engine)).await??;
+            let SaveOutcome::Saved { generation, digest } = session.engine.checkpoint().await?
+            else {
+                return Err(Error::Recovery);
+            };
+            if generation != session.workspace.generation() {
+                return Err(Error::Recovery);
+            }
+            let maps = MapStore::new(project.config.store.clone());
+            let (workspace, head) = (session.workspace.clone(), session.head);
+            let world = session.world();
+            session.head =
+                spawn_blocking(move || publish(&maps, &workspace, head, &world, &digest)).await??;
+            session.saved = Instant::now();
+            Ok(Some(session.head))
+        })
+        .await?
+    }
+
+    /// Wait for a running save and return the session whose last save failed.
+    pub(crate) async fn unsaved(&self) -> Result<Option<UnsavedSession>> {
+        let state = self.state.lock().await;
+        if matches!(*state, State::Live(_)) {
+            return Ok(None);
+        }
+        self.config.unsaved_session().await
+    }
 }
 
 impl Config {
+    fn find_unsaved(&self) -> Result<Option<UnsavedSession>> {
+        let maps = MapStore::new(self.store.clone());
+        Ok(self
+            .store
+            .read(|tx| Ok(maps.unsaved_session(tx, &self.scope, self.map, &self.branch)?))?)
+    }
+
+    fn check_unsaved(&self) -> Result<()> {
+        match self.find_unsaved()? {
+            Some(_) => Err(Error::Unsaved),
+            None => Ok(()),
+        }
+    }
+
+    async fn unsaved_session(self: &Arc<Self>) -> Result<Option<UnsavedSession>> {
+        let config = self.clone();
+        spawn_blocking(move || config.find_unsaved()).await?
+    }
+
+    /// Refuse a project whose last save failed.
+    async fn unsaved(self: &Arc<Self>) -> Result<()> {
+        let config = self.clone();
+        spawn_blocking(move || config.check_unsaved()).await?
+    }
+
     async fn open(self: &Arc<Self>) -> Result<Loaded> {
+        let slot = match &self.hosting.slots {
+            Some(slots) => Some(slots.take()?),
+            None => None,
+        };
         let maps = MapStore::new(self.store.clone());
         let config = self.clone();
         let claim = maps.clone();
@@ -280,6 +430,7 @@ impl Config {
             if config.hosting.sole
                 && let Some(generation) = claim.writer_generation(scope, map, branch)?
             {
+                config.check_unsaved()?;
                 tracing::warn!(
                     %map,
                     branch,
@@ -291,14 +442,18 @@ impl Config {
             Ok::<_, Error>(claim.open_workspace(scope, map, branch)?)
         })
         .await??;
-        let result = self.start(&workspace).await;
+        let result = self.start(&workspace, slot).await;
         if result.is_err() {
             spawn_blocking(move || maps.close_workspace(&workspace)).await??;
         }
         result
     }
 
-    async fn start(self: &Arc<Self>, workspace: &Workspace) -> Result<Loaded> {
+    async fn start(
+        self: &Arc<Self>,
+        workspace: &Workspace,
+        slot: Option<OwnedSemaphorePermit>,
+    ) -> Result<Loaded> {
         let config = self.clone();
         let generation = workspace.generation();
         let base = workspace.base();
@@ -400,12 +555,50 @@ impl Config {
             roster,
             bulk,
             idle: None,
+            head: base,
+            saved: Instant::now(),
+            _slot: slot,
         })
     }
 }
 
+/// Turn the world's checkpoint into the next revision of the branch.
+fn publish(
+    maps: &MapStore,
+    workspace: &Workspace,
+    head: BlobId,
+    world: &Path,
+    digest: &str,
+) -> Result<BlobId> {
+    // The catalog drops files it does not know, the journal too. A part of an
+    // edit must never get there.
+    if journal::is_unfinished(world)? {
+        return Err(Error::Recovery);
+    }
+    let receipt = digest.parse().map_err(|_| Error::Recovery)?;
+    let revision = maps.checkpoint_writable(workspace, head, world, receipt)?;
+    // The catalog has it now. Every save would leave a whole copy here.
+    if let Err(error) = fs::remove_dir_all(world.join(".atoll/checkpoints").join(digest)) {
+        tracing::warn!(%error, "cannot remove a published checkpoint");
+    }
+    Ok(revision)
+}
+
 impl Loaded {
+    fn world(&self) -> PathBuf {
+        self.root.join("instance/world")
+    }
+
+    /// Name of the session's folder below the host's root.
+    fn folder(&self) -> String {
+        self.root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
     async fn save(self, maps: MapStore) -> Result<BlobId> {
+        let world = self.world();
         let engine = Arc::try_unwrap(self.engine).map_err(|_| Error::Busy)?;
         let SaveOutcome::Saved { generation, digest } = engine.drain(Duration::ZERO).await? else {
             return Err(Error::Recovery);
@@ -416,19 +609,7 @@ impl Loaded {
         // Keep the private checkpoint and lease on failure. Only an explicit
         // recovery may retire this generation or remove its files.
         spawn_blocking(move || {
-            let world = self.root.join("instance/world");
-            // The catalog drops files it does not know, the journal too. A
-            // part of an edit must never get there. The directory and the
-            // lease stay, but no host opens such a directory again yet.
-            if journal::is_unfinished(&world)? {
-                return Err(Error::Recovery);
-            }
-            let revision = maps.checkpoint_writable(
-                &self.workspace,
-                self.workspace.base(),
-                &world,
-                digest.parse().map_err(|_| Error::Recovery)?,
-            )?;
+            let revision = publish(&maps, &self.workspace, self.head, &world, &digest)?;
             maps.close_workspace(&self.workspace)?;
             fs::remove_dir_all(self.root)?;
             Ok(revision)

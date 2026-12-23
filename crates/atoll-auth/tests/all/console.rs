@@ -527,9 +527,13 @@ async fn observation_requires_a_linked_online_character_and_restores_on_disconne
 #[tokio::test]
 async fn a_code_from_studio_links_the_character_that_types_it_once() {
     let f = fixture().await;
-    // The fixture's moderator is linked already.
-    let linked = f.host.plan(&f.moderator, "observe.link", &json!({})).await;
-    assert_eq!(linked.unwrap_err().code, ErrorCode::Conflict);
+    // The fixture links its moderator without asking whether the character
+    // acts for the account, like links from before that question. Such a link
+    // can be confirmed again.
+    f.host
+        .plan(&f.moderator, "observe.link", &json!({}))
+        .await
+        .unwrap();
     let refused = f.host.plan(&f.supporter, "observe.link", &json!({})).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
 
@@ -582,6 +586,7 @@ async fn a_code_from_studio_links_the_character_that_types_it_once() {
     // another player cannot answer for them.
     let question = redeem(code(&second));
     assert!(question.contains("scout") && question.contains("/link confirm"));
+    assert!(question.contains("acts for the account"), "{question}");
     assert!(f.host.plan(&staff, "observe.start", &start).await.is_err());
     let confirm = f.host.auth.game_command(&f.target, Command::ConfirmLink);
     assert!(confirm.unwrap().starts_with("Nothing to confirm"));
@@ -589,6 +594,8 @@ async fn a_code_from_studio_links_the_character_that_types_it_once() {
     assert!(run(Command::ConfirmLink).contains("now linked"));
     assert!(run(Command::ConfirmLink).starts_with("Nothing to confirm"));
     f.host.plan(&staff, "observe.start", &start).await.unwrap();
+    let linked = f.host.plan(&staff, "observe.link", &json!({})).await;
+    assert_eq!(linked.unwrap_err().code, ErrorCode::Conflict);
 
     // The player takes it back without any staff permission.
     assert!(run(Command::RemoveLink).contains("no longer linked"));

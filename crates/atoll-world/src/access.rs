@@ -430,6 +430,7 @@ impl DependencyEdit {
             return Err(WorldError::Conflict);
         }
         maps.authorize_map(tx, scope, self.map, actor, MapAction::Edit, self.revision)?;
+        crate::workspace::unheld(tx, scope, self.map, &self.branch)?;
         let target = crate::release::index(tx, scope, self.map)?
             .profile
             .filter(|target| target.digest == self.profile)
@@ -471,7 +472,7 @@ impl MetadataEdit {
         scope: &str,
         actor: &str,
     ) -> Result<BlobId> {
-        self.observe(maps, tx, scope, actor)?;
+        self.observe_as(maps, tx, scope, Some(actor))?;
         maps.authorize_map(tx, scope, self.map, actor, MapAction::Read, self.revision)?;
         let profile = crate::release::index(tx, scope, self.map)?
             .profile
@@ -481,6 +482,7 @@ impl MetadataEdit {
     }
 
     /// Validate a metadata preview and return the policy version for the plan.
+    /// A branch that a build session holds is refused.
     pub fn observe(
         &self,
         maps: &MapStore,
@@ -488,7 +490,15 @@ impl MetadataEdit {
         scope: &str,
         actor: &str,
     ) -> Result<u64> {
-        self.observe_as(maps, tx, scope, Some(actor))
+        let observed = self.observe_as(maps, tx, scope, Some(actor));
+        if !matches!(
+            observed,
+            Err(WorldError::Forbidden | WorldError::NotFound | WorldError::Store(_))
+        ) {
+            // Before a stale head: saves of the session move it as well.
+            crate::workspace::unheld(tx, scope, self.map, &self.branch)?;
+        }
+        observed
     }
 
     fn observe_as(
@@ -565,6 +575,8 @@ impl PreparedMetadata {
         if access.version != self.policy_version {
             return Err(WorldError::Conflict);
         }
+        // Moving the head under a session would make its last save impossible.
+        crate::workspace::unheld(tx, &self.scope, self.map, &self.branch)?;
         if let Change::Dependencies(expected) = self.change
             && crate::release::index(tx, &self.scope, self.map)?
                 .profile

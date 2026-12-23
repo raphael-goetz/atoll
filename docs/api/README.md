@@ -291,13 +291,15 @@ patterns and masks is in the [builder's guide](../guide/building.md).
 
 | Operation | Grant | Notes |
 | --- | --- | --- |
-| `build.edit` | `maps.write` | `map`, `branch`, `edit` and an optional `seed`. `edit.action` is `fill`, `outline`, `hollow`, `clear`, `copy` or `schematic`. A fill with a `mask` replaces. The plan returns area, volume, changes, displays, chunks and what is left out. Apply returns a `run`. A world that changed since the plan is a `conflict`. |
+| `build.edit` | `maps.write`, and `content.read` for a `schematic` | `map`, `branch`, `edit` and an optional `seed`. `edit.action` is `fill`, `outline`, `hollow`, `clear`, `copy` or `schematic`. A fill with a `mask` replaces. The plan returns area, volume, changes, displays, chunks and what is left out. Apply returns a `run`. A world that changed since the plan is a `conflict`. |
 | `build.undo`, `build.redo` | `maps.write` | `map`, `branch` and the `number` from the history. Apply returns a `run`. |
 | `build.cancel` | `maps.write` | Stops a `run`. What it wrote is taken back. |
 | `build.run` | `maps.read` | `waiting`, `running` with progress, `done` with number, changes and places left alone, `cancelled` or `failed`. Kept for ten minutes. |
-| `build.history` | `maps.read` | The caller's own edits, oldest first. |
-| `build.export` | `maps.read`, `content.write` | Saves an `area` as a schematic at the library path `asset`. `origin` is the block that a paste puts at its target. |
-| `build.link` | `maps.write` | A code that links the caller's character, for `/build` in the game. Needs the caller's own signed-in session. |
+| `build.history` | `maps.read` | The caller's own edits, oldest first. Opens no world. |
+| `build.edits` | `audit.read` | The bulk edits of every builder, with author, area, counts and whether a revision holds them. |
+| `build.abandon` | `maps.write` | Gives up a session whose last save failed. The branch continues from its last revision, and the plan names the folder that keeps the files. Needs a confirmation with `ops.production`. |
+| `build.export` | `maps.write`, `content.write` | Saves an `area` as a schematic at the library path `asset`. `origin` is the block that a paste puts at its target. |
+| `build.link` | `maps.write` | A code that links the caller's character. The account can then move the character, and the character acts for the account: whoever plays it builds with its rights. Needs the caller's own signed-in session. |
 
 Default limits: 32 MiB per asset, 1 GiB per world ZIP, 512 MiB of assets
 and 2 GiB of pending worlds per scope, two uploads at once per session, 32

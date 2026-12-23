@@ -44,8 +44,8 @@ pub mod privacy;
 mod sessions;
 
 use atoll_ops::{
-    Context, Principal, PrincipalKind, Risk,
-    audit::{AuditMetadata, AuditRow, Outcome},
+    Context, Mode, Principal, PrincipalKind, Risk,
+    audit::{AuditMetadata, AuditRequest, AuditRow, Outcome},
 };
 use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::{
@@ -305,6 +305,48 @@ fn record(tx: &mut WriteTx, subject: Subject, operation: &'static str) -> Result
         console::changed(tx, subject.network)?;
     }
     Ok(())
+}
+
+impl Authenticator {
+    /// Enter what a linked character did for its staff account in the game.
+    /// `details` must hold nothing that a person wrote. Blocks.
+    pub fn record_in_game(
+        &self,
+        principal: &Principal,
+        operation: &str,
+        target: String,
+        details: serde_json::Value,
+        error: Option<ErrorCode>,
+    ) -> Result<(), ApiError> {
+        let row = AuditRow {
+            actor: principal.id.clone(),
+            kind: principal.kind(),
+            delegation: principal.credential().map(|id| id.to_string()),
+            operation: operation.into(),
+            scope: principal.scope.clone(),
+            target,
+            request_id: OperationId::generate(),
+            timestamp: Timestamp::now(),
+            outcome: match error {
+                None => Outcome::Success,
+                Some(ErrorCode::Forbidden | ErrorCode::Unauthorized) => Outcome::Denied,
+                Some(_) => Outcome::Failed,
+            },
+            metadata: AuditMetadata {
+                risk: Some(Risk::Write),
+                reason: error,
+                request: Some(AuditRequest {
+                    surface: "game".into(),
+                    tool: operation.into(),
+                    mode: Mode::Apply,
+                    params: details,
+                }),
+                ..Default::default()
+            },
+        };
+        self.store.write(|tx| Ok(audit::append(tx, row)?))?;
+        Ok(())
+    }
 }
 
 fn audit_proxy(

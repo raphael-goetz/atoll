@@ -22,8 +22,10 @@ use atoll_world::{WorkspaceGrant, WorldError};
 use uuid::Uuid;
 
 pub use atoll_pumpkin::{ForwardingConfig, state_from_name};
-pub use host::{Hosting, Project};
-pub use network::{BuildNetwork, HostedServer, Pending, Players, Settings};
+pub use host::{Hosting, Project, Slots};
+pub use network::{
+    BuildNetwork, GameEvent, HostedServer, Pending, Players, Settings, UnsavedProject,
+};
 
 /// Independent project settings. Terrain capabilities are fixed while the
 /// world is open. Install a new profile between sessions.
@@ -71,6 +73,23 @@ pub enum Error {
     /// A previous open failed. A trusted host must start a fresh session.
     #[error("build session unavailable")]
     Unavailable,
+    /// This host has its fixed number of worlds open.
+    #[error("{limit} build projects are open, which is the most this host runs at a time")]
+    Full {
+        /// The fixed number.
+        limit: usize,
+    },
+    /// The last save of this project failed, and nobody has decided yet what
+    /// happens to its files.
+    #[error(
+        "the last save of this project failed. Its files were kept, and an operator has to decide with build.abandon"
+    )]
+    Unsaved,
+    /// The world is close to the largest size that can be saved.
+    #[error(
+        "this world is close to the largest size that can be saved, so it takes no new edits. Undo still works"
+    )]
+    WorldFull,
     /// Failed to publish a verified writer receipt.
     #[error("build checkpoint requires recovery")]
     Recovery,

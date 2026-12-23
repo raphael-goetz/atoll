@@ -15,7 +15,7 @@ use atoll_types::{OperationId, Timestamp};
 use xxhash_rust::xxh64::xxh64;
 
 use crate::{
-    Generator, MapRecord, MapStore, Prepared, Workspace, WorldError,
+    Generator, MapRecord, MapStore, MetadataEdit, Prepared, Workspace, WorldError,
     chunk::{Chunk, ChunkKind},
     tree,
 };
@@ -338,5 +338,108 @@ fn abandoned_writer_can_be_recovered_after_restart_without_evicting_a_successor(
         Err(WorldError::Conflict)
     ));
     maps.close_workspace(&owner)?;
+    Ok(())
+}
+
+#[test]
+fn nobody_moves_the_head_of_a_branch_that_a_session_holds() -> Result {
+    let temp = tempfile::tempdir()?;
+    let maps = MapStore::new(Store::open(temp.path())?);
+    let first = maps.stage_new(Generator::Flat)?;
+    let map = create(&maps, &first)?.id;
+    let mut metadata = maps.metadata(first.id())?;
+    metadata.players.max += 1;
+    let edit = MetadataEdit {
+        map,
+        branch: "main".into(),
+        revision: first.id(),
+        metadata: metadata.clone(),
+    };
+    let held = |result: crate::Result<()>| matches!(result, Err(WorldError::InUse { branch }) if branch == "main");
+    let observe = || {
+        maps.store
+            .read(|tx| Ok(edit.observe(&maps, tx, SCOPE, "builder")))
+            .unwrap()
+            .map(drop)
+    };
+
+    // Staged before the session opened, committed after it.
+    let staged = edit.prepare(&maps, SCOPE, "builder")?;
+    observe()?;
+    let session = maps.open_workspace(SCOPE, map, "main")?;
+    let grant = maps.workspace_grant(&session, "builder")?;
+    assert!(held(observe()));
+    assert!(held(
+        maps.store
+            .write(|tx| Ok(staged.commit(tx)?))
+            .map(drop)
+            .map_err(Into::into)
+    ));
+    assert!(held(
+        maps.update_metadata(SCOPE, map, "main", first.id(), &metadata)
+            .map(drop)
+    ));
+    let dependencies = maps.manifest(first.id())?.dependencies;
+    assert!(held(
+        maps.update_dependencies(SCOPE, map, "main", first.id(), dependencies)
+            .map(drop)
+    ));
+    assert_eq!(maps.get(SCOPE, map)?.revision("main")?, first.id());
+    maps.store.read(|tx| Ok(grant.check(tx)?))?;
+    maps.close_workspace(&session)?;
+    observe()?;
+    maps.update_metadata(SCOPE, map, "main", first.id(), &metadata)?;
+    Ok(())
+}
+
+#[test]
+fn a_session_whose_last_save_did_not_finish_waits_for_a_decision() -> Result {
+    let temp = tempfile::tempdir()?;
+    let maps = MapStore::new(Store::open(temp.path())?);
+    let map = create(&maps, &maps.stage_new(Generator::Flat)?)?.id;
+    let unsaved = || {
+        maps.store
+            .read(|tx| Ok(maps.unsaved_session(tx, SCOPE, map, "main")?))
+    };
+    let session = maps.open_workspace(SCOPE, map, "main")?;
+    maps.begin_close(&session, "build-a")?;
+    let generation = session.generation();
+    assert_eq!(
+        unsaved()?.map(|row| (row.generation, row.folder)),
+        Some((generation, "build-a".into()))
+    );
+    assert!(matches!(
+        maps.recover_workspace(SCOPE, map, "main", generation),
+        Err(WorldError::Conflict)
+    ));
+    let give_up = |generation| {
+        maps.store
+            .write(|tx| Ok(maps.abandon_session(tx, SCOPE, map, "main", generation)?))
+    };
+    assert!(give_up(generation + 1).is_err());
+    give_up(generation)?;
+    assert_eq!(unsaved()?, None);
+
+    // A save that finishes leaves nothing to decide.
+    let session = maps.open_workspace(SCOPE, map, "main")?;
+    maps.begin_close(&session, "build-b")?;
+    maps.close_workspace(&session)?;
+    assert_eq!(unsaved()?, None);
+    Ok(())
+}
+
+#[test]
+fn a_world_is_nearly_full_before_it_cannot_be_saved() -> Result {
+    let temp = tempfile::tempdir()?;
+    let world = temp.path();
+    fs::create_dir_all(world.join("region"))?;
+    fs::create_dir_all(world.join(".atoll/checkpoints"))?;
+    let sized = |path: &str, bytes| fs::File::create(world.join(path))?.set_len(bytes);
+    sized("region/a", 900 << 20)?;
+    // Copies of earlier saves do not count.
+    sized(".atoll/checkpoints/old", 900 << 20)?;
+    assert!(!crate::nearly_full(world)?);
+    sized("region/b", 40 << 20)?;
+    assert!(crate::nearly_full(world)?);
     Ok(())
 }

@@ -166,11 +166,12 @@ pub struct Effect {
     pub notes: Vec<String>,
 }
 
-/// A checked run that waits for its [`RunRequest`]. An unused one expires.
+/// A checked action.
 #[derive(Clone, Debug)]
 pub struct PreparedRun {
-    /// Names the run.
-    pub run: OperationId,
+    /// Names the run that waits for its [`RunRequest`]. An unused one expires.
+    /// Absent if the action was only checked.
+    pub run: Option<OperationId>,
     /// State of the world it was computed for. Another state refuses it.
     pub revision: String,
     /// What it will do.
@@ -232,16 +233,53 @@ pub struct HistoryEntry {
     pub undone: bool,
 }
 
+/// A session whose last save failed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct LostSession {
+    /// Names it for [`atoll_world::MapStore::abandon_session`].
+    pub generation: u64,
+    /// Folder of its files, relative to the host's data directory.
+    pub folder: String,
+    /// When that save began.
+    pub at: atoll_types::Timestamp,
+}
+
+/// One bulk edit of any builder, as the index keeps it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IndexedEdit {
+    /// Number in the branch.
+    pub number: u64,
+    /// Subject ID of the builder.
+    pub actor: String,
+    /// When it was made.
+    pub at: atoll_types::Timestamp,
+    /// Two corners of the changed area.
+    pub area: Option<[[i32; 3]; 2]>,
+    /// Blocks changed.
+    pub blocks: u64,
+    /// Displays changed.
+    pub displays: u64,
+    /// Whether it is taken back at the moment.
+    pub undone: bool,
+    /// Whether a revision of the branch holds it. Otherwise it is in the open
+    /// world only, or was lost with one that was never saved.
+    pub saved: bool,
+}
+
 /// The host of the open build worlds. Every method blocks and expects a
 /// blocking worker inside a Tokio runtime. It checks the caller's rights for
 /// the project and for every region that an action reaches.
 pub trait BuildHost: Send + Sync + 'static {
     /// Check an action and compute its effect. Writes nothing to the world.
+    /// With `admit` it waits for its [`RunRequest`] afterwards, and nothing
+    /// that the caller does later removes it. If too many wait already, this
+    /// one is refused.
     fn prepare(
         &self,
         caller: &Principal,
         project: &ProjectRef,
         action: BuildAction,
+        admit: bool,
     ) -> Result<PreparedRun, ApiError>;
 
     /// Read an area as a schematic with `origin` as its paste origin.
@@ -253,7 +291,10 @@ pub trait BuildHost: Send + Sync + 'static {
         origin: [i32; 3],
     ) -> Result<ExportedArea, ApiError>;
 
-    /// The caller's own finished edits, oldest first.
+    /// The session of this project whose last save failed.
+    fn unsaved(&self, caller: &Principal, project: &ProjectRef) -> Result<LostSession, ApiError>;
+
+    /// The caller's own finished edits, oldest first. Opens no world.
     fn history(
         &self,
         caller: &Principal,

@@ -9,11 +9,15 @@ use std::{
 };
 
 use atoll_auth::Authenticator;
-use atoll_build::{BuildNetwork, ForwardingConfig, HostedServer, Pending, Players, Settings};
+use atoll_build::{
+    BuildNetwork, ForwardingConfig, GameEvent, HostedServer, Pending, Players, Settings,
+    UnsavedProject,
+};
 use atoll_ops::Principal;
 use atoll_proxy::{Backend, LocalCommands, SwitchError, SwitchHandle};
 use atoll_store::Store;
-use atoll_types::{ApiError, InstanceId, NetworkId};
+use atoll_types::{ApiError, ErrorCode, InstanceId, NetworkId};
+use serde_json::json;
 use tokio::time::sleep;
 use uuid::Uuid;
 
@@ -51,6 +55,28 @@ pub(super) fn backend(server: &HostedServer) -> Backend {
         server.generation,
         server.address,
         server.capacity,
+    )
+}
+
+/// What `atoll up` ends with if work in a build world could not be saved.
+pub(super) fn unsaved(projects: &[UnsavedProject]) -> ApiError {
+    let list: Vec<_> = projects
+        .iter()
+        .map(|project| {
+            format!(
+                "\"{}\" (branch {}), files in {}",
+                project.name,
+                project.branch,
+                project.folder.display()
+            )
+        })
+        .collect();
+    ApiError::new(
+        ErrorCode::Unavailable,
+        format!(
+            "The last work in these build projects could not be saved: {}. They stay closed until build.abandon gives that work up",
+            list.join("; ")
+        ),
     )
 }
 
@@ -133,6 +159,15 @@ impl Players for Guests {
             }
             false
         })
+    }
+
+    fn record(&self, builder: &Principal, event: GameEvent) -> Result<(), ApiError> {
+        let mut details = event.details;
+        details["map"] = json!(event.project.map);
+        details["branch"] = json!(event.project.branch);
+        let target = event.project.map.to_string();
+        self.auth
+            .record_in_game(builder, event.operation, target, details, event.error)
     }
 
     fn tell(&self, player: Uuid, text: String) {

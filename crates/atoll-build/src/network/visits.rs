@@ -5,15 +5,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_ops::{Principal, build::ProjectRef};
+use atoll_ops::{
+    Principal,
+    build::{ProjectRef, RunState},
+};
 use atoll_pumpkin::WandClick;
-use atoll_types::{ApiError, OperationId};
+use atoll_types::{ApiError, ErrorCode, OperationId};
 use atoll_world::{MapRecord, MapStore};
+use serde_json::{Value, json};
 use tokio::{task::spawn_blocking, time::sleep};
 use uuid::Uuid;
 
 use super::{
-    BuildNetwork, Key, api_error, locked,
+    BuildNetwork, GameEvent, Key, api_error, locked,
     runs::{self, Wanted},
 };
 use crate::{
@@ -28,6 +32,7 @@ const ARRIVAL: Duration = Duration::from_secs(10);
 /// Lines of `/build history`.
 const LISTED: usize = 10;
 
+const BY_HAND: &str = "The wand works only for builders who may build by hand here, and a region of this project is closed to you. Set the corners with /build corner 1 and /build corner 2";
 const OUTSIDE: &str = "Open a project first: /build open <project>";
 const BUSY: &str = "Your last command is still running. /build cancel stops an edit";
 
@@ -39,8 +44,24 @@ pub(super) struct Guest {
     since: Instant,
     marks: Marks,
     /// An edit that needs `/build confirm`.
-    pending: Option<OperationId>,
+    pending: Option<Asked>,
     work: Option<Work>,
+}
+
+impl Guest {
+    /// Whether they are there to build, or on the way, which a visitor is only
+    /// while a builder is inside.
+    pub(super) fn builds(&self) -> bool {
+        self.visit
+            .as_ref()
+            .is_none_or(|visit| visit.begin_edit().is_ok())
+    }
+}
+
+/// An edit that waits for its start, and what the audit log says about it.
+struct Asked {
+    run: OperationId,
+    details: Value,
 }
 
 /// The one command of a builder that takes time.
@@ -54,7 +75,7 @@ struct Work {
 struct Left {
     text: String,
     clipboard: Option<Arc<crate::edit::Clipboard>>,
-    pending: Option<OperationId>,
+    pending: Option<Asked>,
 }
 
 impl Left {
@@ -80,7 +101,7 @@ fn failed(error: Error) -> String {
 
 fn refused(error: &ApiError) -> String {
     tracing::debug!(code = %error.code, "a player without an account asked for a build command");
-    "Link your staff account first: ask in Studio for a link and type its command here".into()
+    "Link your staff account first: create a code with build.link while signed in, and type its command here. A link from before builds existed needs a new code and confirmation too".into()
 }
 
 impl BuildNetwork {
@@ -195,13 +216,25 @@ impl BuildNetwork {
         };
         let host = self.own.upgrade().ok_or(OUTSIDE)?;
         let opening = format!("Opening {name}. This can take a moment");
+        let project = key.project.clone();
         tokio::spawn(async move {
             // The old world lets go of the player only when they have left it,
             // so a visit to the same project starts after this one has ended.
             let before = before.filter(|guest| guest.key != key);
-            match host.enter_world(player, builder, &key).await {
-                Ok(text) => {
+            match host.enter_world(player, builder.clone(), &key).await {
+                Ok((text, builds)) => {
                     drop(before);
+                    let role = if builds { "builder" } else { "visitor" };
+                    host.record(
+                        &builder,
+                        GameEvent {
+                            operation: "build.open",
+                            project,
+                            details: json!({ "role": role }),
+                            error: None,
+                        },
+                    )
+                    .await;
                     host.players.tell(player, text);
                 }
                 Err(text) => {
@@ -223,18 +256,31 @@ impl BuildNetwork {
         player: Uuid,
         builder: Principal,
         key: &Key,
-    ) -> Result<String, String> {
+    ) -> Result<(String, bool), String> {
         let project = {
             let (host, builder, project) = (
                 self.own.upgrade().ok_or(OUTSIDE)?,
                 builder.clone(),
                 key.project.clone(),
             );
-            spawn_blocking(move || host.project(&builder, &project))
-                .await
-                .map_err(Error::from)
-                .and_then(|project| project)
-                .map_err(failed)?
+            let (project, builds) = spawn_blocking(move || {
+                Ok((
+                    host.project(&builder, &project)?,
+                    host.builds(&builder, &project)?,
+                ))
+            })
+            .await
+            .map_err(Error::from)
+            .and_then(|found| found)
+            .map_err(failed)?;
+            // Only builders open a world, because it claims the branch.
+            if !builds && !project.is_open().await {
+                return Err(
+                    "Nobody builds in this project at the moment. Visitors can enter while a builder is inside"
+                        .into(),
+                );
+            }
+            project
         };
         let mut tries = 0;
         let visit = loop {
@@ -257,11 +303,16 @@ impl BuildNetwork {
         guest.visit = Some(Arc::new(visit));
         guest.since = Instant::now();
         let name = &guest.name;
-        Ok(if may_build {
-            format!("You are in {name}. /build wand selects an area, /build help lists the rest")
-        } else {
-            format!("You are in {name} as a visitor")
-        })
+        Ok((
+            if may_build {
+                format!(
+                    "You are in {name}. /build wand selects an area, /build help lists the rest"
+                )
+            } else {
+                format!("You are in {name} as a visitor")
+            },
+            may_build,
+        ))
     }
 
     fn leave(&self, player: Uuid) -> Result<String, String> {
@@ -274,21 +325,51 @@ impl BuildNetwork {
             Some(_) => {}
         }
         tokio::spawn(async move {
-            if host.players.home(player).await {
-                host.abandon(player);
-            } else {
+            if !host.send_home(player).await {
                 host.players
                     .tell(player, "No lobby takes you at the moment. Try again".into());
             }
         });
-        Ok("Back to the lobby. Your work is saved when the last builder has left".into())
+        Ok(
+            "Back to the lobby. This project is saved about a minute after the last builder has left"
+                .into(),
+        )
+    }
+
+    /// Move a player to a lobby and end their visit.
+    pub(super) async fn send_home(&self, player: Uuid) -> bool {
+        let home = self.players.home(player).await;
+        if home {
+            self.abandon(player);
+        }
+        home
+    }
+
+    /// Everybody who has arrived in a project.
+    pub(super) fn players_in(&self, key: &Key) -> Vec<Uuid> {
+        locked(&self.guests)
+            .iter()
+            .filter(|(_, guest)| guest.key == *key && guest.visit.is_some())
+            .map(|(player, _)| *player)
+            .collect()
+    }
+
+    /// Enter something into the audit log. The world has changed already, so
+    /// a failure can only be reported.
+    async fn record(&self, builder: &Principal, event: GameEvent) {
+        let (players, builder) = (self.players.clone(), builder.clone());
+        let operation = event.operation;
+        let result = spawn_blocking(move || players.record(&builder, event)).await;
+        if !matches!(result, Ok(Ok(()))) {
+            tracing::error!(operation, "a builder's action is missing in the audit log");
+        }
     }
 
     /// End a visit. An edit that already runs goes on to its end.
     fn abandon(&self, player: Uuid) {
         let guest = locked(&self.guests).remove(&player);
-        if let Some(run) = guest.and_then(|guest| guest.pending) {
-            self.stop(run);
+        if let Some(asked) = guest.and_then(|guest| guest.pending) {
+            self.stop(asked.run);
         }
     }
 
@@ -363,8 +444,8 @@ impl BuildNetwork {
                     return Ok("Cancelling. What was written is taken back".into());
                 }
                 return match guest.pending.take() {
-                    Some(run) => {
-                        self.stop(run);
+                    Some(asked) => {
+                        self.stop(asked.run);
                         Ok("Forgotten. Nothing was changed".into())
                     }
                     None => Err("No edit is running".into()),
@@ -383,7 +464,10 @@ impl BuildNetwork {
         // Everything that depends on the moment is read here, the rest runs
         // in the task.
         let task = match command {
+            // The engine takes no clicks from somebody it holds for a visitor.
+            Command::Wand if !visit.access.grant.editor() => return Err(BY_HAND.into()),
             Command::Wand => Task::Wand,
+            Command::Save => Task::Save(guest.key.clone()),
             Command::History => Task::History,
             Command::Undo(number) => Task::Reverse { number, undo: true },
             Command::Redo(number) => Task::Reverse {
@@ -453,19 +537,25 @@ impl BuildNetwork {
             | Command::Cancel => return Err("Try /build help".into()),
         };
         // A new edit replaces one that nobody confirmed.
-        if let Some(run) = guest.pending.take() {
-            self.stop(run);
+        if let Some(asked) = guest.pending.take() {
+            self.stop(asked.run);
         }
         guest.work = Some(Work {
             progress: progress.clone(),
             run: match task {
-                Task::Run(run) => Some(run),
+                Task::Run(ref asked) => Some(asked.run),
                 _ => None,
             },
         });
+        let project = guest.key.project.clone();
         drop(guests);
         tokio::spawn(async move {
-            let left = host.work(player, edit, builder, progress, task).await;
+            let caller = Caller {
+                player,
+                builder,
+                project,
+            };
+            let left = host.work(caller, edit, progress, task).await;
             let left = left.unwrap_or_else(Left::text);
             {
                 let mut guests = locked(&host.guests);
@@ -479,8 +569,8 @@ impl BuildNetwork {
                     if left.clipboard.is_some() {
                         guest.marks.clipboard = left.clipboard;
                     }
-                } else if let Some(run) = left.pending {
-                    host.stop(run);
+                } else if let Some(asked) = left.pending {
+                    host.stop(asked.run);
                 }
             }
             drop(visit);
@@ -491,19 +581,34 @@ impl BuildNetwork {
 
     async fn work(
         &self,
-        player: Uuid,
+        caller: Caller,
         edit: Edit,
-        builder: Principal,
         progress: Arc<Progress>,
         task: Task,
     ) -> Result<Left, String> {
         match task {
             Task::Wand => {
-                let given = edit.engine.give_wand(player).await;
+                let given = edit.engine.give_wand(caller.player).await;
                 Ok(Left::text(match given {
                     Ok(true) => "Left click sets corner 1, right click corner 2",
                     Ok(false) => "Make room in your inventory first",
                     Err(_) => "The wand could not be given. Try again",
+                }))
+            }
+            Task::Save(key) => {
+                // The handle would not stop a save, but the world stays open.
+                let project = locked(&self.projects)
+                    .get(&key)
+                    .map(|entry| entry.project.clone())
+                    .ok_or(OUTSIDE)?;
+                let saved = project.save().await;
+                drop(edit);
+                Ok(Left::text(match saved {
+                    Ok(_) => "Saved. This is the project's newest revision now",
+                    Err(error) => {
+                        tracing::error!(%error, "a builder's save failed");
+                        "The project could not be saved. It stays open, and the next save has everything"
+                    }
                 }))
             }
             Task::History => {
@@ -542,6 +647,20 @@ impl BuildNetwork {
                 } else {
                     edit.redo(number, progress).await
                 };
+                let (operation, kind) = if undo {
+                    ("build.undo", "undo")
+                } else {
+                    ("build.redo", "redo")
+                };
+                let details = json!({ "kind": kind, "edit": number });
+                let state = match &result {
+                    Ok(outcome) => runs::done(outcome),
+                    Err(Error::Cancelled) => RunState::Cancelled,
+                    Err(error) => RunState::Failed {
+                        reason: error.to_string(),
+                    },
+                };
+                self.audit(&caller, operation, details, &state).await;
                 let outcome = result.map_err(failed)?;
                 let mut text = format!(
                     "Edit {number} {}: {}",
@@ -554,8 +673,8 @@ impl BuildNetwork {
                 }
                 Ok(Left::text(text))
             }
-            Task::Run(run) => self.finished(run).await,
-            Task::Edit(wanted) => self.change(edit, builder, progress, wanted, None).await,
+            Task::Run(asked) => self.finished(&caller, asked).await,
+            Task::Edit(wanted) => self.change(edit, &caller, progress, wanted, None).await,
             Task::Copy { area, origin, cut } => {
                 // Another bulk edit between copying and clearing is refused.
                 let base = edit.revision().await.map_err(failed)?;
@@ -574,7 +693,7 @@ impl BuildNetwork {
                         operation: Operation::Clear,
                         seed: 0,
                     };
-                    self.change(edit, builder, progress, clear, Some(base))
+                    self.change(edit, &caller, progress, clear, Some(base))
                         .await?
                 } else {
                     Left::default()
@@ -587,6 +706,7 @@ impl BuildNetwork {
                 Ok(left)
             }
             Task::Load(path) => {
+                let builder = caller.builder;
                 if !builder.allows("content.read") {
                     return Err("Your account may not read the asset library".into());
                 }
@@ -616,11 +736,12 @@ impl BuildNetwork {
     async fn change(
         &self,
         edit: Edit,
-        builder: Principal,
+        caller: &Caller,
         progress: Arc<Progress>,
         wanted: Wanted,
         base: Option<Revision>,
     ) -> Result<Left, String> {
+        let kind = wanted.operation.name();
         let prepared = edit
             .checked(wanted, base, progress.clone())
             .await
@@ -629,13 +750,24 @@ impl BuildNetwork {
         for note in runs::notes(&prepared.preview().omitted, &prepared.preview().left) {
             text += &format!("\n{note}");
         }
-        let run = self.wait(&builder, edit, prepared);
+        let preview = prepared.preview();
+        let details = json!({
+            "kind": kind,
+            "min": preview.area.min(),
+            "max": preview.area.max(),
+            "blocks": preview.blocks,
+            "displays": preview.displays,
+        });
+        let run = self
+            .wait(&caller.builder, edit, prepared)
+            .map_err(|error| error.message)?;
+        let asked = Asked { run, details };
         if progress.is_cancelled() {
             self.stop(run);
         }
         if large {
             return Ok(Left {
-                pending: Some(run),
+                pending: Some(asked),
                 ..Left::text(format!(
                     "{text}\n/build confirm writes it, /build cancel drops it"
                 ))
@@ -652,16 +784,64 @@ impl BuildNetwork {
         if progress.is_cancelled() {
             self.stop(run);
         }
-        self.finished(run).await
+        self.finished(caller, asked).await
     }
 
-    async fn finished(&self, run: OperationId) -> Result<Left, String> {
+    async fn finished(&self, caller: &Caller, asked: Asked) -> Result<Left, String> {
         let state = self
-            .finish(run)
+            .finish(asked.run)
             .await
             .ok_or("This edit waited too long. Give the command again")?;
+        self.audit(caller, "build.edit", asked.details, &state)
+            .await;
         Ok(Left::text(runs::told(&state)))
     }
+
+    /// One record for a bulk edit that has ended, whatever became of it.
+    async fn audit(
+        &self,
+        caller: &Caller,
+        operation: &'static str,
+        mut details: Value,
+        state: &RunState,
+    ) {
+        let error = match state {
+            RunState::Done {
+                number,
+                changed,
+                left,
+            } => {
+                details["result"] = json!("done");
+                details["number"] = json!(number);
+                details["changed"] = json!(changed);
+                details["left"] = json!(left);
+                None
+            }
+            RunState::Cancelled => {
+                details["result"] = json!("cancelled");
+                Some(ErrorCode::Conflict)
+            }
+            // The reason may be a sentence. The builder has read it.
+            _ => {
+                details["result"] = json!("failed");
+                Some(ErrorCode::Internal)
+            }
+        };
+        let event = GameEvent {
+            operation,
+            project: caller.project.clone(),
+            details,
+            error,
+        };
+        self.record(&caller.builder, event).await;
+    }
+}
+
+/// Who gave a command, and where.
+struct Caller {
+    player: Uuid,
+    builder: Principal,
+    project: ProjectRef,
 }
 
 /// What a builder reads before a large edit, and whether it is one.
@@ -687,11 +867,12 @@ fn seed() -> u64 {
 enum Task {
     Wand,
     History,
+    Save(Key),
     Reverse {
         number: Option<u64>,
         undo: bool,
     },
-    Run(OperationId),
+    Run(Asked),
     Edit(Wanted),
     Copy {
         area: Selection,

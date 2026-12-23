@@ -46,6 +46,20 @@ pub enum Operation {
     },
 }
 
+impl Operation {
+    /// One word for logs and records.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Fill(_) => "fill",
+            Self::Replace { .. } => "replace",
+            Self::Outline(_) => "outline",
+            Self::Hollow { .. } => "hollow",
+            Self::Clear => "clear",
+            Self::Paste { .. } => "paste",
+        }
+    }
+}
+
 /// An operation with its blocks checked and its clipboard turned.
 pub(super) struct Ready {
     pub(super) area: Selection,

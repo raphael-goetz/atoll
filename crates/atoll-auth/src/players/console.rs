@@ -408,7 +408,7 @@ impl<const BUILDER: bool> Operation for LinkCharacter<BUILDER> {
         "observe.link"
     };
     const SUMMARY: &'static str = "Create a code that links your staff character";
-    const DESCRIPTION: &'static str = "Returns a command to type in the game with the character you want to use for spectate, teleport and build commands. The game then names your account and asks that player to confirm. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.";
+    const DESCRIPTION: &'static str = "Returns a command to type in the game with your own character. From then on your account can move that character and change its game mode, and the character acts for your account: whoever plays it opens build projects and edits them with your rights. The game names your account and what the link means, and asks the player to confirm. A character that was linked before links meant this needs a new code and confirmation before it can build. The code works once, for five minutes, and replaces an earlier one. Requires your own signed-in staff session.";
     const CAPABILITY: &'static str = if BUILDER { "maps.write" } else { OBSERVE_GRANT };
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -423,7 +423,9 @@ fn link_owner(
     let account: AccountId = ctx.principal.id.parse().map_err(|_| forbidden())?;
     let staff = StaffSession::new(&ctx.principal)?;
     staff.check(tx, account)?;
-    if tx.get(STAFF_LINKS, &account)?.is_some() {
+    // An older link lets the character only observe. Its owner can confirm it
+    // again with the same character.
+    if tx.get(STAFF_LINKS, &account)?.is_some() && links::acts(tx, account)? {
         return Err(conflict("Your account already has a linked character"));
     }
     Ok((network, account, staff))
@@ -535,7 +537,8 @@ pub(super) fn link(
     tx.put(STAFF_CODES, &account, &row, None)?;
     Ok(format!(
         "Link this character to the staff account {} ({})? That account can then move \
-         this character between servers and change its game mode. Type /link confirm \
+         this character between servers and change its game mode. This character acts \
+         for the account: whoever plays it builds with its rights. Type /link confirm \
          only if the account is yours. Otherwise do nothing.",
         staff.display_name, staff.handle
     ))

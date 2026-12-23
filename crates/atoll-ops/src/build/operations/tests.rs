@@ -24,6 +24,7 @@ struct Fake {
     prepared: Mutex<Vec<(OperationId, BuildAction)>>,
     cancelled: Mutex<Vec<OperationId>>,
     file: Mutex<Vec<u8>>,
+    lost: Mutex<Option<LostSession>>,
 }
 
 impl BuildHost for Fake {
@@ -32,6 +33,7 @@ impl BuildHost for Fake {
         _: &Principal,
         _: &ProjectRef,
         action: BuildAction,
+        admit: bool,
     ) -> Result<PreparedRun, ApiError> {
         if self.refuse.load(SeqCst) {
             return Err(ApiError::new(ErrorCode::Forbidden, "Region is protected"));
@@ -39,7 +41,7 @@ impl BuildHost for Fake {
         let run = OperationId::generate();
         self.prepared.lock().unwrap().push((run, action));
         Ok(PreparedRun {
-            run,
+            run: admit.then_some(run),
             revision: self.revision.load(SeqCst).to_string(),
             effect: Effect {
                 area: Some([[0; 3], [1; 3]]),
@@ -63,6 +65,14 @@ impl BuildHost for Fake {
             bytes: self.file.lock().unwrap().clone(),
             notes: Vec::new(),
         })
+    }
+
+    fn unsaved(&self, _: &Principal, _: &ProjectRef) -> Result<LostSession, ApiError> {
+        self.lost
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Nothing is lost"))
     }
 
     fn history(&self, _: &Principal, _: &ProjectRef) -> Result<Vec<HistoryEntry>, ApiError> {
@@ -278,6 +288,8 @@ async fn a_changed_world_or_a_failed_commit_starts_nothing() {
     assert!(result.is_err());
     f.fail_audit.store(false, SeqCst);
     assert!(f.started().await.is_empty());
+    // The failed ones make room at the host.
+    assert!(!f.fake.cancelled.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -343,6 +355,16 @@ async fn grants_and_a_network_are_required() {
             "build.export",
             export,
         ),
+        (
+            f.ctx(SCOPE, &["maps.read", "maps.write", "content.write"]),
+            "build.edit",
+            json!({
+                "map": MapId::generate(),
+                "edit": {"action": "schematic", "asset": "demo:schematics/a.schem",
+                    "to": [0, 64, 0]},
+            }),
+        ),
+        (f.ctx(SCOPE, &["maps.read"]), "build.edits", fill()),
     ] {
         let error = f.plan(&ctx, name, &input).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::Forbidden, "{name}");
@@ -429,4 +451,93 @@ async fn an_uploaded_schematic_is_checked_before_it_enters_the_library() {
             valid
         );
     }
+}
+
+#[tokio::test]
+async fn an_export_that_is_refused_stores_no_bytes() {
+    let f = Fixture::new();
+    let user = f.user();
+    *f.fake.file.lock().unwrap() = schem(3);
+    let input = json!({
+        "map": MapId::generate(),
+        "area": {"from": [0, 0, 0], "to": [2, 1, 2]},
+        "asset": "demo:schematics/a.schem",
+    });
+    let invented = Call {
+        input: input.clone(),
+        mode: Mode::Apply,
+        plan_id: Some(atoll_types::PlanId::generate()),
+    };
+    let result = f.registry.dispatch(&user, "build.export", invented).await;
+    assert!(result.is_err());
+    let hash = BlobId::digest(&schem(3));
+    assert!(!f.store.blobs().contains(hash), "the bytes were stored");
+    f.change(&user.fresh(), "build.export", &input)
+        .await
+        .unwrap();
+    assert!(f.store.blobs().contains(hash));
+}
+
+#[tokio::test]
+async fn a_lost_session_is_given_up_and_the_branch_is_free_again() {
+    let f = Fixture::new();
+    let user = f.user();
+    let maps = MapStore::new(f.store.clone());
+    let initial = maps.stage_new(atoll_world::Generator::Void).unwrap();
+    let map = f
+        .store
+        .write(|tx| Ok(maps.create(tx, SCOPE, "Castle", None, &initial)?.id))
+        .unwrap();
+    let input = json!({"map": map});
+    let refused = f.plan(&user.fresh(), "build.abandon", &input).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::NotFound);
+
+    let workspace = maps.open_workspace(SCOPE, map, "main").unwrap();
+    maps.begin_close(&workspace, "build-1").unwrap();
+    // A copy made now lacks what was built in the session.
+    let clone = json!({"map": map, "branch": "main", "name": "Copy"});
+    let call = Call {
+        input: clone,
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    let plan = f.registry.dispatch(&user, "map.clone", call).await.unwrap();
+    assert!(plan.to_string().contains("last saved revision"), "{plan}");
+
+    *f.fake.lost.lock().unwrap() = Some(LostSession {
+        generation: workspace.generation(),
+        folder: "builds/build-1".into(),
+        at: atoll_types::Timestamp::now(),
+    });
+    // It gives up somebody's work, so it needs the confirmation of a person
+    // who may do that.
+    let call = f
+        .plan(&user.fresh(), "build.abandon", &input)
+        .await
+        .unwrap();
+    let refused = f.registry.dispatch(&user, "build.abandon", call).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+    let grants: Vec<_> = ALL.into_iter().chain(["ops.production"]).collect();
+    let operator = f.ctx(SCOPE, &grants);
+    let mut call = Call {
+        input: input.clone(),
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    let plan = f
+        .registry
+        .dispatch(&operator, "build.abandon", call.clone())
+        .await
+        .unwrap();
+    let plan: Plan = serde_json::from_value(plan).unwrap();
+    call.mode = Mode::Apply;
+    call.plan_id = Some(plan.plan_id);
+    let approved = operator.fresh().with_approval(&plan, &operator.principal);
+    let output = f
+        .registry
+        .dispatch(&approved, "build.abandon", call)
+        .await
+        .unwrap();
+    assert_eq!(output["folder"], "builds/build-1");
+    assert_eq!(maps.writer_generation(SCOPE, map, "main").unwrap(), None);
 }

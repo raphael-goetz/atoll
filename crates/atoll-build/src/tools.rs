@@ -25,7 +25,7 @@ pub(crate) const HELP: &str = "\
 /build fill <blocks> [only], replace <only> <blocks>, outline <blocks>, hollow [walls] [blocks], clear
 /build copy, cut, load <asset>, paste [turn <1-3>] [mirror <x|z>] [noair]
 /build ball <radius> <blocks> [only], column <radius> <height> <blocks> [only]
-/build confirm, cancel, undo [number], redo [number], history";
+/build confirm, cancel, undo [number], redo [number], history, save";
 
 /// A direction in the world.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,6 +112,7 @@ pub(crate) enum Command {
     Undo(Option<u64>),
     Redo(Option<u64>),
     History,
+    Save,
 }
 
 fn number<T: std::str::FromStr>(word: Option<&str>, what: &str) -> Result<T, String> {
@@ -313,6 +314,7 @@ impl Command {
                 }
             }
             "history" => Self::History,
+            "save" => Self::Save,
             _ => return Err(format!("There is no /build {verb}. Try /build help")),
         };
         match words.next() {

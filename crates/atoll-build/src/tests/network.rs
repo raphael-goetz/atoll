@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Mutex, OnceLock, Weak},
 };
 
@@ -11,10 +12,11 @@ use atoll_ops::build::{
 };
 use atoll_store::WriteTransaction;
 use atoll_types::{ApiError, ErrorCode, InstanceId};
+use serde_json::json;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::{BuildNetwork, Pending, Players, Settings};
+use crate::{BuildNetwork, GameEvent, Hosting, Pending, Players, Settings, Slots, UnsavedProject};
 
 /// Connects a bot wherever the host sends its player.
 #[derive(Default)]
@@ -23,6 +25,7 @@ struct Crowd {
     staff: Mutex<HashMap<Uuid, (String, Principal)>>,
     bots: Mutex<HashMap<Uuid, Bot>>,
     told: Mutex<Vec<(Uuid, String)>>,
+    records: Mutex<Vec<(String, GameEvent)>>,
     news: Notify,
 }
 
@@ -65,6 +68,14 @@ impl Players for Crowd {
             let bot = self.bots.lock().unwrap().remove(&player);
             bot.unwrap().disconnect().await.is_ok()
         })
+    }
+
+    fn record(&self, builder: &Principal, event: GameEvent) -> std::result::Result<(), ApiError> {
+        self.records
+            .lock()
+            .unwrap()
+            .push((builder.id.clone(), event));
+        Ok(())
     }
 
     fn tell(&self, player: Uuid, text: String) {
@@ -124,7 +135,11 @@ struct Stage {
 
 impl Stage {
     async fn new() -> Result<Self> {
-        let fixture = Fixture::new()?;
+        Self::on(Fixture::new()?).await
+    }
+
+    /// Start a host on what an earlier one left behind.
+    async fn on(fixture: Fixture) -> Result<Self> {
         let crowd = Arc::new(Crowd::default());
         let settings = Settings {
             root: fixture.root.path().join("instances"),
@@ -161,8 +176,35 @@ impl Stage {
     async fn close(self) -> Result {
         self.task.abort();
         let _ = self.task.await;
-        assert!(self.host.close().await, "a world is still open");
+        assert_eq!(self.host.close().await, Ok(()));
         Ok(())
+    }
+
+    /// End the host as a kill does: nothing is saved.
+    async fn kill(self) -> Fixture {
+        self.task.abort();
+        let _ = self.task.await;
+        self.fixture
+    }
+
+    async fn fill(&self, builder: Uuid, area: Selection, block: &str) -> Result {
+        for (n, [x, y, z]) in [(1, area.min()), (2, area.max())] {
+            self.say(builder, &format!("corner {n} {x} {y} {z}"), "Corner")
+                .await?;
+        }
+        self.say(builder, &format!("fill {block}"), "Done: ")
+            .await?;
+        Ok(())
+    }
+
+    /// The folder of the only session.
+    fn session(&self) -> Result<PathBuf> {
+        Ok(
+            std::fs::read_dir(self.fixture.root.path().join("instances"))?
+                .next()
+                .ok_or("no session")??
+                .path(),
+        )
     }
 }
 
@@ -297,6 +339,37 @@ async fn a_builder_works_with_the_wand_and_commands_while_another_watches() -> R
         .extend([(builder, bot), (watcher, other)]);
     stage.say(builder, "leave", "Back to the lobby").await?;
     stage.say(watcher, "leave", "Back to the lobby").await?;
+
+    // Entering and every bulk edit are on record, with who, where and what.
+    {
+        let records = stage.crowd.records.lock().unwrap();
+        let opened: Vec<_> = records
+            .iter()
+            .filter(|(_, event)| event.operation == "build.open")
+            .map(|(who, event)| (who.as_str(), event.details["role"].as_str().unwrap()))
+            .collect();
+        assert_eq!(opened, [("builder", "builder"), ("viewer", "visitor")]);
+        assert!(records.iter().all(|(_, event)| event.project == project));
+        let (who, first) = records
+            .iter()
+            .find(|(_, event)| event.operation == "build.edit")
+            .ok_or("no record of an edit")?;
+        assert_eq!((who.as_str(), &first.error), ("builder", &None));
+        assert_eq!(
+            first.details,
+            json!({
+                "kind": "fill", "min": area.min(), "max": area.max(), "blocks": 6,
+                "displays": 0, "result": "done", "number": 1, "changed": 6, "left": 0,
+            })
+        );
+        let kinds: Vec<_> = records
+            .iter()
+            .filter_map(|(_, event)| event.details["kind"].as_str())
+            .collect();
+        for kind in ["undo", "redo", "clear", "paste"] {
+            assert!(kinds.contains(&kind), "{kind} is missing in {kinds:?}");
+        }
+    }
     stage.close().await
 }
 
@@ -373,21 +446,19 @@ async fn an_exported_area_is_pasted_turned_and_undone_through_the_operations() -
     };
     let (host, target) = (stage.host.clone(), project.clone());
     let prepared =
-        tokio::task::spawn_blocking(move || host.prepare(&writer(), &target, action)).await??;
+        tokio::task::spawn_blocking(move || host.prepare(&writer(), &target, action, true))
+            .await??;
+    let run = prepared.run.ok_or("the run does not wait")?;
     // East of the origin becomes south of it.
     assert_eq!(prepared.effect.area, Some([[100, 70, 102], [100, 70, 104]]));
     assert_eq!((prepared.effect.blocks, prepared.effect.displays), (2, 1));
-    assert!(matches!(
-        stage.host.run(&writer(), prepared.run)?,
-        RunState::Waiting
-    ));
+    assert!(matches!(stage.host.run(&writer(), run)?, RunState::Waiting));
     let outsider = Principal::new("other", ["maps.read", "maps.write"]);
     assert_eq!(
-        stage.host.run(&outsider, prepared.run).unwrap_err().code,
+        stage.host.run(&outsider, run).unwrap_err().code,
         ErrorCode::NotFound
     );
     // Only the committed request starts it, and a repeated one changes nothing.
-    let run = prepared.run;
     for _ in 0..2 {
         stage
             .fixture
@@ -463,5 +534,241 @@ async fn a_world_left_by_a_stopped_host_opens_from_its_last_revision() -> Result
     stage.say(builder, "leave", "Back to the lobby").await?;
     stage.close().await?;
     assert_eq!(maps.writer_generation("local", map, "main")?, None);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_failed_last_save_is_reported_and_waits_for_an_operator() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let area = Selection::new([0, 70, 0], [1, 70, 0]);
+    stage.fill(builder, area, "stone").await?;
+    let folder = stage.session()?;
+    // The engine refuses to save a world that carries another generation.
+    std::fs::write(folder.join("instance/world/.atoll/generation"), "999")?;
+    stage.say(builder, "leave", "Back to the lobby").await?;
+    let lost = stage.host.close().await.unwrap_err();
+    assert_eq!(
+        lost,
+        [UnsavedProject {
+            name: "Castle".into(),
+            branch: "main".into(),
+            folder: folder.clone(),
+        }]
+    );
+
+    // Neither this host nor a later one takes the branch over.
+    let stage = Stage::on(stage.kill().await).await?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage.say(builder, "open Castle", "build.abandon").await?;
+    let project = ProjectRef {
+        map,
+        branch: "main".into(),
+    };
+    let (host, target) = (stage.host.clone(), project.clone());
+    let session = tokio::task::spawn_blocking(move || host.unsaved(&writer(), &target)).await??;
+    assert_eq!(
+        stage
+            .fixture
+            .root
+            .path()
+            .join(&session.folder)
+            .canonicalize()?,
+        folder.canonicalize()?
+    );
+    let maps = MapStore::new(stage.fixture.store.clone());
+    stage
+        .fixture
+        .store
+        .write(|tx| Ok(maps.abandon_session(tx, "local", map, "main", session.generation)?))?;
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    assert!(folder.join("instance/world").is_dir(), "the files are gone");
+    stage.say(builder, "leave", "Back to the lobby").await?;
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_save_keeps_the_world_open_and_survives_a_kill() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let saved = Selection::new([0, 70, 0], [1, 70, 0]);
+    let lost = Selection::new([0, 72, 0], [1, 72, 0]);
+    stage.fill(builder, saved, "stone").await?;
+    stage.say(builder, "save", "Saved.").await?;
+    // A second save continues from the first one.
+    stage.say(builder, "save", "Saved.").await?;
+    stage.fill(builder, lost, "stone").await?;
+
+    let stage = Stage::on(stage.kill().await).await?;
+    let builder = stage.crowd.join("Creator", writer());
+    let project = ProjectRef {
+        map,
+        branch: "main".into(),
+    };
+    // Reading the history needs no open world.
+    let (host, target) = (stage.host.clone(), project.clone());
+    let history = tokio::task::spawn_blocking(move || host.history(&writer(), &target)).await??;
+    assert_eq!(history.iter().map(|e| e.number).collect::<Vec<_>>(), [1]);
+    assert!(stage.host.servers().borrow().is_empty());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let edit = stage
+        .host
+        .project(&writer(), &project)?
+        .edit(writer())
+        .await?;
+    for (area, state) in [(saved, STONE), (lost, 0)] {
+        let copied = edit
+            .copy(area, Mask::Any, area.min(), Arc::default())
+            .await?;
+        assert_eq!(copied.get([0, 0, 0]).map(|cell| cell.state), Some(state));
+    }
+    drop(edit);
+    stage.say(builder, "leave", "Back to the lobby").await?;
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_visitor_neither_opens_a_project_nor_keeps_it_open() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    let watcher = stage
+        .crowd
+        .join("Reader", Principal::new("viewer", ["maps.read"]));
+    stage
+        .say(watcher, "open Castle", "Nobody builds in this project")
+        .await?;
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    stage.say(watcher, "open Castle", "as a visitor").await?;
+    let grace = Duration::from_secs(60);
+    let now = Instant::now();
+    stage.host.send_visitors_home(now, grace).await;
+    stage.host.send_visitors_home(now + grace, grace).await;
+    assert_eq!(stage.crowd.bots.lock().unwrap().len(), 2);
+
+    stage.say(builder, "leave", "Back to the lobby").await?;
+    let now = Instant::now();
+    stage.host.send_visitors_home(now, grace).await;
+    assert_eq!(stage.crowd.bots.lock().unwrap().len(), 1);
+    // The host's own poll may have been the first to see the builder gone.
+    stage
+        .host
+        .send_visitors_home(now + grace + WAIT, grace)
+        .await;
+    stage
+        .crowd
+        .hears(watcher, "The last builder has left")
+        .await?;
+    assert!(stage.crowd.bots.lock().unwrap().is_empty());
+    let fixture = {
+        assert_eq!(stage.host.close().await, Ok(()));
+        stage.kill().await
+    };
+    let maps = MapStore::new(fixture.store.clone());
+    assert_eq!(maps.writer_generation("local", map, "main")?, None);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_world_near_the_largest_size_takes_undo_but_no_new_edit() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let area = Selection::new([0, 70, 0], [1, 70, 0]);
+    stage.fill(builder, area, "stone").await?;
+    let filler = stage.session()?.join("instance/world/filler");
+    std::fs::File::create(&filler)?.set_len(1000 << 20)?;
+    stage
+        .say(builder, "fill dirt", "largest size that can be saved")
+        .await?;
+    stage.say(builder, "undo", "Edit 1 undone").await?;
+    std::fs::remove_file(filler)?;
+    stage.say(builder, "fill dirt", "Done: 2 changes").await?;
+
+    // Two edits of one caller may wait for their start. A third takes no
+    // place from them, and one that is only checked needs none.
+    let project = ProjectRef {
+        map,
+        branch: "main".into(),
+    };
+    let prepare = async |admit| {
+        let (host, target) = (stage.host.clone(), project.clone());
+        let action = BuildAction::Edit {
+            edit: BuildEdit::Fill {
+                area: Area {
+                    from: area.min(),
+                    to: area.max(),
+                },
+                pattern: "glass".into(),
+                mask: None,
+            },
+            file: None,
+            seed: 0,
+        };
+        tokio::task::spawn_blocking(move || host.prepare(&writer(), &target, action, admit))
+            .await
+            .unwrap()
+    };
+    let first = prepare(true).await?.run.ok_or("no run")?;
+    let second = prepare(true).await?.run.ok_or("no run")?;
+    assert_eq!(prepare(true).await.unwrap_err().code, ErrorCode::Conflict);
+    assert!(prepare(false).await?.run.is_none());
+    for run in [first, second] {
+        assert!(matches!(stage.host.run(&writer(), run)?, RunState::Waiting));
+        stage.host.cancel(&writer(), run)?;
+    }
+    stage.say(builder, "leave", "Back to the lobby").await?;
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_opens_no_more_worlds_than_its_limit() -> Result {
+    let fixture = Fixture::new()?;
+    let slots = Slots::new(1);
+    let project = |map| {
+        Project::hosted(
+            fixture.store.clone(),
+            fixture.root.path().join("instances"),
+            "local".into(),
+            map,
+            "main".into(),
+            Physics::default(),
+            GRACE,
+            Hosting {
+                slots: Some(slots.clone()),
+                ..Hosting::default()
+            },
+        )
+    };
+    let first = project(fixture.create("First", Generator::Void)?);
+    let second = project(fixture.create("Second", Generator::Void)?);
+    let visit = first.visit(writer(), id("Creator")).await?;
+    let refused = second.visit(writer(), id("Creator")).await.err();
+    assert!(
+        matches!(refused, Some(Error::Full { limit: 1 })),
+        "{refused:?}"
+    );
+    drop(visit);
+    let now = Instant::now();
+    first.evict_idle(now).await?;
+    first.evict_idle(now + GRACE).await?;
+    second.visit(writer(), id("Creator")).await?;
     Ok(())
 }

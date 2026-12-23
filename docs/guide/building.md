@@ -11,23 +11,59 @@ network started with `atoll up`; there is no server to add.
 2. Link your account to your character. Create a code while signed in to
    Studio, type it in the game and confirm with `/link confirm`. The operation
    is `build.link`. Studio has a button for it only in its staff area, which
-   needs the right to observe players.
+   needs the right to observe players. A link means two things: your account
+   can move that character and change its game mode, and the character acts for
+   your account. Whoever plays it builds with your rights, so link only a
+   character that nobody else uses. A character that was linked before links
+   meant this cannot build. Create a new code and confirm again.
 3. Type `/build list`, then `/build open Castle`. A name with spaces goes into
    double quotes: `/build open "Old Town"`. A second word names a branch, the
    default is `main`.
 
 The first visit starts the world, which takes a few seconds. `/build leave`
-brings you back to the lobby. The world is saved as a new revision of the map
-about a minute after the last builder has left and the last edit has ended.
-Until then other changes to that branch are refused.
+brings you back to the lobby.
 
-Someone who may only read the map can enter and look around.
+Someone who may only read the map can enter and look around while a builder is
+inside. A minute after the last builder has left, visitors go back to the
+lobby and the project closes.
+
+A host has at most eight projects open at a time. If you read that eight are
+open, wait until one closes.
+
+## When your work is saved
+
+A save makes a new revision of the map. It happens
+
+- every five minutes while the project is open,
+- when a builder types `/build save`,
+- about a minute after the last builder has left and the last edit has ended.
+
+If the server crashes or loses power, you lose what was built since the last
+of these saves, by hand and with commands. Type `/build save` after work that
+you do not want to do twice. The game stands still while the world is copied,
+which you may notice in a large one.
+
+While a project is open, nobody can change the metadata, the regions or the
+dependencies of its branch, or archive the map. Such a change is refused and
+names the open build session. A branch or copy of the map made meanwhile holds
+the last saved state, and its plan says so.
+
+If the last save of a project fails, the project stays closed, so that nobody
+builds on without the lost work. The files are kept. Somebody with the right
+to change production decides with the operation `build.abandon`, which opens
+the project again from its last saved revision and names the folder with the
+rest. `atoll up` names such projects and their folders when it stops, and ends
+with an error.
+
+A map can hold 1 GiB and 32,768 files. At nine tenths of either, commands that
+write are refused. Undo still works. Blocks that you place by hand are not
+stopped, so make room before you go on.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `/build wand` | Gives you the selection wand. Left click sets corner 1, right click corner 2. The block stays as it is, and the chat shows the selected size. |
+| `/build wand` | Gives you the selection wand. Left click sets corner 1, right click corner 2. The block stays as it is, and the chat shows the selected size. It does not work for visitors, nor for a builder whom a [closed region](#regions-that-are-closed-to-you) keeps from building by hand: use `/build corner`. |
 | `/build corner 1` or `2` | Sets a corner where you stand, or at `x y z`. |
 | `/build area` | Shows the selection. |
 | `/build grow 5 up` | Moves one side out. Without a direction, all sides. |
@@ -45,6 +81,7 @@ Someone who may only read the map can enter and look around.
 | `/build column 3 10 stone` | Writes an upright column of radius 3 and height 10 on that block. The height is 1 to 64. |
 | `/build undo`, `/build redo` | Takes back your last edit, or repeats it. Add the number of an older one. |
 | `/build history` | Lists your last ten edits and their numbers. |
+| `/build save` | Saves the project now, for everybody in it. |
 | `/build cancel` | Stops a running edit and takes back what it wrote, or drops one that waits. |
 | `/build confirm` | Writes an edit that waits. |
 
@@ -101,12 +138,21 @@ everywhere else with these commands. An edit whose area touches the region is
 refused as a whole and changes nothing, also if only a corner touches it.
 
 By hand you cannot build in such a map at all, not even far from the region.
-A block placed by hand can change its neighbors, across the border too.
+A block placed by hand can change its neighbors, across the border too. The
+wand does not work either. Set the corners with `/build corner`.
+
+## What is on record
+
+The audit log has an entry for every project you enter and for every edit you
+make with a command: who, which project, what kind, where, how many blocks and
+how it ended. **Blocks that you place or break by hand are not recorded.**
 
 ## Without the game
 
 The same edits are operations for Studio, the command line and agents:
 `build.edit`, `build.undo`, `build.redo`, `build.cancel`, `build.history`,
 `build.run` for the progress and `build.export`, which saves an area as a
-schematic in the asset library. Your history is the same in both places. See
+schematic in the asset library. Your history is the same in both places.
+`build.edits` lists the edits of all builders for those who may read the audit
+log. See
 the [API reference](../api/README.md#build-projects).

@@ -313,6 +313,11 @@ impl Journal {
         Ok(is_unfinished(&self.world)?)
     }
 
+    /// Whether this world is close to the largest size that can be saved.
+    pub fn is_nearly_full(&self) -> Result<bool> {
+        Ok(atoll_world::nearly_full(&self.world)?)
+    }
+
     /// The edit this world holds a part of, if any.
     pub fn unfinished(&self) -> Result<Option<Unfinished>> {
         let folder = self.folder();
@@ -418,6 +423,21 @@ impl Journal {
         };
         Ok((row, batches, skipped))
     }
+}
+
+/// An entry of the index as the last revision has it, or the open world of the
+/// writer generation `live`. An edit that was lost with its world is absent,
+/// and an undo or redo that was lost did not happen.
+pub(crate) fn current(mut row: EditRow, live: Option<u64>) -> Option<EditRow> {
+    if !row.published && Some(row.generation) != live {
+        return None;
+    }
+    if let Some(last) = row.switched
+        && Some(last.generation) != live
+    {
+        row.state = last.before;
+    }
+    matches!(row.state, EditState::Done | EditState::Undone).then_some(row)
 }
 
 /// Whether a world holds a part of an edit and must not be published.

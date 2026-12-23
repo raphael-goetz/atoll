@@ -247,13 +247,14 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let drained = timeout(Duration::from_secs(30), drain(&registry, &seed, &mut node))
         .await
         .unwrap_or_else(|_| Err(unavailable("Timed out waiting for instance exit reports")));
-    let saved = if builds.close().await {
-        Ok(())
-    } else {
-        Err(unavailable(
-            "A build world could not be saved. Its files stay in the data directory",
-        ))
-    };
+    let saved = builds
+        .close()
+        .await
+        .map_err(|projects| build::unsaved(&projects));
+    if let Err(error) = &saved {
+        // Another failure may win below, and this one must not get lost.
+        tracing::error!("{}", error.message);
+    }
     let stopped = node.stop().await;
     if stopped.is_err() {
         // Nothing here can stop a server that outlived its monitor.

@@ -9,24 +9,28 @@ use std::{
 use atoll_ops::{
     Principal,
     build::{
-        Area, BuildAction, BuildEdit, BuildHost, Effect, ExportedArea, HistoryEntry, Placement,
-        PreparedRun, ProjectRef, RunState,
+        Area, BuildAction, BuildEdit, BuildHost, Effect, ExportedArea, HistoryEntry, LostSession,
+        Placement, PreparedRun, ProjectRef, RunState,
     },
 };
 use atoll_pumpkin::{export_display, state_from_name, state_name};
-use atoll_store::edits::{EditRow, EditState};
+use atoll_store::{
+    Storage,
+    edits::{self, EditRow, EditState},
+};
 use atoll_types::{ApiError, ErrorCode, OperationId};
-use atoll_world::{DATA_VERSION, chunk::schematic::Schematic};
+use atoll_world::{DATA_VERSION, MapStore, chunk::schematic::Schematic};
 use tokio::{runtime::Handle, task::spawn_blocking};
 
-use super::{BuildNetwork, api_error, locked, sentence};
+use super::{BuildNetwork, Key, api_error, locked, sentence};
 use crate::{
     Edit, Error,
-    apply::Progress,
+    apply::{Outcome, Progress},
     edit::{
         Clipboard, Conflict, EditError, Limits, Mask, Omitted, Operation, Pattern, PhysicsPolicy,
         Plan, Prepared, Revision, Selection, Transform, schematic_from_clipboard,
     },
+    journal::current,
     syntax,
 };
 
@@ -34,8 +38,9 @@ use crate::{
 const WAITING: Duration = Duration::from_secs(60);
 /// How long the result of a run can be read.
 const REMEMBERED: Duration = Duration::from_secs(600);
-/// Checked edits of one caller. They hold every changed block, so a new one
-/// replaces the oldest.
+/// Admitted edits of one caller that have not started. They hold every changed
+/// block, so a further one is refused. One that is admitted has an audit
+/// record or gets it at this moment, so none of them may make room.
 const PER_CALLER: usize = 2;
 
 /// What a run will write.
@@ -290,22 +295,30 @@ async fn check_edit(
 
 impl BuildNetwork {
     /// Keep a checked edit until somebody starts it.
-    pub(super) fn wait(&self, caller: &Principal, edit: Edit, step: Prepared) -> OperationId {
+    pub(super) fn wait(
+        &self,
+        caller: &Principal,
+        edit: Edit,
+        step: Prepared,
+    ) -> Result<OperationId, ApiError> {
         self.keep(caller, edit, Step::Apply(Box::new(step)))
     }
 
-    fn keep(&self, caller: &Principal, edit: Edit, step: Step) -> OperationId {
+    fn keep(&self, caller: &Principal, edit: Edit, step: Step) -> Result<OperationId, ApiError> {
         let run = OperationId::generate();
         let caller = owner(caller);
         let mut runs = locked(&self.runs);
-        let mut waiting: Vec<_> = runs
-            .iter()
-            .filter(|(_, run)| run.caller == caller && matches!(run.phase, Phase::Waiting(..)))
-            .map(|(id, run)| (run.at, *id))
-            .collect();
-        waiting.sort_unstable();
-        for (_, id) in waiting.iter().rev().skip(PER_CALLER - 1) {
-            runs.remove(id);
+        let waiting = runs
+            .values()
+            .filter(|run| run.caller == caller && matches!(run.phase, Phase::Waiting(..)))
+            .count();
+        if waiting >= PER_CALLER {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                format!(
+                    "{waiting} of your edits wait for their start or for /build confirm. Try again when one has started"
+                ),
+            ));
         }
         runs.insert(
             run,
@@ -316,7 +329,7 @@ impl BuildNetwork {
                 at: Instant::now(),
             },
         );
-        run
+        Ok(run)
     }
 
     /// Start a waiting run on a task of its own. Repeating it does nothing.
@@ -344,11 +357,7 @@ impl BuildNetwork {
                 Step::Redo(number) => edit.redo(number, progress).await,
             };
             let state = match result {
-                Ok(outcome) => RunState::Done {
-                    number: outcome.number,
-                    changed: outcome.changed,
-                    left: outcome.conflicts.len() as u64,
-                },
+                Ok(outcome) => done(&outcome),
                 Err(Error::Cancelled) => RunState::Cancelled,
                 Err(Error::RolledBack { cause, conflicts })
                     if matches!(*cause, Error::Cancelled) =>
@@ -454,6 +463,7 @@ impl BuildHost for BuildNetwork {
         caller: &Principal,
         project: &ProjectRef,
         action: BuildAction,
+        admit: bool,
     ) -> Result<PreparedRun, ApiError> {
         let edit = self.enter(caller, project)?;
         let handle = Handle::current();
@@ -503,7 +513,12 @@ impl BuildHost for BuildNetwork {
             }
         };
         Ok(PreparedRun {
-            run: self.keep(caller, edit, step),
+            // A plan holds nothing: its apply checks the world again.
+            run: if admit {
+                Some(self.keep(caller, edit, step)?)
+            } else {
+                None
+            },
             revision: revision_text(&revision),
             effect,
         })
@@ -545,11 +560,57 @@ impl BuildHost for BuildNetwork {
         caller: &Principal,
         project: &ProjectRef,
     ) -> Result<Vec<HistoryEntry>, ApiError> {
-        let edit = self.enter(caller, project)?;
-        let rows = Handle::current()
-            .block_on(edit.history())
-            .map_err(api_error)?;
-        Ok(rows.into_iter().map(entry).collect())
+        // The index in the store has it all, so no world opens for this.
+        self.readable(caller, project).map_err(api_error)?;
+        let key = Key {
+            scope: caller.scope.clone(),
+            project: project.clone(),
+        };
+        let open = locked(&self.projects)
+            .get(&key)
+            .map(|entry| entry.project.clone());
+        let live = match open {
+            Some(open) if Handle::current().block_on(open.is_open()) => {
+                MapStore::new(self.store.clone())
+                    .writer_generation(&key.scope, project.map, &project.branch)
+                    .map_err(ApiError::from)?
+            }
+            _ => None,
+        };
+        let branch = (key.scope, project.map.to_string(), project.branch.clone());
+        let rows = self
+            .store
+            .read(|tx| edits::list(tx, &branch))
+            .map_err(ApiError::from)?;
+        Ok(rows
+            .into_iter()
+            .filter(|(_, row)| row.actor == caller.id)
+            .filter_map(|(number, row)| Some(entry((number, current(row, live)?))))
+            .collect())
+    }
+
+    fn unsaved(&self, caller: &Principal, project: &ProjectRef) -> Result<LostSession, ApiError> {
+        // A save that still runs holds the project, and ends the note itself.
+        let project = self.project(caller, project).map_err(api_error)?;
+        let note = Handle::current()
+            .block_on(project.unsaved())
+            .map_err(api_error)?
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    "No failed save of this project waits for a decision",
+                )
+            })?;
+        Ok(LostSession {
+            generation: note.generation,
+            folder: self
+                .settings
+                .root
+                .file_name()
+                .map(|root| format!("{}/{}", root.to_string_lossy(), note.folder))
+                .unwrap_or(note.folder),
+            at: note.at,
+        })
     }
 
     fn run(&self, caller: &Principal, run: OperationId) -> Result<RunState, ApiError> {
@@ -560,6 +621,15 @@ impl BuildHost for BuildNetwork {
         self.state(caller, run)?;
         self.stop(run);
         Ok(())
+    }
+}
+
+/// The state of a run that came to its end.
+pub(super) fn done(outcome: &Outcome) -> RunState {
+    RunState::Done {
+        number: outcome.number,
+        changed: outcome.changed,
+        left: outcome.conflicts.len() as u64,
     }
 }
 
