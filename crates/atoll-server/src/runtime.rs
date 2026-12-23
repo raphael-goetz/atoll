@@ -160,6 +160,11 @@ async fn serve(
     report.participant_limit = required.participant_limit;
     report.capabilities = capabilities(&server, required, items.is_some())?;
     crate::console::announce(&mut report.capabilities);
+    if let Some(distro) = server.distro {
+        // The applied runtime profile, visible in the instance status.
+        let name = format!("{distro:?}").to_ascii_lowercase();
+        report.capabilities.insert(format!("distro.{name}"));
+    }
     if server.arena.is_some() {
         report.capabilities.insert(ARENA_CAPABILITY.into());
     }
@@ -255,11 +260,13 @@ async fn serve(
         Engine::start(server).await
     }
     .context("starting server")?;
+    let staged = prepared.as_ref().map(items::Prepared::source);
     let mut engine = items::install(engine, prepared, Some(report)).await?;
     staff.serve(&engine);
-    crate::blocks::install(&engine, pinned.as_ref())?;
-    actors.hud = crate::hud::install(&engine, pinned.as_ref())?;
-    actors.menu = crate::menus::install(&engine, pinned.as_ref(), games.clone())?;
+    crate::blocks::install(&engine, pinned.as_ref(), staged.as_deref())?;
+    actors.hud = crate::hud::install(&engine, pinned.as_ref(), staged.as_deref())?;
+    actors.menu =
+        crate::menus::install(&engine, pinned.as_ref(), staged.as_deref(), games.clone())?;
     // Engine::start waits for the first complete tick. Require a second
     // completed boundary so the rate sample has an actual interval.
     let driver = games.as_ref().map(|games| games.spawn(engine.commands()));

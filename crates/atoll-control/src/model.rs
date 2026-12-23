@@ -150,6 +150,10 @@ pub struct Group {
     pub counter: Option<crate::scaling::CounterPolicy>,
     /// Optional time-bounded manual target.
     pub manual: Option<Override>,
+    /// Kraken environment whose current release the group follows. Absent
+    /// means the template revision's own content pin, which may be none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<crate::ContentPolicy>,
 }
 
 /// The controller's instruction for one process lifetime.

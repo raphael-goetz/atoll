@@ -535,6 +535,9 @@ impl Play {
                 }
                 self.emit(BotEvent::EntitiesRemoved(ids));
             }
+            PlayPacket::OtherSpawned { entity_id, kind } => {
+                self.emit(BotEvent::OtherSpawned { entity_id, kind });
+            }
             PlayPacket::DisplaySpawned {
                 entity_id,
                 uuid,

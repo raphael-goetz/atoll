@@ -61,7 +61,9 @@ full brightness and hosts several matches, see [Hosting arena matches](#hosting-
 special, world generation and spawner populations. Explicit summons and saved
 mobs have separate lifecycles. Player movement, collision and projectiles stay
 available with environmental updates disabled. The host command queue stays
-available when game commands are disabled.
+available when game commands are disabled. The
+[operator console](../../crates/atoll-pumpkin/src/console.rs) then still
+answers `list` and `say`.
 
 The [server features](../../crates/atoll-server/Cargo.toml) select the
 [adapter features](../../crates/atoll-pumpkin/Cargo.toml). The static build

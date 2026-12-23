@@ -11,7 +11,7 @@ use serde_json::json;
 use super::{BLOCK, FONT, HUD, ITEM};
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
-const SOUND: &str = "atoll.sound";
+pub(super) const SOUND: &str = "atoll.sound";
 
 fn key(row: &RevisionMetadata) -> Result<Key> {
     row.key

@@ -50,6 +50,7 @@ pub struct Compiler {
     definitions: HashMap<String, HashMap<u32, Arc<Definition>>>,
     required: BTreeMap<ContentId, String>,
     packs: BTreeMap<Uuid, String>,
+    external_packs: bool,
     pub(crate) gameplay_schemas: BTreeMap<String, crate::Schema>,
 }
 
@@ -75,6 +76,7 @@ impl Compiler {
             definitions: HashMap::new(),
             required: BTreeMap::new(),
             packs: BTreeMap::new(),
+            external_packs: false,
             gameplay_schemas: BTreeMap::new(),
         }
     }
@@ -166,6 +168,27 @@ impl Compiler {
         }
         self.packs.insert(uuid, name.into());
         Ok(())
+    }
+
+    /// Accept visual definitions without a required pack. For a consumer
+    /// whose sessions get their packs from another party, which also checks
+    /// their application: a game server behind the proxy reads items, blocks,
+    /// fonts and HUDs but never offers a pack itself.
+    pub fn external_packs(&mut self) {
+        self.external_packs = true;
+    }
+
+    /// Schema families this consumer can compile. Derive its grant from
+    /// these, so that the grant never permits what the consumer rejects.
+    pub fn schemas(&self) -> impl Iterator<Item = &str> {
+        self.definitions.keys().map(String::as_str)
+    }
+
+    /// Whether this consumer accepts the complete projection, without
+    /// staging it. The host that hands out a projection asks this first.
+    pub fn check(&self, snapshot: &Snapshot, capabilities: &BTreeSet<String>) -> Result<()> {
+        self.prepare(snapshot, capabilities, HashMap::new(), None)
+            .map(drop)
     }
 
     fn compile(
@@ -287,12 +310,17 @@ impl Compiler {
                     .to_string()
                     .parse::<BlobId>()
                     .map_err(|_| field_error(id, "/pack", "invalid game pack digest"))?;
-                if !self
+                let required = self
                     .packs
                     .values()
                     .filter_map(|name| snapshot.artifacts.get(name))
-                    .any(|digest| *digest == expected)
-                {
+                    .any(|digest| *digest == expected);
+                let external = self.external_packs
+                    && snapshot
+                        .artifacts
+                        .values()
+                        .any(|digest| *digest == expected);
+                if !required && !external {
                     return Err(field_error(
                         id,
                         "/pack",
@@ -307,7 +335,7 @@ impl Compiler {
                 .as_ref()
                 .is_some_and(|e| e.definition.boundary == Boundary::PackReady)
         });
-        if has_visuals && self.packs.is_empty() {
+        if has_visuals && self.packs.is_empty() && !self.external_packs {
             return Err(invalid("declare the required packs for visual content"));
         }
         let mut packs = BTreeMap::new();
@@ -627,6 +655,12 @@ impl View {
         self.assets.as_ref()?.artifact(name)
     }
 
+    /// Release of the effective artifact bundle. After an offline restore
+    /// this is the release of every definition in the view.
+    pub fn release(&self) -> Option<ReleaseId> {
+        self.assets.as_ref()?.release
+    }
+
     /// Exact release of this dependent set, even during partial activation.
     pub fn release_for(&self, id: ContentId) -> Option<ReleaseId> {
         self.source(id)?.release
@@ -829,6 +863,36 @@ mod tests {
     #[derive(Deserialize)]
     struct Payload {
         number: u64,
+    }
+
+    #[test]
+    fn a_server_view_keeps_visuals_that_the_proxy_delivers() -> Result<()> {
+        let caps = BTreeSet::new();
+        let id = ContentId::generate();
+        let rows = [row(id, "model", 1, None)];
+        let mut compiler = Compiler::default();
+        compiler.register::<Value>("model", 1, Boundary::PackReady)?;
+        let snapshot = |rows: &[ContentRevision]| Snapshot {
+            cursor: Cursor {
+                generation: 1,
+                projection: BlobId::digest(b"server"),
+                digest: BlobId::digest(&[]),
+            },
+            release: Some(ReleaseId::generate()),
+            published_at: Timestamp::now(),
+            compatibility: Compatibility::default(),
+            entries: rows.iter().map(|r| (r.id, r.clone())).collect(),
+            artifacts: BTreeMap::new(),
+        };
+        let prepare = |c: &Compiler| c.prepare(&snapshot(&rows), &caps, HashMap::new(), None);
+        assert!(prepare(&compiler).is_err());
+        compiler.external_packs();
+        let mut runtime = Runtime::default();
+        runtime.restore(prepare(&compiler)?)?;
+        let view = runtime.view().unwrap();
+        assert!(view.get::<Value>(id).is_some());
+        assert!(view.offer(SESSION).is_none());
+        Ok(())
     }
 
     fn compiler() -> Result<Compiler> {

@@ -196,6 +196,29 @@ pub fn bindings(
         .unwrap_or_default())
 }
 
+/// Bind a path without the upload pipeline.
+#[cfg(test)]
+pub(crate) fn bind(store: &atoll_store::Store, scope: &str, path: &str, bytes: &[u8]) -> BlobId {
+    use atoll_store::{Storage, WriteTransaction};
+
+    let hash = store.blobs().put(bytes).unwrap();
+    let summary = AssetSummary {
+        path: path.into(),
+        hash,
+        kind: AssetKind::Texture,
+        used_as: AssetUse::Texture,
+        size: bytes.len() as u64,
+    };
+    store
+        .write(|tx| {
+            let mut index = tx.get(INDEX, scope)?.map(|r| r.value).unwrap_or_default();
+            index.paths.insert(path.into(), summary.clone());
+            tx.put(INDEX, scope, &index, None)
+        })
+        .unwrap();
+    hash
+}
+
 /// Assets of a scope that fit one use, newest path order, bounded.
 pub fn library(
     tx: &impl ReadTransaction,

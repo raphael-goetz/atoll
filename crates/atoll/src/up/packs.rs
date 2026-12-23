@@ -1,5 +1,7 @@
 //! A single trusted network, catalog and address for Studio and Java.
-//! Lobby offers never change the release used by routing or server content.
+//! A server that follows Kraken content offers its own release's pack. An
+//! explicit lobby offer replaces that pack on the bundled lobby, never the
+//! release of routing or content.
 use std::{net::SocketAddr, sync::Arc};
 
 use atoll_api::{Api, PackObservations, PublicBaseUrl, packs::PackLimits};
@@ -51,12 +53,20 @@ pub(super) async fn configure(
         tokio::task::spawn_blocking(move || catalog.get(&network, release, Target::Java26_4_1))
             .await
             .map_err(|_| unavailable("Pack lookup worker stopped"))??;
+        tracing::warn!(
+            %release,
+            "--lobby-pack is set: the lobby offers this pack, and packs of published content are not offered there"
+        );
     }
     let observations = PackObservations::new(seed.network_id);
     let service = service
         .with_pack_host(base.clone(), PackLimits::default())
         .with_pack_observations(observations.clone());
     let mut config = PackConfig::new(host, scope, base);
+    let (catalog, network) = (store.clone(), seed.network_id);
+    config.packless = Some(Arc::new(move |release| {
+        atoll_ops::follow::needs_pack(&catalog, network, release).is_ok_and(|needed| !needed)
+    }));
     config.lobby_pack = lobby.map(|id| (seed.group_id, id));
     config.observe = Some(Arc::new(move |event| match event.change {
         Change::Action(action) => observations.action(event.offer, action),

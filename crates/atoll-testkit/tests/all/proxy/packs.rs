@@ -647,6 +647,63 @@ async fn live_replacement_is_per_viewer_and_a_failed_reload_enters_limbo() -> Re
     .await
 }
 
+/// A player declines a pack that is offered while they play. Nobody loses
+/// their connection: an optional pack leaves them on the server with the pack
+/// they had, a required one moves them to the waiting room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn declining_during_play_keeps_the_old_pack_or_enters_limbo() -> Result {
+    for required in [false, true] {
+        forwarded(async |server, key| {
+            let root = tempfile::tempdir()?;
+            let store = Store::open(root.path())?;
+            let a = publish_base(&store, true)?;
+            let b = publish(&store, required, "updated", None)?;
+            let (edge, mut directory, events) = serve(
+                key,
+                &store,
+                vec![backend("lobby", server, a)],
+                Default::default(),
+                WAIT,
+            )
+            .await?;
+            let mut bot =
+                Bot::connect(edge.addr, script("Refuses", vec![vec![Status::Loaded]])).await?;
+            let old = push(&mut bot, false).await?;
+            gate(server, &bot, |g| g.base_usable(a)).await?;
+            directory.replace(Snapshot::new(2, vec![backend("lobby", server, b)])?)?;
+            if required {
+                pop(&mut bot, true, old.uuid).await?;
+            }
+            let next = push(&mut bot, true).await?;
+            assert_eq!(next.required, required);
+            bot.respond_pack(next.uuid, Status::Declined).await?;
+            pop(&mut bot, true, next.uuid).await?;
+            if required {
+                bot.wait_for(|event| matches!(event, BotEvent::Reconfigured { .. }), WAIT)
+                    .await?;
+                bot.wait_for(
+                    |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Reconnect")),
+                    WAIT,
+                )
+                .await?;
+                assert_eq!(events.activations(bot.uuid(), b), 0);
+            } else {
+                // Still in play on the same server, without the new pack.
+                chat_echo(&mut bot, "still here").await?;
+                let current = gate(server, &bot, |g| g.release == b && g.ready).await?;
+                assert!(!current.base_usable(b));
+                assert!(!events.all().iter().any(|e| {
+                    e.change == Change::Action(Action::Pop(old.uuid))
+                }));
+            }
+            bot.disconnect().await?;
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actors_require_the_optional_base_on_each_connection() -> Result {
     use atoll_model::{RigNode, RuntimeDisplay, RuntimeRig, rig::Rig};

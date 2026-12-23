@@ -240,6 +240,7 @@ impl Scenario {
                 policy: Some(Policy::Fixed { replicas }),
                 placement: None,
                 capacity: None,
+                follow: None,
             },
         )
         .unwrap()

@@ -244,6 +244,14 @@ pub enum BotEvent {
         /// Anchor coordinates.
         position: [f64; 3],
     },
+    /// An entity other than a player or an item display entered view, such as
+    /// a mob, a dropped item or a projectile.
+    OtherSpawned {
+        /// Entity ID within this world.
+        entity_id: i32,
+        /// Vanilla entity key without namespace, such as `slime`.
+        kind: &'static str,
+    },
     /// Item display fields changed.
     DisplayData {
         /// Entity ID within this world.

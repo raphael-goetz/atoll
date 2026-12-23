@@ -65,6 +65,9 @@ pub const FONT: &str = "atoll.font";
 pub const HUD: &str = "atoll.hud";
 /// Custom mob with stats, hitboxes, goals, drops and spawn rules.
 pub const MOB: &str = "atoll.mob";
+/// Schemas whose definitions become part of a Java pack. A release without
+/// any of them needs no pack.
+pub const PACK_SCHEMAS: [&str; 4] = [FONT, HUD, BLOCK, ITEM];
 /// Localized rich text with an entry-specific signature.
 pub const MESSAGE: &str = "atoll.message";
 /// Per-viewer sidebar.

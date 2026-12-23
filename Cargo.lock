@@ -337,6 +337,7 @@ dependencies = [
  "atoll-auth",
  "atoll-client",
  "atoll-control",
+ "atoll-kraken",
  "atoll-mcp",
  "atoll-moderation",
  "atoll-node",
@@ -543,6 +544,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "ulid",
  "uuid",
 ]
@@ -724,6 +726,7 @@ dependencies = [
  "atoll-auth",
  "atoll-client",
  "atoll-control",
+ "atoll-kraken",
  "atoll-ops",
  "atoll-store",
  "atoll-types",

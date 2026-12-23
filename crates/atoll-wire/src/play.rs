@@ -141,6 +141,13 @@ pub enum PlayPacket {
         /// Anchor in blocks, in X, Y, Z order.
         position: [f64; 3],
     },
+    /// An entity other than a player or an item display entered view.
+    OtherSpawned {
+        /// World-local entity ID.
+        entity_id: i32,
+        /// Vanilla entity key without namespace, such as `slime`.
+        kind: &'static str,
+    },
     /// Item display fields of an entity data update.
     DisplayData {
         /// World-local entity ID.
@@ -355,7 +362,13 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
                 });
             }
             if spawn.r#type.0 != i32::from(EntityType::PLAYER.id) {
-                return Ok(PlayPacket::Other);
+                let kind = u16::try_from(spawn.r#type.0)
+                    .ok()
+                    .and_then(EntityType::from_raw);
+                return Ok(PlayPacket::OtherSpawned {
+                    entity_id: spawn.entity_id.0,
+                    kind: kind.map_or("unknown", |kind| kind.resource_name),
+                });
             }
             PlayPacket::EntitySpawned {
                 entity_id: spawn.entity_id.0,

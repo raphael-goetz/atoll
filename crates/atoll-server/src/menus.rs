@@ -551,16 +551,18 @@ impl State {
 }
 
 /// Start the menu runtime for the pinned release. Item icons and window
-/// backgrounds come from the release's registry artifact.
+/// backgrounds come from the release's registry artifact, or from `staged`,
+/// the verified registry of its Java build.
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
+    staged: Option<&[u8]>,
     games: Option<Arc<MatchGames>>,
 ) -> Result<Commands> {
     let Some((view, _)) = active else {
         return Ok(Commands::default());
     };
-    let registry = view.artifact(REGISTRY_ARTIFACT);
+    let registry = view.artifact(REGISTRY_ARTIFACT).or(staged);
     let items = registry
         .map(release_registries)
         .transpose()
@@ -701,12 +703,17 @@ impl Commands {
 #[cfg(test)]
 mod tests {
     use atoll_game_host::{Capability, GameManifest, HostPolicy, testing};
+    use atoll_kraken::builtin::MESSAGE;
+    use atoll_pack::compiler::{CompileOptions, Target, compile};
     use atoll_pumpkin::{Distro, Engine, EngineConfig, MatchTemplate, WorldKind};
+    use atoll_store::{Storage, Store};
     use atoll_testkit::{Bot, BotEvent, BotOptions};
+    use atoll_types::NetworkId;
     use atoll_wire::menus::{ClickMode, WindowPacket, WindowStack};
     use tokio::time::{Instant, sleep, timeout};
 
     use super::*;
+    use crate::content::{self, support};
 
     const WAIT: Duration = Duration::from_secs(20);
 
@@ -837,6 +844,238 @@ mod tests {
             sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(engine.online_players().len(), count);
+    }
+
+    // A managed server's snapshot has no registry artifact of its own; the
+    // verified registry of the release's Java build supplies the icons.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_release_without_the_artifact_takes_icons_from_its_java_build() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path().join("instance");
+        let store = Store::open(root.path().join("publisher"))?;
+        let model = store
+            .blobs()
+            .put(br#"{"parent":"minecraft:item/generated"}"#)?;
+        let item = ContentId::generate();
+        let set = serde_json::from_value(json!({
+            "assets": {"demo:coin.json": model},
+            "entries": [{"id": item, "schema_version": 1, "key": "demo:coin",
+                "definition": {"kind": "item", "data": {
+                    "display_name": [{"text": "Coin"}], "material": "minecraft:paper",
+                    "model": {"path": "demo:coin.json", "hash": model},
+                    "components": {"max_stack_size": 64}}}}]
+        }))?;
+        let pack = compile(&set, store.blobs(), CompileOptions::new(Target::Java26_4_1))?;
+        let pin = support::provision_with_artifacts(
+            store,
+            NetworkId::generate(),
+            &data,
+            &[],
+            BTreeMap::new(),
+        )
+        .await?;
+        let settings = serde_json::from_value(json!({
+            "consumer": "hub", "environment": "dev", "projection": pin.projection,
+            "required_entry": pin.entry, "schema": MESSAGE
+        }))?;
+        let active = content::load(
+            Some(settings),
+            &data,
+            &Default::default(),
+            Some(pin.release),
+        )
+        .await?
+        .context("no verified release")?;
+        let pinned = (active.view, active.release);
+        let engine = Engine::start(EngineConfig {
+            data_dir: root.path().join("engine"),
+            port: 0,
+            online_mode: false,
+            view_distance: 2,
+            world: WorldKind::Flat,
+            ..Default::default()
+        })
+        .await?;
+        for (staged, known) in [(None, false), (Some(&*pack.registry), true)] {
+            let commands = install(&engine, Some(&pinned), staged, None)?;
+            let (_, state) = commands.runtime.as_ref().context("no menu runtime")?;
+            let state = state.lock().unwrap_or_else(PoisonError::into_inner);
+            let stack = state.items.as_ref().map(|r| r.stack(item, 1, "en"));
+            assert_eq!(stack.is_some_and(|s| s.is_ok()), known);
+            assert_eq!(state.huds.is_some(), known);
+        }
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    /// Publish an item, two menus that show it and a kit that holds it, then
+    /// provision them as a node does: the server's own schemas, no pack.
+    async fn provision_menus(
+        store: &Store,
+        data: &std::path::Path,
+    ) -> Result<(
+        atoll_kraken::ReleaseManifest,
+        atoll_store::BlobId,
+        [ContentId; 3],
+    )> {
+        use atoll_kraken::{
+            DraftEdit, Kraken,
+            builtin::{BindingCatalog, ITEM, KIT, MENU},
+            client::{Cache, Client, Compiler},
+            distribution::{ConsumerKind, Grant, ServerMessage},
+        };
+
+        let network = NetworkId::generate();
+        let cms = Kraken::new(store.clone(), network).with_binding_permissions(["cms.write"]);
+        cms.register_builtins(&BindingCatalog::default())?;
+        let model = store
+            .blobs()
+            .put(br#"{"parent":"minecraft:item/generated"}"#)?;
+        let item = cms.create(
+            "demo:gem".parse()?,
+            ITEM,
+            1,
+            json!({"display_name": [{"text": "Gem"}], "material": "minecraft:emerald",
+                "model": {"path": "demo:gem.json", "hash": model},
+                "components": {"max_stack_size": 16}}),
+        )?;
+        let text = |value: &str| json!({"translations": {}, "packaged": value});
+        let menu = |label: &str, action: Json| {
+            json!({"locales": {"network_default": "en", "required": []},
+                "pages": [{"title": text(label), "rows": 1, "slots": [
+                    {"index": 0, "item": item.id, "label": text(label), "action": action}]}]})
+        };
+        let inner = cms.create("demo:inner".parse()?, MENU, 1, menu("Inside", Json::Null))?;
+        let open = json!({"kind": "open_menu", "menu": inner.id});
+        let outer = cms.create("demo:outer".parse()?, MENU, 1, menu("Outside", open))?;
+        let kit = cms.create(
+            "demo:starter".parse()?,
+            KIT,
+            1,
+            json!({"inventory_slots": 9, "entries": [
+                {"id": "kitentry_01J00000000000000000000001", "slot": 0, "item": item.id,
+                    "quantity": 4}]}),
+        )?;
+        let author = atoll_types::AccountId::generate();
+        let draft = cms.create_draft("dev", "Shop", author)?;
+        let pins = [&item, &inner, &outer, &kit].map(|row| DraftEdit::Pin(row.reference()));
+        let draft = cms.save_draft(draft.id, draft.edit_version, &pins)?;
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        let release = cms.publish(draft.id, candidate.digest, author)?;
+
+        let compiler = Compiler::server(&BindingCatalog::default())?;
+        let grant = compiler.schemas().fold(
+            Grant::new("hub", ConsumerKind::Server, "dev"),
+            Grant::allow_schema,
+        );
+        let snapshot = grant.pinned(&cms, &grant.hello(), release.release)?;
+        assert_eq!(snapshot.entries.len(), 4);
+        let projection = snapshot.cursor.projection;
+        let cache = Cache::open(data)?;
+        let mut client = Client::open(cache, grant.hello(), projection, Arc::new(compiler)).await?;
+        client.receive(ServerMessage::Snapshot(snapshot)).await?;
+        Ok((release, projection, [outer.id, kit.id, item.id]))
+    }
+
+    // The proxy delivers the pack. The server still needs every definition
+    // that refers to an item, and resolves it against the Java build.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn menus_and_kits_of_a_provisioned_release_use_its_items() -> Result<()> {
+        use atoll_kraken::builtin::Kit;
+        use atoll_wire::items::ItemPacket;
+
+        let root = tempfile::tempdir()?;
+        let data = root.path().join("instance");
+        let store = Store::open(root.path().join("publisher"))?;
+        let (release, projection, [outer, kit, item]) = provision_menus(&store, &data).await?;
+        let model = atoll_store::BlobId::digest(br#"{"parent":"minecraft:item/generated"}"#);
+        let set = atoll_kraken::Kraken::new(store.clone(), NetworkId::generate()).hud_content(
+            &release.content,
+            serde_json::from_value(json!({"demo:gem.json": model}))?,
+        )?;
+        let pack = compile(&set, store.blobs(), CompileOptions::new(Target::Java26_4_1))?;
+
+        let settings = serde_json::from_value(json!({
+            "consumer": "hub", "environment": "dev", "projection": projection
+        }))?;
+        let required = Some(release.release);
+        let active = content::load(Some(settings), &data, &Default::default(), required)
+            .await?
+            .context("no verified release")?;
+        let engine = Engine::start(EngineConfig {
+            data_dir: root.path().join("engine"),
+            port: 0,
+            online_mode: false,
+            view_distance: 2,
+            simulation_distance: 2,
+            world: WorldKind::Flat,
+            ..Default::default()
+        })
+        .await?;
+        let (_, items, _) =
+            release_registries(&pack.registry).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        engine.install_items(Arc::new(items), "en").await?;
+        let pinned = (active.view.clone(), active.release);
+        let mut commands = install(&engine, Some(&pinned), Some(&*pack.registry), None)?;
+        let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+        online(&engine, 1).await;
+
+        let command = Command::Open {
+            player: PlayerId(bot.uuid()),
+            menu: outer,
+            page: 0,
+            locale: None,
+        };
+        let line = format!("{PREFIX}{}", serde_json::to_string(&command)?);
+        assert!(commands.handle(&line, |_| None)?);
+        // The contents of the player's own inventory came before this window.
+        bot.wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Open { title, .. }) if title == "Outside"),
+            WAIT,
+        )
+        .await?;
+        let first = contents(&mut bot).await?;
+        assert_eq!(first.name(0), Some("Outside"));
+        assert_eq!(
+            first.slots[0].as_ref().map(|s| s.item.as_str()),
+            Some("emerald")
+        );
+        let second = turn(&mut bot, first, 0, "Inside").await?;
+        assert_eq!(
+            second.slots[0].as_ref().map(|s| s.item.as_str()),
+            Some("emerald")
+        );
+
+        // No server code hands out kits yet, so give the stacks it lists.
+        let kit = active.view.get::<Kit>(kit).context("kit not in the view")?;
+        for entry in &kit.entries {
+            engine
+                .give_item(bot.uuid(), entry.item, entry.quantity)
+                .await?;
+        }
+        let matches = |stack: &atoll_wire::items::SlotStack| {
+            stack.material == "minecraft:emerald"
+                && stack.count == 4
+                && stack
+                    .component("minecraft:custom_data")
+                    .is_some_and(|data| data.contains(&item.to_string()))
+        };
+        bot.wait_for(
+            |event| match event {
+                BotEvent::Item(ItemPacket::Slot {
+                    stack: Some(stack), ..
+                }) => matches(stack),
+                BotEvent::Item(ItemPacket::Content { slots, .. }) => {
+                    slots.iter().flatten().any(matches)
+                }
+                _ => false,
+            },
+            WAIT,
+        )
+        .await?;
+        bot.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

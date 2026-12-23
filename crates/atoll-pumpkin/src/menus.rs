@@ -310,6 +310,8 @@ fn render(view: &MenuView) -> Result<Rendered, MenuError> {
             stack.set_data_component(ItemModelImpl {
                 id: model.clone().into(),
             });
+            // Otherwise the item hook refuses clicks on a custom item's model.
+            stack.set_data_component(crate::items::icon());
         }
         stacks.push((index, stack));
         if let Some(action) = slot.action {

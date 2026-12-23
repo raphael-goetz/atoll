@@ -146,9 +146,9 @@ them out of logs and operator views.
 
 For the bundled network see [offering a release with
 `atoll up`](../../docs/architecture/pack-hosting.md). The optional
-`--lobby-pack` selection is scoped to the otherwise unpinned seed lobby.
-It uses the ordinary seat deadline and never replaces a different
-runtime pin.
+`--lobby-pack` selection is scoped to the bundled lobby. There it replaces
+the pack of the release the server runs. It uses the ordinary seat deadline
+and leaves the runtime pin as it is.
 
 For a release pin with pack delivery enabled, the authority adds the pack
 timeout to the arrival hold once, rounded up to whole seconds and capped by

@@ -25,8 +25,8 @@ use crate::{
 pub use archive::HistoryArchive;
 
 /// Keep the latest releases per environment and latest saves per identity.
-/// Zero still keeps all heads, tombstones, open work, consumers and rollout
-/// baselines. Explicit pins must identify retained releases of this network.
+/// Zero still keeps all heads, tombstones, open work, consumers, rollout
+/// baselines and the releases of deployed servers. Explicit pins must identify retained releases of this network.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RetentionPolicy {
@@ -166,6 +166,21 @@ pub(crate) fn previous(
     Ok(next)
 }
 
+impl<S: Storage> Kraken<S> {
+    /// The release published before this one in its environment, also when
+    /// either has been collected. Release audits are permanent.
+    pub fn previous_release(&self, id: ReleaseId) -> Result<Option<ReleaseId>> {
+        let audit = self.release_audit(id)?;
+        if audit.generation <= 1 {
+            return Ok(None);
+        }
+        let number = audit.generation - 1;
+        Ok(Some(self.store.read(|tx| {
+            generation(tx, self.network, &audit.environment, number)
+        })?))
+    }
+}
+
 fn generation(
     tx: &impl ReadTransaction,
     n: NetworkId,
@@ -240,6 +255,7 @@ pub(crate) fn plan(
     tx: &impl ReadTransaction,
     n: NetworkId,
     policy: &RetentionPolicy,
+    in_use: &BTreeSet<ReleaseId>,
 ) -> Result<RetentionPlan> {
     let index = inventory(tx, n)?;
     let mut roots = Roots::default();
@@ -247,6 +263,11 @@ pub(crate) fn plan(
     for &id in &policy.pinned {
         release::release(tx, n, id)?;
         roots.releases.insert(id);
+    }
+    for &id in in_use {
+        if tx.get(release::RELEASES, &(n, id))?.is_some() {
+            roots.releases.insert(id);
+        }
     }
     let mut releases = Vec::new();
     for env in release::environments(tx, n)?.values() {
@@ -340,9 +361,10 @@ pub(crate) fn apply(
     tx: &mut impl WriteTransaction,
     n: NetworkId,
     policy: &RetentionPolicy,
+    in_use: &BTreeSet<ReleaseId>,
     expected: BlobId,
 ) -> Result<RetentionPlan> {
-    let plan = plan(tx, n, policy)?;
+    let plan = plan(tx, n, policy, in_use)?;
     if plan.digest != expected {
         return Err(conflict("retention roots changed, inspect a fresh plan"));
     }
@@ -398,7 +420,9 @@ impl<S: Storage> Kraken<S> {
     /// Compute the exact removals without changing the store. Run offline or
     /// on a blocking worker, as this scans the network's metadata.
     pub fn plan_retention(&self, policy: &RetentionPolicy) -> Result<RetentionPlan> {
-        Ok(self.store.read(|tx| Ok(plan(tx, self.network, policy)?))?)
+        Ok(self
+            .store
+            .read(|tx| Ok(plan(tx, self.network, policy, &self.in_use)?))?)
     }
 
     /// Recompute reachability in the writer and atomically reclaim only the
@@ -410,7 +434,7 @@ impl<S: Storage> Kraken<S> {
     ) -> Result<RetentionPlan> {
         let n = self.network;
         Ok(self.store.write(|tx| {
-            let plan = apply(tx, n, policy, expected)?;
+            let plan = apply(tx, n, policy, &self.in_use, expected)?;
             history::record(
                 tx,
                 n,
