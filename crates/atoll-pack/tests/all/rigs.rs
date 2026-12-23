@@ -514,6 +514,21 @@ fn a_server_gets_mobs_bones_and_clips_from_the_registry_alone() {
         "/entries/2/definition/data/animations/walk"
     );
 
+    // One curve that servers cannot play blocks the build, even in a clip
+    // that no mob names.
+    let mut curved = source.clone();
+    let mut second = curved["animations"][0].clone();
+    second["name"] = json!("curl");
+    second["animators"]["arm"]["keyframes"][0]["interpolation"] = json!("bezier");
+    curved["animations"].as_array_mut().unwrap().push(second);
+    let (set, blobs) = fixture(&curved);
+    let error = compile(&set, &blobs, CompileOptions::new(Target::Java26_4_1)).unwrap_err();
+    assert_eq!(
+        error.diagnostics[0].path,
+        "/entries/0/definition/data/model/animations/1"
+    );
+    assert!(error.diagnostics[0].message.contains("curl"), "{error:?}");
+
     // Without its rig data the registry is not complete.
     let mut registry: Value = serde_json::from_slice(&pack.registry).unwrap();
     registry.as_object_mut().unwrap().remove("motions").unwrap();
