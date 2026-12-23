@@ -3303,7 +3303,11 @@ async fn a_player_and_staff_talk_across_absence_and_a_killed_network() -> Result
     let (network, ready) = Network::start(data.path(), true).await?;
     let owner = ready.studio(&password).await?;
     let mut team = vec![];
-    for (handle, role) in [("help-one", "supporter"), ("help-two", "moderator")] {
+    for (handle, role) in [
+        ("help-one", "supporter"),
+        ("help-two", "supporter"),
+        ("mod-one", "moderator"),
+    ] {
         let secret = OperationId::generate().to_string();
         let account = change(
             &owner,
@@ -3317,25 +3321,26 @@ async fn a_player_and_staff_talk_across_absence_and_a_killed_network() -> Result
         team.push((account, staff_login(&ready, handle, &secret).await?, secret));
     }
     let staff = [&team[0].1, &team[1].1];
+    let moderator = &team[2].1;
     let watch = owner.clone().with_scope(Scope::Network(ready.network_id));
 
     let mut bot = Bot::connect(ready.public, BotOptions::named("Visitor")).await?;
     located(&watch, "Visitor").await?;
     plays(&mut bot).await?;
     // Muted from here on. Support stays open.
-    let subject = staff[1]
+    let subject = moderator
         .read::<PlayerRef>("player.lookup", &json!({"name": "Visitor"}))
         .await?
         .output;
     let case = change(
-        staff[1],
+        moderator,
         "moderation.case.open",
         json!({"subject": subject, "reason": "Spam", "evidence": ["chat log 12:04"]}),
     )
     .await?;
     let mute = json!({"mute": {"channels": ["public"]}});
     change(
-        staff[1],
+        moderator,
         "sanction.issue",
         timed(subject, &case["case_id"], 0, mute),
     )
@@ -3443,11 +3448,15 @@ async fn a_player_and_staff_talk_across_absence_and_a_killed_network() -> Result
     send(&clerk, "Found two").await?;
     assert_eq!(transcript(&clerk).await?[4].1, "queued");
     let mut bot = Bot::connect(ready.public, BotOptions::named("Visitor")).await?;
-    let seen = until(&mut bot, |seen| told(seen, "Found two")).await?;
-    assert_eq!(
-        support_lines(&seen),
-        ["Found one [Reply]", "Found two [Reply]"]
-    );
+    let seen = until(&mut bot, |seen| {
+        told(seen, "Found two") && told(seen, "Write /support to read it")
+    })
+    .await?;
+    // "While you wait" counts as delivered, but nothing shows it was seen.
+    // The fixed hint can come before, between or after the queued lines.
+    let mut lines = support_lines(&seen);
+    lines.retain(|line| line.ends_with("[Reply]"));
+    assert_eq!(lines, ["Found one [Reply]", "Found two [Reply]"]);
     assert!(!format!("{seen:?}").contains("PRIVATE NOTE"));
     settled(&clerk).await?;
 
