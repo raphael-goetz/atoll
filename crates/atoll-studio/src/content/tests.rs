@@ -390,3 +390,58 @@ fn an_item_without_a_model_says_which_look_it_uses() {
     assert!(super::base_look("atoll.item", &modeled).is_none());
     assert!(super::base_look("atoll.block", &json!({})).is_none());
 }
+
+#[test]
+fn the_text_table_says_what_the_picture_shows() {
+    let model = loaded();
+    let triangles = model.triangles(Motion::Rest).unwrap();
+    let row = |label: &str, value: &str| (label.to_owned(), value.to_owned());
+    assert_eq!(
+        super::facts::facts(&model, &triangles),
+        [
+            row(
+                "Width × height × depth",
+                "16 × 16 × 16 pixels (1 × 1 × 1 blocks)"
+            ),
+            row("Parts", "1 element, 1 bone"),
+            row("Texture red", "16 × 16 pixels"),
+            row("Problems found", "None"),
+        ]
+    );
+    let html = dioxus::ssr::render_element(rsx! {
+        super::facts::ModelFacts { loaded: Shared::new(model), triangles: Shared::new(triangles) }
+    });
+    for part in [
+        "<caption>The preview as text</caption>",
+        r#"<th scope="row">Texture red</th>"#,
+        "<td>16 × 16 × 16 pixels (1 × 1 × 1 blocks)</td>",
+    ] {
+        assert!(html.contains(part), "{part} is not in {html}");
+    }
+
+    // An unused texture that the project only links to.
+    let mut source = project();
+    source["textures"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "gone.png", "path": "gone.png"}));
+    let model = Loaded::from_bbmodel(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let rows = super::facts::facts(&model, &model.triangles(Motion::Rest).unwrap());
+    assert!(
+        rows.iter()
+            .any(|(label, value)| label == "Texture gone.png" && value.starts_with("Missing"))
+    );
+    let (label, problems) = rows.last().unwrap();
+    assert_eq!(label, "Problems found");
+    assert!(problems.contains("A texture is missing"), "{problems}");
+}
+
+#[test]
+fn a_texture_larger_than_allowed_is_named_in_text() {
+    let mut source = project();
+    let png = encode(&png(8193, 1, RED));
+    source["textures"][0]["source"] = json!(format!("data:image/png;base64,{png}"));
+    let rejected = Loaded::from_bbmodel(&serde_json::to_vec(&source).unwrap()).unwrap_err();
+    let text = format!("{} {:?}", rejected.summary, rejected.findings);
+    assert!(text.contains("exceeds 8192 pixels"), "{text}");
+}

@@ -52,6 +52,10 @@ itself. See [Sounds](../development/sounds.md).
 
 ## Hand it to a player
 
+In Studio, open the published item or block and use **Give it to a player**
+under the preview. It needs only the player's name and an amount.
+
+From a script or the CLI, use the operations.
 `item.deliver` puts one stack into the inventory of an online player. It
 takes the network, group, instance, its `generation`, the `release`, the
 player's UUID as `player`, the item's permanent ID as `id` and a `count`.

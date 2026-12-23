@@ -23,12 +23,41 @@ explorer. Below the fields, the editor shows:
   boxes and seats as labelled guides, updating as you edit them. A one-block
   floor grid gives scale.
 
+- **The preview as text.** A table next to the picture gives the width,
+  height and depth in pixels (sixteenths of a block) and in blocks, the
+  number of elements and bones, every texture with its size, and the problems
+  the importer found, such as a missing texture. It reads the imported model
+  that is drawn (`crates/atoll-studio/src/content/facts.rs`). A file that
+  cannot be imported, for example with a texture above 8192 pixels, shows the
+  reason and its place in the file instead.
+- **Give it to a player** (items and blocks), described below.
+
 The preview is drawn by a small rasterizer in Rust
 (`crates/atoll-studio/src/content/raster.rs`) onto a 2D canvas, so it needs
 no GPU or JavaScript library. Drag or use the arrow keys to orbit, use the
 wheel or + and − to zoom, and press 0 or **Reset view** to frame the model
 again. If the browser has no 2D canvas, the page says so and the form keeps
 working.
+
+### Give it to a player
+
+Under the preview, enter the name of an online player and an amount, then
+press **Give to player**. Studio looks up the UUID with `player.resolve`,
+plans and applies [`item.deliver`](../guide/publish-content.md#hand-it-to-a-player)
+and shows the refusal or, from `item.delivery.get`, what the server did. The
+amount cannot exceed one stack of the published item. The player gets the
+published item, without the unsaved or unpublished edits on the page.
+
+The form appears only if a running server of a group that follows an
+environment (`group.content.set`) has a release with this entry. Otherwise
+the editor names the missing step: save, let a group follow, publish (with a
+link to the publish page) or wait for the server. The form needs the
+permissions `content.write` and `network.read`. Looking up a name also needs
+`players.identity`; without it, enter the player's UUID.
+
+A block is given as the item in its **Item** field, which places the block.
+No operation puts a block without an item into an inventory or the world, and
+the editor says so.
 
 ### Furniture
 

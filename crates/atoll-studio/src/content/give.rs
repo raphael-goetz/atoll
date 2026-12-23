@@ -1,0 +1,431 @@
+//! "Give it to a player": hand the published item of an entry to an online
+//! player through `item.deliver`, on a server that follows an environment
+//! whose release contains the entry. Without such a server the editor names
+//! the missing step. A block travels as the item that places it.
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use atoll_client::Client;
+use atoll_types::{ApiError, ErrorCode, NetworkId, PlayerId};
+use atoll_ui::{Button, ButtonVariant, Choice, Glyph, NumberField, Select, TextField};
+use dioxus::prelude::*;
+use serde_json::{Value, json};
+
+use crate::{Route, control, library, live, workspace::Session};
+
+const NEEDED: [&str; 3] = ["item.deliver", "group.list", "instance.list"];
+
+/// A running server whose verified release contains the item.
+#[derive(Clone, Debug, PartialEq)]
+struct Server {
+    label: String,
+    /// The fields of `item.deliver` that name the running generation.
+    deployment: Value,
+    item: String,
+    limit: u8,
+}
+
+/// Where the published entry can be tried, or the step before that.
+#[derive(Clone, Debug, PartialEq)]
+enum Found {
+    Servers(Vec<Server>),
+    NoGroup,
+    /// Environments that server groups follow, none with this entry.
+    Unpublished(BTreeSet<String>),
+    /// Published, but no server of these groups runs it yet.
+    Waiting {
+        groups: String,
+        reason: Option<String>,
+    },
+    /// A published block that no item places.
+    NoItem,
+}
+
+/// What one published release holds for an entry.
+#[derive(Clone)]
+enum Published {
+    Absent,
+    NoItem,
+    Item(String, u8),
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+async fn read(client: &Client, name: &str, input: Value) -> Result<Option<Value>, ApiError> {
+    match client.read::<Value>(name, &input).await {
+        Ok(response) => Ok(Some(response.output)),
+        Err(error) if error.code == ErrorCode::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn published(
+    client: &Client,
+    release: &str,
+    block: bool,
+    id: &str,
+) -> Result<Published, ApiError> {
+    let mut item = id.to_owned();
+    if block {
+        let input = json!({"release": release, "id": id});
+        let Some(row) = read(client, "block.get", input).await? else {
+            return Ok(Published::Absent);
+        };
+        match row["block"]["item"].as_str() {
+            Some(id) => item = id.to_owned(),
+            None => return Ok(Published::NoItem),
+        }
+    }
+    let input = json!({"release": release, "id": item});
+    let Some(row) = read(client, "item.get", input).await? else {
+        return Ok(Published::Absent);
+    };
+    let limit = row["patch"]["max_stack_size"].as_u64().unwrap_or(1);
+    Ok(Published::Item(item, u8::try_from(limit).unwrap_or(99)))
+}
+
+async fn find(
+    client: &Client,
+    network: NetworkId,
+    block: bool,
+    id: &str,
+) -> Result<Found, ApiError> {
+    let scope = json!({"network_id": network});
+    let groups: Vec<Value> = control::list(client, "group.list", scope.clone()).await?;
+    let groups: BTreeMap<String, Value> = groups
+        .into_iter()
+        .filter(|group| group["content"]["follow"].is_string())
+        .map(|group| (text(&group["id"]), group))
+        .collect();
+    if groups.is_empty() {
+        return Ok(Found::NoGroup);
+    }
+    let instances: Vec<Value> = control::list(client, "instance.list", scope).await?;
+    let mut releases = BTreeMap::new();
+    let mut servers = Vec::new();
+    let mut without_item = false;
+    for instance in &instances {
+        let (Some(group), Some(release)) = (
+            groups.get(&text(&instance["group_id"])),
+            instance["runtime"]["release"].as_str(),
+        ) else {
+            continue;
+        };
+        if instance["intent"] != "run" || instance["retiring"] == true {
+            continue;
+        }
+        if !releases.contains_key(release) {
+            let row = published(client, release, block, id).await?;
+            releases.insert(release.to_owned(), row);
+        }
+        match releases.get(release) {
+            Some(Published::Item(item, limit)) => servers.push(Server {
+                label: format!("{} · {}", text(&group["name"]), text(&instance["id"])),
+                deployment: json!({
+                    "network_id": network, "group_id": instance["group_id"],
+                    "instance_id": instance["id"], "generation": instance["generation"],
+                    "release": release,
+                }),
+                item: item.clone(),
+                limit: *limit,
+            }),
+            Some(Published::NoItem) => without_item = true,
+            _ => {}
+        }
+    }
+    if !servers.is_empty() {
+        return Ok(Found::Servers(servers));
+    }
+    if without_item {
+        return Ok(Found::NoItem);
+    }
+    // No running server has it. Is it published where a group would get it?
+    let environments: BTreeSet<String> = groups
+        .values()
+        .map(|group| text(&group["content"]["follow"]))
+        .collect();
+    let mut containing = BTreeSet::new();
+    for name in &environments {
+        let input = json!({"environment": name});
+        let Some(environment) = read(client, "kraken.environment.get", input).await? else {
+            continue;
+        };
+        let Some(active) = environment["active"].as_str() else {
+            continue;
+        };
+        let input = json!({"release_id": active});
+        let release = read(client, "kraken.release.get", input).await?;
+        let row = release.map(|release| release["content"][id].clone());
+        if row.is_some_and(|row| row.is_object() && row["tombstone"] != true) {
+            containing.insert(name.clone());
+        }
+    }
+    if containing.is_empty() {
+        return Ok(Found::Unpublished(environments));
+    }
+    let waiting: Vec<&Value> = groups
+        .values()
+        .filter(|group| containing.contains(&text(&group["content"]["follow"])))
+        .collect();
+    Ok(Found::Waiting {
+        groups: waiting
+            .iter()
+            .map(|group| text(&group["name"]))
+            .collect::<Vec<_>>()
+            .join(", "),
+        reason: waiting
+            .iter()
+            .find_map(|group| group["content"]["blocked"]["message"].as_str())
+            .map(str::to_owned),
+    })
+}
+
+/// The input of `item.deliver` for one stack.
+fn request(server: &Server, player: PlayerId, count: u8) -> Value {
+    let mut input = server.deployment.clone();
+    input["player"] = json!(player);
+    input["id"] = json!(server.item);
+    input["count"] = json!(count);
+    input
+}
+
+/// The amount if one stack of the item can hold it.
+fn amount(value: &str, limit: u8) -> Option<u8> {
+    let count = value.trim().parse::<u8>().ok()?;
+    (1..=limit).contains(&count).then_some(count)
+}
+
+/// Resolve the name, then plan and apply the delivery. Returns its receipt.
+async fn deliver(
+    client: &Client,
+    server: &Server,
+    name: &str,
+    count: u8,
+) -> Result<Value, ApiError> {
+    let name = name.trim();
+    let player = if let Ok(player) = name.parse::<PlayerId>() {
+        player
+    } else {
+        let Some(row) = read(client, "player.resolve", json!({"name": name})).await? else {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("No player named {name} has joined this network."),
+            ));
+        };
+        serde_json::from_value(row["player"].clone())
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "The host sent no player ID."))?
+    };
+    library::change(client, "item.deliver", request(server, player, count)).await
+}
+
+/// What the server reported for a delivery, absent while it is pending.
+fn outcome(status: &str) -> Option<Answer> {
+    Some(match status {
+        "delivered" => {
+            Answer::Good("Delivered. The stack is in the first empty inventory slot.".into())
+        }
+        "offline" => Answer::Refused("Not delivered. The player is not on this server.".into()),
+        "inventory_full" => {
+            Answer::Refused("Not delivered. The player has no empty inventory slot.".into())
+        }
+        "rejected" => Answer::Refused("Not delivered. The server could not use this item.".into()),
+        "unavailable" => {
+            Answer::Refused("Not delivered. The server stopped accepting work.".into())
+        }
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Answer {
+    Good(String),
+    Refused(String),
+}
+
+const QUEUED: &str = "Accepted and queued. Waiting for the server's answer…";
+const SILENT: &str = "Accepted and queued, but the server has not answered yet. Look in the player's inventory before you give it again.";
+
+/// The form under the preview of an item or a block.
+#[component]
+pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
+    let session = use_context::<Session>();
+    let block = schema == "atoll.block";
+    let noun = if block { "block" } else { "item" };
+    let allowed = {
+        let catalog = session.catalog.read();
+        NEEDED
+            .iter()
+            .all(|name| catalog.iter().any(|op| op.name == *name))
+    };
+    let mut found = use_resource(use_reactive(
+        (&block, &id, &allowed),
+        move |(block, id, allowed)| async move {
+            let network = session.network?;
+            if id.is_empty() || !allowed {
+                return None;
+            }
+            Some(find(&(session.client)(), network, block, &id).await)
+        },
+    ));
+    let body = if !allowed {
+        rsx! { p { class: "ui-field-help", "Giving a published {noun} to a player requires content.write and network.read." } }
+    } else if id.is_empty() {
+        rsx! { Publish { text: format!("Missing step: save this {noun}, then publish it to dev."), environment: "dev" } }
+    } else {
+        match found.read().clone().flatten() {
+            None => rsx! { p { aria_busy: "true", "Looking for a server with this {noun}…" } },
+            Some(Err(error)) => {
+                rsx! { p { class: "ui-field-error", role: "alert", "{error.message}" } }
+            }
+            Some(Ok(Found::Servers(servers))) => rsx! { Form { servers, noun } },
+            Some(Ok(Found::NoGroup)) => rsx! {
+                p { "Missing step: no server group follows an environment. Let one follow dev with group.content.set, then publish this {noun} to dev." }
+                Button { label: "Open group.content.set", shell_link: true, icon: Glyph::ArrowRight,
+                    href: Route::operations(session.network, "group.content.set".into()).to_string() }
+            },
+            Some(Ok(Found::Unpublished(environments))) => {
+                let first = if environments.contains("dev") {
+                    "dev".to_owned()
+                } else {
+                    environments.first().cloned().unwrap_or_default()
+                };
+                rsx! { Publish { text: format!("Missing step: publish this {noun} to {first}. Your servers follow that environment."), environment: first } }
+            }
+            Some(Ok(Found::Waiting { groups, reason })) => rsx! {
+                p { "Missing step: this {noun} is published, but no server of {groups} runs that release yet." }
+                if let Some(reason) = reason { p { class: "ui-field-error", "{reason}" } }
+            },
+            Some(Ok(Found::NoItem)) => rsx! {
+                p { "This block cannot be given: Atoll has no operation that hands out or places a block itself. Choose a custom item under Item, publish both, and the player gets the item that places the block." }
+            },
+        }
+    };
+    rsx! {
+        section { class: "ce-preview", aria_labelledby: "ce-give-title",
+            h3 { id: "ce-give-title", "Give it to a player" }
+            {body}
+            if allowed && !id.is_empty() {
+                div { class: "ui-row",
+                    Button { id: "ce-give-refresh", label: "Check servers again", icon: Glyph::Retry,
+                        variant: ButtonVariant::Ghost, on_press: move |_| found.restart() }
+                }
+            }
+        }
+    }
+}
+
+/// A missing publication with the way to the publish page.
+#[component]
+fn Publish(text: String, environment: String) -> Element {
+    let session = use_context::<Session>();
+    let href = Route::Kraken {
+        network: session.network.map(|id| id.to_string()),
+        environment: (environment != "dev").then_some(environment),
+        screen: Some("release".into()),
+        schema: None,
+        version: None,
+        entry: None,
+        draft: None,
+    }
+    .to_string();
+    rsx! {
+        p { "{text}" }
+        Button { label: "Open the publish page", href, shell_link: true, icon: Glyph::ArrowRight }
+    }
+}
+
+#[component]
+fn Form(servers: Vec<Server>, noun: &'static str) -> Element {
+    let session = use_context::<Session>();
+    let mut selected = use_signal(|| 0usize);
+    let mut player = use_signal(String::new);
+    let mut count = use_signal(|| "1".to_owned());
+    let mut pending = use_signal(|| false);
+    let mut answer = use_signal(|| None::<Answer>);
+    // A second delivery must not receive the answer of the first.
+    let mut turn = use_signal(|| 0u64);
+    let index = selected().min(servers.len().saturating_sub(1));
+    let Some(server) = servers.get(index).cloned() else {
+        return rsx! {};
+    };
+    let limit = server.limit;
+    let valid = amount(&count(), limit);
+    let options = servers
+        .iter()
+        .enumerate()
+        .map(|(i, server)| Choice::new(i.to_string(), server.label.clone()))
+        .collect::<Vec<_>>();
+    let give = move |_| {
+        let (Some(count), false) = (valid, pending()) else {
+            return;
+        };
+        let server = server.clone();
+        let run = turn() + 1;
+        turn.set(run);
+        pending.set(true);
+        answer.set(None);
+        spawn(async move {
+            let client = (session.client)();
+            let result = deliver(&client, &server, &player(), count).await;
+            pending.set(false);
+            let receipt = match result {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    if error.code == ErrorCode::Unauthorized {
+                        session.expired.call(());
+                    }
+                    answer.set(Some(Answer::Refused(error.message)));
+                    return;
+                }
+            };
+            answer.set(Some(Answer::Good(QUEUED.into())));
+            let mut lookup = server.deployment.clone();
+            if let Some(fields) = lookup.as_object_mut() {
+                fields.remove("release");
+            }
+            lookup["request"] = receipt["request"].clone();
+            for _ in 0..5 {
+                live::wait(1_000).await;
+                let status = client.read::<Value>("item.delivery.get", &lookup).await;
+                if *turn.peek() != run {
+                    return;
+                }
+                if let Some(known) = status.ok().and_then(|r| outcome(&text(&r.output))) {
+                    answer.set(Some(known));
+                    return;
+                }
+            }
+            answer.set(Some(Answer::Good(SILENT.into())));
+        });
+    };
+    rsx! {
+        p { class: "ui-field-help", "The player gets the published {noun}, without the edits on this page." }
+        div { class: "ce-target",
+            if options.len() > 1 {
+                Select { id: "ce-give-server", label: "Server", value: index.to_string(), options, disabled: pending(),
+                    on_select: move |value: String| selected.set(value.parse().unwrap_or_default()) }
+            }
+            TextField { id: "ce-give-player", label: "Player name", value: player(), required: true, disabled: pending(),
+                hint: "Must be online on this server. A UUID works too.",
+                on_edit: move |value| player.set(value) }
+            NumberField { id: "ce-give-count", label: "Amount", value: count(), min: 1, max: i32::from(limit), required: true, disabled: pending(),
+                hint: format!("One stack holds up to {limit}."),
+                error: valid.is_none().then(|| format!("Enter a whole number from 1 to {limit}.")),
+                on_edit: move |value| count.set(value) }
+        }
+        div { class: "ui-row",
+            Button { id: "ce-give-send", label: "Give to player", variant: ButtonVariant::Primary, loading: pending(),
+                disabled: valid.is_none() || player.read().trim().is_empty(), on_press: give }
+        }
+        match answer() {
+            Some(Answer::Good(message)) => rsx! { p { role: "status", "{message}" } },
+            Some(Answer::Refused(message)) => rsx! { p { class: "ui-field-error", role: "alert", "{message}" } },
+            None => rsx! {},
+        }
+    }
+}

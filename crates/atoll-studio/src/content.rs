@@ -2,6 +2,8 @@
 //! `atoll-content` next to each field and a live 3D preview drawn from
 //! `atoll-model` geometry. Drafts, review and release stay in Kraken.
 
+pub(crate) mod facts;
+pub(crate) mod give;
 pub(crate) mod model;
 pub(crate) mod raster;
 pub(crate) mod rig;
@@ -303,8 +305,9 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
             match (&state, geometry) {
                 (Upload::Loaded(_, _), Some((loaded, triangles))) => rsx! {
                     viewport::Viewport { key: "{loaded.0.digest}", id: "ce-viewport", label: "Preview of the {noun} model",
-                        framing: raster::Camera::framing(&triangles.0), triangles, images: Shared(Rc::new(loaded.0.images.clone())),
+                        framing: raster::Camera::framing(&triangles.0), triangles: triangles.clone(), images: Shared(Rc::new(loaded.0.images.clone())),
                         lines: Shared::new(guides.clone()), legend: legend.clone() }
+                    facts::ModelFacts { loaded: loaded.clone(), triangles }
                     if !expected.is_empty() {
                         if loaded.0.digest == expected {
                             StatusPill { status: Status::Healthy, label: "Matches model.hash in this definition" }

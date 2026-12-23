@@ -1,0 +1,473 @@
+//! The form against a real host: an item and two blocks are published, a
+//! group follows the environment and a stand-in node reports its server.
+
+use std::rc::Rc;
+
+use atoll_api::Limits;
+use atoll_auth::{Authenticator, players::Subject};
+use atoll_ops::{
+    AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
+    Registry, WriteServices, control as nodes, follow::follow_content, instances::NODE_ACCESS,
+    item_delivery::DeliveryCommand,
+};
+use atoll_store::{Store, WriteTx};
+use atoll_types::{
+    InstanceId, Scope, TokenId,
+    players::{Destination, Profile},
+};
+use dioxus_history::{History, MemoryHistory};
+
+use super::*;
+use crate::{
+    library::{Source, send},
+    route_tests::{change, interact, open, serve_raw, settle},
+};
+
+#[test]
+fn a_request_names_the_running_generation_the_player_and_one_stack() {
+    let server = Server {
+        label: "hub".into(),
+        deployment: json!({"network_id":"n","group_id":"g","instance_id":"i","generation":3,"release":"r"}),
+        item: "coin".into(),
+        limit: 8,
+    };
+    let player = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+    assert_eq!(
+        request(&server, player, 8),
+        json!({"network_id":"n","group_id":"g","instance_id":"i","generation":3,"release":"r",
+            "player":"00000000-0000-4000-8000-000000000001","id":"coin","count":8})
+    );
+}
+
+#[test]
+fn the_amount_stays_within_one_stack() {
+    assert_eq!(amount(" 8 ", 8), Some(8));
+    for refused in ["", "0", "9", "-1", "1.5", "300"] {
+        assert_eq!(amount(refused, 8), None, "{refused}");
+    }
+}
+
+#[test]
+fn every_reported_result_has_a_sentence_and_unknown_keeps_waiting() {
+    assert!(matches!(outcome("delivered"), Some(Answer::Good(_))));
+    for status in ["offline", "inventory_full", "rejected", "unavailable"] {
+        assert!(
+            matches!(outcome(status), Some(Answer::Refused(_))),
+            "{status}"
+        );
+    }
+    assert_eq!(outcome("unknown"), None);
+}
+
+struct Trusted;
+
+impl Authority for Trusted {
+    fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+impl AuditSink for Trusted {
+    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+/// The parts of an installation that Studio does not play: the content
+/// controller and one node with a running server.
+struct Machine {
+    registry: Registry,
+    store: Store,
+    network: NetworkId,
+    credential: TokenId,
+    node: Value,
+}
+
+impl Machine {
+    fn context(&self, principal: Principal) -> Context {
+        Context::new(principal).with_service(WriteServices::new(self.store.clone(), Trusted))
+    }
+
+    fn reference(&self) -> Value {
+        json!({"network_id": self.network, "node_id": self.node})
+    }
+
+    /// One read, or with `apply` a planned and applied change of the node.
+    async fn call(&self, name: &str, input: Value, apply: bool) -> Value {
+        let mut principal = Principal::new("issuer", [nodes::NODE_ASSIGNMENTS, nodes::NODE_REPORT])
+            .authenticated(PrincipalKind::Node, self.credential, Trusted);
+        principal.scope = format!("network:{}", self.network);
+        let ctx = self.context(principal);
+        let mut call = Call {
+            input,
+            ..Call::default()
+        };
+        if !apply {
+            return self.registry.dispatch(&ctx, name, call).await.unwrap();
+        }
+        call.mode = Mode::Plan;
+        let plan = self
+            .registry
+            .dispatch(&ctx.fresh(), name, call.clone())
+            .await
+            .unwrap();
+        let plan: Plan = serde_json::from_value(plan).unwrap();
+        call.mode = Mode::Apply;
+        call.plan_id = Some(plan.plan_id);
+        let ctx = ctx.fresh().with_approval(&plan, &ctx.principal);
+        self.registry.dispatch(&ctx, name, call).await.unwrap()
+    }
+
+    /// One pass of the controller that moves groups to a new release.
+    async fn follow(&self) {
+        let ctx = self.context(Principal::new("rollout-controller", ["network.write"]));
+        let errors = follow_content(&self.registry, &ctx).await.unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    async fn poll(&self) -> Value {
+        self.call(nodes::NODE_ASSIGNMENTS, self.reference(), false)
+            .await
+    }
+
+    async fn heartbeat(&self, instances: Value) {
+        let mut sample = self.reference();
+        for (field, value) in [
+            ("generation", self.poll().await["generation"].clone()),
+            ("architecture", json!("aarch64")),
+            ("labels", json!([])),
+            ("logical_cpus", json!(4)),
+            ("total_memory_bytes", json!(4_000_000_000_u64)),
+            ("available_memory_bytes", json!(2_000_000_000)),
+            ("available_disk_bytes", json!(10_000)),
+            ("cpu_millis", json!(200)),
+            ("cached_digests", json!([])),
+            ("instances", instances),
+        ] {
+            sample[field] = value;
+        }
+        self.call(nodes::NODE_HEARTBEAT, sample, true).await;
+    }
+
+    async fn start(&self) -> Value {
+        let assignment = self.poll().await["assignments"][0].clone();
+        for phase in ["preparing", "starting", "ready"] {
+            let mut report = self.reference();
+            report["instance_id"] = assignment["id"].clone();
+            report["generation"] = assignment["generation"].clone();
+            report["phase"] = json!(phase);
+            report["reason"] = json!("node_acknowledged");
+            self.call(nodes::NODE_REPORT, report, true).await;
+        }
+        assignment
+    }
+
+    /// The server confirms its release and the item build `manifest`.
+    async fn serve(&self, assignment: &Value, manifest: &str) {
+        self.heartbeat(json!([{
+            "instance_id": assignment["id"], "generation": assignment["generation"],
+            "live": true, "ready": true, "cpu_millis": 100, "rss_bytes": 512,
+            "attempts": 1, "limits_enforced": false,
+            "runtime": {
+                "phase": "ready", "release": assignment["manifest"]["content_release"],
+                "capabilities": ["items", "java", "velocity", manifest],
+                "connection_limit": 20, "participant_limit": 20,
+                "connections": 0, "participants": 0, "outcome": null,
+                "metrics": {
+                    "tick_count": 2, "tps_milli": 20_000, "tick_ns": 0, "command_ns": 0,
+                    "content_ns": 0, "simulation_ns": 0, "end_event_ns": 0,
+                    "scheduling_delay_ns": 0, "missed_deadlines": 0, "command_queue_depth": 0,
+                    "players": 0, "participants": 0, "entities": 0, "loaded_chunks": 0,
+                    "pending_chunks": null, "outbound_queue_bytes": 0, "rss_bytes": 512,
+                    "cpu_time_ms": 0
+                }
+            }
+        }]))
+        .await;
+    }
+}
+
+fn entry(network: NetworkId, schema: &str, id: &Value, draft: &Value) -> String {
+    Route::Kraken {
+        network: Some(network.to_string()),
+        environment: None,
+        screen: Some("entry".into()),
+        schema: Some(schema.into()),
+        version: Some("1".into()),
+        entry: id.as_str().map(str::to_owned),
+        draft: draft.as_str().map(str::to_owned),
+    }
+    .to_string()
+}
+
+#[tokio::test]
+async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let limits = Limits {
+        requests_per_minute: 5000,
+        ..Limits::default()
+    };
+    let (base, server, _, _) = serve_raw(&store, limits).await;
+    let network = change(
+        &base,
+        "network.create",
+        json!({"name":"give","budget":{"cpu_millis":8000,"memory_mib":8192}}),
+    )
+    .await;
+    let n: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    let staff = base.clone().with_scope(Scope::Network(n));
+    change(&staff, "kraken.schema.install_packs", json!({})).await;
+
+    // Author one item, a block that it places and a block without an item.
+    let model = br#"{"parent":"minecraft:block/stone"}"#.to_vec();
+    let size = model.len() as u64;
+    let source = Source::Bytes(Rc::new(model));
+    let receipt = send(&staff, "asset", "crate.json", size, &source, |_| {})
+        .await
+        .unwrap();
+    let asset = change(
+        &staff,
+        "asset.register",
+        json!({"upload":receipt["upload"],"path":"demo:models/crate.json","used_as":"model"}),
+    )
+    .await;
+    let model = json!({"path":asset["path"],"hash":asset["hash"]});
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Coins"}),
+    )
+    .await["draft_id"]
+        .clone();
+    let add = async |expected: u64, key: &str, schema: &str, payload: Value| {
+        change(
+            &staff,
+            "kraken.draft.add",
+            json!({"draft_id":draft,"expected":expected,"key":key,"schema":schema,"version":1,"payload":payload}),
+        )
+        .await["entry_id"]
+            .clone()
+    };
+    let coin = add(
+        0,
+        "demo:coin",
+        "atoll.item",
+        json!({"display_name":[{"text":"Coin"}],"material":"minecraft:paper","components":{"max_stack_size":8}}),
+    )
+    .await;
+    let block = json!({"model":model,"carrier":"note_block","collision":"full","hardness":1.0});
+    let bare = add(1, "demo:bare", "atoll.block", block.clone()).await;
+    let mut placed = block;
+    placed["item"] = coin.clone();
+    let placed = add(2, "demo:placed", "atoll.block", placed).await;
+
+    // A machine with one empty group.
+    let small = json!({"cpu_millis":200,"memory_mib":256});
+    let credential = TokenId::generate();
+    change(
+        &base,
+        "environment.create",
+        json!({"network_id":n,"name":"dev"}),
+    )
+    .await;
+    let node = change(
+        &base,
+        "node.register",
+        json!({"network_id":n,"name":"local","credential_id":credential,
+            "capacity":{"cpu_millis":4000,"memory_mib":4096},"ports":[{"first":27000,"last":27009}]}),
+    )
+    .await;
+    let template = change(
+        &base,
+        "template.create",
+        json!({"network_id":n,"name":"hub"}),
+    )
+    .await;
+    change(
+        &base,
+        "template.publish",
+        json!({"network_id":n,"template_id":template["id"],"manifest":{
+            "runtime_digest":store.blobs().put(b"runtime").unwrap(),
+            "configuration":store.blobs().put(b"config").unwrap(),
+            "protocol":779,"distro":"lobby","capacity":{"players":20},
+            "resources":{"steady":small,"startup":small}
+        }}),
+    )
+    .await;
+    let group = change(
+        &base,
+        "group.create",
+        json!({"network_id":n,"name":"hub","environment":"dev","kind":"lobby",
+            "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":0}}}),
+    )
+    .await;
+    let mut registry = Registry::standard().unwrap();
+    nodes::register(&mut registry).unwrap();
+    let machine = Machine {
+        registry,
+        store: store.clone(),
+        network: n,
+        credential,
+        node: node["id"].clone(),
+    };
+
+    // Every step before that is named, with the way to it.
+    open(
+        &base,
+        &entry(n, "atoll.item", &Value::Null, &Value::Null),
+        &[
+            "Missing step: save this item, then publish it to dev.",
+            "Open the publish page",
+        ],
+    )
+    .await;
+    let staged = entry(n, "atoll.item", &coin, &draft);
+    open(
+        &base,
+        &staged,
+        &[
+            "Missing step: no server group follows an environment.",
+            "/operations/group.content.set",
+        ],
+    )
+    .await;
+    change(
+        &base,
+        "group.content.set",
+        json!({"network_id":n,"group_id":group["id"],"follow":"dev"}),
+    )
+    .await;
+    open(
+        &base,
+        &staged,
+        &["Missing step: publish this item to dev.", "screen=release"],
+    )
+    .await;
+    let requested = change(
+        &staff,
+        "kraken.review.request",
+        json!({"draft_id":draft,"expected":3}),
+    )
+    .await;
+    change(
+        &staff,
+        "kraken.release.publish",
+        json!({"draft_id":draft,"candidate":requested["candidate"]}),
+    )
+    .await;
+    let item = entry(n, "atoll.item", &coin, &Value::Null);
+    open(
+        &base,
+        &item,
+        &["is published, but no server of hub runs that release yet"],
+    )
+    .await;
+
+    // The server starts and confirms the release.
+    machine.follow().await;
+    machine.heartbeat(json!([])).await;
+    change(
+        &base,
+        "group.scale",
+        json!({"network_id":n,"group_id":group["id"],"replicas":1}),
+    )
+    .await;
+    let assignment = machine.start().await;
+    let release = assignment["manifest"]["content_release"].clone();
+    let builds: Value = staff.read("pack.list", &json!({})).await.unwrap().output;
+    let manifest = builds
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["release"] == release)
+        .unwrap()["manifest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    machine.serve(&assignment, &manifest).await;
+
+    // The block travels as its item. The other one has none.
+    open(
+        &base,
+        &entry(n, "atoll.block", &placed, &Value::Null),
+        &["ce-give-send", "One stack holds up to 8."],
+    )
+    .await;
+    open(
+        &base,
+        &entry(n, "atoll.block", &bare, &Value::Null),
+        &["This block cannot be given"],
+    )
+    .await;
+
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&item));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(base.clone());
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the form", |html| html.contains("ce-give-send")).await;
+    assert!(!html.contains("Missing step"));
+
+    // A name nobody has, then more than one stack.
+    interact(&mut dom, "ce-give-player", Some("Nobody"));
+    interact(&mut dom, "ce-give-send", None);
+    settle(&mut dom, "the unknown player", |html| {
+        html.contains("No player named Nobody has joined this network.")
+    })
+    .await;
+    interact(&mut dom, "ce-give-count", Some("9"));
+    settle(&mut dom, "the stack limit", |html| {
+        html.contains("Enter a whole number from 1 to 8.")
+    })
+    .await;
+    interact(&mut dom, "ce-give-count", Some("8"));
+
+    let player: PlayerId = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+    let proxy = InstanceId::generate();
+    Authenticator::new(store.clone())
+        .player_login(
+            Subject { network: n, player },
+            Profile {
+                name: "Recipient".into(),
+                skin: None,
+            },
+            Destination {
+                proxy,
+                backend: proxy,
+                world: "atoll:holding".into(),
+            },
+        )
+        .unwrap();
+    interact(&mut dom, "ce-give-player", Some("Recipient"));
+
+    // The server runs another item build: item.deliver itself refuses.
+    let other = blake3::hash(b"another build").to_hex().to_string();
+    machine.serve(&assignment, &other).await;
+    interact(&mut dom, "ce-give-send", None);
+    settle(&mut dom, "the refusal", |html| {
+        html.contains("does not confirm this item release")
+    })
+    .await;
+
+    machine.serve(&assignment, &manifest).await;
+    interact(&mut dom, "ce-give-send", None);
+    let html = settle(&mut dom, "the accepted answer", |html| {
+        html.contains("Accepted and queued.")
+    })
+    .await;
+    assert!(!html.contains("does not confirm this item release"));
+
+    // Exactly the one accepted request waits for the node.
+    let mut exchange = machine.reference();
+    exchange["console"] = json!([{
+        "instance_id": assignment["id"], "generation": assignment["generation"], "after": 0
+    }]);
+    let work = machine.call(NODE_ACCESS, exchange, false).await;
+    let commands = work["console"].as_array().unwrap();
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    let grant = DeliveryCommand::parse(commands[0]["command"].as_str().unwrap()).unwrap();
+    assert_eq!((grant.player, grant.count), (player, 8));
+    assert_eq!(json!(grant.id), coin);
+    server.abort();
+}
