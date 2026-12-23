@@ -38,6 +38,7 @@ const FANG: usize = 6;
 const PEARL: usize = 7;
 const CROSSBOW: usize = 8;
 const LOAF: usize = 9;
+const DYE: usize = 10;
 
 /// Long enough that no test outlives it, so "still cooling down" never
 /// depends on how fast the machine is.
@@ -58,7 +59,7 @@ fn registry() -> Result<Arc<ItemRegistry>> {
     let cooldown = json!({"seconds": 60.0});
     let snack = |seconds: f32| json!({"consume_seconds": seconds, "animation": "eat", "consume_particles": false});
     let food = json!({"nutrition": 1, "saturation": 0.5, "can_always_eat": true});
-    let items: [(usize, &str, &str, Value); 9] = [
+    let items: [(usize, &str, &str, Value); 10] = [
         (
             WAND,
             "wand",
@@ -115,6 +116,13 @@ fn registry() -> Result<Arc<ItemRegistry>> {
                 "food": {"nutrition": 1, "saturation": 0.5, "can_always_eat": false},
                 "consumable": snack(0.2), "use_cooldown": {"seconds": 1.0}
             }),
+        ),
+        // A carrier that works on an entity and is spent there.
+        (
+            DYE,
+            "dye",
+            "minecraft:red_dye",
+            json!({"use_cooldown": cooldown}),
         ),
     ];
     let mut entries = Vec::new();
@@ -186,6 +194,13 @@ impl Client {
     /// predicts that the item places nothing.
     async fn click_block(&mut self, block: [i32; 3]) -> Result<()> {
         self.use_on(block).await?;
+        self.use_item().await
+    }
+
+    /// What a stock client sends for one right click on an entity when it
+    /// predicts that nothing happens.
+    async fn click_entity(&mut self, entity_id: i32) -> Result<()> {
+        self.bot.interact(entity_id).await?;
         self.use_item().await
     }
 
@@ -575,6 +590,72 @@ async fn consume_is_denied_allowed_cooled_down_and_left_alone_for_vanilla() -> R
         assert_eq!((seen.events.len(), seen.cooldowns.len()), (0, 0));
         vanilla(seen.slots.get(&1), "minecraft:golden_apple", 1)?;
         assert_eq!(seen.slots.get(&0), Some(&two));
+        stage.finish().await
+    })
+    .await
+}
+
+/// A right click on an entity is a use: a refused one leaves the sheep and the
+/// stack alone, an accepted one dyes the sheep and starts the cooldown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_right_click_on_an_entity_is_one_checked_use() -> Result<()> {
+    run_scenario(async |engine: &RunningEngine| {
+        let mut stage = Stage::new(engine).await?;
+        let [x, y, z] = stage.stone().await?;
+        engine
+            .run_console_command(&format!(
+                "summon minecraft:sheep {}.5 {} {}.5 {{NoAI:1b}}",
+                x,
+                y + 1,
+                z
+            ))
+            .await?;
+        let dyes = stage.give(DYE, 3).await?;
+        stage.give_vanilla("minecraft:blue_dye", 2).await?;
+        let sheep = stage
+            .step()
+            .await?
+            .effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Spawned { entity_id, kind } if *kind == "sheep" => Some(*entity_id),
+                _ => None,
+            })
+            .context("no sheep")?;
+        let changed = Effect::Data { entity_id: sheep };
+
+        // Denied. The second packet of the click repeats no decision.
+        stage.actor.click_entity(sheep).await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(DYE)?, Some(Permission))]);
+        assert!(seen.cooldowns.is_empty(), "{:?}", seen.cooldowns);
+        assert!(!seen.effects.contains(&changed), "{:?}", seen.effects);
+        assert_eq!(seen.slots.get(&0), Some(&dyes));
+
+        // Allowed.
+        stage.permit(DYE, true);
+        stage.actor.click_entity(sheep).await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(DYE)?, None)]);
+        seen.started("port:dye");
+        ensure!(seen.effects.contains(&changed), "{:?}", seen.effects);
+        let left = engine.describe_item(id(DYE)?, 2)?;
+        assert_eq!(seen.slots.get(&0), Some(&left));
+
+        // Repeated.
+        stage.actor.click_entity(sheep).await?;
+        let seen = stage.step().await?;
+        assert_eq!(seen.events, [(Use, id(DYE)?, Some(Cooldown))]);
+        assert!(seen.cooldowns.is_empty(), "{:?}", seen.cooldowns);
+        assert_eq!(seen.slots.get(&0), Some(&left));
+
+        // Vanilla. An ordinary dye works without any event.
+        stage.actor.bot.select_hotbar(1).await?;
+        stage.actor.click_entity(sheep).await?;
+        let seen = stage.step().await?;
+        assert!(seen.events.is_empty(), "{:?}", seen.events);
+        ensure!(seen.effects.contains(&changed), "{:?}", seen.effects);
+        vanilla(seen.slots.get(&1), "minecraft:blue_dye", 1)?;
         stage.finish().await
     })
     .await

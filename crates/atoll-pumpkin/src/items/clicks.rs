@@ -7,7 +7,9 @@
 //! packet also arrives alone: the first when the client predicts a success,
 //! the second when it aims at nothing. A click therefore waits for its second
 //! packet only until the end of the next tick. A later "use" with the next
-//! number is a new click.
+//! number is a new click. A click on an entity works the same way, except that
+//! its first packet has no number: the next "use" of that hand and item before
+//! the wait is over belongs to it.
 //!
 //! The engine skips the carrier's own use while the item's cooldown runs. An
 //! accepted use therefore only notes its cooldown here. The engine starts it
@@ -48,7 +50,8 @@ pub(super) enum Outcome {
 struct Click {
     hand: Hand,
     item: ContentId,
-    sequence: i32,
+    /// Number of the first packet. Clicks on entities have none.
+    sequence: Option<i32>,
     outcome: Outcome,
     wait: u8,
 }
@@ -116,7 +119,18 @@ impl Clicks {
         all.entry(player.gameprofile.id).or_default().click = Some(Click {
             hand,
             item,
-            sequence,
+            sequence: Some(sequence),
+            outcome,
+            wait: WAIT,
+        });
+    }
+
+    /// Remember the decision about a click on an entity.
+    pub(super) fn on_entity(&self, player: &Player, hand: Hand, item: ContentId, outcome: Outcome) {
+        self.lock().entry(player.gameprofile.id).or_default().click = Some(Click {
+            hand,
+            item,
+            sequence: None,
             outcome,
             wait: WAIT,
         });
@@ -137,7 +151,9 @@ impl Clicks {
         let click = recent.click.take()?;
         if click.hand != hand
             || click.item != item
-            || click.sequence.checked_add(1) != Some(sequence)
+            || click
+                .sequence
+                .is_some_and(|first| first.checked_add(1) != Some(sequence))
         {
             return None;
         }

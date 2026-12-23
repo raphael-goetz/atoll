@@ -32,11 +32,7 @@ use pumpkin_data::{
     sound::SoundCategory,
     tag::{RegistryKey, get_tag_ids},
 };
-use pumpkin_inventory::player::player_inventory::PlayerInventory;
-use pumpkin_protocol::{
-    codec::item_stack_seralizer::ItemStackSerializer,
-    java::client::play::{CBlockUpdate, CSetPlayerInventory},
-};
+use pumpkin_protocol::java::client::play::CBlockUpdate;
 use pumpkin_util::{GameMode, Hand, math::position::BlockPos};
 use rand::RngExt;
 
@@ -135,13 +131,7 @@ impl Hooks {
             let state = world.get_block_state_id(&position).as_u16();
             client.try_send_packet(&CBlockUpdate::new(position, i32::from(state).into()));
         }
-        let inventory = player.inventory();
-        let slot = match hand {
-            Hand::Right => i32::from(inventory.get_selected_slot()),
-            Hand::Left => PlayerInventory::OFF_HAND_SLOT as i32,
-        };
-        let held = ItemStackSerializer::from(inventory.get_stack_in_hand(hand));
-        client.try_send_packet(&CSetPlayerInventory::new(slot.into(), &held));
+        crate::items::show_held(player, hand);
     }
 
     #[expect(clippy::too_many_arguments)]

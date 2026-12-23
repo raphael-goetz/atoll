@@ -28,7 +28,13 @@ use pumpkin_core::{
         hooks::{ItemAction, ItemHook},
         items::projectile_weapon::ProjectileWeaponItem,
     },
-    plugin::{BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent},
+    net::ClientPlatform,
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler,
+        player::{
+            player_interact_at_entity::PlayerInteractAtEntityEvent, player_login::PlayerLoginEvent,
+        },
+    },
     server::Server,
 };
 use pumpkin_data::{
@@ -40,9 +46,12 @@ use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
 };
-use pumpkin_inventory::Inventory;
+use pumpkin_inventory::{Inventory, player::player_inventory::PlayerInventory};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_util::{permission::PermissionLvl, text::TextComponent};
+use pumpkin_protocol::{
+    codec::item_stack_seralizer::ItemStackSerializer, java::client::play::CSetPlayerInventory,
+};
+use pumpkin_util::{Hand, permission::PermissionLvl, text::TextComponent};
 use uuid::Uuid;
 
 use crate::RunningEngine;
@@ -778,6 +787,38 @@ impl ItemRuntime {
         !on_block
     }
 
+    /// Decide the use of a held stack on an entity and report it. An accepted
+    /// use goes on to the entity with the carrier's own effect.
+    fn decide_on_entity(&self, player: &Player, hand: Hand) -> bool {
+        let stack = player.inventory().get_stack_in_hand(hand);
+        let (identity, inert) = match classify(&stack) {
+            Classified::Vanilla => return !self.reserved_model(&stack),
+            Classified::Malformed => return false,
+            Classified::Custom { identity, inert } => (identity, inert),
+        };
+        let kind = ItemActionKind::Use;
+        let checked = self.check(self.current(), player, kind, identity, inert, &stack, false);
+        let outcome = if checked.is_ok() {
+            Outcome::Accepted
+        } else {
+            Outcome::Done
+        };
+        self.clicks.on_entity(player, hand, identity.id, outcome);
+        match checked {
+            Ok(accepted) => {
+                if let Some((group, ticks)) = accepted.cooldown {
+                    self.clicks.note(player, group, ticks, true, None);
+                }
+                self.emit(&accepted.event);
+                true
+            }
+            Err(event) => {
+                self.emit(&event);
+                false
+            }
+        }
+    }
+
     /// Check the complete stack, the pack, the permission and, for a use that
     /// is not `again` the same click, the cooldown. Reports and starts nothing.
     #[expect(clippy::too_many_arguments)]
@@ -952,6 +993,45 @@ impl ItemHook for Hook {
     }
 }
 
+/// Show the acting client what it really holds, in case it predicted a change.
+pub(crate) fn show_held(player: &Player, hand: Hand) {
+    let ClientPlatform::Java(client) = player.client.as_ref() else {
+        return;
+    };
+    let inventory = player.inventory();
+    let slot = match hand {
+        Hand::Right => i32::from(inventory.get_selected_slot()),
+        Hand::Left => PlayerInventory::OFF_HAND_SLOT as i32,
+    };
+    let held = ItemStackSerializer::from(inventory.get_stack_in_hand(hand));
+    client.try_send_packet(&CSetPlayerInventory::new(slot.into(), &held));
+}
+
+/// Right clicks on entities. The item hook of the engine does not cover them,
+/// but the pinned protocol always names the hand and a position on the entity,
+/// so this event sees every one before the entity or the item reacts. Actors
+/// of the host are no entities of the engine and never get here.
+struct OnEntity(Arc<ItemRuntime>);
+
+impl EventRwHandler<PlayerInteractAtEntityEvent> for OnEntity {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerInteractAtEntityEvent,
+    ) -> BoxFuture<'a, ()> {
+        let hand = if event.hand == 0 {
+            Hand::Right
+        } else {
+            Hand::Left
+        };
+        if !self.0.decide_on_entity(&event.player, hand) {
+            event.cancelled = true;
+            show_held(&event.player, hand);
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
 struct Login(Arc<ItemRuntime>);
 
 impl EventRwHandler<PlayerLoginEvent> for Login {
@@ -976,6 +1056,11 @@ pub(crate) fn install(server: &Arc<Server>) -> Arc<ItemRuntime> {
     {
         server.plugin_manager.register_blocking(
             Arc::new(Login(Arc::clone(&runtime))),
+            EventPriority::Highest,
+            None,
+        );
+        server.plugin_manager.register_blocking(
+            Arc::new(OnEntity(Arc::clone(&runtime))),
             EventPriority::Highest,
             None,
         );

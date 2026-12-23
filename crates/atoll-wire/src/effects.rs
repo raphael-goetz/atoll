@@ -2,8 +2,14 @@
 //! hurt tilt, worn equipment, entity state, status events and sounds. Test
 //! bots use this to prove that a refused action stays invisible.
 
-use pumpkin_data::packet::{PacketId, clientbound::play as id};
-use pumpkin_protocol::{java::client::play::CSetEquipment, ser::NetworkReadExt};
+use pumpkin_data::{
+    entity::EntityType,
+    packet::{CURRENT_MC_VERSION, PacketId, clientbound::play as id},
+};
+use pumpkin_protocol::{
+    java::client::play::{CSetEquipment, CSpawnEntity},
+    ser::NetworkReadExt,
+};
 
 use crate::{
     WireError,
@@ -14,6 +20,13 @@ use crate::{
 /// One effect as a stock client receives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
+    /// An entity came into view.
+    Spawned {
+        /// Entity ID within the viewer's world.
+        entity_id: i32,
+        /// Entity type without its namespace, such as `sheep`.
+        kind: &'static str,
+    },
     /// The entity took damage.
     Damage {
         /// Entity ID within the viewer's world.
@@ -53,6 +66,18 @@ pub fn decode(packet: &[u8]) -> Result<Option<Effect>, WireError> {
     let mut body = packet;
     let packet_id = PacketId(read_varint(&mut body)?);
     Ok(Some(match packet_id {
+        id::ADD_ENTITY => {
+            let spawn = CSpawnEntity::read_packet_data(&mut body, &CURRENT_MC_VERSION)
+                .map_err(WireError::codec)?;
+            let kind = u16::try_from(spawn.r#type.0)
+                .ok()
+                .and_then(EntityType::from_raw)
+                .ok_or_else(|| WireError::codec("unknown entity type"))?;
+            Effect::Spawned {
+                entity_id: spawn.entity_id.0,
+                kind: kind.resource_name,
+            }
+        }
         id::DAMAGE_EVENT => Effect::Damage {
             entity_id: read_varint(&mut body)?,
         },
