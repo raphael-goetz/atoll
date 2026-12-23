@@ -254,7 +254,6 @@ impl Registry {
         uploads::register(&mut registry)?;
         assets::register(&mut registry)?;
         build::register(&mut registry)?;
-        discord::register(&mut registry)?;
         assist::register(&mut registry)?;
         Ok(registry)
     }
