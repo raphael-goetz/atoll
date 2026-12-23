@@ -7,7 +7,7 @@ lobby on its own. You never type a release ID or a hash.
 ## Publish a custom item
 
 Once per network, install the schemas: `kraken.schema.install_packs` for
-items, blocks, fonts, HUDs, mobs and sounds, and
+items, blocks, furniture, fonts, HUDs, mobs and sounds, and
 `kraken.schema.install_interactions` for menus and NPCs. Repeating a call is
 safe.
 
@@ -49,6 +49,11 @@ and a game that refers to a mob keeps the whole release off your servers.
 A sound works the same way: publish an `atoll.sound` with its recording and an
 `atoll.sound_emitter` that places it, in one draft. The new lobby plays it by
 itself. See [Sounds](../development/sounds.md).
+
+Furniture needs an item that places it: publish both in one draft and name the
+item in the `atoll.furniture` entry. Players place it on a server with a
+writable world, such as survival. The lobby has none. See
+[Placed furniture](../architecture/furniture.md).
 
 ## Hand it to a player
 

@@ -520,8 +520,7 @@ async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result 
 }
 
 /// Vehicles in the world. The actors of pieces are not entities of the world.
-fn vehicles(engine: &RunningEngine) -> usize {
-    let world = Arc::clone(&engine.server.worlds.load()[0]);
+fn vehicles(world: &Arc<World>) -> usize {
     let entities = world.entities.load();
     entities
         .iter()
@@ -570,18 +569,18 @@ async fn a_seat_takes_one_player_after_the_other_and_nobody_is_left_behind() -> 
     assert_eq!(world.owner.player().position(), ground);
     sit(&guest).await??;
     assert!(rides(&guest));
-    until(engine, "one seat", &[], |_| vehicles(engine) == 1).await?;
+    until(engine, "one seat", &[], |world| vehicles(world) == 1).await?;
 
     // Removal puts the player who still sits there back on the ground.
     world.change(FurnitureRuntime::remove).await??;
     assert!(!rides(&guest));
     assert_eq!(guest.player().position(), ground);
-    assert_eq!(vehicles(engine), 0);
+    assert_eq!(vehicles(&engine.server.worlds.load()[0]), 0);
     world.engine.shutdown().await?;
 
     let world = Fixture::start(left.path()).await?;
     assert_eq!(world.engine.placed_furniture().len(), 1);
-    assert_eq!(vehicles(&world.engine), 0);
+    assert_eq!(vehicles(&world.engine.server.worlds.load()[0]), 0);
     world.engine.shutdown().await?;
     Ok(())
 }
