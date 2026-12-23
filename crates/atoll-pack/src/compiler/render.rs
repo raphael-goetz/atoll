@@ -27,6 +27,8 @@ pub(super) struct Renderer<'a> {
     blobs: &'a dyn AssetSource,
     pub(super) plan: Plan,
     pub(super) rigs: BTreeMap<ContentId, RuntimeRig>,
+    /// Authored bone names of each rig, repeats included.
+    pub(super) bones: BTreeMap<ContentId, Vec<String>>,
     pub(super) glyph_advances: GlyphAdvances,
     pub(super) font_textures: BTreeMap<String, Bitmap>,
     pub(super) warnings: Vec<Diagnostic>,
@@ -71,6 +73,7 @@ impl<'a> Renderer<'a> {
             profile,
             plan,
             rigs: BTreeMap::new(),
+            bones: BTreeMap::new(),
             glyph_advances: BTreeMap::new(),
             font_textures: BTreeMap::new(),
             warnings: Vec::new(),

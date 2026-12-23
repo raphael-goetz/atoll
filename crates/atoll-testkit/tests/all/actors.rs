@@ -23,12 +23,12 @@ use atoll_types::PlayerId;
 use atoll_wire::DisplayData;
 use tokio::time::{sleep, timeout};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
-const WAIT: Duration = Duration::from_secs(5);
+pub(super) type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+pub(super) const WAIT: Duration = Duration::from_secs(5);
 const RANGE: f64 = 6.;
 
 // A body with an animated child arm, both drawn.
-fn rig() -> Result<Arc<Rig>> {
+pub(super) fn rig() -> Result<Arc<Rig>> {
     let node = |id: &str, parent, pivot| -> Result<RigNode<RuntimeDisplay>> {
         Ok(RigNode {
             id: format!("bone:{id}"),
@@ -50,7 +50,7 @@ fn rig() -> Result<Arc<Rig>> {
 }
 
 // Swings the arm out and back. The loop is continuous at its seam.
-fn wave() -> AnimationClip {
+pub(super) fn wave() -> AnimationClip {
     let key = |time, angle| Keyframe {
         time,
         interpolation: Interpolation::Linear,
@@ -107,7 +107,7 @@ async fn paired(bot: &mut Bot, count: usize) -> Result<BTreeMap<i32, ([f64; 3], 
         .collect())
 }
 
-async fn removed(bot: &mut Bot, ids: &[i32]) -> Result {
+pub(super) async fn removed(bot: &mut Bot, ids: &[i32]) -> Result {
     let mut left: BTreeSet<i32> = ids.iter().copied().collect();
     while !left.is_empty() {
         let event = bot

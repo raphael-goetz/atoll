@@ -440,3 +440,34 @@ fn compile_directory() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn a_mob_hitbox_on_an_unknown_bone_blocks_the_build() {
+    let build = |bone: &str| {
+        let (mut set, blobs) = fixture(&project());
+        set.entries.push(
+            serde_json::from_value(json!({
+                "id":id(3), "schema_version":1, "key":"demo:golem",
+                "definition":{"kind":"mob","data":{
+                    "model":id(1),
+                    "stats":{"max_health":20,"movement_speed":0.1,"attack_damage":2},
+                    "hitboxes":[{"min":[0,0,0],"max":[1,1,1]},
+                                {"min":[0,0,0],"max":[1,1,1],"bone":bone}]
+                }}
+            }))
+            .unwrap(),
+        );
+        compile(&set, &blobs, CompileOptions::new(Target::Java26_4_1))
+    };
+    build("arm").unwrap();
+    let error = build("tail").unwrap_err();
+    let [finding] = &error.diagnostics[..] else {
+        panic!("expected one finding")
+    };
+    assert_eq!(
+        finding.code,
+        DiagnosticCode::Content(atoll_content::DiagnosticCode::UnresolvedReference)
+    );
+    assert_eq!(finding.path, "/entries/2/definition/data/hitboxes/1/bone");
+    assert!(finding.message.contains("demo:golem"));
+}

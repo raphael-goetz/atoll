@@ -6,6 +6,7 @@ mod blocks;
 mod bots_tool;
 mod distros;
 mod embedded;
+mod hitboxes;
 mod hud;
 mod items;
 mod menus;
