@@ -3,7 +3,7 @@
 //! change of proxy, and never carry a staff note.
 
 use atoll_moderation::support::{
-    self, Actor, Author, Delivery, State, StaffMessage, Step, Thread, privacy,
+    self, Actor, Author, Delivery, StaffMessage, State, Step, Thread, privacy,
 };
 use atoll_types::{AccountId, PlayerId, TicketId};
 
@@ -39,9 +39,16 @@ impl Desk {
     }
 
     fn thread(&self, id: TicketId) -> Result<Thread> {
-        Ok(self
-            .store
-            .read(|tx| Ok(support::thread(tx, self.network, id, self.actor, None, 100)?))?)
+        Ok(self.store.read(|tx| {
+            Ok(support::thread(
+                tx,
+                self.network,
+                id,
+                self.actor,
+                None,
+                100,
+            )?)
+        })?)
     }
 
     fn step(&self, id: TicketId, step: Step) -> Result {
@@ -77,11 +84,10 @@ impl Desk {
         Ok(timeout(WAIT, async {
             loop {
                 let messages = self.thread(id)?.messages;
-                let open = |m: &StaffMessage| {
-                    m.from != Author::Player && m.delivery == Delivery::Queued
-                };
+                let open =
+                    |m: &StaffMessage| m.from != Author::Player && m.delivery == Delivery::Queued;
                 if !messages.iter().any(open) {
-                    return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(messages);
+                    return Ok::<_, Box<dyn std::error::Error>>(messages);
                 }
                 sleep(Duration::from_millis(20)).await;
             }
@@ -146,7 +152,10 @@ async fn support_reaches_a_muted_player_across_transfers_and_absence() -> Result
     let id = desk.only()?;
     desk.step(id, Step::Claim)?;
     desk.reply(id, "Which world?")?;
-    assert_eq!(until(&mut bot, "Which world?").await?, [line("Which world?")]);
+    assert_eq!(
+        until(&mut bot, "Which world?").await?,
+        [line("Which world?")]
+    );
     desk.delivered(id).await?;
 
     // The conversation does not notice a move to another server.
@@ -196,7 +205,7 @@ async fn support_reaches_a_muted_player_across_transfers_and_absence() -> Result
         {
             sleep(Duration::from_millis(20)).await;
         }
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        Ok::<_, Box<dyn std::error::Error>>(())
     })
     .await??;
     desk.step(id, Step::Close)?;
@@ -223,7 +232,10 @@ async fn support_reaches_a_muted_player_across_transfers_and_absence() -> Result
         .wait_for(
             |event| {
                 if let BotEvent::Chat { text, .. } | BotEvent::SystemMessage(text) = event {
-                    assert!(!text.contains("Support") && !text.contains("items"), "{text}");
+                    assert!(
+                        !text.contains("Support") && !text.contains("items"),
+                        "{text}"
+                    );
                     return text.contains("the end");
                 }
                 false

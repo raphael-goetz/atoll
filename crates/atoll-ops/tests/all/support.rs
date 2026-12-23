@@ -303,23 +303,33 @@ async fn only_a_person_replies() {
         input,
         plan_id: Some(plan.plan_id),
     };
-    let result = host
-        .registry
-        .dispatch(&owner.fresh(), "support.reply", call);
+    let bare = owner.fresh();
+    let result = host.registry.dispatch(&bare, "support.reply", call);
     assert_eq!(code(result.await), ErrorCode::Forbidden);
-    // An agent with the grant reads. That is not delivery to staff.
+    // An agent with the grant reads. Only staff reading it is delivery.
     let get = json!({"id": host.open(&host.player(), "New").await, "limit": 10});
-    for ctx in [&agent, &agent, &owner, &owner] {
-        host.read(ctx, "support.get", get.clone()).await.unwrap();
+    for (ctx, state) in [
+        (&agent, "queued"),
+        (&agent, "queued"),
+        (&owner, "queued"),
+        (&agent, "delivered"),
+    ] {
+        let read = host.read(ctx, "support.get", get.clone()).await.unwrap();
+        assert_eq!(read["messages"][0]["delivery"], state);
+        assert!(
+            !read["actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("reply"))
+        );
     }
-    let read = host.read(&agent, "support.get", get).await.unwrap();
-    assert_eq!(read["messages"].as_array().unwrap().len(), 1);
-    assert_eq!(read["messages"][0]["delivery"], "delivered");
     let thread = host
         .read(&owner, "support.get", json!({"id": id, "limit": 10}))
         .await
         .unwrap();
     assert_eq!(thread["messages"].as_array().unwrap().len(), 1);
+    let actions = thread["actions"].as_array().unwrap();
+    assert!(actions.contains(&json!("reply")) && actions.contains(&json!("assign")));
 }
 
 #[tokio::test]

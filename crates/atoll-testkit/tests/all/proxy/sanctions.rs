@@ -6,6 +6,8 @@ mod appeals;
 mod chat;
 #[path = "sanctions/relay.rs"]
 mod relay;
+#[path = "sanctions/support.rs"]
+mod support;
 
 use std::{
     collections::BTreeMap,
