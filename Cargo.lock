@@ -399,6 +399,7 @@ dependencies = [
  "atoll-client",
  "atoll-content",
  "atoll-mcp",
+ "atoll-moderation",
  "atoll-ops",
  "atoll-pack",
  "atoll-store",
