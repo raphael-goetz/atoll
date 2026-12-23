@@ -155,6 +155,71 @@ pub fn state_from_name(name: &str) -> Option<u16> {
     crate::blocks::resolve_state(block, selector).map(BlockStateId::as_u16)
 }
 
+/// The state of a block with some of its properties named. The others keep the
+/// value of the default state. The error names what is unknown.
+pub fn state_with(name: &str, properties: &[(&str, &str)]) -> Result<u16, UnknownBlock> {
+    let block = Block::from_name(name).ok_or(UnknownBlock::Name)?;
+    let mut state = block.default_state.id;
+    for (index, (key, value)) in properties.iter().enumerate() {
+        let property = block
+            .parse_property(key, value)
+            .map_err(|_| UnknownBlock::Property(index))?;
+        state = block
+            .with_property(state, property)
+            .ok_or(UnknownBlock::Property(index))?;
+    }
+    Ok(state.as_u16())
+}
+
+/// Every state of a block that has all of the named properties.
+pub fn states_with(name: &str, properties: &[(&str, &str)]) -> Result<Vec<u16>, UnknownBlock> {
+    let block = Block::from_name(name).ok_or(UnknownBlock::Name)?;
+    let wanted = properties
+        .iter()
+        .enumerate()
+        .map(|(index, (key, value))| {
+            block
+                .parse_property(key, value)
+                .map_err(|_| UnknownBlock::Property(index))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(block
+        .states
+        .iter()
+        .filter(|state| {
+            let has: Vec<_> = block.property_values(state.id).collect();
+            wanted.iter().all(|property| has.contains(property))
+        })
+        .map(|state| state.id.as_u16())
+        .collect())
+}
+
+/// What a block name does not resolve to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnknownBlock {
+    /// No block has this name.
+    Name,
+    /// The block has no such property, or not with this value.
+    Property(usize),
+}
+
+/// The complete name of a state, with every property: the form that
+/// [`state_from_name`] and schematics read. `None` for an unknown state.
+pub fn state_name(state: u16) -> Option<String> {
+    let state = BlockStateId::new(state)?;
+    let block = Block::from_state_id(state);
+    let properties = block
+        .property_values(state)
+        .map(|value| format!("{}={}", value.key_str(), value.value_str()))
+        .collect::<Vec<_>>();
+    let name = block.name.strip_prefix("minecraft:").unwrap_or(block.name);
+    Some(if properties.is_empty() {
+        format!("minecraft:{name}")
+    } else {
+        format!("minecraft:{name}[{}]", properties.join(","))
+    })
+}
+
 /// The mirror image along X. The registry follows the game, which leaves the
 /// corners of most stairs, the halves of double chests and shelves as they are. In an
 /// image, left and right always change places.
@@ -525,6 +590,71 @@ pub fn import_display(bytes: &[u8]) -> Option<Vec<u8>> {
     encode(&nbt)
 }
 
+/// The reverse of [`import_display`]: the form that the game and other tools
+/// read. A text that has no such form stays JSON, which only Pumpkin reads.
+pub fn export_display(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut nbt = decode(bytes)?;
+    if let Some(NbtTag::Int(state)) = nbt.child_tags.get("block_state") {
+        let name = state_name(u16::try_from(*state).ok()?)?;
+        let (name, properties) = name
+            .strip_suffix(']')
+            .and_then(|name| name.split_once('['))
+            .unwrap_or((&name, ""));
+        let mut state = NbtCompound::new();
+        state.put_string("Name", name.to_owned());
+        let mut values = NbtCompound::new();
+        for (key, value) in properties
+            .split(',')
+            .filter_map(|pair| pair.split_once('='))
+        {
+            values.put_string(key, value.to_owned());
+        }
+        if !values.child_tags.is_empty() {
+            state.put("Properties", NbtTag::Compound(values));
+        }
+        nbt.put("block_state", NbtTag::Compound(state));
+    }
+    if let Some(NbtTag::String(text)) = nbt.child_tags.get("text")
+        && let Ok(value) = serde_json::from_str::<Value>(text)
+        && let Some(component) = component(&value)
+    {
+        nbt.put("text", component);
+    }
+    encode(&nbt)
+}
+
+/// A JSON component as NBT. `None` for a list of different kinds, which NBT
+/// has no plain form for.
+fn component(value: &Value) -> Option<NbtTag> {
+    Some(match value {
+        Value::Null => return None,
+        Value::Bool(value) => NbtTag::Byte(i8::from(*value)),
+        Value::Number(n) => match n.as_i64() {
+            Some(n) => i32::try_from(n).map_or(NbtTag::Long(n), NbtTag::Int),
+            None => NbtTag::Double(n.as_f64()?),
+        },
+        Value::String(text) => NbtTag::String(text.as_str().into()),
+        Value::Array(list) => {
+            let list = list.iter().map(component).collect::<Option<Vec<_>>>()?;
+            let kind = list.first().map(std::mem::discriminant);
+            if list
+                .iter()
+                .any(|tag| Some(std::mem::discriminant(tag)) != kind)
+            {
+                return None;
+            }
+            NbtTag::List(list)
+        }
+        Value::Object(fields) => {
+            let mut nbt = NbtCompound::new();
+            for (name, value) in fields {
+                nbt.put(name.as_str(), component(value)?);
+            }
+            NbtTag::Compound(nbt)
+        }
+    })
+}
+
 fn named_state(tag: &NbtTag) -> Option<u16> {
     let state = match tag {
         NbtTag::Compound(state) => state,
@@ -575,7 +705,9 @@ fn json(tag: &NbtTag) -> Option<Value> {
         NbtTag::Short(n) => (*n).into(),
         NbtTag::Int(n) => (*n).into(),
         NbtTag::Long(n) => (*n).into(),
-        NbtTag::Float(n) => return float(f64::from(*n)),
+        // By its shortest decimal form: 0.1 as a float must not become
+        // 0.10000000149011612.
+        NbtTag::Float(n) => return float(n.to_string().parse().ok()?),
         NbtTag::Double(n) => return float(*n),
         NbtTag::String(text) => (&**text).into(),
         NbtTag::ByteArray(list) => list.iter().copied().collect(),

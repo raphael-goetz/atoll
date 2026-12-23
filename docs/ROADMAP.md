@@ -120,7 +120,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 73 | Model and mob editor | `.bbmodel` upload, rig inspector, animation timeline, preview in game | 44, 72 | ⬜ |
 | 74 | Pack UI | Release builds, target profiles, diagnostics, pack diffs | 34 | ✅ |
 | 75 | Map store | Immutable content-addressed world snapshots, Anvil import, metadata model | 22 | ✅ |
-| 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | 🔄 |
+| 76 | Build tooling | Selections, masks, patterns, brushes, undo, schematics, builder permissions | 26, 75 | ✅ |
 | 77 | Map releases | Spawns, regions, teams and markers; review, release, deploy to groups, rollback | 75 | ✅ |
 | 78 | Mesher and tiles | Block-model meshing with pack textures including custom content; hires and lowres tiles | 33, 75 | ✅ |
 | 79 | 3D map browser | WASM and wgpu viewer in Studio: streaming, camera, picking, marker editing | 78 | ✅ |
@@ -138,7 +138,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 86 | Live staff console | Real-time player directory, chat stream, spectate and teleport with acknowledgement and restore | 19, 83 | ✅ |
 | 87 | Live support | `/support` conversations between web and game, assignment, offline delivery, reopening | 86 | ⬜ |
 | 88 | Discord and webhooks | Notifications, account linking, redaction, retries | 67, 84 | ⬜ |
-| 89 | AI moderation assist | Optional toxicity triage and case summaries; never sanctions on its own | 84 | ⬜ |
+| 89 | AI moderation assist | Optional toxicity triage and case summaries; never sanctions on its own | 84 | ✅ |
 | 90 | Privacy and analytics | GDPR export and erasure registry, retention, dashboards for players, queues and support | 81 | 🔄 |
 
 ## Phase 10: Game SDK, AI, release (M10 "v0.1")

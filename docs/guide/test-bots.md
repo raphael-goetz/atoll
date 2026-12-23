@@ -154,5 +154,5 @@ sound at a fixed place has a `position` instead.
 
 The tool does not print item cooldowns, what the server did with a use or a
 click, block changes away from the bot's feet, sidebars, or entities other
-than players. It never downloads the pack, so it cannot tell whether a model, texture or recording is
-right. Check those with a Minecraft client.
+than players. It never downloads the pack, so it cannot tell whether a model,
+texture or recording is right. Check those with a Minecraft client.

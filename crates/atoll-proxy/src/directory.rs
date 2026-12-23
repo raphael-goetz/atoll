@@ -86,6 +86,12 @@ pub struct Backend {
     pub capabilities: Vec<String>,
     /// Release currently served.
     pub release: Option<String>,
+    /// The engine runs inside this process and has no control-plane
+    /// assignment. Its seats come from the listener's own standalone
+    /// authority, and it gets plain Velocity forwarding without a handoff
+    /// proof. A proxy behind a shared network authority never routes to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hosted: bool,
 }
 
 fn default_true() -> bool {
@@ -128,6 +134,26 @@ impl Backend {
             phase: None,
             capabilities: Vec::new(),
             release: None,
+            hosted: false,
+        }
+    }
+
+    /// An engine that this process hosts itself. Only an explicit move names
+    /// it: it takes no lobby or fallback traffic. Raise the generation when
+    /// the same instance returns after a removal.
+    pub fn hosted(
+        group: GroupId,
+        instance: InstanceId,
+        generation: u64,
+        endpoint: SocketAddr,
+        capacity: u32,
+    ) -> Self {
+        Self {
+            group: Some(group),
+            instance: Some(instance),
+            lobby: false,
+            hosted: true,
+            ..Self::ready(&instance.to_string(), generation, endpoint, capacity)
         }
     }
 
@@ -161,6 +187,7 @@ impl Backend {
             phase: replica.phase,
             release: replica.release,
             capabilities: Vec::new(),
+            hosted: false,
         }
     }
 
@@ -365,6 +392,26 @@ mod tests {
 
     fn lobby() -> Backend {
         Backend::ready("lobby", 1, (Ipv4Addr::LOCALHOST, 25566).into(), 5)
+    }
+
+    #[test]
+    fn a_hosted_backend_takes_no_lobby_traffic_and_old_files_have_none()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let instance = InstanceId::generate();
+        let endpoint = (Ipv4Addr::LOCALHOST, 25567).into();
+        let hosted = Backend::hosted(GroupId::generate(), instance, 3, endpoint, 8);
+        assert!(hosted.hosted && !hosted.lobby && !hosted.includes_local);
+        assert_eq!(hosted.replica, instance.to_string());
+        assert_eq!((hosted.generation, hosted.connections), (3, Some(0)));
+        Snapshot::new(1, vec![hosted.clone()])?;
+        let text = serde_json::to_value(&hosted)?;
+        assert_eq!(text["hosted"], true);
+        assert_eq!(serde_json::from_value::<Backend>(text)?, hosted);
+
+        let text = serde_json::to_value(lobby())?;
+        assert!(text.get("hosted").is_none());
+        assert!(!serde_json::from_value::<Backend>(text)?.hosted);
+        Ok(())
     }
 
     #[test]

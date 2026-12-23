@@ -15,7 +15,11 @@ use atoll_pumpkin::{
 };
 use atoll_store::edits::EditRow;
 use atoll_world::{DATA_VERSION, chunk::schematic::Schematic};
-use tokio::{runtime::Handle, sync::Mutex as AsyncMutex, task::spawn_blocking};
+use tokio::{
+    runtime::Handle,
+    sync::{Mutex as AsyncMutex, OwnedMutexGuard},
+    task::spawn_blocking,
+};
 
 use crate::{
     Access, Edit, Error, Result,
@@ -43,7 +47,20 @@ pub(crate) struct Bulk {
 /// Places a log line names before it only counts them.
 const LOGGED: usize = 100;
 
+/// Keeps bulk edits of one world waiting.
+pub(crate) type Pause = OwnedMutexGuard<()>;
+
 impl Bulk {
+    /// Wait for a running bulk edit and hold back the next one.
+    pub(crate) async fn pause(&self) -> Pause {
+        self.running.clone().lock_owned().await
+    }
+
+    /// [`Self::pause`], unless an edit runs.
+    pub(crate) fn try_pause(&self) -> Option<Pause> {
+        self.running.clone().try_lock_owned().ok()
+    }
+
     pub(crate) fn new(journal: Journal, limits: Limits) -> Self {
         Self {
             journal,
@@ -232,6 +249,25 @@ impl States for Live {
 }
 
 impl Target for Live {
+    fn permits(&self, changes: &Changes) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let access = &session.access;
+        // Nearly everybody may build everywhere, so ask for the world first.
+        access.edit().is_ok()
+            && (access.grant.editor()
+                || changes
+                    .blocks
+                    .iter()
+                    .map(|change| change.pos)
+                    .chain(changes.displays.iter().map(|change| {
+                        let position = change.display().position;
+                        position.map(|n| n.floor() as i32)
+                    }))
+                    .all(|pos| access.reaches(pos, pos)))
+    }
+
     fn hold(&mut self, chunks: &[[i32; 2]], authority: Authority) -> Result<()> {
         self.held.retain(|chunk, _| chunks.contains(chunk));
         for &[x, z] in chunks {
@@ -325,11 +361,11 @@ impl Target for Live {
     }
 }
 
-/// Whether the builder may change everything in a volume. The one place to
-/// ask per region later: today a build session belongs to editors of the
-/// whole map, and everybody else is a visitor.
-fn permits(access: &Access, _area: &Selection) -> bool {
-    access.edit().is_ok()
+/// Whether the builder may change everything in a volume. One block of it in
+/// a region that bars them refuses the whole volume, so that nothing of the
+/// edit is written.
+fn permits(access: &Access, area: &Selection) -> bool {
+    access.edit().is_ok() && access.reaches(area.min(), area.max())
 }
 
 impl Edit {
@@ -384,6 +420,9 @@ impl Edit {
     /// Cancelling `progress` stops it while chunks load.
     pub async fn prepare(&self, plan: Plan, progress: Arc<Progress>) -> Result<Prepared> {
         self.exclusive(progress, move |bulk, live, access| {
+            if bulk.journal.is_nearly_full()? {
+                return Err(Error::WorldFull);
+            }
             let current = bulk.journal.revision()?;
             let bounds = Bounds::default();
             // Load nothing before the limits and the permission are checked.

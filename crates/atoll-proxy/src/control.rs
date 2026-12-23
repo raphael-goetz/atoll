@@ -187,7 +187,10 @@ struct Entry {
     identity: Option<(PlayerRef, SessionEpoch)>,
     name: String,
     send: mpsc::Sender<Request>,
+    mail: mpsc::Sender<String>,
     destination: Option<Arc<Claim>>,
+    /// The destination's seat belongs to the hosted authority.
+    hosted: bool,
 }
 
 #[derive(Default)]
@@ -274,12 +277,28 @@ impl SwitchHandle {
     /// Trusted local recovery inventory for the admission authority. Claims
     /// contain private session bindings and must never be logged or published.
     /// A session in transit is omitted until the destination confirms it.
+    /// Seats on engines that this process hosts are not the authority's and
+    /// are left out.
     pub fn occupied(&self) -> Vec<Claim> {
+        self.occupied_in(false)
+    }
+
+    pub(crate) fn occupied_in(&self, hosted: bool) -> Vec<Claim> {
         self.sessions()
             .active
             .values()
+            .filter(|entry| entry.hosted == hosted)
             .filter_map(|entry| entry.destination.as_deref().cloned())
             .collect()
+    }
+
+    /// Show a player on this listener a system message, also while they
+    /// change servers. False if they are offline or have too many unread ones.
+    pub fn tell(&self, player: Uuid, text: String) -> bool {
+        self.sessions()
+            .active
+            .get(&player)
+            .is_some_and(|entry| entry.mail.try_send(text).is_ok())
     }
 
     /// Request a directed runtime move after authorization. Hidden and absent
@@ -529,6 +548,7 @@ impl SwitchHandle {
         let (fence, stale) = tokio::sync::watch::channel(false);
         let (send, requests) = mpsc::channel(1);
         let (inbox, notifications) = mpsc::channel(1);
+        let (mail, messages) = mpsc::channel(8);
         let mut sessions = self.sessions();
         if sessions.draining || sessions.active.contains_key(&profile.id) {
             return Err(ProxyError::Denied);
@@ -553,12 +573,15 @@ impl SwitchHandle {
                 identity: None,
                 name: profile.name.clone(),
                 send,
+                mail,
                 destination: None,
+                hosted: false,
             },
         );
         Ok(Registration {
             stale,
             notifications: Some(notifications),
+            messages: Some(messages),
             identity: None,
             standalone_epoch: SessionEpoch::generate(),
             owner: self.clone(),
@@ -573,6 +596,7 @@ impl SwitchHandle {
 pub(crate) struct Registration {
     pub(crate) stale: tokio::sync::watch::Receiver<bool>,
     pub(crate) notifications: Option<mpsc::Receiver<Notification>>,
+    pub(crate) messages: Option<mpsc::Receiver<String>>,
     pub(crate) identity: Option<crate::sanctions::Identity>,
     standalone_epoch: SessionEpoch,
     owner: SwitchHandle,
@@ -598,6 +622,17 @@ impl Registration {
         if let Some(entry) = self.owner.sessions().active.get_mut(&self.id) {
             entry.confirmed = false;
             entry.destination = None;
+        }
+    }
+
+    /// Say whose seat the next confirmed destination holds. Call it before
+    /// [`Self::confirm`], so that no inventory shows it to the wrong authority.
+    pub(crate) fn located_in(&self, hosted: bool) {
+        if let Some(entry) = self.owner.sessions().active.get_mut(&self.id) {
+            if entry.hosted != hosted {
+                entry.destination = None;
+            }
+            entry.hosted = hosted;
         }
     }
 
@@ -741,6 +776,25 @@ mod tests {
         );
         check?;
         assert_eq!(outcome, MoveOutcome::Stale);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn told_messages_are_bounded_and_end_with_the_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let handle = SwitchHandle::default();
+        let profile = Profile::offline("Visitor");
+        assert!(!handle.tell(profile.id, "nobody".into()));
+        let mut session = handle.register(&profile)?;
+        for n in 0..8 {
+            assert!(handle.tell(profile.id, n.to_string()));
+        }
+        assert!(!handle.tell(profile.id, "too many".into()));
+        let messages = session.messages.as_mut().ok_or("no inbox")?;
+        assert_eq!(messages.recv().await.as_deref(), Some("0"));
+        assert!(handle.tell(profile.id, "next".into()));
+        drop(session);
+        assert!(!handle.tell(profile.id, "gone".into()));
         Ok(())
     }
 

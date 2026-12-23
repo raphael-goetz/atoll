@@ -50,6 +50,13 @@ fn installation(data: &Path) -> Result<Store, Box<dyn std::error::Error>> {
     fs::write(instance.join("launch.json"), b"{}")?;
     fs::create_dir_all(data.join("node/dev/cache"))?;
     fs::write(data.join("node/dev/cache/artifact"), b"rebuildable")?;
+    // An open build world that is being saved: its checkpoint is not there.
+    let build = data.join("build/build-1/instance/world/.atoll");
+    fs::create_dir_all(&build)?;
+    fs::write(
+        build.join("CURRENT"),
+        format!("generation = 1\ndigest = \"{}\"\n", "cd".repeat(32)),
+    )?;
     Ok(store)
 }
 
@@ -87,6 +94,7 @@ fn restore_rebuilds_records_blobs_keys_and_world_checkpoints() -> TestResult {
     assert_eq!(fs::read(world.join("region/r.0.0.mca"))?, vec![3; 9000]);
     assert!(world.join("empty").is_dir());
     assert!(!restored_dir.join("node/dev/cache").exists());
+    assert!(!restored_dir.join("build").exists());
     assert!(
         restored_dir
             .join("node/dev/instances/ins_fixture/1/launch.json")

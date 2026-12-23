@@ -285,10 +285,29 @@ proof and the trusted `Origin`, like every other browser mutation.
 | `POST /v1/uploads/{upload}/parts?offset=` | per kind | Raw part of up to 4 MiB for an open upload; Studio uses it to show progress. |
 | `upload.finish` | per kind | Returns the same receipt as the route. |
 | `upload.abort`, `upload.get` | per kind | Drop an unused upload; read progress and expiry. |
-| `asset.register` | `content.write` | `upload`, namespaced `path` (for example `mynetwork:models/lantern.bbmodel`), `used_as` (`item_texture`, `block_texture`, `texture`, `font` with `grid`, `sound`, `model`, `blockbench`), optional `replace`. Validates with the asset pipeline and the model importer and returns path, hash, metadata and findings. Textures embedded in a Blockbench project become assets of their own under `textures/<model>/` and are returned in `textures`. A taken path is a `conflict` with `details.path` unless `replace` is set. A rejected file stores nothing. |
+| `asset.register` | `content.write` | `upload`, namespaced `path` (for example `mynetwork:models/lantern.bbmodel`), `used_as` (`item_texture`, `block_texture`, `texture`, `font` with `grid`, `sound`, `model`, `blockbench`, `schematic`), optional `replace`. Validates with the asset pipeline and the model importer and returns path, hash, metadata and findings. Textures embedded in a Blockbench project become assets of their own under `textures/<model>/` and are returned in `textures`. A taken path is a `conflict` with `details.path` unless `replace` is set. A rejected file stores nothing. |
 | `asset.list` | `content.read` | Optional `query` (path substring), `kind`, `limit`. Returns rows, total, bytes used and the quota. |
 | `asset.get` | `content.read` | `path` or `hash`. Returns the asset and up to 20 published entries that reference its hash. |
 | `GET /v1/assets/{hash}` | `content.read` | The bytes of a library asset of the caller's scope, with `nosniff`, a sandbox CSP and private immutable caching. |
+
+### Build projects
+
+These need the scope of a network and a host that runs build worlds, which is
+`atoll up`. Without one they answer `unavailable`. An edit belongs to the
+account that made it: nobody else can follow, cancel or undo it. The syntax of
+patterns and masks is in the [builder's guide](../guide/building.md).
+
+| Operation | Grant | Notes |
+| --- | --- | --- |
+| `build.edit` | `maps.write`, and `content.read` for a `schematic` | `map`, `branch`, `edit` and an optional `seed`. `edit.action` is `fill`, `outline`, `hollow`, `clear`, `copy` or `schematic`. A fill with a `mask` replaces. The plan returns area, volume, changes, displays, chunks and what is left out. Apply returns a `run`. A world that changed since the plan is a `conflict`. |
+| `build.undo`, `build.redo` | `maps.write` | `map`, `branch` and the `number` from the history. Apply returns a `run`. |
+| `build.cancel` | `maps.write` | Stops a `run`. What it wrote is taken back. |
+| `build.run` | `maps.read` | `waiting`, `running` with progress, `done` with number, changes and places left alone, `cancelled` or `failed`. Kept for ten minutes. |
+| `build.history` | `maps.read` | The caller's own edits, oldest first. Opens no world. |
+| `build.edits` | `audit.read` | The bulk edits of every builder, with author, area, counts and whether a revision holds them. Like `build.history`, it leaves out what was lost with a world that was never saved. |
+| `build.abandon` | `maps.write` | Gives up a session whose last save failed. The branch continues from its last revision, and the plan names the folder that keeps the files, or says that they are gone after a restore. Needs a confirmation with `ops.production`. |
+| `build.export` | `maps.write`, `content.write` | Saves an `area` as a schematic at the library path `asset`. `origin` is the block that a paste puts at its target. |
+| `build.link` | `maps.write` | A code that links the caller's character. The account can then move the character, and the character acts for the account: whoever plays it builds with its rights. Needs the caller's own signed-in session. |
 
 Default limits: 32 MiB per asset, 1 GiB per world ZIP, 512 MiB of assets
 and 2 GiB of pending worlds per scope, two uploads at once per session, 32
