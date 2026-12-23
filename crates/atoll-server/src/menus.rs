@@ -1,6 +1,7 @@
 //! Kraken `atoll.menu` entries of the pinned release as engine windows, the
 //! reserved `menu.open` and `menu.close` console lines (`atoll:menu `), the
 //! viewer's values in bound text, paging controls and the click actions.
+//! Actions outside the game go to the control plane, see [`crate::network`].
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -11,11 +12,11 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use atoll_content::{
     ContentId, HudRegistry, ItemRegistry, SPACE_FONT,
-    rich_text::{Template, Value, Values, normalize_locale},
+    rich_text::{Kind, Template, Value, Values, normalize_locale},
     space_advances,
 };
 use atoll_kraken::{
-    builtin::{Action, Game, Menu, MenuPage, RenderedPage},
+    builtin::{Action, Game, Kit, KitSlot, Menu, MenuPage, NetworkSettings, RenderedPage},
     client::View,
 };
 use atoll_ops::{
@@ -24,16 +25,16 @@ use atoll_ops::{
 };
 use atoll_pack::compiler::{release_hud_registry, release_registries};
 use atoll_pumpkin::{
-    EMIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus,
-    OPEN_PERMISSION, RunningEngine,
-    items::{ItemActionKind, ItemEvent, ItemListener},
+    EMIT_PERMISSION, KIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView,
+    MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, RunningEngine, TRANSFER_PERMISSION,
+    items::{GivenStack, ItemActionKind, ItemError, ItemEvent, ItemGiver, ItemListener},
 };
 use atoll_types::{PlayerId, ReleaseId, Timestamp};
 use serde_json::{Value as Json, json};
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use crate::games::MatchGames;
+use crate::{games::MatchGames, network::Network};
 
 /// Paging action IDs, above every slot index.
 const PREVIOUS: u32 = 100;
@@ -42,6 +43,9 @@ const NEXT: u32 = 101;
 /// Shortest time between two refreshes of an open page. All value changes in
 /// between are shown by one update.
 const REFRESH: Duration = Duration::from_secs(1);
+
+/// How often the answer to a click is looked for.
+const ANSWERS: Duration = Duration::from_millis(200);
 
 /// Shortest time between two log lines about rejected requests of one player.
 const REPORT: Duration = Duration::from_secs(10);
@@ -73,14 +77,21 @@ impl Rejections {
 struct Content {
     menus: BTreeMap<ContentId, Menu>,
     games: BTreeMap<ContentId, Game>,
+    kits: BTreeMap<ContentId, Kit>,
+    settings: BTreeMap<ContentId, NetworkSettings>,
 }
 
-/// A game event of an allowed click, sent after the menu state is unlocked.
+/// What an allowed click still has to do after the menu state is unlocked.
 #[derive(Debug, PartialEq)]
-struct Signal {
-    player: PlayerId,
-    component: String,
-    event: String,
+enum Signal {
+    /// Send an event to the player's game.
+    Event {
+        player: PlayerId,
+        component: String,
+        event: String,
+    },
+    /// Hand out a kit.
+    Kit { player: PlayerId, kit: ContentId },
 }
 
 /// Turns the allowed use of an item into a request to open its menu. The
@@ -117,6 +128,8 @@ struct Open {
 /// What a viewer sees, and the values it was rendered with.
 struct PageView {
     values: Values,
+    /// The viewer has the release's pack, so models and glyphs are shown.
+    pack: bool,
     view: MenuView,
 }
 
@@ -145,6 +158,10 @@ struct State {
     used: BTreeMap<(ContentId, usize), BTreeSet<String>>,
     items: Option<ItemRegistry>,
     huds: Option<HudRegistry>,
+    release: Option<ReleaseId>,
+    network: Network,
+    /// When each player got a kit with a waiting time.
+    given: HashMap<(PlayerId, ContentId), Instant>,
     open: BTreeMap<PlayerId, Open>,
 }
 
@@ -172,15 +189,19 @@ fn shift(mut pixels: f32) -> Json {
 /// Turn a rendered page into an engine window. Each clickable slot reports
 /// its own index as the action ID. The background bitmap is drawn from the
 /// title's origin, eight pixels left of the label like the vanilla chest
-/// title, then the cursor returns for the localized title.
+/// title, then the cursor returns for the localized title. A viewer without
+/// the pack gets each icon's base material and no background, never the
+/// client's placeholder for a missing model or glyph.
 fn window(
     page: &RenderedPage,
     items: Option<&ItemRegistry>,
     huds: Option<&HudRegistry>,
     locale: &str,
+    pack: bool,
 ) -> MenuView {
     let mut title = vec![];
-    if let Some(background) = &page.background
+    if pack
+        && let Some(background) = &page.background
         && let Some(font) = huds.and_then(|h| h.font(background.font))
         && let Some(glyph) = font.glyphs.get(&background.glyph)
     {
@@ -203,6 +224,7 @@ fn window(
                 // An item without a model shows as its base material.
                 model: stack
                     .as_ref()
+                    .filter(|_| pack)
                     .and_then(|s| s.item_model.as_ref())
                     .map(ToString::to_string),
                 count: 1,
@@ -218,11 +240,32 @@ fn window(
     }
 }
 
-/// The viewer bindings this server can supply. Network-wide counts, the rank
-/// and the queue position are not known here, so text using them is refused.
-fn bindings(viewer: MenuViewer, now: Timestamp) -> Values {
+/// Every viewer binding. Values from outside this server come from the
+/// control plane. One that is missing or too old is unknown and shows as a
+/// dash, so it never keeps a page from opening. No source of ranks exists.
+fn bindings(viewer: MenuViewer, now: Timestamp, player: PlayerId, state: &State) -> Values {
     let online = i64::try_from(viewer.server_online).unwrap_or(i64::MAX);
+    let live = state.network.current(now);
+    let count = |n: Option<u32>| n.map_or(Value::Unknown(Kind::Int), |n| Value::Int(n.into()));
+    let text =
+        |s: Option<&String>| s.map_or(Value::Unknown(Kind::Text), |s| Value::Text(s.clone()));
+    let maintenance = state.content.settings.values().any(|settings| {
+        settings
+            .maintenance
+            .as_ref()
+            .is_some_and(|m| m.starts_at <= now && now < m.ends_at)
+    });
     [
+        ("online", count(live.map(|l| l.online))),
+        ("group_online", count(live.map(|l| l.group_online))),
+        ("server", text(live.map(|l| &l.server))),
+        ("group", text(live.map(|l| &l.group))),
+        ("rank", Value::Unknown(Kind::Text)),
+        (
+            "queue_position",
+            count(live.and_then(|l| l.queue.get(&player).copied())),
+        ),
+        ("maintenance", Value::Bool(maintenance)),
         ("player", Value::Text(viewer.name)),
         ("spectator", Value::Bool(viewer.spectator)),
         ("server_online", Value::Int(online)),
@@ -318,7 +361,13 @@ fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
 }
 
 impl State {
-    fn new(content: Content, items: Option<ItemRegistry>, huds: Option<HudRegistry>) -> Self {
+    fn new(
+        content: Content,
+        items: Option<ItemRegistry>,
+        huds: Option<HudRegistry>,
+        release: Option<ReleaseId>,
+        network: Network,
+    ) -> Self {
         let mut bindings = BTreeMap::new();
         for (id, menu) in &content.menus {
             for (index, page) in menu.pages.iter().enumerate() {
@@ -332,6 +381,9 @@ impl State {
             used: bindings,
             items,
             huds,
+            release,
+            network,
+            given: HashMap::new(),
             open: BTreeMap::new(),
         }
     }
@@ -369,15 +421,22 @@ impl State {
         locale: &str,
     ) -> Result<PageView> {
         let menu = self.menu(menu)?;
-        let values = bindings(menus.viewer(player)?, Timestamp::now());
+        let values = bindings(menus.viewer(player)?, Timestamp::now(), player, self);
+        let pack = menus.sees_pack(player, self.release);
         let rendered = menu.render_page(page, locale, &values).map_err(|p| {
             anyhow::anyhow!("menu page cannot be rendered: {}: {}", p.path, p.message)
         })?;
-        let mut view = window(&rendered, self.items.as_ref(), self.huds.as_ref(), locale);
+        let mut view = window(
+            &rendered,
+            self.items.as_ref(),
+            self.huds.as_ref(),
+            locale,
+            pack,
+        );
         if !add_paging(&mut view, page, menu.pages.len(), locale) {
             warn!(page, "menu page has no free slot for its paging controls");
         }
-        Ok(PageView { values, view })
+        Ok(PageView { values, pack, view })
     }
 
     /// Update every open page whose values changed since it was rendered.
@@ -399,9 +458,11 @@ impl State {
             self.open.remove(&player);
             return Ok(());
         };
-        let values = bindings(viewer, Timestamp::now());
+        let values = bindings(viewer, Timestamp::now(), player, self);
         let used = self.used.get(&(open.menu, open.page));
-        if !affected(used, &open.page_view.values, &values) {
+        // The pack often finishes loading while the first menu is open.
+        let pack = menus.sees_pack(player, self.release);
+        if pack == open.page_view.pack && !affected(used, &open.page_view.values, &values) {
             return Ok(());
         }
         let next = self.render(menus, player, open.menu, open.page, &open.locale);
@@ -410,6 +471,7 @@ impl State {
         };
         // Also after an error, so one bad value is reported once.
         open.page_view.values = values;
+        open.page_view.pack = pack;
         let next = next?;
         if next.view != open.page_view.view {
             match menus.refresh(player, &next.view) {
@@ -527,19 +589,35 @@ impl State {
                             .get(&game)
                             .context("game not in the active release")?;
                         ensure!(game.has_event(&name), "game does not declare the event");
-                        return Ok(Some(Signal {
+                        return Ok(Some(Signal::Event {
                             player: event.player,
                             component: game.component.to_string(),
                             event: name,
                         }));
                     }
                     Action::RunOperation { .. } => {
-                        bail!("run_operation refused: servers cannot request operations")
+                        self.ask(menus, event.player, index, OPERATION_PERMISSION)?;
                     }
-                    Action::Transfer { .. } => {
-                        bail!("transfer refused: servers cannot ask the proxy for a transfer")
+                    Action::Transfer { network, route } => {
+                        ensure!(
+                            self.content
+                                .settings
+                                .get(&network)
+                                .is_some_and(|settings| settings.has_route(&route)),
+                            "route not in the active release"
+                        );
+                        self.ask(menus, event.player, index, TRANSFER_PERMISSION)?;
                     }
-                    Action::GiveKit { .. } => bail!("give_kit refused: kits are not available"),
+                    Action::GiveKit { kit } => {
+                        if !menus.allows(event.player, KIT_PERMISSION) {
+                            menus.tell(event.player, NOT_ALLOWED);
+                            bail!("player may not receive kits");
+                        }
+                        return Ok(Some(Signal::Kit {
+                            player: event.player,
+                            kit,
+                        }));
+                    }
                     Action::GiveReward { .. } => {
                         bail!("give_reward refused: rewards are not available")
                     }
@@ -548,6 +626,118 @@ impl State {
         }
         Ok(None)
     }
+
+    /// Hand the clicked slot to the control plane, which reads the action
+    /// from the release itself. The player hears the answer once.
+    fn ask(&mut self, menus: &Menus, player: PlayerId, slot: u32, permission: &str) -> Result<()> {
+        if !menus.allows(player, permission) {
+            menus.tell(player, NOT_ALLOWED);
+            bail!("player lacks {permission}");
+        }
+        let open = self.open.get(&player).context("no menu open")?;
+        let place = (open.menu, u8::try_from(open.page)?, u8::try_from(slot)?);
+        let asked = self.network.click(player, place);
+        if asked.is_err() {
+            menus.tell(player, UNAVAILABLE);
+        }
+        asked
+    }
+
+    /// Tell players how their clicks ended.
+    fn answers(&mut self, menus: &Menus) {
+        for (player, text) in self.network.answers() {
+            menus.tell(player, text);
+        }
+    }
+
+    /// Seconds until the player may have the kit again.
+    fn waiting(&self, player: PlayerId, kit: ContentId, now: Instant) -> Option<u64> {
+        let pause = Duration::from_secs(self.content.kits.get(&kit)?.cooldown_seconds?.into());
+        let left =
+            pause.checked_sub(now.saturating_duration_since(*self.given.get(&(player, kit))?))?;
+        (!left.is_zero()).then(|| left.as_secs() + 1)
+    }
+}
+
+const NOT_ALLOWED: &str = "You are not allowed to do that.";
+const UNAVAILABLE: &str = "This is not available right now. Please try again later.";
+
+/// Give the stacks of a kit, all or none. Clicks are handled one after the
+/// other, so two quick ones cannot both pass the waiting time.
+async fn give(
+    menus: &Menus,
+    items: &ItemGiver,
+    state: &Mutex<State>,
+    player: PlayerId,
+    id: ContentId,
+) -> Result<()> {
+    let stacks: Vec<_> = {
+        let state = lock(state);
+        if let Some(seconds) = state.waiting(player, id, Instant::now()) {
+            menus.tell(
+                player,
+                &format!("You can get this kit again in {seconds} seconds."),
+            );
+            return Ok(());
+        }
+        let kit = state.content.kits.get(&id);
+        kit.context("kit not in the active release")?
+            .entries
+            .iter()
+            .map(|entry| {
+                let (slot, worn) = match entry.slot {
+                    KitSlot::Inventory(slot) => (Some(slot), None),
+                    KitSlot::Equipment(slot) => (None, Some(slot)),
+                };
+                GivenStack {
+                    item: entry.item,
+                    count: entry.quantity,
+                    slot,
+                    worn,
+                }
+            })
+            .collect()
+    };
+    match items.give_all(player.0, &stacks).await {
+        Ok(()) => {}
+        Err(ItemError::InventoryFull) => {
+            menus.tell(
+                player,
+                "There is not enough room in your inventory for this kit.",
+            );
+            return Ok(());
+        }
+        Err(ItemError::PackUnavailable) => {
+            menus.tell(player, "This kit needs the server resource pack.");
+            return Ok(());
+        }
+        Err(error) => {
+            menus.tell(player, UNAVAILABLE);
+            return Err(error).context("kit not given");
+        }
+    }
+    let mut state = lock(state);
+    let now = Instant::now();
+    if state
+        .content
+        .kits
+        .get(&id)
+        .is_some_and(|kit| kit.cooldown_seconds.is_some())
+    {
+        // Forget waiting times that are over.
+        let over: Vec<_> = state
+            .given
+            .keys()
+            .filter(|(player, kit)| state.waiting(*player, *kit, now).is_none())
+            .copied()
+            .collect();
+        for key in over {
+            state.given.remove(&key);
+        }
+        state.given.insert((player, id), now);
+    }
+    menus.tell(player, "You received the kit.");
+    Ok(())
 }
 
 /// Start the menu runtime for the pinned release. Item icons and window
@@ -558,8 +748,9 @@ pub(crate) fn install(
     active: Option<&(View, ReleaseId)>,
     staged: Option<&[u8]>,
     games: Option<Arc<MatchGames>>,
+    network: Network,
 ) -> Result<Commands> {
-    let Some((view, _)) = active else {
+    let Some((view, release)) = active else {
         return Ok(Commands::default());
     };
     let registry = view.artifact(REGISTRY_ARTIFACT).or(staged);
@@ -581,22 +772,25 @@ pub(crate) fn install(
             .iter::<Game>()
             .map(|(id, game)| (id, game.clone()))
             .collect(),
+        kits: view
+            .iter::<Kit>()
+            .map(|(id, kit)| (id, kit.clone()))
+            .collect(),
+        settings: view
+            .iter::<NetworkSettings>()
+            .map(|(id, settings)| (id, settings.clone()))
+            .collect(),
     };
-    Ok(start(engine, content, items, huds, games))
+    let state = State::new(content, items, huds, Some(*release), network);
+    Ok(start(engine, state, games))
 }
 
-fn start(
-    engine: &RunningEngine,
-    content: Content,
-    items: Option<ItemRegistry>,
-    huds: Option<HudRegistry>,
-    games: Option<Arc<MatchGames>>,
-) -> Commands {
+fn start(engine: &RunningEngine, state: State, games: Option<Arc<MatchGames>>) -> Commands {
     let (menus, mut events) = engine.install_menus();
     let (requests, mut uses) = mpsc::unbounded_channel();
     // The map is ordered, so the oldest of two menus with the same item wins.
     let mut by_item = BTreeMap::new();
-    for (id, menu) in &content.menus {
+    for (id, menu) in &state.content.menus {
         for item in &menu.opened_by {
             if let Some(first) = by_item.insert(*item, *id) {
                 warn!(%item, menu = %first, ignored = %id, "item already opens another menu");
@@ -609,11 +803,14 @@ fn start(
         by_item,
         requests,
     }));
-    let state = Arc::new(Mutex::new(State::new(content, items, huds)));
+    let giver = engine.item_giver();
+    let state = Arc::new(Mutex::new(state));
     let (pump, shared) = (menus.clone(), Arc::clone(&state));
     tokio::spawn(async move {
         let mut refresh = tokio::time::interval(REFRESH);
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut answers = tokio::time::interval(ANSWERS);
+        answers.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut rejections = Rejections::default();
         loop {
             // In no fixed order, so clicks cannot hold up item uses and
@@ -624,7 +821,12 @@ fn start(
                     let player = event.player;
                     let signal = lock(&shared).event(&pump, event);
                     let result = match signal {
-                        Ok(Some(signal)) => send(games.clone(), signal).await,
+                        Ok(Some(Signal::Event { player, component, event })) => {
+                            send(games.clone(), player, component, event).await
+                        }
+                        Ok(Some(Signal::Kit { player, kit })) => {
+                            give(&pump, &giver, &shared, player, kit).await
+                        }
                         other => other.map(|_| ()),
                     };
                     (player, result.context("menu action"))
@@ -634,7 +836,18 @@ fn start(
                     (player, result.context("menu item"))
                 }
                 _ = refresh.tick() => {
-                    lock(&shared).refresh(&pump);
+                    let mut state = lock(&shared);
+                    state.network.read();
+                    state.answers(&pump);
+                    state.refresh(&pump);
+                    continue;
+                }
+                _ = answers.tick() => {
+                    let mut state = lock(&shared);
+                    if state.network.waits() {
+                        state.network.read();
+                        state.answers(&pump);
+                    }
                     continue;
                 }
             };
@@ -655,12 +868,14 @@ fn start(
 
 // Guests run under the lock the signal needs, so wait on a blocking worker.
 // Waiting for the result keeps the order of a player's clicks.
-async fn send(games: Option<Arc<MatchGames>>, signal: Signal) -> Result<()> {
+async fn send(
+    games: Option<Arc<MatchGames>>,
+    player: PlayerId,
+    component: String,
+    event: String,
+) -> Result<()> {
     let games = games.context("no game runs on this server")?;
-    tokio::task::spawn_blocking(move || {
-        games.signal_from(signal.player, &signal.component, &signal.event)
-    })
-    .await?
+    tokio::task::spawn_blocking(move || games.signal_from(player, &component, &event)).await?
 }
 
 impl Commands {
@@ -897,7 +1112,7 @@ mod tests {
         })
         .await?;
         for (staged, known) in [(None, false), (Some(&*pack.registry), true)] {
-            let commands = install(&engine, Some(&pinned), staged, None)?;
+            let commands = install(&engine, Some(&pinned), staged, None, Network::default())?;
             let (_, state) = commands.runtime.as_ref().context("no menu runtime")?;
             let state = state.lock().unwrap_or_else(PoisonError::into_inner);
             let stack = state.items.as_ref().map(|r| r.stack(item, 1, "en"));
@@ -1016,7 +1231,13 @@ mod tests {
             release_registries(&pack.registry).map_err(|d| anyhow::anyhow!("{}", d.message))?;
         engine.install_items(Arc::new(items), "en").await?;
         let pinned = (active.view.clone(), active.release);
-        let mut commands = install(&engine, Some(&pinned), Some(&*pack.registry), None)?;
+        let mut commands = install(
+            &engine,
+            Some(&pinned),
+            Some(&*pack.registry),
+            None,
+            Network::default(),
+        )?;
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
 
@@ -1046,13 +1267,11 @@ mod tests {
             Some("emerald")
         );
 
-        // No server code hands out kits yet, so give the stacks it lists.
-        let kit = active.view.get::<Kit>(kit).context("kit not in the view")?;
-        for entry in &kit.entries {
-            engine
-                .give_item(bot.uuid(), entry.item, entry.quantity)
-                .await?;
-        }
+        // The release's kit resolves its items the same way.
+        let (menus, shared) = commands.runtime.as_ref().context("no menu runtime")?;
+        let giver = engine.item_giver();
+        assert!(active.view.get::<Kit>(kit).is_some());
+        give(menus, &giver, shared, PlayerId(bot.uuid()), kit).await?;
         let matches = |stack: &atoll_wire::items::SlotStack| {
             stack.material == "minecraft:emerald"
                 && stack.count == 4
@@ -1106,7 +1325,7 @@ mod tests {
                     {"index": 0, "item": item, "label": text("Info")}]}]))?,
             ),
         ]);
-        let mut commands = start(&engine, only(menus), None, None, None);
+        let mut commands = start(&engine, state(only(menus)), None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         let other = Bot::connect(engine.local_addr(), BotOptions::named("Other")).await?;
         online(&engine, 2).await;
@@ -1121,9 +1340,13 @@ mod tests {
             Ok(format!("{PREFIX}{}", serde_json::to_string(&command)?))
         };
 
-        // A binding this server cannot supply names its field.
-        let refused = commands.handle(&open(ranks)?, |_| None).unwrap_err();
-        assert!(refused.to_string().contains("/pages/0/title"), "{refused}");
+        // A value nobody can supply shows as a dash and refuses nothing.
+        assert!(commands.handle(&open(ranks)?, |_| None)?);
+        bot.wait_for(
+            |e| matches!(e, BotEvent::Window(WindowPacket::Open { title, .. }) if title == "Rank –"),
+            WAIT,
+        )
+        .await?;
 
         assert!(commands.handle(&open(shop)?, |_| None)?);
         bot.wait_for(
@@ -1165,7 +1388,7 @@ mod tests {
                 {"index": 0, "item": item, "label": {"translations": {}, "packaged": name}}]})
         };
         let menu = menu(json!([page("One"), page("Two")]))?;
-        let mut state = State::new(only(BTreeMap::from([(shop, menu)])), None, None);
+        let mut state = state(only(BTreeMap::from([(shop, menu)])));
         let (menus, mut events) = engine.install_menus();
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
@@ -1230,7 +1453,7 @@ mod tests {
         ]))?;
         menu.opened_by = vec![compass, pass];
         let menus = BTreeMap::from([(shop, menu)]);
-        let _commands = start(&engine, only(menus), None, None, None);
+        let _commands = start(&engine, state(only(menus)), None);
         let (sender, mut used) = mpsc::unbounded_channel();
         engine.subscribe_items(Arc::new(Uses(sender)));
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
@@ -1304,6 +1527,10 @@ mod tests {
             menus,
             ..Content::default()
         }
+    }
+
+    fn state(content: Content) -> State {
+        State::new(content, None, None, None, Network::default())
     }
 
     fn offline_uuid(name: &str) -> uuid::Uuid {
@@ -1387,8 +1614,9 @@ mod tests {
         let content = Content {
             menus: BTreeMap::from([(shop, menu)]),
             games: BTreeMap::from([(game, definition)]),
+            ..Content::default()
         };
-        let mut commands = start(&engine, content, None, None, Some(Arc::clone(&games)));
+        let mut commands = start(&engine, state(content), Some(Arc::clone(&games)));
         engine.place_player(offline_uuid("Alpha"), played)?;
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Alpha")).await?;
         let deadline = Instant::now() + WAIT;
@@ -1502,7 +1730,7 @@ mod tests {
         };
         let menu = menu(json!([page("<server_online:int> online"), page("Two")]))?;
         let content = only(BTreeMap::from([(shop, menu)]));
-        let mut state = State::new(content, None, None);
+        let mut state = state(content);
         let (menus, mut events) = engine.install_menus();
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
@@ -1541,6 +1769,286 @@ mod tests {
         Ok(())
     }
 
+    /// What a node writes after an exchange.
+    fn answer(
+        data: &std::path::Path,
+        at: Timestamp,
+        link: (atoll_types::InstanceId, u64),
+        group_online: u32,
+        answers: &[atoll_control::ClickAnswer],
+    ) -> Result<()> {
+        let file = atoll_control::LiveFile {
+            at,
+            values: atoll_control::LiveValues {
+                instance_id: link.0,
+                generation: link.1,
+                server: "lobby-1".into(),
+                group: "lobby".into(),
+                online: 7,
+                group_online,
+                queue: BTreeMap::new(),
+                answers: answers.to_vec(),
+            },
+        };
+        let next = data.join("next");
+        std::fs::write(&next, serde_json::to_vec(&file)?)?;
+        std::fs::rename(next, data.join(atoll_control::LIVE_FILE))?;
+        Ok(())
+    }
+
+    async fn system(bot: &mut Bot, text: &str) -> Result<()> {
+        bot.wait_for(
+            |e| matches!(e, BotEvent::SystemMessage(told) if told.contains(text)),
+            WAIT,
+        )
+        .await
+        .with_context(|| format!("waiting for {text:?}"))?;
+        Ok(())
+    }
+
+    /// Click once and wait for the new contents and for this text in the chat,
+    /// which may come in any order.
+    async fn press_told(bot: &mut Bot, window: Window, slot: i16, text: &str) -> Result<Window> {
+        bot.click_window(window.id, window.state, slot, 0, ClickMode::Pickup)
+            .await?;
+        let (mut next, mut told) = (None, false);
+        while next.is_none() || !told {
+            let event = bot
+                .wait_for(
+                    |e| match e {
+                        BotEvent::SystemMessage(line) => line.contains(text),
+                        BotEvent::Window(WindowPacket::Content { window, .. }) => *window != 0,
+                        _ => false,
+                    },
+                    WAIT,
+                )
+                .await
+                .with_context(|| format!("contents: {}, {text:?}: {told}", next.is_some()))?;
+            match event {
+                BotEvent::Window(WindowPacket::Content {
+                    window,
+                    state,
+                    slots,
+                    ..
+                }) => {
+                    next = Some(Window {
+                        id: window,
+                        state,
+                        slots,
+                    });
+                }
+                _ => told = true,
+            }
+        }
+        next.context("no contents")
+    }
+
+    fn click_files(data: &std::path::Path) -> Result<Vec<atoll_control::MenuClick>> {
+        let mut clicks = Vec::new();
+        for entry in std::fs::read_dir(data.join(atoll_control::CLICKS_DIR))? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                clicks.push(serde_json::from_slice(&std::fs::read(path)?)?);
+            }
+        }
+        Ok(clicks)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn values_and_clicks_travel_through_the_node_and_end_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("link");
+        std::fs::create_dir(&data)?;
+        let engine = engine(&dir.path().join("engine")).await?;
+        let link = (atoll_types::InstanceId::generate(), 4);
+        let (shop, settings, item) = (
+            ContentId::generate(),
+            ContentId::generate(),
+            ContentId::generate(),
+        );
+        let text = |packaged: &str| json!({"translations": {}, "packaged": packaged});
+        let menu = menu(json!([{"title": text("Shop"), "rows": 1, "slots": [
+            {"index": 0, "item": item, "label": text("<group>: <group_online:int> of <online:int>")},
+            {"index": 3, "item": item, "label": text("Duel"),
+                "action": {"kind": "transfer", "network": settings, "route": "duel"}}]}]))?;
+        let content = Content {
+            menus: BTreeMap::from([(shop, menu)]),
+            settings: BTreeMap::from([(
+                settings,
+                serde_json::from_value(json!({"routes":
+                    {"duel": atoll_types::GroupId::generate()}}))?,
+            )]),
+            ..Content::default()
+        };
+        let state = State::new(content, None, None, None, Network::open(&data, link)?);
+        let mut commands = start(&engine, state, None);
+        let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+        online(&engine, 1).await;
+        let player = PlayerId(bot.uuid());
+        let open = Command::Open {
+            player,
+            menu: shop,
+            page: 0,
+            locale: None,
+        };
+        let line = format!("{PREFIX}{}", serde_json::to_string(&open)?);
+        assert!(commands.handle(&line, |_| None)?);
+        let mut window = menu_contents(&mut bot).await?;
+        assert_eq!(window.name(0), Some("–: – of –"));
+
+        // Nobody could carry this out, so the click is refused at once.
+        window = press_told(&mut bot, window, 3, UNAVAILABLE).await?;
+        assert_eq!(click_files(&data)?, []);
+
+        // Values for another lifetime or from long ago stay unknown. The open
+        // page follows the current ones by itself.
+        let now = Timestamp::now();
+        let old = now.checked_sub(Duration::from_secs(60)).context("time")?;
+        answer(&data, now, (link.0, 3), 1, &[])?;
+        sleep(REFRESH * 2).await;
+        answer(&data, old, link, 2, &[])?;
+        sleep(REFRESH * 2).await;
+        answer(&data, now, link, 3, &[])?;
+        while window.name(0) != Some("lobby: 3 of 7") {
+            assert_eq!(window.name(0), Some("–: – of –"));
+            window = contents(&mut bot).await?;
+        }
+
+        // Without the node the click goes nowhere. With it there is one file.
+        engine.set_player_permission(bot.uuid(), TRANSFER_PERMISSION, false);
+        window = press_told(&mut bot, window, 3, NOT_ALLOWED).await?;
+        assert_eq!(click_files(&data)?, []);
+        engine.set_player_permission(bot.uuid(), TRANSFER_PERMISSION, true);
+        press(&mut bot, window, 3).await?;
+        let started = Instant::now();
+        let clicks = loop {
+            let clicks = click_files(&data)?;
+            if !clicks.is_empty() {
+                break clicks;
+            }
+            assert!(started.elapsed() < WAIT, "no click file");
+            sleep(Duration::from_millis(20)).await;
+        };
+        let [click] = clicks.as_slice() else {
+            panic!("{clicks:?}");
+        };
+        assert_eq!((click.instance_id, click.generation), link);
+        assert_eq!((click.player, click.menu), (player, shop));
+        assert_eq!((click.page, click.slot), (0, 3));
+
+        // The control plane repeats an answer for a while. It is told once.
+        let ended = atoll_control::ClickAnswer {
+            sequence: click.sequence,
+            outcome: atoll_control::ClickOutcome::Full,
+        };
+        answer(&data, Timestamp::now(), link, 3, &[ended])?;
+        system(&mut bot, "There is no free place").await?;
+        sleep(REFRESH * 2).await;
+        let repeated = bot
+            .wait_for(
+                |e| matches!(e, BotEvent::SystemMessage(told) if told.contains("no free place")),
+                Duration::from_secs(1),
+            )
+            .await;
+        assert!(repeated.is_err());
+        bot.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kit_comes_whole_once_per_click_and_waits_for_its_cooldown() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await?;
+        let (shop, kit, free, item) = (
+            ContentId::generate(),
+            ContentId::generate(),
+            ContentId::generate(),
+            ContentId::generate(),
+        );
+        let set = serde_json::from_value(json!({
+            "assets": {},
+            "entries": [{"id": item, "key": "demo:gem", "schema_version": 1,
+                "definition": {"kind": "item", "data": {
+                    "display_name": [{"text": "Gem"}], "material": "minecraft:emerald",
+                    "components": {"max_stack_size": 16}}}}]
+        }))?;
+        let registry = ItemRegistry::compile(&set, &BTreeMap::new())
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        engine.install_items(Arc::new(registry), "en").await?;
+        let entries = |slots: std::ops::Range<u8>| -> Vec<Json> {
+            slots
+                .map(|slot| {
+                    json!({"id": format!("kitentry_01J0000000000000000000{:04}", slot),
+                        "slot": slot, "item": item, "quantity": 2})
+                })
+                .collect()
+        };
+        let text = |packaged: &str| json!({"translations": {}, "packaged": packaged});
+        let slot = |index: u8, kit: ContentId| {
+            json!({"index": index, "item": item, "label": text("Kit"),
+                "action": {"kind": "give_kit", "kit": kit}})
+        };
+        let menu = menu(
+            json!([{"title": text("Shop"), "rows": 1, "slots": [slot(0, kit), slot(1, free)]}]),
+        )?;
+        let content = Content {
+            menus: BTreeMap::from([(shop, menu)]),
+            kits: BTreeMap::from([
+                (
+                    kit,
+                    serde_json::from_value(json!({"inventory_slots": 36,
+                        "entries": entries(3..5), "cooldown_seconds": 600}))?,
+                ),
+                (
+                    free,
+                    serde_json::from_value(json!({"inventory_slots": 36,
+                        "entries": entries(0..20)}))?,
+                ),
+            ]),
+            ..Content::default()
+        };
+        let mut commands = start(&engine, state(content), None);
+        let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+        online(&engine, 1).await;
+        let open = Command::Open {
+            player: PlayerId(bot.uuid()),
+            menu: shop,
+            page: 0,
+            locale: None,
+        };
+        let line = format!("{PREFIX}{}", serde_json::to_string(&open)?);
+        assert!(commands.handle(&line, |_| None)?);
+        let window = menu_contents(&mut bot).await?;
+
+        // A lost permission gives nothing.
+        engine.set_player_permission(bot.uuid(), KIT_PERMISSION, false);
+        let window = press_told(&mut bot, window, 0, NOT_ALLOWED).await?;
+        engine.set_player_permission(bot.uuid(), KIT_PERMISSION, true);
+        assert_eq!(engine.inventory(bot.uuid())?.len(), 0);
+
+        // The stacks land in their slots, and a second click has to wait.
+        let window = press_told(&mut bot, window, 0, "You received the kit").await?;
+        assert_eq!(
+            engine
+                .inventory(bot.uuid())?
+                .into_keys()
+                .collect::<Vec<_>>(),
+            [3, 4]
+        );
+        let window = press_told(&mut bot, window, 0, "You can get this kit again in").await?;
+        assert_eq!(engine.inventory(bot.uuid())?.len(), 2);
+
+        // Taken slots are avoided. Without room for all, nothing is given.
+        let window = press_told(&mut bot, window, 1, "You received the kit").await?;
+        assert_eq!(engine.inventory(bot.uuid())?.len(), 22);
+        press_told(&mut bot, window, 1, "not enough room").await?;
+        assert_eq!(engine.inventory(bot.uuid())?.len(), 22);
+        bot.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_burst_of_joins_reaches_an_open_page_in_few_updates() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1552,7 +2060,7 @@ mod tests {
                     {"translations": {}, "packaged": "<server_online:int> online"}}]}
         ]))?;
         let content = only(BTreeMap::from([(shop, menu)]));
-        let mut commands = start(&engine, content, None, None, None);
+        let mut commands = start(&engine, state(content), None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
         let open = Command::Open {
@@ -1614,19 +2122,20 @@ mod tests {
         let page = menu
             .render_page(0, "en", &Values::new())
             .map_err(|p| anyhow::anyhow!("{}: {}", p.path, p.message))?;
-        let view = window(&page, Some(&items), None, "en");
-        let shown: Vec<_> = view
-            .slots
-            .iter()
-            .map(|slot| (slot.item.as_str(), slot.model.as_deref()))
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                ("minecraft:iron_sword", None),
-                ("minecraft:paper", Some("demo:coin")),
-            ]
-        );
+        // Without the pack the icon is the plain material, with its name.
+        for (pack, model) in [(true, Some("demo:coin")), (false, None)] {
+            let view = window(&page, Some(&items), None, "en", pack);
+            let shown: Vec<_> = view
+                .slots
+                .iter()
+                .map(|slot| (slot.item.as_str(), slot.model.as_deref()))
+                .collect();
+            assert_eq!(
+                shown,
+                [("minecraft:iron_sword", None), ("minecraft:paper", model)]
+            );
+            assert!(view.slots[1].name.to_string().contains("Buy coin"));
+        }
         Ok(())
     }
 
@@ -1678,10 +2187,32 @@ mod tests {
         };
         let catalog = atoll_kraken::builtin::BindingCatalog::default();
         let types = catalog.types(atoll_kraken::builtin::Scope::Viewer);
-        let values = bindings(viewer, "2026-12-22T09:05:59Z".parse().unwrap());
-        for (name, value) in &values {
-            assert_eq!(types.get(name), Some(&value.kind()), "{name}");
+        let now = "2026-12-22T09:05:59Z".parse().unwrap();
+        let player = PlayerId(uuid::Uuid::from_u128(1));
+        let window = |end: &str| {
+            let settings = json!({"routes": {}, "maintenance": {"message": ContentId::generate(),
+                "starts_at": "2026-12-22T09:00:00Z", "ends_at": end}});
+            state(Content {
+                settings: BTreeMap::from([(
+                    ContentId::generate(),
+                    serde_json::from_value(settings).unwrap(),
+                )]),
+                ..Content::default()
+            })
+        };
+        for (end, open) in [
+            ("2026-12-22T09:05:59Z", false),
+            ("2026-12-22T09:06:00Z", true),
+        ] {
+            let values = bindings(viewer.clone(), now, player, &window(end));
+            assert_eq!(values["maintenance"], Value::Bool(open));
         }
+        let values = bindings(viewer, now, player, &state(Content::default()));
+        // Every declared binding has a value, known or not.
+        let kinds: BTreeMap<_, _> = values.iter().map(|(n, v)| (n.clone(), v.kind())).collect();
+        assert_eq!(&kinds, types);
+        assert_eq!(values["online"], Value::Unknown(Kind::Int));
+        assert_eq!(values["maintenance"], Value::Bool(false));
         assert_eq!(values["time"], Value::Text("09:05".into()));
     }
 

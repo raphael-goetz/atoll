@@ -4,6 +4,7 @@
 
 mod authority;
 mod gate;
+pub(crate) mod menus;
 pub(crate) mod observe;
 mod replica;
 pub(crate) mod social;
@@ -22,7 +23,7 @@ pub(crate) use authority::cluster::{BATCH, Inventory, Offer, Operation, Survey};
 pub use authority::{
     authority,
     cluster::{ClusterHandle, Counts, Endpoint, cluster_authority},
-    local_authority,
+    local_authority, local_authority_with,
 };
 mod network;
 mod relay;

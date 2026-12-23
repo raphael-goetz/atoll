@@ -459,7 +459,11 @@ impl Registry {
         }
         // A node polls for relayed work every tick. Only exchanges that carry
         // a response, a request or a console line belong in the audit trail.
-        if idle_exchange && result.as_ref().is_ok_and(instances::idle_work) {
+        // Current values and handed-over clicks are no access to protected
+        // data either. What a click runs has an audit row of its own.
+        if (idle_exchange && result.as_ref().is_ok_and(instances::idle_work))
+            || (name == control::NODE_LIVE && result.is_ok())
+        {
             return result.map_err(|error| ctx.annotate(error));
         }
         // Successful changes are audited inside apply. Denials and privileged

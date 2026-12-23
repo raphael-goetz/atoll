@@ -733,6 +733,13 @@ async fn actors_require_the_optional_base_on_each_connection() -> Result {
         assert_eq!(fallback.active(), Some(release));
         assert!(!fallback.base_usable(release));
         gate(server, &applied, |g| g.base_usable(release)).await?;
+        // Menus draw custom models only for the player who has the pack.
+        let (menus, _events) = server.install_menus();
+        let sees = |bot: &Bot, release| menus.sees_pack(PlayerId(bot.uuid()), release);
+        assert!(sees(&applied, Some(release)));
+        assert!(!sees(&declined, Some(release)));
+        assert!(!sees(&applied, Some(ReleaseId::generate())));
+        assert!(!sees(&applied, None));
 
         let rig = Rig::new(RuntimeRig {
             nodes: vec![RigNode {
