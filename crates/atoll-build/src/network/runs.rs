@@ -37,8 +37,9 @@ use crate::{
 const WAITING: Duration = Duration::from_secs(60);
 /// How long the result of a run can be read.
 const REMEMBERED: Duration = Duration::from_secs(600);
-/// Worlds that may be open only because of one account's plans and exports.
-/// Without this, one account could take every place of the host.
+/// Worlds that may be open only because of one account's plans, exports and
+/// edits that have not started. Without this, one account could take every
+/// place of the host.
 const PLANNED: usize = 2;
 /// Admitted edits of one caller that have not started. They hold every changed
 /// block, so a further one is refused. One that is admitted has an audit
@@ -504,7 +505,7 @@ impl BuildNetwork {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
                 format!(
-                    "{open} projects are open only because of your plans and exports. Start one of those edits, or try again in about a minute"
+                    "{open} projects are open only because of your plans, exports and edits that have not started. Start one of those edits, or try again in about a minute"
                 ),
             ));
         }

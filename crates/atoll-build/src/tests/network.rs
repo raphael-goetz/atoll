@@ -223,58 +223,71 @@ impl Fixture {
     }
 
     /// Back up, and restore into a new folder. `during` runs after the backup
-    /// has listed its files and before it reads most of them.
+    /// has listed its files and before it reads any of the store's.
     async fn restore_from_backup(&self, during: impl Future<Output = Result>) -> Result<Fixture> {
+        fn options(created_at: u64) -> BackupOptions {
+            BackupOptions {
+                dedup_key: [7; 32].into(),
+                max_bytes: None,
+                created_at: Some(created_at),
+            }
+        }
         const MARK: u64 = 123_457;
+        // The first file that a backup reads.
         let data = self.root.path().join("catalog");
-        // Read in this order, and all before `blobs` and `build`.
         std::fs::write(data.join("a-1"), vec![1; MARK as usize])?;
-        std::fs::File::create(data.join("a-2"))?.set_len(1 << 27)?;
-        std::fs::write(data.join("a-3"), "")?;
-        // Reading it waits for a writer. It takes the place of a listed file.
-        let pipe = self.root.path().join("pipe");
+
+        let folder = tempfile::tempdir()?;
+        let key = RecoveryKey::generate()?;
+        let repo = Repository::init(folder.path(), &key.recipient())?;
+        let store = self.store.clone();
+        let repo =
+            tokio::task::spawn_blocking(move || store.backup(&repo, &options(1)).map(|_| repo))
+                .await??;
+        // The same content has the same object in the next backup, which reads
+        // it to see whether it is intact. A pipe in its place, there before
+        // that backup begins, makes it wait for a writer.
+        let pipe = std::fs::read_dir(folder.path().join("objects"))?
+            .flatten()
+            .filter_map(|folder| std::fs::read_dir(folder.path()).ok())
+            .flatten()
+            .flatten()
+            .find(|file| {
+                file.metadata()
+                    .is_ok_and(|file| (MARK..MARK + 64).contains(&file.len()))
+            })
+            .ok_or("the first file has no object")?
+            .path();
+        std::fs::remove_file(&pipe)?;
         assert!(
             std::process::Command::new("mkfifo")
                 .arg(&pipe)
                 .status()?
                 .success()
         );
+        let store = self.store.clone();
+        let backup =
+            tokio::task::spawn_blocking(move || store.backup(&repo, &options(2)).map(|_| repo));
 
-        let folder = tempfile::tempdir()?;
-        let key = RecoveryKey::generate()?;
-        let repo = Repository::init(folder.path(), &key.recipient())?;
-        let (store, objects) = (self.store.clone(), folder.path().join("objects"));
-        let backup = tokio::task::spawn_blocking(move || {
-            let options = BackupOptions {
-                dedup_key: [7; 32].into(),
-                max_bytes: None,
-                created_at: None,
-            };
-            store.backup(&repo, &options).map(|_| repo)
+        // Opens when the backup reads. The runtime does not wait for this
+        // thread at its end.
+        let (send, opened) = tokio::sync::oneshot::channel();
+        let path = pipe.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(std::fs::OpenOptions::new().write(true).open(path));
         });
-        // The first file is in the repository, so everything is listed.
-        let marked = || {
-            let folders = std::fs::read_dir(&objects).into_iter().flatten().flatten();
-            folders
-                .filter_map(|folder| std::fs::read_dir(folder.path()).ok())
-                .flatten()
-                .flatten()
-                .filter_map(|file| file.metadata().ok())
-                .any(|file| (MARK..MARK + 64).contains(&file.len()))
+        let Ok(writer) = timeout(4 * WAIT, opened).await else {
+            // Let go of both threads, also if the backup gets here only now.
+            let both = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&pipe)?;
+            std::fs::remove_file(&pipe)?;
+            drop(both);
+            let error = backup.await?.err();
+            return Err(format!("the backup did not reach the pipe in time: {error:?}").into());
         };
-        timeout(WAIT, async {
-            while !marked() {
-                sleep(Duration::from_millis(2)).await;
-            }
-        })
-        .await?;
-        std::fs::rename(&pipe, data.join("a-3"))?;
-        let file = data.join("a-3");
-        let writer = timeout(
-            WAIT,
-            tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(file)),
-        )
-        .await???;
+        let writer = writer??;
         during.await?;
         assert!(!backup.is_finished());
         drop(writer);
