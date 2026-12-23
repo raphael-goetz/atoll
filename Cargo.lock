@@ -458,7 +458,9 @@ dependencies = [
 name = "atoll-build"
 version = "0.0.0"
 dependencies = [
+ "atoll-content",
  "atoll-ops",
+ "atoll-pack",
  "atoll-pumpkin",
  "atoll-store",
  "atoll-testkit",
