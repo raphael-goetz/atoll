@@ -33,6 +33,8 @@ use pumpkin_core::world::{BlockFlags, BlockWriteGuard, World};
 use pumpkin_data::{Block, BlockStateId, item_stack::ItemStack};
 use pumpkin_util::math::position::BlockPos;
 
+pub(crate) use events::{identity, resync};
+
 use crate::{
     EngineError, RunningEngine,
     items::{Installed, ItemRuntime},
@@ -390,10 +392,7 @@ impl RunningEngine {
                 "custom blocks already installed",
             ));
         }
-        world
-            .block_guard
-            .set(runtime.clone())
-            .map_err(|_| EngineError::InvalidConfig("block guard already installed"))?;
+        self.guard_blocks(world);
         events::register(&self.server, &runtime);
         view::register(&self.server, &runtime);
         Ok(())

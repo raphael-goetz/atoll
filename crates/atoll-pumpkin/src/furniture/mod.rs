@@ -1,0 +1,1146 @@
+//! Furniture that players place in the overworld.
+//!
+//! A placed piece is one [`FurnitureRecord`], and the record is the truth. The
+//! actor that shows it, its clickable boxes and the barriers that make it
+//! solid are made from the records and never read back.
+//!
+//! Every change goes through the same steps under one lock: write the record
+//! with a stage that says what is in progress, change the cells and the actor,
+//! change the player's inventory and save that player, write the final record.
+//! The saved player carries the ID of the last change it paid for. A start
+//! after a stop at any of these steps therefore knows which side was reached,
+//! and [`FurnitureRuntime::recover`] completes the change or takes it back.
+//! No item is lost and none appears twice.
+//!
+//! Terrain is saved on its own schedule, so the cells of a chunk are compared
+//! with the records once it is loaded. That changes nothing the second time.
+
+mod events;
+mod store;
+#[cfg(all(test, feature = "full"))]
+mod tests;
+
+use std::{
+    cell::Cell as LocalCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use atoll_content::{AssetHash, ContentId, MAX_FURNITURE_CELLS, MAX_HITBOXES};
+use atoll_model::{
+    RigNode, RuntimeRig,
+    rig::{HitboxShape, Rig},
+};
+use atoll_types::{PlayerId, ReleaseId};
+use pumpkin_core::{
+    entity::{EntityBase, player::Player},
+    server::Server,
+    world::{BlockFlags, BlockWriteGuard, World},
+};
+use pumpkin_data::{Block, BlockDirection, BlockStateId};
+use pumpkin_nbt::tag::NbtTag;
+use pumpkin_util::{GameMode, Hand, math::position::BlockPos, text::TextComponent};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{
+    EngineError, RunningEngine,
+    actors::{ActorId, ActorSpec, Actors, HitboxEvent, Interaction, Subscription},
+    blocks,
+    items::{Accepted, ItemRuntime},
+};
+
+/// Absolute block position.
+type Cell = [i32; 3];
+
+/// Most pieces in one world. Each one is an actor that a tick looks at.
+pub const MAX_FURNITURE: usize = 2000;
+/// Clicks and placements waiting for the one before them.
+const MAX_WAITING: usize = 256;
+/// How far a clickable cell reaches over the barrier in it. Otherwise the
+/// client would aim at the barrier instead.
+const OVER: f64 = 1. / 64.;
+/// Records inside the world tree, so checkpoints include them.
+const RECORDS: &str = "atoll-furniture.json";
+/// Where a saved player keeps the last change it paid for.
+const PAID: (&str, &str) = ("atoll", "furniture");
+
+/// A kind of furniture in the release this server runs.
+#[derive(Clone, Debug)]
+pub struct FurnitureDefinition {
+    /// Item that places a piece and comes back.
+    pub item: ContentId,
+    /// Revision of the authored entry.
+    pub revision: u64,
+    /// Permission node to place it.
+    pub permission: Option<String>,
+    /// Boxes, seats and rotation rule.
+    pub shape: atoll_content::Furniture,
+    /// Displays of the compiled model.
+    pub rig: RuntimeRig,
+}
+
+/// Everything a server can place.
+#[derive(Clone, Debug, Default)]
+pub struct FurnitureContent {
+    /// Show pieces only to players who have applied this release's pack.
+    pub release: Option<ReleaseId>,
+    /// Kinds by permanent ID.
+    pub kinds: BTreeMap<ContentId, FurnitureDefinition>,
+}
+
+/// One placed piece.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FurnitureRecord {
+    /// Permanent ID of this piece.
+    pub id: Uuid,
+    /// Kind of furniture.
+    pub definition: ContentId,
+    /// Revision of the kind when the piece was placed or last turned.
+    pub revision: u64,
+    /// Model file of that revision.
+    pub model: AssetHash,
+    /// Item that placed it and that its removal returns.
+    pub item: ContentId,
+    /// Player who placed it.
+    pub owner: Uuid,
+    /// Cell the piece was placed in.
+    pub cell: [i32; 3],
+    /// Height of its origin. The origin is in the middle of the cell, and
+    /// lower than the cell if the piece stands on a slab.
+    pub height: f64,
+    /// Turn in degrees, counterclockwise from above.
+    pub turn: f64,
+    /// Solid cells.
+    pub cells: BTreeSet<[i32; 3]>,
+    /// What is in progress.
+    pub stage: FurnitureStage,
+}
+
+impl FurnitureRecord {
+    /// Origin in world blocks.
+    #[must_use]
+    pub fn origin(&self) -> [f64; 3] {
+        [
+            f64::from(self.cell[0]) + 0.5,
+            self.height,
+            f64::from(self.cell[2]) + 0.5,
+        ]
+    }
+}
+
+/// State of a [`FurnitureRecord`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FurnitureStage {
+    /// Stands in the world.
+    Ready,
+    /// Placed, until this player has paid the item.
+    Placing {
+        /// Who pays.
+        player: Uuid,
+    },
+    /// Turned, until these cells are free again.
+    Turning {
+        /// Cells of the direction before.
+        before: BTreeSet<[i32; 3]>,
+    },
+    /// Removed, until this player has the item back.
+    Removing {
+        /// Who gets it.
+        player: Uuid,
+    },
+}
+
+/// A player used a piece.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FurnitureUse {
+    /// Who clicked.
+    pub player: PlayerId,
+    /// Which piece.
+    pub piece: Uuid,
+    /// Its kind.
+    pub definition: ContentId,
+}
+
+/// Runs beside the tick, one use after the other. Keep it short.
+pub type FurnitureListener = Arc<dyn Fn(&FurnitureUse) + Send + Sync>;
+
+/// Why nothing happened. Players see the text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+enum Refusal {
+    #[error("You may not build here.")]
+    Build,
+    #[error("You may not place this.")]
+    Permission,
+    #[error("There is not enough room.")]
+    Room,
+    #[error("This world has no room for more furniture.")]
+    Full,
+    #[error("This belongs to another player.")]
+    Owner,
+    #[error("Your inventory is full.")]
+    Inventory,
+    #[error("This cannot be turned.")]
+    Fixed,
+    #[error("Furniture cannot be saved right now.")]
+    Storage,
+    /// The click has lost its subject, or the server stops.
+    #[error("")]
+    Gone,
+}
+
+impl From<EngineError> for Refusal {
+    fn from(error: EngineError) -> Self {
+        tracing::error!(%error, "cannot save furniture records");
+        Self::Storage
+    }
+}
+
+thread_local! {
+    // The one cell the current thread is about to write for the runtime.
+    static PLANNED: LocalCell<Option<Cell>> = const { LocalCell::new(None) };
+}
+
+/// Guards every block write of the overworld for the two owners of cells.
+pub(crate) struct Guards {
+    pub(crate) blocks: Arc<blocks::Slot>,
+    pub(crate) furniture: Arc<Slot>,
+}
+
+impl BlockWriteGuard for Guards {
+    fn permit(&self, position: &BlockPos, old: BlockStateId, new: BlockStateId) -> bool {
+        self.furniture
+            .0
+            .get()
+            .is_none_or(|furniture| furniture.permit(position))
+            && self
+                .blocks
+                .runtime()
+                .is_none_or(|blocks| blocks.permit(position, old, new))
+    }
+}
+
+/// Shared between the engine handle, its shutdown task and the guard.
+#[derive(Default)]
+pub(crate) struct Slot(OnceLock<Arc<FurnitureRuntime>>);
+
+impl Slot {
+    /// Keep every change out until the guard is dropped. No-op without
+    /// furniture.
+    pub(crate) fn hold(&self) -> Option<Held<'_>> {
+        self.0.get().map(|runtime| Held {
+            runtime,
+            changes: lock(&runtime.changes),
+        })
+    }
+}
+
+/// No change is in progress or can begin.
+pub(crate) struct Held<'a> {
+    runtime: &'a FurnitureRuntime,
+    changes: MutexGuard<'a, bool>,
+}
+
+impl Held<'_> {
+    /// Write the records once all terrain is saved. Cells that were freed in
+    /// loaded chunks are free in the saved terrain as well.
+    pub(crate) fn save(&self) -> Result<(), EngineError> {
+        lock(&self.runtime.state)
+            .freed
+            .retain(|_, settled| !*settled);
+        self.runtime.persist()
+    }
+
+    /// Refuse every later change. The final save must have the last word.
+    pub(crate) fn close(mut self) -> Result<(), EngineError> {
+        *self.changes = true;
+        self.save()
+    }
+}
+
+#[derive(Default)]
+struct State {
+    pieces: BTreeMap<Uuid, FurnitureRecord>,
+    /// Piece that fills a cell.
+    cells: HashMap<Cell, Uuid>,
+    /// Cells of removed pieces, and whether the terrain in memory is right.
+    freed: BTreeMap<Cell, bool>,
+    /// Chunks not yet compared with the records in this run.
+    waiting: BTreeSet<(i32, i32)>,
+    actors: HashMap<Uuid, ActorId>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn chunk_of(cell: Cell) -> (i32, i32) {
+    (cell[0].div_euclid(16), cell[2].div_euclid(16))
+}
+
+fn position([x, y, z]: Cell) -> BlockPos {
+    BlockPos::new(x, y, z)
+}
+
+/// Whether a player standing at `feet` touches a cell.
+fn touches([x, y, z]: [f64; 3], cell: Cell) -> bool {
+    // A client may stand exactly at a border.
+    const SLACK: f64 = 1e-3;
+    let near = |from: f64, to: f64, cell: i32| {
+        to > f64::from(cell) + SLACK && from < f64::from(cell) + 1. - SLACK
+    };
+    near(x - 0.3, x + 0.3, cell[0]) && near(y, y + 1.8, cell[1]) && near(z - 0.3, z + 0.3, cell[2])
+}
+
+/// Steps at which a test stops the change as a dead process would.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Step {
+    Begun,
+    World,
+    Paid,
+}
+
+pub(crate) struct FurnitureRuntime {
+    content: FurnitureContent,
+    /// Kind by the item that places it.
+    by_item: HashMap<ContentId, ContentId>,
+    items: Arc<ItemRuntime>,
+    blocks: Arc<blocks::Slot>,
+    actors: Actors,
+    world: Weak<World>,
+    path: PathBuf,
+    listener: FurnitureListener,
+    /// Held for a whole change. True once the final save began.
+    changes: Mutex<bool>,
+    state: Mutex<State>,
+    waiting: AtomicUsize,
+    clicks: OnceLock<Subscription>,
+    #[cfg(test)]
+    stop_at: Mutex<Option<Step>>,
+}
+
+/// A checked use of a furniture item, before the server looked at the place.
+struct Order {
+    player: Arc<Player>,
+    hand: Hand,
+    item: ContentId,
+    clicked: BlockPos,
+    face: BlockDirection,
+    accepted: Accepted,
+}
+
+impl FurnitureRuntime {
+    /// Called by the world for every block write, under the chunk lock.
+    fn permit(&self, position: &BlockPos) -> bool {
+        let cell = [position.0.x, position.0.y, position.0.z];
+        if PLANNED.with(|planned| planned.get() == Some(cell) && planned.take().is_some()) {
+            return true;
+        }
+        let mut state = lock(&self.state);
+        if state.cells.contains_key(&cell) {
+            return false;
+        }
+        // Somebody else uses the cell now. Never clear it later.
+        state.freed.remove(&cell);
+        true
+    }
+
+    fn persist(&self) -> Result<(), EngineError> {
+        let (pieces, freed) = {
+            let state = lock(&self.state);
+            (state.pieces.clone(), state.freed.keys().copied().collect())
+        };
+        store::save(&self.path, &pieces, freed)
+    }
+
+    /// Set one cell to a barrier or to air. Only a comparison with the records
+    /// has the `right` to replace whatever is there.
+    fn write(world: &Arc<World>, cell: Cell, solid: bool, right: bool) -> bool {
+        let new = if solid {
+            Block::BARRIER.default_state.id
+        } else {
+            BlockStateId::AIR
+        };
+        let position = position(cell);
+        match world.get_block_state_id_if_loaded(&position) {
+            None => return false,
+            Some(old) if old == new => return true,
+            // Free only what this module blocked.
+            Some(old) if !solid && old != Block::BARRIER.default_state.id => return true,
+            Some(_) => {}
+        }
+        PLANNED.with(|planned| planned.set(Some(cell)));
+        let written = world
+            .set_block_state_if(&position, new, BlockFlags::NOTIFY_ALL, |old| {
+                right || !solid || old.to_state().replaceable()
+            })
+            .is_some();
+        PLANNED.with(|planned| planned.set(None));
+        written
+    }
+
+    /// Give up cells: the guard lets go of them, the terrain becomes air.
+    fn free(&self, world: &Arc<World>, cells: &BTreeSet<Cell>) {
+        for &cell in cells {
+            let cleared = Self::write(world, cell, false, false);
+            let mut state = lock(&self.state);
+            state.cells.remove(&cell);
+            state.freed.insert(cell, cleared);
+            if !cleared {
+                state.waiting.insert(chunk_of(cell));
+            }
+        }
+    }
+
+    fn claim(&self, id: Uuid, cells: &BTreeSet<Cell>) {
+        let mut state = lock(&self.state);
+        for &cell in cells {
+            state.cells.insert(cell, id);
+            state.freed.remove(&cell);
+        }
+    }
+
+    /// Show a piece in place of the actor it had. A kind that this release
+    /// does not have keeps its cells and shows nothing.
+    fn show(&self, record: &FurnitureRecord) {
+        self.hide(record.id);
+        let Some(kind) = self.content.kinds.get(&record.definition) else {
+            return;
+        };
+        let rig = match Rig::new(stand(&kind.rig, &kind.shape, record.turn)) {
+            Ok(rig) => rig,
+            Err(error) => {
+                tracing::warn!(%error, definition = %record.definition, "furniture has no usable model");
+                return;
+            }
+        };
+        let origin = record.origin();
+        let mut spec = ActorSpec::new(Arc::new(rig), Vec::new(), origin);
+        spec.release = self.content.release;
+        spec.hitboxes = kind
+            .shape
+            .interaction_boxes
+            .iter()
+            .map(|bounds| HitboxShape {
+                min: bounds.min.map(f64::from),
+                max: bounds.max.map(f64::from),
+                node: Some(0),
+            })
+            .chain(record.cells.iter().map(|cell| {
+                let from = |axis: usize| f64::from(cell[axis]) - origin[axis];
+                HitboxShape {
+                    min: [0, 1, 2].map(|axis| from(axis) - OVER),
+                    max: [0, 1, 2].map(|axis| from(axis) + 1. + OVER),
+                    node: None,
+                }
+            }))
+            .take(MAX_HITBOXES)
+            .collect();
+        match self.actors.spawn(spec) {
+            Ok(actor) => {
+                lock(&self.state).actors.insert(record.id, actor);
+            }
+            Err(error) => {
+                tracing::warn!(%error, piece = %record.id, "cannot show furniture");
+            }
+        }
+    }
+
+    fn hide(&self, id: Uuid) {
+        let actor = lock(&self.state).actors.remove(&id);
+        if let Some(actor) = actor {
+            self.actors.remove(actor);
+        }
+    }
+
+    fn put(&self, record: &FurnitureRecord) {
+        lock(&self.state).pieces.insert(record.id, record.clone());
+    }
+
+    /// Change an inventory and save the player with the ID of the change, as
+    /// one step for every other save. False if the player could not be saved.
+    /// The record then keeps its stage, and the next start compares again.
+    fn pay(server: &Server, player: &Player, change: String, inventory: impl FnOnce()) -> bool {
+        let storage = &server.player_data_storage;
+        let _writes = storage.writes.blocking_lock();
+        inventory();
+        player
+            .get_entity()
+            .set_custom_data(PAID.0, PAID.1, NbtTag::String(change.into()));
+        match storage.extract_data_and_save_player(player) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!(%error, "cannot save the player of a furniture change");
+                false
+            }
+        }
+    }
+
+    /// Whether a saved player paid for this change.
+    fn paid(server: &Server, player: Uuid, change: &str) -> bool {
+        let Ok(Some(data)) = server.player_data_storage.load_data(&player) else {
+            return false;
+        };
+        data.get_compound("data")
+            .and_then(|data| data.get_compound(PAID.0))
+            .and_then(|data| data.get_string(PAID.1))
+            .is_some_and(|saved| saved == change)
+    }
+
+    #[cfg(test)]
+    fn stops(&self, step: Step) -> Result<(), Refusal> {
+        if *lock(&self.stop_at) == Some(step) {
+            return Err(Refusal::Gone);
+        }
+        Ok(())
+    }
+
+    /// What vanilla asks before a player changes a block.
+    fn may_build(world: &World, player: &Player, cells: &BTreeSet<Cell>) -> bool {
+        player.gamemode.load() != GameMode::Spectator
+            && player.may_build()
+            && !cells
+                .iter()
+                .any(|cell| world.is_in_spawn_protection(player, &position(*cell)))
+    }
+
+    /// Whether a piece may fill these cells. `own` is the piece that turns.
+    fn fits(&self, world: &Arc<World>, cells: &BTreeSet<Cell>, own: Option<Uuid>) -> bool {
+        let owned = {
+            let state = lock(&self.state);
+            cells
+                .iter()
+                .filter_map(|cell| state.cells.get(cell).map(|id| (*cell, *id)))
+                .collect::<HashMap<_, _>>()
+        };
+        let blocks = self.blocks.runtime();
+        cells.len() <= MAX_FURNITURE_CELLS
+            && cells.iter().all(|cell| {
+                if let Some(id) = owned.get(cell) {
+                    return Some(*id) == own;
+                }
+                let at = position(*cell);
+                world.get_block_state_id_if_loaded(&at).is_some()
+                    && world.get_block_state(&at).replaceable()
+                    && blocks
+                        .as_ref()
+                        .is_none_or(|blocks| blocks.stored(&at).is_none())
+                    && !world.players.load().iter().any(|player| {
+                        let feet = player.position();
+                        player.gamemode.load() != GameMode::Spectator
+                            && touches([feet.x, feet.y, feet.z], *cell)
+                    })
+            })
+    }
+
+    fn begin(&self) -> Result<MutexGuard<'_, bool>, Refusal> {
+        let changes = lock(&self.changes);
+        if *changes {
+            return Err(Refusal::Gone);
+        }
+        Ok(changes)
+    }
+
+    fn place(&self, order: Order) -> Result<Uuid, Refusal> {
+        let _changes = self.begin()?;
+        let world = self.world.upgrade().ok_or(Refusal::Gone)?;
+        let server = world.server.upgrade().ok_or(Refusal::Gone)?;
+        let player = &order.player;
+        // The click before this one may have taken the last item.
+        let mut held = player.inventory().get_stack_in_hand(order.hand);
+        if blocks::identity(&held).map(|item| item.id) != Some(order.item) {
+            return Err(Refusal::Gone);
+        }
+        let definition = *self.by_item.get(&order.item).ok_or(Refusal::Gone)?;
+        let kind = self.content.kinds.get(&definition).ok_or(Refusal::Gone)?;
+        if let Some(node) = &kind.permission
+            && !server.permission_manager.has_permission(
+                &player.gameprofile.id,
+                node,
+                player.permission_lvl.load(),
+            )
+        {
+            return Err(Refusal::Permission);
+        }
+
+        let clicked = order.clicked;
+        let free_click = world.get_block_state(&clicked).replaceable()
+            && self
+                .blocks
+                .runtime()
+                .is_none_or(|blocks| blocks.stored(&clicked).is_none());
+        let target = if free_click {
+            clicked
+        } else {
+            clicked.offset(order.face.to_offset())
+        };
+        let cell = [target.0.x, target.0.y, target.0.z];
+        // On a slab the piece stands lower than the cell it fills.
+        let sunk = if free_click || order.face != BlockDirection::Up {
+            0.
+        } else {
+            let top = world
+                .get_block_state(&clicked)
+                .get_block_outline_shapes()
+                .map(|shape| shape.max.y)
+                .fold(0., f64::max);
+            if top > 0. {
+                (1. - top).clamp(0., 1.)
+            } else {
+                0.
+            }
+        };
+        // Actors turn the other way round than players look. The front of the
+        // model then faces the player.
+        let yaw = f64::from(player.get_entity().yaw.load());
+        let turn = kind.shape.rotation.snap(-yaw);
+        let cells = absolute(kind, cell, turn);
+        let touched: BTreeSet<Cell> = cells.iter().copied().chain([cell]).collect();
+        if !Self::may_build(&world, player, &touched) {
+            return Err(Refusal::Build);
+        }
+        if !player.can_interact_with_block_at(&target, 1.) || !self.fits(&world, &touched, None) {
+            return Err(Refusal::Room);
+        }
+        {
+            let state = lock(&self.state);
+            // A piece without solid cells still has its place.
+            if state.pieces.values().any(|piece| piece.cell == cell) {
+                return Err(Refusal::Room);
+            }
+            if state.pieces.len() >= MAX_FURNITURE {
+                return Err(Refusal::Full);
+            }
+        }
+
+        let id = Uuid::new_v4();
+        let mut record = FurnitureRecord {
+            id,
+            definition,
+            revision: kind.revision,
+            model: kind.shape.model.hash.clone(),
+            item: order.item,
+            owner: player.gameprofile.id,
+            cell,
+            height: f64::from(cell[1]) - sunk,
+            turn,
+            cells,
+            stage: FurnitureStage::Placing {
+                player: player.gameprofile.id,
+            },
+        };
+        self.put(&record);
+        if let Err(error) = self.persist() {
+            lock(&self.state).pieces.remove(&id);
+            return Err(error.into());
+        }
+        #[cfg(test)]
+        self.stops(Step::Begun)?;
+
+        self.claim(id, &record.cells);
+        if !record
+            .cells
+            .iter()
+            .all(|cell| Self::write(&world, *cell, true, false))
+        {
+            // The chunk was unloaded in between. Nobody has paid yet.
+            self.free(&world, &record.cells);
+            lock(&self.state).pieces.remove(&id);
+            self.persist()?;
+            return Err(Refusal::Room);
+        }
+        self.show(&record);
+        #[cfg(test)]
+        self.stops(Step::World)?;
+
+        let paid = Self::pay(&server, player, placed(id), || {
+            held.decrement_unless_creative(player.gamemode.load(), 1);
+            player.inventory().set_stack_in_hand(order.hand, held);
+        });
+        self.items.placed(player, order.accepted);
+        #[cfg(test)]
+        self.stops(Step::Paid)?;
+
+        if paid {
+            record.stage = FurnitureStage::Ready;
+            self.put(&record);
+            self.persist()?;
+        }
+        Ok(id)
+    }
+
+    /// The piece behind an actor, if nothing is in progress for it.
+    fn piece(&self, actor: ActorId) -> Result<FurnitureRecord, Refusal> {
+        let state = lock(&self.state);
+        state
+            .actors
+            .iter()
+            .find(|(_, shown)| **shown == actor)
+            .and_then(|(id, _)| state.pieces.get(id))
+            .filter(|piece| piece.stage == FurnitureStage::Ready)
+            .cloned()
+            .ok_or(Refusal::Gone)
+    }
+
+    /// The owner, and whoever could break a block there.
+    fn may_change(world: &World, player: &Player, piece: &FurnitureRecord) -> bool {
+        let cells = piece.cells.iter().copied().chain([piece.cell]).collect();
+        piece.owner == player.gameprofile.id || Self::may_build(world, player, &cells)
+    }
+
+    fn remove(&self, player: &Arc<Player>, actor: ActorId) -> Result<(), Refusal> {
+        let _changes = self.begin()?;
+        let world = self.world.upgrade().ok_or(Refusal::Gone)?;
+        let server = world.server.upgrade().ok_or(Refusal::Gone)?;
+        let mut record = self.piece(actor)?;
+        if !Self::may_change(&world, player, &record) {
+            return Err(Refusal::Owner);
+        }
+        // Like a broken block, a piece gives nothing to a creative player.
+        let mut stack = if player.gamemode.load() == GameMode::Creative {
+            None
+        } else {
+            let items = self.items.current().ok_or(Refusal::Gone)?;
+            let stack = items.stack(record.item, 1).map_err(|_| Refusal::Gone)?;
+            if !has_room(player, &stack) {
+                return Err(Refusal::Inventory);
+            }
+            Some(stack)
+        };
+
+        let id = record.id;
+        record.stage = FurnitureStage::Removing {
+            player: player.gameprofile.id,
+        };
+        self.put(&record);
+        if let Err(error) = self.persist() {
+            record.stage = FurnitureStage::Ready;
+            self.put(&record);
+            return Err(error.into());
+        }
+        #[cfg(test)]
+        self.stops(Step::Begun)?;
+
+        self.hide(id);
+        self.free(&world, &record.cells);
+        #[cfg(test)]
+        self.stops(Step::World)?;
+
+        let mut given = true;
+        let paid = Self::pay(&server, player, removed(id), || {
+            if let Some(stack) = &mut stack {
+                given = player.inventory().insert_stack_anywhere(stack) && stack.is_empty();
+            }
+        });
+        #[cfg(test)]
+        self.stops(Step::Paid)?;
+        if !given && let Some(stack) = stack {
+            // Another click filled the last slot in between.
+            world.drop_stack(&position(record.cell), stack);
+        }
+        player.sync_inventory_to_client();
+        if paid {
+            lock(&self.state).pieces.remove(&id);
+            self.persist()?;
+        }
+        Ok(())
+    }
+
+    fn turn(&self, player: &Arc<Player>, actor: ActorId) -> Result<(), Refusal> {
+        let _changes = self.begin()?;
+        let world = self.world.upgrade().ok_or(Refusal::Gone)?;
+        let old = self.piece(actor)?;
+        if !Self::may_change(&world, player, &old) {
+            return Err(Refusal::Owner);
+        }
+        let kind = self
+            .content
+            .kinds
+            .get(&old.definition)
+            .ok_or(Refusal::Gone)?;
+        let step = kind.shape.rotation.step().ok_or(Refusal::Fixed)?;
+        let turn = kind.shape.rotation.snap(old.turn + step);
+        let cells = absolute(kind, old.cell, turn);
+        if !self.fits(&world, &cells, Some(old.id)) {
+            return Err(Refusal::Room);
+        }
+        let mut record = FurnitureRecord {
+            revision: kind.revision,
+            model: kind.shape.model.hash.clone(),
+            turn,
+            cells,
+            stage: FurnitureStage::Turning {
+                before: old.cells.clone(),
+            },
+            ..old.clone()
+        };
+        self.put(&record);
+        if let Err(error) = self.persist() {
+            self.put(&old);
+            return Err(error.into());
+        }
+        #[cfg(test)]
+        self.stops(Step::Begun)?;
+
+        self.claim(record.id, &record.cells);
+        if !record
+            .cells
+            .iter()
+            .all(|cell| Self::write(&world, *cell, true, false))
+        {
+            self.free(&world, &(&record.cells - &old.cells));
+            self.put(&old);
+            self.persist()?;
+            return Err(Refusal::Room);
+        }
+        self.free(&world, &(&old.cells - &record.cells));
+        self.show(&record);
+        #[cfg(test)]
+        self.stops(Step::World)?;
+
+        record.stage = FurnitureStage::Ready;
+        self.put(&record);
+        self.persist()?;
+        Ok(())
+    }
+
+    /// Decide every change that a stop interrupted, then show all pieces.
+    /// Runs once, before players join.
+    fn recover(&self, server: &Server, freed: Vec<Cell>) -> Result<(), EngineError> {
+        let _changes = lock(&self.changes);
+        let mut unsettled: BTreeSet<Cell> = freed.into_iter().collect();
+        let mut pieces = lock(&self.state).pieces.clone();
+        let interrupted = pieces
+            .values()
+            .filter(|piece| piece.stage != FurnitureStage::Ready)
+            .count();
+        pieces.retain(|id, piece| {
+            let stays = match &piece.stage {
+                FurnitureStage::Ready => true,
+                FurnitureStage::Placing { player } => Self::paid(server, *player, &placed(*id)),
+                FurnitureStage::Removing { player } => !Self::paid(server, *player, &removed(*id)),
+                FurnitureStage::Turning { before } => {
+                    unsettled.extend(before - &piece.cells);
+                    true
+                }
+            };
+            piece.stage = FurnitureStage::Ready;
+            if !stays {
+                unsettled.extend(&piece.cells);
+            }
+            stays
+        });
+        let mut unknown = 0;
+        {
+            let mut state = lock(&self.state);
+            state.cells.clear();
+            for piece in pieces.values() {
+                for &cell in &piece.cells {
+                    state.cells.insert(cell, piece.id);
+                    state.waiting.insert(chunk_of(cell));
+                }
+                unknown += usize::from(!self.content.kinds.contains_key(&piece.definition));
+            }
+            state.freed = unsettled
+                .into_iter()
+                .filter(|cell| !state.cells.contains_key(cell))
+                .map(|cell| (cell, false))
+                .collect();
+            let chunks: Vec<_> = state.freed.keys().map(|cell| chunk_of(*cell)).collect();
+            state.waiting.extend(chunks);
+            state.pieces = pieces.clone();
+        }
+        if interrupted > 0 {
+            tracing::warn!(interrupted, "completed interrupted furniture changes");
+        }
+        if unknown > 0 {
+            tracing::warn!(
+                unknown,
+                "placed furniture is not in this release and stays invisible"
+            );
+        }
+        self.persist()?;
+        for piece in pieces.values() {
+            self.show(piece);
+        }
+        Ok(())
+    }
+
+    /// Bring chunks that were loaded since the last tick in line with the
+    /// records. Costs nothing once every such chunk was seen.
+    fn compare(&self) {
+        // A change in progress holds the lock for longer than a tick may wait.
+        let Ok(_changes) = self.changes.try_lock() else {
+            return;
+        };
+        let Some(world) = self.world.upgrade() else {
+            return;
+        };
+        let waiting: Vec<_> = lock(&self.state).waiting.iter().copied().collect();
+        for (x, z) in waiting {
+            let probe = BlockPos::new(x * 16, world.dimension.min_y, z * 16);
+            if world.get_block_state_id_if_loaded(&probe).is_none() {
+                continue;
+            }
+            let (solid, freed) = {
+                let state = lock(&self.state);
+                let solid: Vec<Cell> = state
+                    .cells
+                    .keys()
+                    .filter(|cell| chunk_of(**cell) == (x, z))
+                    .copied()
+                    .collect();
+                let freed: Vec<Cell> = state
+                    .freed
+                    .iter()
+                    .filter(|(cell, settled)| !**settled && chunk_of(**cell) == (x, z))
+                    .map(|(cell, _)| *cell)
+                    .collect();
+                (solid, freed)
+            };
+            let mut complete = true;
+            for cell in solid {
+                complete &= Self::write(&world, cell, true, true);
+            }
+            for cell in freed {
+                let cleared = Self::write(&world, cell, false, true);
+                complete &= cleared;
+                if cleared {
+                    lock(&self.state).freed.insert(cell, true);
+                }
+            }
+            if complete {
+                lock(&self.state).waiting.remove(&(x, z));
+            }
+        }
+    }
+
+    /// Whether a step takes a player into a piece. Vanilla clients stop at a
+    /// barrier themselves, and one that is already inside may leave.
+    fn blocks_step(&self, from: [f64; 3], to: [f64; 3]) -> bool {
+        let state = lock(&self.state);
+        if state.cells.is_empty() {
+            return false;
+        }
+        let base = to.map(|v| v.floor() as i32);
+        for x in base[0] - 1..=base[0] + 1 {
+            for y in base[1]..=base[1] + 2 {
+                for z in base[2] - 1..=base[2] + 1 {
+                    let cell = [x, y, z];
+                    if touches(to, cell) && !touches(from, cell) && state.cells.contains_key(&cell)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Run one change off the tick. Saving a record waits for the disk.
+    fn queue(
+        self: &Arc<Self>,
+        server: &Server,
+        player: Arc<Player>,
+        change: impl FnOnce(&Self, &Arc<Player>) -> Result<(), Refusal> + Send + 'static,
+    ) {
+        if self.waiting.fetch_add(1, Ordering::AcqRel) >= MAX_WAITING {
+            self.waiting.fetch_sub(1, Ordering::AcqRel);
+            return;
+        }
+        let runtime = Arc::clone(self);
+        server.runtime.spawn_blocking(move || {
+            let result = change(&runtime, &player);
+            runtime.waiting.fetch_sub(1, Ordering::AcqRel);
+            if let Err(refusal) = result
+                && refusal != Refusal::Gone
+            {
+                player.send_system_message(&TextComponent::text(refusal.to_string()));
+            }
+        });
+    }
+
+    /// A click that step 45's checks accepted.
+    fn clicked(self: &Arc<Self>, event: &HitboxEvent) {
+        let HitboxEvent::Hit(hit) = event else {
+            return;
+        };
+        let actor = hit.hitbox.actor;
+        if !lock(&self.state).actors.values().any(|id| *id == actor) {
+            return;
+        }
+        let Some(server) = self.world.upgrade().and_then(|w| w.server.upgrade()) else {
+            return;
+        };
+        let Some(player) = server.get_player_by_uuid(hit.player.0) else {
+            return;
+        };
+        let action = hit.action;
+        self.queue(&server, player, move |runtime, player| match action {
+            Interaction::Attack => runtime.remove(player, actor),
+            Interaction::Use => {
+                let inventory = player.inventory();
+                let empty = inventory.get_stack_in_hand(Hand::Right).is_empty();
+                if empty && player.get_entity().is_sneaking() {
+                    return runtime.turn(player, actor);
+                }
+                let piece = runtime.piece(actor)?;
+                (runtime.listener)(&FurnitureUse {
+                    player: PlayerId(player.gameprofile.id),
+                    piece: piece.id,
+                    definition: piece.definition,
+                });
+                Ok(())
+            }
+        });
+    }
+}
+
+fn placed(id: Uuid) -> String {
+    format!("{id}:placed")
+}
+
+fn removed(id: Uuid) -> String {
+    format!("{id}:removed")
+}
+
+fn has_room(player: &Player, stack: &pumpkin_data::item_stack::ItemStack) -> bool {
+    let inventory = player.inventory();
+    let Ok(slots) = inventory.main_inventory.read() else {
+        return false;
+    };
+    slots.iter().any(|slot| {
+        slot.is_empty()
+            || (slot.are_items_and_components_equal(stack)
+                && slot.item_count < slot.get_max_stack_size())
+    })
+}
+
+fn absolute(kind: &FurnitureDefinition, [x, y, z]: Cell, turn: f64) -> BTreeSet<Cell> {
+    kind.shape
+        .cells(turn)
+        .into_iter()
+        .map(|[dx, dy, dz]| [x + dx, y + dy, z + dz])
+        .collect()
+}
+
+/// The model of a piece with its turn and authored offset in front. The first
+/// node turns the authored clickable boxes, while solid cells stay in line
+/// with the world.
+fn stand(rig: &RuntimeRig, shape: &atoll_content::Furniture, turn: f64) -> RuntimeRig {
+    let node = |id: &str, parent, pivot, rotation| RigNode {
+        id: id.into(),
+        parent,
+        pivot,
+        rotation,
+        display: None,
+    };
+    let offset = shape.display.translation.map(|v| f64::from(v) * 16.);
+    let mut nodes = vec![
+        node("furniture:turn", None, [0.; 3], [0., turn, 0.]),
+        node(
+            "furniture:model",
+            Some(0),
+            offset,
+            shape.display.rotation.map(f64::from),
+        ),
+    ];
+    nodes.extend(rig.nodes.iter().cloned().map(|mut node| {
+        node.parent = Some(node.parent.map_or(1, |parent| parent + 2));
+        node
+    }));
+    RuntimeRig { nodes }
+}
+
+impl RunningEngine {
+    /// Install furniture for the overworld before admitting players and
+    /// repair what a stop interrupted. Needs writable terrain. `listener` gets
+    /// the uses of placed pieces that were not a turn. One release per run.
+    pub fn install_furniture(
+        &self,
+        content: FurnitureContent,
+        listener: FurnitureListener,
+    ) -> Result<(), EngineError> {
+        let worlds = self.server.worlds.load_full();
+        let world = worlds
+            .first()
+            .ok_or(EngineError::InvalidConfig("no overworld"))?;
+        if world.level.static_world.is_some() {
+            return Err(EngineError::InvalidConfig(
+                "furniture needs writable terrain",
+            ));
+        }
+        let path = self
+            .storage
+            .upgrade()
+            .ok_or(EngineError::InvalidConfig("engine stopped"))?
+            .root
+            .join(RECORDS);
+        let saved = store::load(&path)?;
+        let by_item = content
+            .kinds
+            .iter()
+            .map(|(id, kind)| (kind.item, *id))
+            .collect();
+        let runtime = Arc::new(FurnitureRuntime {
+            content,
+            by_item,
+            items: Arc::clone(&self.items),
+            blocks: Arc::clone(&self.blocks),
+            actors: self.actors(),
+            world: Arc::downgrade(world),
+            path,
+            listener,
+            changes: Mutex::new(false),
+            state: Mutex::new(State {
+                pieces: saved.pieces,
+                ..State::default()
+            }),
+            waiting: AtomicUsize::new(0),
+            clicks: OnceLock::new(),
+            #[cfg(test)]
+            stop_at: Mutex::new(None),
+        });
+        runtime.recover(&self.server, saved.freed)?;
+        if self.furniture.0.set(Arc::clone(&runtime)).is_err() {
+            return Err(EngineError::InvalidConfig("furniture already installed"));
+        }
+        self.guard_blocks(world);
+        let clicks = Arc::downgrade(&runtime);
+        let subscription =
+            runtime
+                .actors
+                .subscribe_hitboxes(Arc::new(move |event: &HitboxEvent| {
+                    if let Some(runtime) = clicks.upgrade() {
+                        runtime.clicked(event);
+                    }
+                }));
+        let _ = runtime.clicks.set(subscription);
+        events::register(&self.server, &runtime);
+        Ok(())
+    }
+
+    /// Let custom blocks and furniture judge every block write of a world.
+    pub(crate) fn guard_blocks(&self, world: &World) {
+        world.block_guard.get_or_init(|| {
+            Arc::new(Guards {
+                blocks: Arc::clone(&self.blocks),
+                furniture: Arc::clone(&self.furniture),
+            })
+        });
+    }
+
+    /// Every placed piece in ID order, including changes in progress.
+    pub fn placed_furniture(&self) -> Vec<FurnitureRecord> {
+        self.furniture.0.get().map_or_else(Vec::new, |runtime| {
+            lock(&runtime.state).pieces.values().cloned().collect()
+        })
+    }
+}

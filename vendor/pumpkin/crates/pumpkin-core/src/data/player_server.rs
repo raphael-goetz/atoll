@@ -22,7 +22,7 @@ use tracing::{debug, error};
 /// convenience methods for player handling.
 pub struct ServerPlayerData {
     /// Serializes background snapshots, disconnects and coordinated saves.
-    pub(crate) writes: Arc<tokio::sync::Mutex<()>>,
+    pub writes: Arc<tokio::sync::Mutex<()>>,
     pub(crate) failed: Arc<AtomicBool>,
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,

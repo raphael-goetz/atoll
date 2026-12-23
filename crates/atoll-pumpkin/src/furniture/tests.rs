@@ -1,0 +1,526 @@
+//! Records, cells and items over every point at which a server can stop
+//! (CT-030, CT-031). A stop is a copy of the live world folder: it holds what
+//! a dead process leaves behind, and nothing that only memory knew.
+
+use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+
+use atoll_content::{ContentSet, ItemRegistry};
+use atoll_model::RuntimeDisplay;
+use pumpkin_core::entity::player::simulated_player::SimulatedPlayer;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_util::math::vector3::Vector3;
+use serde_json::json;
+
+use super::*;
+use crate::{
+    Distro, Engine, EngineConfig, WorldKind,
+    items::containers::{keep_loaded, on_tick, until},
+};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// The floor's upper side. Pieces stand in the cells above it.
+const FLOOR: i32 = 10;
+const SPOT: Cell = [4, FLOOR + 1, 8];
+const EAST: Cell = [5, FLOOR + 1, 8];
+const NORTH: Cell = [4, FLOOR + 1, 7];
+
+fn id(n: usize) -> Result<ContentId> {
+    Ok(format!("cnt_{n:026}").parse()?)
+}
+
+fn items() -> Result<Arc<ItemRegistry>> {
+    let set: ContentSet = serde_json::from_value(json!({"entries": [
+        {"id": id(1)?, "key": "port:bench", "schema_version": 1, "definition": {"kind": "item",
+            "data": {"material": "minecraft:paper", "display_name": [{"text": "Bench"}]}}}
+    ]}))?;
+    let registry =
+        ItemRegistry::compile(&set, &BTreeMap::new()).map_err(|error| format!("{error:?}"))?;
+    Ok(Arc::new(registry))
+}
+
+/// A bench that is two blocks long to the east until it is turned.
+fn content() -> Result<FurnitureContent> {
+    let shape = serde_json::from_value(json!({
+        "model": {"path": "port:bench.json", "hash": "b".repeat(64)}, "rotation": "cardinal",
+        "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [1.5, 1, 0.5]}]}))?;
+    let rig = RuntimeRig {
+        nodes: vec![RigNode {
+            id: "model".into(),
+            parent: None,
+            pivot: [0., 8., 0.],
+            rotation: [0.; 3],
+            display: Some(RuntimeDisplay {
+                item_model: "port:bench".parse()?,
+                scale: 1.,
+                compensation: 1.,
+            }),
+        }],
+    };
+    let kind = FurnitureDefinition {
+        item: id(1)?,
+        revision: 3,
+        permission: None,
+        shape,
+        rig,
+    };
+    Ok(FurnitureContent {
+        release: None,
+        kinds: BTreeMap::from([(id(2)?, kind)]),
+    })
+}
+
+struct Fixture {
+    engine: RunningEngine,
+    owner: Arc<SimulatedPlayer>,
+}
+
+impl Fixture {
+    async fn start(dir: &Path) -> Result<Self> {
+        let engine = Engine::start(EngineConfig {
+            data_dir: dir.into(),
+            online_mode: false,
+            port: 0,
+            view_distance: 3,
+            simulation_distance: 2,
+            world: WorldKind::Flat,
+            ..Distro::Survival.settings()
+        })
+        .await?;
+        engine.install_items(items()?, "en").await?;
+        engine.install_furniture(content()?, Arc::new(|_| {}))?;
+        keep_loaded(&engine).await?;
+        on_tick(&engine, |world| {
+            for x in 1..=12 {
+                for z in 1..=12 {
+                    world.set_block_state(
+                        &BlockPos::new(x, FLOOR, z),
+                        Block::STONE.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            }
+        })
+        .await?;
+        let owner = join(&engine, "Owner").await?;
+        // Compared with the records, whatever the last run left.
+        let runtime = runtime(&engine)?;
+        until(&engine, "chunk compared", &[], move |_| {
+            lock(&runtime.state).waiting.is_empty()
+        })
+        .await?;
+        Ok(Self { engine, owner })
+    }
+
+    fn benches(&self) -> usize {
+        count(&self.owner)
+    }
+
+    async fn solid(&self) -> Result<Vec<Cell>> {
+        on_tick(&self.engine, |world| {
+            let mut found = Vec::new();
+            for x in 1..=12 {
+                for z in 1..=12 {
+                    let cell = [x, FLOOR + 1, z];
+                    if world.get_block_state(&position(cell)).id == Block::BARRIER.default_state.id
+                    {
+                        found.push(cell);
+                    }
+                }
+            }
+            found
+        })
+        .await
+    }
+
+    async fn place(&self) -> Result<std::result::Result<Uuid, Refusal>> {
+        place(
+            &self.engine,
+            self.owner.player(),
+            BlockPos::new(4, FLOOR, 8),
+        )
+        .await
+    }
+
+    /// Run a change of the only piece as its owner.
+    async fn change(&self, change: Change) -> Result<std::result::Result<(), Refusal>> {
+        let runtime = runtime(&self.engine)?;
+        let actor = *lock(&runtime.state)
+            .actors
+            .values()
+            .next()
+            .ok_or("no actor")?;
+        let player = Arc::clone(self.owner.player());
+        Ok(tokio::task::spawn_blocking(move || change(&runtime, &player, actor)).await?)
+    }
+}
+
+type Change = fn(&FurnitureRuntime, &Arc<Player>, ActorId) -> std::result::Result<(), Refusal>;
+
+fn runtime(engine: &RunningEngine) -> Result<Arc<FurnitureRuntime>> {
+    Ok(engine.furniture.0.get().cloned().ok_or("no furniture")?)
+}
+
+fn count(player: &SimulatedPlayer) -> usize {
+    let inventory = player.player().inventory();
+    let slots = inventory
+        .main_inventory
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    slots
+        .iter()
+        .filter(|slot| blocks::identity(slot).is_some())
+        .map(|slot| usize::from(slot.item_count))
+        .sum()
+}
+
+async fn join(engine: &RunningEngine, name: &str) -> Result<Arc<SimulatedPlayer>> {
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    let at = Vector3::new(6.5, f64::from(FLOOR + 1), 10.5);
+    Ok(engine
+        .server
+        .spawn_simulated_player_with_persistence(&world, name, at, GameMode::Survival, true)
+        .await?)
+}
+
+fn give(engine: &RunningEngine, player: &SimulatedPlayer, benches: u8) -> Result {
+    let stack = engine
+        .items
+        .current()
+        .ok_or("no items")?
+        .stack(id(1)?, benches)?;
+    player
+        .player()
+        .inventory()
+        .set_stack_in_hand(Hand::Right, stack);
+    Ok(())
+}
+
+/// Use the held bench on the upper side of a block.
+async fn place(
+    engine: &RunningEngine,
+    player: &Arc<Player>,
+    clicked: BlockPos,
+) -> Result<std::result::Result<Uuid, Refusal>> {
+    let runtime = runtime(engine)?;
+    let held = player.inventory().get_stack_in_hand(Hand::Right);
+    let items = engine.items.current().ok_or("no items")?;
+    let accepted = engine
+        .items
+        .placing(&items, player, Hand::Right, &held)
+        .ok_or("use refused")?;
+    let order = Order {
+        player: Arc::clone(player),
+        hand: Hand::Right,
+        item: id(1)?,
+        clicked,
+        face: BlockDirection::Up,
+        accepted,
+    };
+    Ok(tokio::task::spawn_blocking(move || runtime.place(order)).await?)
+}
+
+fn copy(from: &Path, to: &Path) -> Result {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct Outcome {
+    pieces: usize,
+    benches: usize,
+    solid: Vec<Cell>,
+}
+
+/// Start twice from what a stop left. Both runs see the same outcome.
+async fn restart(left: &Path) -> Result<Outcome> {
+    let mut seen = Vec::new();
+    let mut records = Vec::new();
+    for _ in 0..2 {
+        let world = Fixture::start(left).await?;
+        let placed = world.engine.placed_furniture();
+        assert!(placed.iter().all(|p| p.stage == FurnitureStage::Ready));
+        assert_eq!(world.engine.actors().list().len(), placed.len());
+        let solid = world.solid().await?;
+        let expected: BTreeSet<Cell> = placed.iter().flat_map(|p| p.cells.clone()).collect();
+        assert_eq!(solid.iter().copied().collect::<BTreeSet<_>>(), expected);
+        seen.push(Outcome {
+            pieces: placed.len(),
+            benches: world.benches(),
+            solid,
+        });
+        records.push(placed);
+        world.engine.shutdown().await?;
+    }
+    assert_eq!(seen[0], seen[1], "the second start changed something");
+    assert_eq!(records[0], records[1]);
+    Ok(seen.remove(0))
+}
+
+fn outcome(pieces: usize, benches: usize, solid: &[Cell]) -> Outcome {
+    let mut solid = solid.to_vec();
+    solid.sort_unstable();
+    Outcome {
+        pieces,
+        benches,
+        solid,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Place,
+    Remove,
+    Turn,
+}
+
+/// Interrupt one change at one step. `saved` lets a save of the whole world
+/// run in between, so its terrain already has the cells of the change.
+async fn interrupted(kind: Kind, step: Step, saved: bool) -> Result<Outcome> {
+    let live = tempfile::tempdir()?;
+    let world = Fixture::start(live.path()).await?;
+    give(&world.engine, &world.owner, 2)?;
+    if !matches!(kind, Kind::Place) {
+        world.place().await??;
+    }
+    world.engine.checkpoint().await?;
+    *lock(&runtime(&world.engine)?.stop_at) = Some(step);
+    let result = match kind {
+        Kind::Place => world.place().await?.map(|_| ()),
+        Kind::Remove => world.change(FurnitureRuntime::remove).await?,
+        Kind::Turn => world.change(FurnitureRuntime::turn).await?,
+    };
+    assert_eq!(result, Err(Refusal::Gone), "{kind:?} ran past {step:?}");
+    if saved {
+        world.engine.checkpoint().await?;
+    }
+    let left = tempfile::tempdir()?;
+    copy(live.path(), left.path())?;
+    let outcome = restart(left.path()).await?;
+    world.engine.shutdown().await?;
+    Ok(outcome)
+}
+
+async fn check(kind: Kind, expected: [(Step, Outcome); 3]) -> Result {
+    for (step, expected) in expected {
+        for saved in [false, true] {
+            let found = interrupted(kind, step, saved).await?;
+            assert_eq!(found, expected, "{kind:?} at {step:?}, saved: {saved}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_interrupted_placement_is_paid_and_stands_or_never_happened() -> Result {
+    check(
+        Kind::Place,
+        [
+            (Step::Begun, outcome(0, 2, &[])),
+            (Step::World, outcome(0, 2, &[])),
+            (Step::Paid, outcome(1, 1, &[SPOT, EAST])),
+        ],
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_interrupted_removal_returns_the_piece_or_the_item() -> Result {
+    check(
+        Kind::Remove,
+        [
+            (Step::Begun, outcome(1, 1, &[SPOT, EAST])),
+            (Step::World, outcome(1, 1, &[SPOT, EAST])),
+            (Step::Paid, outcome(0, 2, &[])),
+        ],
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_interrupted_turn_is_completed() -> Result {
+    for step in [Step::Begun, Step::World] {
+        for saved in [false, true] {
+            let found = interrupted(Kind::Turn, step, saved).await?;
+            assert_eq!(
+                found,
+                outcome(1, 1, &[SPOT, NORTH]),
+                "{step:?}, saved: {saved}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn completed_changes_survive_a_stop_before_the_terrain_is_saved() -> Result {
+    let live = tempfile::tempdir()?;
+    let world = Fixture::start(live.path()).await?;
+    give(&world.engine, &world.owner, 2)?;
+    world.engine.checkpoint().await?;
+    world.place().await??;
+    let left = tempfile::tempdir()?;
+    copy(live.path(), left.path())?;
+    assert_eq!(
+        restart(left.path()).await?,
+        outcome(1, 1, &[SPOT, EAST]),
+        "placed"
+    );
+    // Now the saved terrain has the barriers, and the removal does not.
+    world.engine.checkpoint().await?;
+    world.change(FurnitureRuntime::remove).await??;
+    let left = tempfile::tempdir()?;
+    copy(live.path(), left.path())?;
+    assert_eq!(restart(left.path()).await?, outcome(0, 2, &[]), "removed");
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Fixture::start(dir.path()).await?;
+    let (engine, owner) = (&world.engine, &world.owner);
+    let shared = runtime(engine)?;
+    give(engine, owner, 3)?;
+
+    // A player faces south at first, and the piece faces the player.
+    let first = world.place().await??;
+    assert_eq!(world.solid().await?, [SPOT, EAST]);
+    assert_eq!(world.place().await?, Err(Refusal::Room), "stacked");
+    assert_eq!(world.benches(), 2);
+    // Nothing else writes into the cells of a piece.
+    let refused = on_tick(engine, |world| {
+        world.set_block_state(
+            &position(SPOT),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.get_block_state(&position(SPOT)).id
+    })
+    .await?;
+    assert_eq!(refused, Block::BARRIER.default_state.id);
+    assert!(shared.blocks_step([3.5, 11., 8.5], [3.9, 11., 8.5]));
+    assert!(!shared.blocks_step([3.5, 11., 8.5], [3.6, 11., 8.5]));
+
+    // On a slab the same piece is half a block lower than its cell.
+    on_tick(engine, |world| {
+        let slab = Block::STONE_SLAB.default_state.id;
+        world.set_block_state(
+            &BlockPos::new(8, FLOOR + 1, 8),
+            slab,
+            BlockFlags::NOTIFY_ALL,
+        );
+    })
+    .await?;
+    let low = place(engine, owner.player(), BlockPos::new(8, FLOOR + 1, 8)).await??;
+    let placed = engine.placed_furniture();
+    let find = |id| placed.iter().find(|p| p.id == id).ok_or("missing piece");
+    assert_eq!(find(first)?.origin(), [4.5, 11., 8.5]);
+    assert_eq!(find(low)?.origin(), [8.5, 11.5, 8.5]);
+    assert_eq!(find(low)?.cell, [8, FLOOR + 2, 8]);
+    assert_eq!((find(low)?.revision, find(low)?.turn), (3, 0.));
+
+    // Someone who may not break blocks cannot take or turn it.
+    let guest = join(engine, "Guest").await?;
+    guest.set_gamemode(GameMode::Adventure)?;
+    owner.set_gamemode(GameMode::Adventure)?;
+    let actor = |piece| {
+        lock(&shared.state)
+            .actors
+            .get(&piece)
+            .copied()
+            .ok_or("no actor")
+    };
+    let run = |player: &SimulatedPlayer, actor, change: Change| {
+        let (shared, player) = (Arc::clone(&shared), Arc::clone(player.player()));
+        tokio::task::spawn_blocking(move || change(&shared, &player, actor))
+    };
+    for change in [FurnitureRuntime::remove, FurnitureRuntime::turn] as [Change; 2] {
+        let result = run(&guest, actor(first)?, change).await?;
+        assert_eq!(result, Err(Refusal::Owner));
+    }
+    // A turn needs free cells in the new direction.
+    on_tick(engine, |world| {
+        world.set_block_state(
+            &position(NORTH),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+    })
+    .await?;
+    let result = run(owner, actor(first)?, FurnitureRuntime::turn).await?;
+    assert_eq!(result, Err(Refusal::Room));
+    on_tick(engine, |world| {
+        world.set_block_state(&position(NORTH), BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+    })
+    .await?;
+    run(owner, actor(first)?, FurnitureRuntime::turn).await??;
+    assert_eq!(world.solid().await?, [NORTH, SPOT]);
+
+    // A full inventory keeps the piece.
+    let filler = ItemStack::new(64, &pumpkin_data::item::Item::DIRT);
+    let kept = {
+        let inventory = owner.player().inventory();
+        let mut slots = inventory.main_inventory.write().map_err(|_| "inventory")?;
+        std::mem::replace(&mut *slots, std::array::from_fn(|_| filler.clone()))
+    };
+    let result = run(owner, actor(first)?, FurnitureRuntime::remove).await?;
+    assert_eq!(result, Err(Refusal::Inventory));
+    *owner
+        .player()
+        .inventory()
+        .main_inventory
+        .write()
+        .map_err(|_| "inventory")? = kept;
+
+    // Two clicks at once give one item.
+    let target = actor(first)?;
+    let (one, two) = tokio::join!(
+        run(owner, target, FurnitureRuntime::remove),
+        run(owner, target, FurnitureRuntime::remove)
+    );
+    let results = [one?, two?];
+    assert!(results.contains(&Ok(())) && results.contains(&Err(Refusal::Gone)));
+    assert_eq!(world.benches(), 2);
+    assert!(world.solid().await?.is_empty());
+    assert_eq!(engine.placed_furniture().len(), 1);
+
+    // The records of a clean stop have no cells left to free.
+    world.engine.shutdown().await?;
+    let mut files = vec![dir.path().to_path_buf()];
+    let mut found = 0;
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(fs::read_dir(path)?.flatten().map(|entry| entry.path()));
+        } else if path.ends_with(RECORDS) {
+            let records: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+            assert_eq!(records["freed"], json!([]));
+            assert_eq!(records["pieces"].as_array().map(Vec::len), Some(1));
+            found += 1;
+        }
+    }
+    assert!(found > 0, "no record file");
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_record_file_is_never_replaced() -> Result {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(RECORDS);
+    assert!(store::load(&path)?.pieces.is_empty());
+    store::save(&path, &BTreeMap::new(), Vec::new())?;
+    assert!(!path.exists(), "an empty world needs no file");
+    fs::write(&path, b"{\"format\":\"atoll:furniture-world/v9\"}")?;
+    assert!(store::load(&path).is_err());
+    Ok(())
+}
