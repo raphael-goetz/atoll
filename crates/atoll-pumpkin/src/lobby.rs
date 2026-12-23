@@ -92,7 +92,7 @@ impl EngineConfig {
     }
 }
 
-/// A player this many blocks below the spawn has fallen off the map.
+/// A player in the air this many blocks below the spawn has fallen off the map.
 const MAX_DEPTH: f64 = 32.0;
 
 /// Puts players who fall off the map back at the spawn. The engine itself does
@@ -116,13 +116,22 @@ impl Rescue {
             return;
         }
         let entity = player.get_entity();
-        if entity.has_vehicle() {
+        let vehicle = entity.get_root_vehicle();
+        let carrier = vehicle
+            .as_ref()
+            .map_or(entity, |vehicle| vehicle.get_entity());
+        if carrier.on_ground.load(Ordering::Relaxed) {
+            return;
+        }
+        if vehicle.is_some() {
             entity.stop_riding();
         }
         entity.velocity.store(Vector3::default());
         entity.movement.store(Vector3::default());
         entity.fall_distance.store(0.0);
-        player.request_teleport(self.0, 0.0, 0.0);
+        // Also tells the players who see this one. Moves reach them as steps
+        // from the last position they know.
+        player.teleport(self.0, Some(0.0), Some(0.0), player.world());
         chunker::update_position(player);
     }
 }
@@ -252,6 +261,60 @@ mod tests {
             }
             engine.shutdown().await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_player_who_stands_on_a_low_part_of_the_map_stays() -> Result {
+        let directory = tempfile::tempdir()?;
+        let map = directory.path().join("map");
+        crate::lighting::fixture::publish(&map)?;
+        let mut settings = Distro::Lobby.settings();
+        settings.storage.source = Some(map);
+        settings.lobby = Some(LobbyConfig {
+            spawn: [4, 106, 4],
+            ..Default::default()
+        });
+        let engine = Engine::start(EngineConfig {
+            data_dir: directory.path().join("instance"),
+            online_mode: false,
+            port: 0,
+            ..settings
+        })
+        .await?;
+        engine.load_chunk(0, 0, false).await?;
+        // The top of a pillar in the map, 40 blocks below the spawn.
+        assert!(
+            engine
+                .loaded_block_state([7, 65, 8])
+                .is_some_and(|s| s != 0)
+        );
+        let place = Vector3::new(7.5, 66.0, 8.5);
+        let world = Arc::clone(&engine.server.worlds.load()[0]);
+        let spawn = Vector3::new(4.5, 106.0, 4.5);
+        let simulated = engine
+            .server
+            .spawn_simulated_player(&world, "Walker", spawn, GameMode::Adventure)
+            .await?;
+        let player = Arc::clone(simulated.player());
+        for (on_ground, expected) in [(true, place), (false, spawn)] {
+            let walker = Arc::clone(&player);
+            // One command, so no tick sees the position without the ground.
+            engine
+                .commands()
+                .try_enqueue(move |_| {
+                    let entity = walker.get_entity();
+                    entity.on_ground.store(on_ground, Ordering::Relaxed);
+                    entity.set_pos(place);
+                })?
+                .wait()
+                .await?;
+            for _ in 0..3 {
+                engine.commands().try_enqueue(|_| ())?.wait().await?;
+            }
+            assert_eq!(player.position(), expected);
+        }
+        engine.shutdown().await?;
         Ok(())
     }
 

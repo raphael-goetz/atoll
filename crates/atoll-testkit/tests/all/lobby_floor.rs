@@ -24,16 +24,8 @@ async fn lobby(directory: &std::path::Path) -> Result<RunningEngine> {
     .await?)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lobby_without_a_map_sends_a_platform_under_the_spawn() -> Result {
-    let directory = tempfile::tempdir()?;
-    let engine = lobby(directory.path()).await?;
-    let options = BotOptions {
-        observe_chunks: true,
-        ..BotOptions::default()
-    };
-    let mut bot = Bot::connect(engine.local_addr(), options).await?;
-    assert_eq!(bot.position(), SPAWN);
+/// Every block in the 49 chunks that a joining player receives.
+async fn received(bot: &mut Bot) -> Result<Vec<[i32; 3]>> {
     let mut columns = BTreeMap::new();
     while columns.len() < 49 {
         let event = bot
@@ -56,11 +48,30 @@ async fn a_lobby_without_a_map_sends_a_platform_under_the_spawn() -> Result {
         }
     }
     blocks.sort_unstable();
+    Ok(blocks)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lobby_without_a_map_sends_a_platform_to_every_player() -> Result {
+    let directory = tempfile::tempdir()?;
+    let engine = lobby(directory.path()).await?;
     let platform: Vec<_> = (-4..=4)
         .flat_map(|x| (-4..=4).map(move |z| [x, 63, z]))
         .collect();
-    assert_eq!(blocks, platform);
-    bot.disconnect().await?;
+    let mut bots = Vec::new();
+    for name in ["First", "Second"] {
+        let options = BotOptions {
+            observe_chunks: true,
+            ..BotOptions::named(name)
+        };
+        let mut bot = Bot::connect(engine.local_addr(), options).await?;
+        assert_eq!(bot.position(), SPAWN);
+        assert_eq!(received(&mut bot).await?, platform, "{name}");
+        bots.push(bot);
+    }
+    for bot in bots {
+        bot.disconnect().await?;
+    }
     engine.shutdown().await?;
     Ok(())
 }
@@ -79,7 +90,13 @@ async fn fall_to(bot: &Bot, target: f64) -> Result {
 async fn a_player_who_falls_off_the_platform_is_back_within_a_second() -> Result {
     let directory = tempfile::tempdir()?;
     let engine = lobby(directory.path()).await?;
+    let mut watcher = Bot::connect(engine.local_addr(), BotOptions::named("Watcher")).await?;
     let mut bot = Bot::connect(engine.local_addr(), BotOptions::default()).await?;
+    let faller = bot.uuid();
+    let height = || {
+        let players = engine.online_players();
+        players.iter().find(|p| p.uuid == faller).map(|p| p.y)
+    };
     bot.wait_for(|event| matches!(event, BotEvent::ChunkBatchFinished), WAIT)
         .await?;
     // Until the join is complete the server ignores movement.
@@ -99,7 +116,14 @@ async fn a_player_who_falls_off_the_platform_is_back_within_a_second() -> Result
         let event = event?;
         assert!(!matches!(event, BotEvent::PositionSync { .. }), "{event:?}");
     }
-    assert!(engine.online_players().iter().all(|p| p.y == 32.0));
+    assert_eq!(height(), Some(32.0));
+    let moved = |wanted: [f64; 3]| {
+        move |event: &BotEvent| {
+            matches!(event, BotEvent::EntityMoved { uuid, position, .. }
+                if *uuid == faller && *position == wanted)
+        }
+    };
+    watcher.wait_for(moved([5.5, 32.0, 0.5]), WAIT).await?;
 
     bot.fall_by(1.0).await?;
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -123,8 +147,13 @@ async fn a_player_who_falls_off_the_platform_is_back_within_a_second() -> Result
             _ => {}
         }
     }
-    assert!(engine.online_players().iter().all(|p| p.y == 64.0));
+    assert_eq!(height(), Some(64.0));
+    // Others see the player at the spawn too, and walking on from there.
+    watcher.wait_for(moved(SPAWN), WAIT).await?;
+    bot.move_to(1.5, 64.0, 0.5).await?;
+    watcher.wait_for(moved([1.5, 64.0, 0.5]), WAIT).await?;
     bot.disconnect().await?;
+    watcher.disconnect().await?;
     engine.shutdown().await?;
     Ok(())
 }

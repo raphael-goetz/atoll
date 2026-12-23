@@ -184,6 +184,15 @@ impl StorageConfig {
         let mut scratch = None;
         if mapless {
             let parent = resolve(instance_root)?;
+            let data = resolve(&instance_root.join("data"))?;
+            if base
+                .as_ref()
+                .is_some_and(|base| parent.starts_with(base) || overlaps(&data, base))
+            {
+                return Err(EngineError::InvalidConfig(
+                    "world source and writable paths must be disjoint",
+                ));
+            }
             fs::create_dir_all(&parent)?;
             let world = tempfile::Builder::new()
                 .prefix(".atoll-platform-")
@@ -453,6 +462,35 @@ mod tests {
     use crate::{WorldKind, world};
 
     type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_platform_is_never_written_into_the_source() -> Result {
+        let temp = tempfile::tempdir()?;
+        let instance = temp.path().join("server");
+        for (source, root) in [
+            (temp.path().join("same"), temp.path().join("same")),
+            (
+                temp.path().join("outer"),
+                temp.path().join("outer/a/server"),
+            ),
+            (instance.join("data/world"), instance),
+        ] {
+            world::prepare(&source, &Default::default(), WorldKind::Void)?;
+            let original = digest(&source)?;
+            let options = StorageConfig {
+                mode: StorageMode::ReadOnly,
+                source: Some(source.clone()),
+                missing_chunks: MissingChunkPolicy::Empty,
+                ..Default::default()
+            };
+            assert!(matches!(
+                options.open_static(&root, [0, 64, 0], Seed(7)),
+                Err(EngineError::InvalidConfig(reason)) if reason.contains("disjoint")
+            ));
+            assert_eq!(digest(&source)?, original);
+        }
+        Ok(())
+    }
 
     #[cfg(all(feature = "world-write", feature = "worldgen"))]
     fn config(data_dir: PathBuf, storage: StorageConfig) -> EngineConfig {
