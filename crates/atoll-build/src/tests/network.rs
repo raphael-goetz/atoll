@@ -1121,20 +1121,20 @@ async fn visitors_without_a_lobby_are_told_once_and_hold_nobody_up() -> Result {
     .await?;
     stage.crowd.full.store(true, SeqCst);
     let grace = Duration::from_secs(60);
-    // The builder's visit ends a moment after their client has left.
+    // The builder's visit ends a moment after their client has left. So the
+    // clock moves on with every look.
+    let mut clock = Instant::now();
     timeout(WAIT, async {
         while stage.crowd.count(watcher, "The last builder has left") == 0 {
-            let now = Instant::now();
-            stage.host.send_visitors_home(now, grace);
-            stage.host.send_visitors_home(now + grace, grace);
+            clock += grace;
+            stage.host.send_visitors_home(clock, grace);
             sleep(Duration::from_millis(50)).await;
         }
     })
     .await?;
     for _ in 0..3 {
-        stage
-            .host
-            .send_visitors_home(Instant::now() + 2 * grace, grace);
+        clock += grace;
+        stage.host.send_visitors_home(clock, grace);
         sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(stage.crowd.count(watcher, "The last builder has left"), 1);
@@ -1142,9 +1142,8 @@ async fn visitors_without_a_lobby_are_told_once_and_hold_nobody_up() -> Result {
     stage.crowd.full.store(false, SeqCst);
     timeout(WAIT, async {
         while !stage.crowd.bots.lock().unwrap().is_empty() {
-            stage
-                .host
-                .send_visitors_home(Instant::now() + 2 * grace, grace);
+            clock += grace;
+            stage.host.send_visitors_home(clock, grace);
             sleep(Duration::from_millis(50)).await;
         }
     })
@@ -1225,14 +1224,13 @@ async fn a_visitor_neither_opens_a_project_nor_keeps_it_open() -> Result {
     assert_eq!(stage.crowd.bots.lock().unwrap().len(), 2);
 
     stage.say(builder, "leave", "Back to the lobby").await?;
-    let now = Instant::now();
-    stage.host.send_visitors_home(now, grace);
-    assert_eq!(stage.crowd.bots.lock().unwrap().len(), 1);
-    // The answer to a leave comes before the builder has arrived in the lobby.
+    // The answer comes before the builder has left. The clock moves on with
+    // every look, because the builder may leave between any two of them.
+    let mut clock = now + grace;
     let emptied = timeout(WAIT, async {
         while !stage.crowd.bots.lock().unwrap().is_empty() {
-            stage.host.send_visitors_home(now, grace);
-            stage.host.send_visitors_home(now + grace + WAIT, grace);
+            clock += grace;
+            stage.host.send_visitors_home(clock, grace);
             sleep(Duration::from_millis(50)).await;
         }
     })
