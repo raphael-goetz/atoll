@@ -3,6 +3,7 @@
 //! history, and the accept or dismiss review. Nothing here can sanction; every annotation is labeled
 //! advisory.
 
+use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Card, EmptyKind, EmptyState, Spinner, StatTile, Tag,
     TagTone,
@@ -21,6 +22,9 @@ const STATUS: &str = "moderation.assist.status";
 const GET: &str = "moderation.assist.get";
 const TRIAGE: &str = "moderation.assist.triage";
 const REVIEW: &str = "moderation.assist.review";
+/// Time between two looks at a running assessment. Every look is an audited
+/// read, so not more often than somebody waiting for a minute needs.
+const LOOK_MS: u32 = 5_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub(crate) struct Provider {
@@ -121,7 +125,15 @@ fn failure_text(reason: &str) -> &'static str {
         }
         "timed_out" => "The provider did not answer in time. You can run triage again.",
         "too_long" => "The case text is longer than one request may be.",
-        "request_rejected" => "The provider would not process this request.",
+        "budget_too_small" => {
+            "This case needs more of the budget than is left. Shorter cases may still work."
+        }
+        "person_unknown" => {
+            "Somebody in this case is no longer known, for example after an erasure, so their name could not be removed. Nothing was sent."
+        }
+        "request_rejected" => {
+            "The provider would not process the text of this case. Only this case is affected."
+        }
         "provider_busy" => "The provider is busy. Try again later.",
         "interrupted" => {
             "The server stopped during the assessment. It is not repeated by itself. You can run triage again."
@@ -129,6 +141,37 @@ fn failure_text(reason: &str) -> &'static str {
         "provider_failed" => "The provider failed, so triage is paused for the network.",
         "budget_exhausted" => "The budget is spent, so triage is paused for the network.",
         _ => "The assessment ended without a result.",
+    }
+}
+
+/// Why a request was refused. The server says it for triage in words of its
+/// own, such as a second running assessment or an erased person.
+fn refusal(error: &ApiError) -> String {
+    match error.code {
+        ErrorCode::Conflict | ErrorCode::RateLimited => error.message.clone(),
+        _ => failure(error),
+    }
+}
+
+/// What to read again after a look at the case.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// The assessment still runs: only the case.
+    Case,
+    /// An assessment ended: the budget or a pause may have changed.
+    Status,
+    Nothing,
+}
+
+/// Decide from the newest request, remembering which one was seen last.
+fn next(seen: &mut Option<Option<Request>>, case: &CaseData) -> Next {
+    let before = seen.replace(case.request.clone());
+    if case.running() {
+        Next::Case
+    } else if before.is_some_and(|before| before != case.request) {
+        Next::Status
+    } else {
+        Next::Nothing
     }
 }
 
@@ -176,7 +219,7 @@ impl CaseData {
                         "A permission or an approval was withdrawn before the assessment ended. Nothing was stored."
                     }
                     Some("conflict") => {
-                        "Triage was turned off or the case data was removed before the assessment ended. Nothing was stored."
+                        "Triage was turned off or paused, or the provider was replaced, before the assessment ended. Nothing was stored."
                     }
                     _ => "The server could not finish the assessment. Nothing was stored.",
                 },
@@ -205,22 +248,28 @@ pub(crate) fn CaseAssist(case: String) -> Element {
     drop(catalog);
     let client = session.client;
     let id = case.clone();
+    let mut status =
+        use_resource(
+            move || async move { read::<AssistStatus>(&client(), STATUS, &json!({})).await },
+        );
     let mut data = use_resource(move || {
         let id = id.clone();
-        async move {
-            let status = read::<AssistStatus>(&client(), STATUS, &json!({})).await?;
-            let case = read::<CaseData>(&client(), GET, &json!({ "id": id })).await?;
-            Ok::<_, atoll_types::ApiError>((status, case))
-        }
+        async move { read::<CaseData>(&client(), GET, &json!({ "id": id })).await }
     });
     // Look again only while an assessment runs. A failed read ends this too.
     use_future(move || async move {
+        let mut seen = None;
         loop {
-            crate::live::wait(3_000).await;
-            let running = matches!(&*data.peek(), Some(Ok((_, case))) if case.running());
-            if running {
-                data.restart();
+            let next = match &*data.peek() {
+                Some(Ok(case)) => next(&mut seen, case),
+                _ => Next::Nothing,
+            };
+            match next {
+                Next::Case => data.restart(),
+                Next::Status => status.restart(),
+                Next::Nothing => {}
             }
+            crate::live::wait(LOOK_MS).await;
         }
     });
     let mut busy = use_signal(|| false);
@@ -241,7 +290,10 @@ pub(crate) fn CaseAssist(case: String) -> Element {
                 .await;
                 busy.set(false);
                 match result {
-                    Ok(_) => data.restart(),
+                    Ok(_) => {
+                        data.restart();
+                        status.restart();
+                    }
                     Err(e) => error.set(Some(failure(&e))),
                 }
             });
@@ -266,24 +318,27 @@ pub(crate) fn CaseAssist(case: String) -> Element {
                         error.set(None);
                         data.restart();
                     }
-                    Err(e) => error.set(Some(failure(&e))),
+                    Err(e) => error.set(Some(refusal(&e))),
                 }
             });
         }
     };
-    let view = data.read();
+    let (setting, view) = (status.read(), data.read());
     rsx! {
         if let Some(message) = error() {
             Alert { title: "AI moderation assist request failed", tone: AlertTone::Warning, body: message }
         }
-        match &*view {
-            None => rsx! { Spinner { label: "Reading advisory annotations…" } },
-            Some(Err(e)) => rsx! {
+        match (&*setting, &*view) {
+            (None, _) | (_, None) => rsx! { Spinner { label: "Reading advisory annotations…" } },
+            (Some(Err(e)), _) | (_, Some(Err(e))) => rsx! {
                 Alert { title: "Annotations unavailable", tone: AlertTone::Warning, body: failure(e) }
                 Button { label: "Read again", variant: ButtonVariant::Secondary,
-                    on_press: move |_| data.restart() }
+                    on_press: move |_| {
+                        data.restart();
+                        status.restart();
+                    } }
             },
-            Some(Ok((status, case))) => rsx! {
+            (Some(Ok(status)), Some(Ok(case))) => rsx! {
                 Panel { status: status.clone(), case: case.clone(), busy: busy(),
                     can_run, on_review: review.clone(), on_run: run.clone() }
             },
@@ -522,6 +577,35 @@ mod tests {
     }
 
     #[test]
+    fn a_running_assessment_reads_only_the_case_and_its_end_the_status_once() {
+        let case = |state: &str| CaseData {
+            request: Some(Request {
+                job_id: "job_1".into(),
+                state: state.into(),
+                ..Request::default()
+            }),
+            ..CaseData::default()
+        };
+        let mut seen = None;
+        // What the panel has just loaded needs no second look.
+        assert_eq!(next(&mut seen, &CaseData::default()), Next::Nothing);
+        assert_eq!(next(&mut seen, &case("queued")), Next::Case);
+        assert_eq!(next(&mut seen, &case("running")), Next::Case);
+        assert_eq!(next(&mut seen, &case("running")), Next::Case);
+        assert_eq!(next(&mut seen, &case("committed")), Next::Status);
+        assert_eq!(next(&mut seen, &case("committed")), Next::Nothing);
+        assert_eq!(next(&mut None, &case("committed")), Next::Nothing);
+    }
+
+    #[test]
+    fn a_refusal_of_triage_keeps_the_words_of_the_server() {
+        let text = |code| refusal(&ApiError::new(code, "Two are running"));
+        assert_eq!(text(ErrorCode::RateLimited), "Two are running");
+        assert_eq!(text(ErrorCode::Conflict), "Two are running");
+        assert!(text(ErrorCode::Forbidden).contains("access"));
+    }
+
+    #[test]
     fn a_failed_or_refused_assessment_says_why() {
         for (state, refused, failure, text) in [
             (
@@ -536,6 +620,19 @@ mod tests {
                 Some("timed_out"),
                 "did not answer in time",
             ),
+            (
+                "committed",
+                None,
+                Some("budget_too_small"),
+                "Shorter cases may still work",
+            ),
+            (
+                "committed",
+                None,
+                Some("person_unknown"),
+                "Nothing was sent",
+            ),
+            ("failed", Some("conflict"), None, "turned off or paused"),
             ("failed", Some("forbidden"), None, "approval was withdrawn"),
             ("cancelled", None, None, "Assessment cancelled"),
         ] {
