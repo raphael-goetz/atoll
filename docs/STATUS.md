@@ -322,7 +322,7 @@ as not started there, but a large part of their code is on main (see
 | Area | In progress | Not started |
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
-| Content creation | 35 custom items (plain replacement for players without the pack), 39 fonts and HUD | 38 furniture, 46 custom mobs, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | 39 fonts and HUD | 38 furniture, 46 custom mobs, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main) |
 | Games | | 94 scaffolder |
@@ -432,6 +432,12 @@ built. A point leaves this list once it has been seen working on a running netwo
   A menu or NPC that was brought to schema version 2 [blocks](guide/upgrades.md) the restore of a
   whole earlier release and one guarded rollout. Menus in the player's language are covered by tests;
   the bot tool cannot choose a language, so this was not seen on a running network.
+- Accepted for v0.1, both requirements are marked SHOULD. A held custom item has no plain replacement
+  for a player without the pack (CT-022): that player sees the item's base material, while menus and
+  HUDs do fall back. A network can require the pack of a published release, and no open step needs the
+  rewrite of inventory packets per viewer that this takes; it is the follow-up. Clans do not exist
+  (NW-052): the `clan` chat channel has no membership source, party leaders manage their party, and
+  clans would be a step of their own after v0.1.
 - AI moderation assist: a provider that cannot be reached, refuses the key or answers with an error
   pauses it for the whole network until someone turns it on again with `moderation.assist.configure`.
   An unusable answer, a timeout or a rate limit fails only that case. A triage is lost, and charged in
