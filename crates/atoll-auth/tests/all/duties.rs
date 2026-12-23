@@ -392,6 +392,47 @@ async fn built_in_roles_reach_the_moderation_assist_and_support_summary() {
 }
 
 #[tokio::test]
+async fn the_evidence_duty_alone_opens_no_assessment() {
+    let f = Fixture::new().await;
+    let global = f.staff(&f.owner, None);
+    let password = OperationId::generate().to_string();
+    let id = change(
+        &f.registry,
+        &global,
+        "account.create",
+        json!({"handle":"evidence", "display_name":"Evidence", "password":password}),
+    )
+    .await;
+    let assign = async |role: &str| {
+        let input = json!({"account_id":id, "scope":Scope::Network(f.network), "role":role});
+        change(&f.registry, &global, "role.assign", input).await;
+        // Sign in again, so that the new role counts.
+        let session = f.auth.login("evidence", &password, "test").unwrap();
+        f.staff(&session, Some(f.network))
+    };
+    let case = json!({"id": atoll_types::CaseId::generate()});
+    let get = "moderation.assist.get";
+
+    let duty = assign("duty.evidence").await;
+    assert!(duty.principal.allows("moderation.assist"));
+    let review = json!({"id": case["id"], "accepted": true});
+    for (name, input) in [
+        (get, &case),
+        ("moderation.assist.review", &review),
+        ("moderation.assist.triage", &case),
+    ] {
+        let error = f.query(&duty, name, input.clone()).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden, "{name}");
+        let next = error.details["guidance"].as_str().unwrap();
+        assert!(next.contains("moderation.read"), "{name}: {next}");
+    }
+    // The base role carries the right to read cases.
+    let moderator = assign("moderator").await;
+    let seen = f.query(&moderator, get, case.clone()).await.unwrap();
+    assert_eq!(seen["annotations"], json!([]));
+}
+
+#[tokio::test]
 async fn only_admins_and_owners_name_the_discord_application() {
     let f = Fixture::new().await;
     let global = f.staff(&f.owner, None);

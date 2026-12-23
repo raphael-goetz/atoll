@@ -878,6 +878,103 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     server.abort();
 }
 
+/// The real identity service, the real job worker and the panel together.
+#[tokio::test]
+async fn a_case_shows_its_queued_assessment_and_then_the_result() {
+    use atoll_ai::fake::{FakeProvider, Reply};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    let auth = Authenticator::new(store.clone());
+    let subject = atoll_auth::players::Subject {
+        network: id,
+        player: "00000000-0000-4000-8000-000000000007".parse().unwrap(),
+    };
+    let profile = atoll_types::players::Profile {
+        name: "Grimbert".into(),
+        skin: None,
+    };
+    let destination = atoll_types::players::Destination {
+        proxy: atoll_types::InstanceId::generate(),
+        backend: atoll_types::InstanceId::generate(),
+        world: "lobby".into(),
+    };
+    auth.player_login(subject, profile, destination).unwrap();
+    let player = scoped
+        .read::<Value>("player.lookup", &json!({"name":"Grimbert"}))
+        .await
+        .unwrap()
+        .output;
+    let filed = change(
+        &scoped,
+        "moderation.case.open",
+        json!({"subject":player,"reason":"GRIMBERT insults everybody","evidence":[]}),
+    )
+    .await;
+    let page = format!(
+        "/support?network={id}&case={}",
+        filed["case_id"].as_str().unwrap()
+    );
+    open(&owner, &page, &["Triage is off", "No annotations yet"]).await;
+
+    let fake = FakeProvider::start([Reply::Answer(
+        json!({"score":64,"labels":["harassment"],"summary":"Player A insults others.",
+            "uncertainty":"medium","sources":[0]})
+        .to_string(),
+    )])
+    .await
+    .unwrap();
+    change(
+        &scoped,
+        "assistant.configure",
+        json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}}),
+    )
+    .await;
+    change(
+        &scoped,
+        "moderation.assist.configure",
+        json!({"enabled":true}),
+    )
+    .await;
+    let case = json!({"id":filed["case_id"]});
+    change(&scoped, "moderation.assist.triage", case.clone()).await;
+    open(&owner, &page, &["Triage is on", "Assessment queued"]).await;
+
+    let registry = std::sync::Arc::new(atoll_auth::registry().unwrap());
+    let jobs = tokio::spawn(registry.run_jobs(store.clone(), move |who| auth.job_context(who)));
+    timeout(Duration::from_secs(60), async {
+        loop {
+            let seen = scoped
+                .read::<Value>("moderation.assist.get", &case)
+                .await
+                .unwrap()
+                .output;
+            if seen["request"]["state"] == "committed" {
+                break;
+            }
+            assert_ne!(seen["request"]["state"], "failed", "{seen}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    open(
+        &owner,
+        &page,
+        &["Score 64 of 100", "Player A insults others.", ">Accept<"],
+    )
+    .await;
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 1);
+    let body = requests[0].body.to_string();
+    assert!(body.contains("Player A insults everybody"), "{body}");
+    assert!(!body.to_lowercase().contains("grimbert"), "{body}");
+    jobs.abort();
+    server.abort();
+}
+
 #[tokio::test]
 async fn the_drawer_applies_an_operate_plan_and_finishes_an_item_draft() {
     use atoll_ai::fake::{FakeProvider, Reply};

@@ -54142,15 +54142,22 @@
       },
       "moderation.assist.get.Output": {
         "$defs": {
-          "Annotation": {
-            "description": "One advisory model assessment of a case.",
+          "AnnotationView": {
+            "description": "One annotation as its reader may see it.",
             "properties": {
               "advisory": {
                 "description": "Always true.",
                 "type": "boolean"
               },
               "assessment": {
-                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Assessment",
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Assessment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
                 "description": "The validated answer."
               },
               "at": {
@@ -54163,8 +54170,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "evidence": {
+                "description": "Whether the model read preserved chat.",
+                "type": "boolean"
+              },
               "model": {
-                "description": "Model that answered.",
+                "description": "Model that answered, as the provider reported it.",
                 "type": "string"
               },
               "number": {
@@ -54197,12 +54208,21 @@
                 "items": {
                   "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/SourceRef"
                 },
-                "type": "array"
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "withheld": {
+                "description": "True when `assessment` and `sources` are left out because reading them\nneeds `moderation.evidence`.",
+                "type": "boolean"
               }
             },
             "required": [
               "number",
               "advisory",
+              "evidence",
+              "withheld",
               "assessment",
               "sources",
               "provider",
@@ -54259,6 +54279,138 @@
             ],
             "type": "object"
           },
+          "ErrorCode": {
+            "description": "Stable, transport-independent failure categories.",
+            "oneOf": [
+              {
+                "const": "not_found",
+                "description": "The requested resource does not exist.",
+                "type": "string"
+              },
+              {
+                "const": "conflict",
+                "description": "The current state conflicts with the request or expected revision.",
+                "type": "string"
+              },
+              {
+                "const": "invalid_input",
+                "description": "The request failed validation.",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "description": "Authentication is required or failed.",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "description": "The principal lacks the required capability.",
+                "type": "string"
+              },
+              {
+                "const": "rate_limited",
+                "description": "A request quota was exceeded.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "A required service is unavailable.",
+                "type": "string"
+              },
+              {
+                "const": "internal",
+                "description": "An unexpected internal failure prevented completion.",
+                "type": "string"
+              }
+            ]
+          },
+          "Failure": {
+            "description": "An attempt that produced no annotation. Holds no case or answer text.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Timestamp",
+                "description": "When the attempt ended."
+              },
+              "job_id": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/JobId",
+                "description": "The job."
+              },
+              "reason": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/FailureReason",
+                "description": "What went wrong."
+              },
+              "requested_by": {
+                "description": "Staff member who asked.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "job_id",
+              "reason",
+              "requested_by",
+              "at"
+            ],
+            "type": "object"
+          },
+          "FailureReason": {
+            "description": "Why an attempt produced no annotation. Only `provider_failed` and\n`budget_exhausted` also pause triage for the network. Every other reason\ncan come from the text of one case and stays with that case.",
+            "oneOf": [
+              {
+                "const": "invalid_answer",
+                "description": "The model did not answer in the closed format.",
+                "type": "string"
+              },
+              {
+                "const": "timed_out",
+                "description": "No complete answer arrived before the deadline.",
+                "type": "string"
+              },
+              {
+                "const": "too_long",
+                "description": "The case text is longer than one request may be.",
+                "type": "string"
+              },
+              {
+                "const": "budget_too_small",
+                "description": "The case needs more of the budget than is left. A shorter case may\nstill fit.",
+                "type": "string"
+              },
+              {
+                "const": "person_unknown",
+                "description": "Somebody in the case is unknown, for example because their data was\nerased, so their name could not be masked. Nothing was sent, or nothing\nmore if it happened during the attempt.",
+                "type": "string"
+              },
+              {
+                "const": "request_rejected",
+                "description": "The provider would not process this request.",
+                "type": "string"
+              },
+              {
+                "const": "provider_busy",
+                "description": "The provider asked to slow down.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The control process stopped or lost its storage during the request.\nIt is not repeated, because the provider may have charged for it.",
+                "type": "string"
+              },
+              {
+                "const": "provider_failed",
+                "description": "The provider failed; triage is paused.",
+                "type": "string"
+              },
+              {
+                "const": "budget_exhausted",
+                "description": "The budget is spent; triage is paused.",
+                "type": "string"
+              }
+            ]
+          },
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "Label": {
             "description": "Behavior categories a model may assign.",
             "oneOf": [
@@ -54313,6 +54465,46 @@
                 "type": "string"
               }
             ]
+          },
+          "RequestView": {
+            "description": "The newest triage request of a case and the state of its job.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Timestamp",
+                "description": "Time of the request."
+              },
+              "job_id": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/JobId",
+                "description": "The job."
+              },
+              "refused": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/ErrorCode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why a failed job was refused: `forbidden` when a grant or an approval\nwas withdrawn, `unauthorized` when the requester's session or account\nended, `conflict` when triage was turned off or paused or the provider\nwas replaced."
+              },
+              "requested_by": {
+                "description": "Staff member who asked.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/State",
+                "description": "Its state. A committed job left an annotation or a failure."
+              }
+            },
+            "required": [
+              "job_id",
+              "state",
+              "refused",
+              "requested_by",
+              "at"
+            ],
+            "type": "object"
           },
           "Review": {
             "description": "A staff decision about a suggestion.",
@@ -54355,6 +54547,36 @@
             ],
             "type": "object"
           },
+          "State": {
+            "description": "Lifecycle of an accepted request.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waiting for an available worker.",
+                "type": "string"
+              },
+              {
+                "const": "running",
+                "description": "In progress, possibly waiting for a lost lease to expire.",
+                "type": "string"
+              },
+              {
+                "const": "committed",
+                "description": "Published once in the same transaction as the terminal record.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "Cancelled before publication. No staged work remains.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Check the redacted diagnostic and plan again if appropriate.",
+                "type": "string"
+              }
+            ]
+          },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
@@ -54381,11 +54603,41 @@
             ]
           }
         },
-        "items": {
-          "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Annotation"
+        "description": "What `moderation.assist.get` returns: the newest request, every\nannotation and the recent attempts that produced none.",
+        "properties": {
+          "annotations": {
+            "description": "Advisory assessments, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/AnnotationView"
+            },
+            "type": "array"
+          },
+          "failures": {
+            "description": "Attempts without a usable answer, oldest first, at most 16.",
+            "items": {
+              "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/Failure"
+            },
+            "type": "array"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.assist.get.Output/$defs/RequestView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest triage request, absent when there was none."
+          }
         },
-        "title": "Array_of_Annotation",
-        "type": "array"
+        "required": [
+          "request",
+          "annotations",
+          "failures"
+        ],
+        "title": "CaseAssist",
+        "type": "object"
       },
       "moderation.assist.review.Input": {
         "$defs": {
@@ -54425,106 +54677,6 @@
       },
       "moderation.assist.review.Output": {
         "$defs": {
-          "Assessment": {
-            "additionalProperties": false,
-            "description": "A validated, advisory assessment.",
-            "properties": {
-              "labels": {
-                "description": "Assigned categories, at least one.",
-                "items": {
-                  "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Label"
-                },
-                "type": "array"
-              },
-              "score": {
-                "description": "Toxicity from 0 (none) to 100 (severe).",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "sources": {
-                "description": "Zero-based indexes of the excerpts the assessment relies on.",
-                "items": {
-                  "format": "uint",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "type": "array"
-              },
-              "summary": {
-                "description": "Neutral case summary in at most 600 characters.",
-                "type": "string"
-              },
-              "uncertainty": {
-                "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Uncertainty",
-                "description": "Claimed uncertainty."
-              }
-            },
-            "required": [
-              "score",
-              "labels",
-              "summary",
-              "uncertainty",
-              "sources"
-            ],
-            "type": "object"
-          },
-          "Label": {
-            "description": "Behavior categories a model may assign.",
-            "oneOf": [
-              {
-                "const": "harassment",
-                "description": "Insults or targeted harassment.",
-                "type": "string"
-              },
-              {
-                "const": "hate",
-                "description": "Attacks on protected characteristics.",
-                "type": "string"
-              },
-              {
-                "const": "threat",
-                "description": "Threats of violence.",
-                "type": "string"
-              },
-              {
-                "const": "spam",
-                "description": "Repeated or commercial spam.",
-                "type": "string"
-              },
-              {
-                "const": "sexual",
-                "description": "Sexual content.",
-                "type": "string"
-              },
-              {
-                "const": "self_harm",
-                "description": "Self-harm content.",
-                "type": "string"
-              },
-              {
-                "const": "none",
-                "description": "Nothing problematic.",
-                "type": "string"
-              }
-            ]
-          },
-          "ProviderKind": {
-            "description": "Where inference runs.",
-            "oneOf": [
-              {
-                "const": "remote",
-                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
-                "type": "string"
-              },
-              {
-                "const": "local",
-                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
-                "type": "string"
-              }
-            ]
-          },
           "Review": {
             "description": "A staff decision about a suggestion.",
             "properties": {
@@ -54548,120 +54700,30 @@
             ],
             "type": "object"
           },
-          "SourceRef": {
-            "description": "A source the model saw.",
-            "properties": {
-              "kind": {
-                "description": "`report` or `chat`.",
-                "type": "string"
-              },
-              "reference": {
-                "description": "Case timeline revision of a report, or the preserved message ID.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "reference"
-            ],
-            "type": "object"
-          },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
-          },
-          "Uncertainty": {
-            "description": "How sure the model claims to be.",
-            "oneOf": [
-              {
-                "const": "low",
-                "description": "The excerpts are clear.",
-                "type": "string"
-              },
-              {
-                "const": "medium",
-                "description": "Context is missing or the language is ambiguous.",
-                "type": "string"
-              },
-              {
-                "const": "high",
-                "description": "The model could not judge the excerpts.",
-                "type": "string"
-              }
-            ]
           }
         },
-        "description": "One advisory model assessment of a case.",
+        "description": "The recorded decision.",
         "properties": {
-          "advisory": {
-            "description": "Always true.",
-            "type": "boolean"
-          },
-          "assessment": {
-            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Assessment",
-            "description": "The validated answer."
-          },
-          "at": {
-            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Timestamp",
-            "description": "Time of the answer."
-          },
-          "case_revision": {
-            "description": "Case revision the assessment saw.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "model": {
-            "description": "Model that answered.",
-            "type": "string"
-          },
           "number": {
-            "description": "Position in the case's history, starting at zero.",
+            "description": "Annotation number.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
           },
-          "provider": {
-            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/ProviderKind",
-            "description": "Provider kind that answered."
-          },
-          "requested_by": {
-            "description": "Staff member who asked.",
-            "type": "string"
-          },
           "review": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Review"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Absent until a staff member reviews the suggestion."
-          },
-          "sources": {
-            "description": "What the indexes in `assessment.sources` refer to, without text.",
-            "items": {
-              "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/SourceRef"
-            },
-            "type": "array"
+            "$ref": "#/components/schemas/moderation.assist.review.Output/$defs/Review",
+            "description": "The decision."
           }
         },
         "required": [
           "number",
-          "advisory",
-          "assessment",
-          "sources",
-          "provider",
-          "model",
-          "case_revision",
-          "requested_by",
-          "at",
           "review"
         ],
-        "title": "Annotation",
+        "title": "Reviewed",
         "type": "object"
       },
       "moderation.assist.status.Input": {
@@ -54672,6 +54734,35 @@
       },
       "moderation.assist.status.Output": {
         "$defs": {
+          "Decisions": {
+            "description": "Staff decisions about recent suggestions, so that a manager can judge the\nmodel. Numbers only.",
+            "properties": {
+              "accepted": {
+                "description": "Annotations of the period that staff accepted.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "days": {
+                "description": "Length of the period in days.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "overridden": {
+                "description": "Annotations of the period that staff overrode.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "days",
+              "accepted",
+              "overridden"
+            ],
+            "type": "object"
+          },
           "OffReason": {
             "description": "Why triage is not running.",
             "oneOf": [
@@ -54702,7 +54793,7 @@
               },
               {
                 "const": "provider_failed",
-                "description": "The provider failed or answered invalidly. Turn triage on again to retry.",
+                "description": "The provider could not be reached, refused the request or reported an\nerror of its own. Turn triage on again to retry.",
                 "type": "string"
               }
             ]
@@ -54762,6 +54853,10 @@
             "description": "Always true: results never take effect on their own.",
             "type": "boolean"
           },
+          "decisions": {
+            "$ref": "#/components/schemas/moderation.assist.status.Output/$defs/Decisions",
+            "description": "What staff decided about the annotations of the last 30 days."
+          },
           "enabled": {
             "description": "The manager's setting.",
             "type": "boolean"
@@ -54813,7 +54908,8 @@
           "off_reason",
           "paused_at",
           "provider",
-          "remaining_tokens"
+          "remaining_tokens",
+          "decisions"
         ],
         "title": "AssistStatus",
         "type": "object"
@@ -54841,398 +54937,23 @@
       },
       "moderation.assist.triage.Output": {
         "$defs": {
-          "Annotation": {
-            "description": "One advisory model assessment of a case.",
-            "properties": {
-              "advisory": {
-                "description": "Always true.",
-                "type": "boolean"
-              },
-              "assessment": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Assessment",
-                "description": "The validated answer."
-              },
-              "at": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Timestamp",
-                "description": "Time of the answer."
-              },
-              "case_revision": {
-                "description": "Case revision the assessment saw.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "model": {
-                "description": "Model that answered.",
-                "type": "string"
-              },
-              "number": {
-                "description": "Position in the case's history, starting at zero.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "provider": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/ProviderKind",
-                "description": "Provider kind that answered."
-              },
-              "requested_by": {
-                "description": "Staff member who asked.",
-                "type": "string"
-              },
-              "review": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Review"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Absent until a staff member reviews the suggestion."
-              },
-              "sources": {
-                "description": "What the indexes in `assessment.sources` refer to, without text.",
-                "items": {
-                  "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/SourceRef"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "number",
-              "advisory",
-              "assessment",
-              "sources",
-              "provider",
-              "model",
-              "case_revision",
-              "requested_by",
-              "at",
-              "review"
-            ],
-            "type": "object"
-          },
-          "Assessment": {
-            "additionalProperties": false,
-            "description": "A validated, advisory assessment.",
-            "properties": {
-              "labels": {
-                "description": "Assigned categories, at least one.",
-                "items": {
-                  "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Label"
-                },
-                "type": "array"
-              },
-              "score": {
-                "description": "Toxicity from 0 (none) to 100 (severe).",
-                "format": "uint8",
-                "maximum": 255,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "sources": {
-                "description": "Zero-based indexes of the excerpts the assessment relies on.",
-                "items": {
-                  "format": "uint",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "type": "array"
-              },
-              "summary": {
-                "description": "Neutral case summary in at most 600 characters.",
-                "type": "string"
-              },
-              "uncertainty": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Uncertainty",
-                "description": "Claimed uncertainty."
-              }
-            },
-            "required": [
-              "score",
-              "labels",
-              "summary",
-              "uncertainty",
-              "sources"
-            ],
-            "type": "object"
-          },
-          "AssistStatus": {
-            "description": "Whether triage runs, and why not.",
-            "properties": {
-              "active": {
-                "description": "Whether a triage request would be sent now.",
-                "type": "boolean"
-              },
-              "advisory": {
-                "description": "Always true: results never take effect on their own.",
-                "type": "boolean"
-              },
-              "enabled": {
-                "description": "The manager's setting.",
-                "type": "boolean"
-              },
-              "off_reason": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/OffReason"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Why not, when inactive."
-              },
-              "paused_at": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Timestamp"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "When triage turned itself off."
-              },
-              "provider": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/ProviderSettings"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "The network's provider, shared with Tern."
-              },
-              "remaining_tokens": {
-                "description": "Tokens left in the shared budget.",
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "advisory",
-              "enabled",
-              "active",
-              "off_reason",
-              "paused_at",
-              "provider",
-              "remaining_tokens"
-            ],
-            "type": "object"
-          },
-          "Label": {
-            "description": "Behavior categories a model may assign.",
-            "oneOf": [
-              {
-                "const": "harassment",
-                "description": "Insults or targeted harassment.",
-                "type": "string"
-              },
-              {
-                "const": "hate",
-                "description": "Attacks on protected characteristics.",
-                "type": "string"
-              },
-              {
-                "const": "threat",
-                "description": "Threats of violence.",
-                "type": "string"
-              },
-              {
-                "const": "spam",
-                "description": "Repeated or commercial spam.",
-                "type": "string"
-              },
-              {
-                "const": "sexual",
-                "description": "Sexual content.",
-                "type": "string"
-              },
-              {
-                "const": "self_harm",
-                "description": "Self-harm content.",
-                "type": "string"
-              },
-              {
-                "const": "none",
-                "description": "Nothing problematic.",
-                "type": "string"
-              }
-            ]
-          },
-          "OffReason": {
-            "description": "Why triage is not running.",
-            "oneOf": [
-              {
-                "const": "disabled",
-                "description": "Nobody turned it on. The default.",
-                "type": "string"
-              },
-              {
-                "const": "no_provider",
-                "description": "The network has no model provider.",
-                "type": "string"
-              },
-              {
-                "const": "provider_needs_owner",
-                "description": "The provider has a loopback or private address and was saved before\nthat needed permission. An owner of the installation must save it again;\ntriage then resumes by itself.",
-                "type": "string"
-              },
-              {
-                "const": "remote_not_approved",
-                "description": "The provider is remote and sending moderation material to it was not approved.",
-                "type": "string"
-              },
-              {
-                "const": "budget_exhausted",
-                "description": "The token or cost budget is spent. Raise it and turn triage on again.",
-                "type": "string"
-              },
-              {
-                "const": "provider_failed",
-                "description": "The provider failed or answered invalidly. Turn triage on again to retry.",
-                "type": "string"
-              }
-            ]
-          },
-          "ProviderKind": {
-            "description": "Where inference runs.",
-            "oneOf": [
-              {
-                "const": "remote",
-                "description": "A remote OpenAI-compatible service with an operator-supplied key.\nPaid spending stays disabled until a cost budget is configured.",
-                "type": "string"
-              },
-              {
-                "const": "local",
-                "description": "An OpenAI-compatible server on loopback or a private network, such\nas a local inference server. No key and no cost.",
-                "type": "string"
-              }
-            ]
-          },
-          "ProviderSettings": {
-            "additionalProperties": false,
-            "description": "Non-secret provider configuration. Safe to show to any assistant user.",
-            "properties": {
-              "endpoint": {
-                "description": "Base URL of the API, such as `https://api.example.com/v1`. The client\nappends `/chat/completions`.",
-                "type": "string"
-              },
-              "kind": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/ProviderKind",
-                "description": "Where inference runs."
-              },
-              "model": {
-                "description": "Model name sent with each request.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "endpoint",
-              "model"
-            ],
-            "type": "object"
-          },
-          "Review": {
-            "description": "A staff decision about a suggestion.",
-            "properties": {
-              "accepted": {
-                "description": "Whether the staff member agreed.",
-                "type": "boolean"
-              },
-              "at": {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Timestamp",
-                "description": "When."
-              },
-              "by": {
-                "description": "Who reviewed.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "accepted",
-              "by",
-              "at"
-            ],
-            "type": "object"
-          },
-          "SourceRef": {
-            "description": "A source the model saw.",
-            "properties": {
-              "kind": {
-                "description": "`report` or `chat`.",
-                "type": "string"
-              },
-              "reference": {
-                "description": "Case timeline revision of a report, or the preserved message ID.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "reference"
-            ],
-            "type": "object"
-          },
-          "Timestamp": {
-            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
-            "format": "date-time",
+          "JobId": {
+            "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
-          },
-          "Uncertainty": {
-            "description": "How sure the model claims to be.",
-            "oneOf": [
-              {
-                "const": "low",
-                "description": "The excerpts are clear.",
-                "type": "string"
-              },
-              {
-                "const": "medium",
-                "description": "Context is missing or the language is ambiguous.",
-                "type": "string"
-              },
-              {
-                "const": "high",
-                "description": "The model could not judge the excerpts.",
-                "type": "string"
-              }
-            ]
           }
         },
-        "description": "Result of a triage request.",
+        "additionalProperties": false,
+        "description": "Durable receipt. Pass this exact object to `job.get` or `job.cancel`.",
         "properties": {
-          "advisory": {
-            "description": "Always true: nothing here takes effect.",
-            "type": "boolean"
-          },
-          "annotation": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/Annotation"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The new annotation, absent when triage is off."
-          },
-          "status": {
-            "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/AssistStatus",
-            "description": "State after the request."
+          "job_id": {
+            "$ref": "#/components/schemas/moderation.assist.triage.Output/$defs/JobId",
+            "description": "Opaque job identifier. It is not an authorization credential."
           }
         },
         "required": [
-          "advisory",
-          "status",
-          "annotation"
+          "job_id"
         ],
-        "title": "Triaged",
+        "title": "JobRef",
         "type": "object"
       },
       "moderation.case.claim.Input": {
@@ -102164,7 +101885,7 @@
     },
     "/v1/operations/moderation.assist.get": {
       "post": {
-        "description": "Returns every advisory model assessment of the case, oldest first, with its sources, requester, provider kind, model, time and staff review.",
+        "description": "Returns the newest triage request with its state, every advisory model assessment, oldest first, with its sources, requester, model, time and staff review, and recent attempts without a usable answer. Also needs moderation.read. The assessment and sources of an annotation made from preserved chat need moderation.evidence and are withheld without it.",
         "operationId": "moderation.assist.get",
         "parameters": [
           {
@@ -102250,7 +101971,7 @@
     },
     "/v1/operations/moderation.assist.review": {
       "post": {
-        "description": "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. Changes neither the case nor any sanction.",
+        "description": "Records acceptance or dismissal of one advisory annotation of the case, the latest by default. Also needs moderation.read, and moderation.evidence for an annotation made from preserved chat. Changes neither the case nor any sanction.",
         "operationId": "moderation.assist.review",
         "parameters": [
           {
@@ -102383,7 +102104,7 @@
     },
     "/v1/operations/moderation.assist.status": {
       "post": {
-        "description": "Returns the setting, whether triage would run now, the reason it is off (disabled, no provider, remote disclosure not approved, budget exhausted or provider failed) and the shared provider. Results are always advisory.",
+        "description": "Returns the setting, whether triage would run now, the reason it is off (disabled, no provider, remote disclosure not approved, budget exhausted or provider failed), the shared provider and how many annotations of the last 30 days staff accepted and overrode. Results are always advisory.",
         "operationId": "moderation.assist.status",
         "parameters": [
           {
@@ -102466,7 +102187,7 @@
     },
     "/v1/operations/moderation.assist.triage": {
       "post": {
-        "description": "Sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Returns an advisory annotation that never sanctions, replies or changes the case. When triage is off, returns why instead of failing. Spends the shared assistant budget.",
+        "description": "Queues a job that sends the case's redacted report reasons, and its preserved chat if you hold moderation.evidence, to the network's provider. Read moderation.assist.get for its state and result, an advisory annotation that never sanctions, replies or changes the case. Refused while triage is off, while another request for the same case or two of your own run, and when somebody in the case is no longer known, because their name could not be masked. Also needs moderation.read. Spends the shared assistant budget.",
         "operationId": "moderation.assist.triage",
         "parameters": [
           {
@@ -102474,6 +102195,12 @@
           },
           {
             "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -102485,7 +102212,27 @@
                     "$ref": "#/components/schemas/CallRequest"
                   },
                   {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
                     "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
                       "input": {
                         "$ref": "#/components/schemas/moderation.assist.triage.Input"
                       }
@@ -102493,6 +102240,16 @@
                     "required": [
                       "input"
                     ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
                     "type": "object"
                   }
                 ]
@@ -102513,7 +102270,18 @@
                     {
                       "properties": {
                         "output": {
-                          "$ref": "#/components/schemas/moderation.assist.triage.Output"
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.assist.triage.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
                         }
                       },
                       "type": "object"
@@ -102545,8 +102313,8 @@
         "summary": "Ask for an advisory toxicity score and case summary",
         "x-capability": "moderation.assist",
         "x-idempotent": false,
-        "x-risk": "read",
-        "x-supports-plan": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },

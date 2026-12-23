@@ -63,6 +63,18 @@ pub trait JobOperation: Operation<Output = JobRef> {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError>;
 
+    /// Record the accepted job next to the domain data it belongs to, in the
+    /// admission transaction. An error refuses the job.
+    fn admitted(
+        &self,
+        _ctx: &Context,
+        _input: &Self::Input,
+        _job: JobId,
+        _tx: &mut WriteTx,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
     /// Run one bounded, replay-safe step. A lost lease may repeat this exact
     /// computation. The first checkpoint is null. Return in under 30 seconds.
     /// Never publish, charge or perform any irreversible effect here.
@@ -147,9 +159,10 @@ impl<O: JobOperation<Input: Serialize>> Mutation for Queued<O> {
             ));
         }
         let preview = inspect(self, ctx, &input, tx)?;
+        let id = JobId::generate();
+        self.0.admitted(ctx, &input, id, tx)?;
         let input = encode(input)?;
         let (plan_id, digest) = ctx.committing_plan().ok_or_else(internal)?;
-        let id = JobId::generate();
         let now = Timestamp::now();
         Staging {
             review: review::<O>(&input, &preview)?,

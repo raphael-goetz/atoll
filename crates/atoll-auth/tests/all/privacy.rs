@@ -19,6 +19,8 @@ use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configure};
 use atoll_ops::{
     AuditEvent, AuditSink, Call, Context, Mode, Plan, PlanId, PrincipalKind, Registry, Risk,
     jobs::{Job, JobRef, State},
+    moderation_staff::StaffAccounts,
+    social::PlayerReferences,
 };
 use atoll_store::{BlobId, EventStream, ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{
@@ -522,6 +524,10 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     let request = json!({"reference": f.reference, "reason": "subject_request"});
     let erase: JobRef =
         serde_json::from_value(host.change(&staff, "privacy.erase", request).await).unwrap();
+    let names = PlayerReferences::names(&host.auth, network, f.reference)
+        .unwrap()
+        .unwrap();
+    assert!(names.contains(&"OwnProfile".into()), "{names:?}");
     host.finish(&staff, erase).await;
     assert!(host.auth.player_context(&f.game).is_err());
     assert!(
@@ -571,6 +577,26 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
         .await
         .unwrap();
     assert_eq!(returned, json!(f.reference));
+    // The open case may still use the erased name, which nobody knows now.
+    assert!(PlayerReferences::known(&host.auth, network, f.reference).unwrap());
+    assert_eq!(
+        PlayerReferences::names(&host.auth, network, f.reference).unwrap(),
+        None
+    );
+    host.change(
+        &staff,
+        "assistant.configure",
+        json!({"provider": {"kind": "local", "endpoint": "http://127.0.0.1:9", "model": "none"}}),
+    )
+    .await;
+    let enable = json!({"enabled": true});
+    host.change(&staff, "moderation.assist.configure", enable)
+        .await;
+    let triage = json!({"id": case});
+    match host.plan(&staff, "moderation.assist.triage", &triage).await {
+        Err(error) => assert!(error.message.contains("no longer known"), "{error:?}"),
+        Ok(_) => panic!("the case of an erased player would be sent"),
+    }
     let check = json!({"context": CheckContext::new(f.reference, Check::Login)});
     let denial = host
         .read(&staff, "sanction.preview", check.clone())
@@ -715,7 +741,17 @@ async fn verified_privacy_jobs_resume_once_redact_downloads_and_erase_sources() 
     )
     .unwrap();
     let cursor = host.store.read(|tx| tx.outbox_tail()).unwrap();
+    // Afterwards nobody can look for the names, which is not "no names".
+    let names = || {
+        let player = PlayerReferences::names(&host.auth, network, f.reference).unwrap();
+        let account = StaffAccounts::names(&host.auth, f.account.account_id).unwrap();
+        (player, account)
+    };
+    let (player_names, account_names) = names();
+    assert!(player_names.is_some_and(|names| names.contains(&"OwnProfile".to_owned())));
+    assert!(account_names.is_some_and(|names| names.contains(&"OwnAccount".to_owned())));
     host.finish(&staff, erasure).await;
+    assert_eq!(names(), (None, None));
     let mut events = host.store.subscribe_from(cursor);
     let end = host.store.read(|tx| tx.outbox_tail()).unwrap();
     let mut scheduled = 0;
