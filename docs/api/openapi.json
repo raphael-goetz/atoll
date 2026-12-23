@@ -86342,7 +86342,7 @@
     },
     "/v1/operations/build.abandon": {
       "post": {
-        "description": "A project whose last save failed stays closed, so that nobody builds on without the lost work. This opens it again from its last saved revision. The files of the lost session stay in the folder that the plan names.",
+        "description": "A project whose last save failed stays closed, so that nobody builds on without the lost work. This opens it again from its last saved revision. The files of the lost session stay in the folder that the plan names. The confirmation requires ops.production.",
         "operationId": "build.abandon",
         "parameters": [
           {
@@ -86608,7 +86608,7 @@
     },
     "/v1/operations/build.edit": {
       "post": {
-        "description": "Fill, outline, hollow, clear or copy an area, or paste a schematic of the asset library. The plan names the area, the number of changes and the chunks. Apply starts the edit and returns a run for build.run. A world that changed since the plan refuses it. The caller can take the edit back with build.undo.",
+        "description": "Fill, outline, hollow, clear or copy an area, or paste a schematic of the asset library. The plan names the area, the number of changes and the chunks. Apply starts the edit and returns a run for build.run. A world that changed since the plan refuses it. The caller can take the edit back with build.undo. A schematic requires content.read as well.",
         "operationId": "build.edit",
         "parameters": [
           {

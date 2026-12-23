@@ -529,11 +529,24 @@ async fn a_code_from_studio_links_the_character_that_types_it_once() {
     let f = fixture().await;
     // The fixture links its moderator without asking whether the character
     // acts for the account, like links from before that question. Such a link
-    // can be confirmed again.
-    f.host
-        .plan(&f.moderator, "observe.link", &json!({}))
+    // gives no rights in the game, until the same character confirms again.
+    let Subject { network, player } = f.staff.subject();
+    let acting = || f.host.auth.linked_staff(network, player.0);
+    assert!(acting().is_err());
+    let renewed = f
+        .host
+        .change(&f.moderator, "observe.link", json!({}))
         .await
         .unwrap();
+    let command = renewed["command"].as_str().unwrap();
+    let code = command.strip_prefix("/link ").unwrap().to_owned();
+    let answer = |command| f.host.auth.game_command(&f.staff, command).unwrap();
+    assert!(answer(Command::Link(code)).contains("acts for the account"));
+    assert!(acting().is_err());
+    assert!(answer(Command::ConfirmLink).contains("now linked"));
+    assert_eq!(acting().unwrap().id, f.moderator.principal.id);
+    let linked = f.host.plan(&f.moderator, "observe.link", &json!({})).await;
+    assert_eq!(linked.unwrap_err().code, ErrorCode::Conflict);
     let refused = f.host.plan(&f.supporter, "observe.link", &json!({})).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
 

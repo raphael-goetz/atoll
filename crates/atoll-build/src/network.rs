@@ -330,7 +330,7 @@ impl BuildNetwork {
     }
 
     /// Publish the worlds whose last save is older than the interval.
-    async fn save_due(&self, now: Instant, interval: Duration) {
+    pub(crate) async fn save_due(&self, now: Instant, interval: Duration) {
         for (key, project) in self.known() {
             let (map, branch) = (key.project.map, &key.project.branch);
             match project.save_if_due(now, interval).await {

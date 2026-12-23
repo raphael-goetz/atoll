@@ -602,11 +602,16 @@ async fn a_save_keeps_the_world_open_and_survives_a_kill() -> Result {
         .say(builder, "open Castle", "You are in Castle.")
         .await?;
     let saved = Selection::new([0, 70, 0], [1, 70, 0]);
+    let clock = Selection::new([0, 71, 0], [1, 71, 0]);
     let lost = Selection::new([0, 72, 0], [1, 72, 0]);
     stage.fill(builder, saved, "stone").await?;
     stage.say(builder, "save", "Saved.").await?;
-    // A second save continues from the first one.
-    stage.say(builder, "save", "Saved.").await?;
+    // The save on the clock continues from the first one.
+    stage.fill(builder, clock, "stone").await?;
+    let interval = Duration::from_secs(300);
+    let now = Instant::now();
+    stage.host.save_due(now, interval).await;
+    stage.host.save_due(now + interval, interval).await;
     stage.fill(builder, lost, "stone").await?;
 
     let stage = Stage::on(stage.kill().await).await?;
@@ -618,7 +623,7 @@ async fn a_save_keeps_the_world_open_and_survives_a_kill() -> Result {
     // Reading the history needs no open world.
     let (host, target) = (stage.host.clone(), project.clone());
     let history = tokio::task::spawn_blocking(move || host.history(&writer(), &target)).await??;
-    assert_eq!(history.iter().map(|e| e.number).collect::<Vec<_>>(), [1]);
+    assert_eq!(history.iter().map(|e| e.number).collect::<Vec<_>>(), [1, 2]);
     assert!(stage.host.servers().borrow().is_empty());
     stage
         .say(builder, "open Castle", "You are in Castle.")
@@ -628,7 +633,7 @@ async fn a_save_keeps_the_world_open_and_survives_a_kill() -> Result {
         .project(&writer(), &project)?
         .edit(writer())
         .await?;
-    for (area, state) in [(saved, STONE), (lost, 0)] {
+    for (area, state) in [(saved, STONE), (clock, STONE), (lost, 0)] {
         let copied = edit
             .copy(area, Mask::Any, area.min(), Arc::default())
             .await?;

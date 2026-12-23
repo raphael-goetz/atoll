@@ -2675,6 +2675,28 @@ async fn answer(bot: &mut Bot, command: &str, text: &str) -> Result<String> {
     }
 }
 
+/// Wait until the network takes commands from this client. While a client loads
+/// a server, the proxy drops them, and the directory names the lobby before
+/// the client has loaded it.
+async fn plays(bot: &mut Bot) -> Result<()> {
+    timeout(WAIT, async {
+        loop {
+            bot.command("build help").await?;
+            let answered = timeout(Duration::from_secs(1), async {
+                while !matches!(bot.events().recv().await?,
+                    BotEvent::SystemMessage(line) if line.contains("/build wand"))
+                {}
+                anyhow::Ok(())
+            });
+            if let Ok(answer) = answered.await {
+                return answer;
+            }
+        }
+    })
+    .await
+    .context("waiting until a client plays")?
+}
+
 /// Read until the client was told that every one of these blocks has a state
 /// that `wanted` accepts.
 async fn blocks(bot: &mut Bot, area: [[i32; 3]; 2], wanted: impl Fn(u16) -> bool) -> Result<()> {
@@ -2765,6 +2787,7 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
         };
         let mut bot = Bot::connect(ready.public, options).await?;
         located(&staff, name).await?;
+        plays(&mut bot).await?;
         let code = change(client, "build.link", json!({})).await?;
         let command = code["command"].as_str().context("no link command")?;
         answer(&mut bot, command.trim_start_matches('/'), "/link confirm").await?;
@@ -2861,6 +2884,7 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
         };
         let mut bot = Bot::connect(ready.public, options).await?;
         located(&staff, name).await?;
+        plays(&mut bot).await?;
         answer(&mut bot, "build open Castle", "You are in Castle.").await?;
         bots.push(bot);
     }
