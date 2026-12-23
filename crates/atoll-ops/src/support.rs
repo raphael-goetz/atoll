@@ -9,7 +9,8 @@
 use std::sync::Arc;
 
 use atoll_moderation::support::{
-    self, Actor, Filter, MAX_MESSAGE, Note, PlayerTicket, Sent, State, Step, Thread, Ticket, Via,
+    self, Action, Actor, Filter, MAX_MESSAGE, Note, PlayerTicket, Sent, State, Step, Thread,
+    Ticket, Via,
 };
 pub use atoll_moderation::support::{Changed, TOPIC};
 use atoll_store::{ReadTransaction, Storage, WriteTx};
@@ -152,18 +153,25 @@ impl Operation for Get {
 
 impl ReadOperation for Get {
     async fn execute(&self, ctx: &Context, input: Lookup) -> Result<Thread, ApiError> {
-        let (network, _) = staff(ctx)?;
+        let (network, account) = staff(ctx)?;
+        let viewer = actor(ctx, account);
         let limit = page(input.limit, 100)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
-        let thread = store.read(|tx| {
+        let mut thread = store.read(|tx| {
             Ok(support::thread(
                 tx,
                 network,
                 input.id,
+                viewer,
                 input.before,
                 limit.into(),
             )?)
         })?;
+        thread.actions.retain(|action| match action {
+            Action::Assign | Action::Escalate => viewer.assigns,
+            Action::Reply => ctx.principal.allows(RESPOND) && person(ctx),
+            _ => ctx.principal.allows(RESPOND),
+        });
         // An agent that summarizes a conversation is not staff reading it.
         if let Some(newest) = thread.messages.last()
             && newest.seq > thread.ticket.staff_delivered

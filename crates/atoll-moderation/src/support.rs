@@ -335,7 +335,7 @@ pub struct StaffMessage {
 pub struct Thread {
     /// The conversation.
     pub ticket: Ticket,
-    /// What the state allows now. Your grants and the owner may allow less.
+    /// What you can do with it now.
     pub actions: Vec<Action>,
     /// Messages in order.
     pub messages: Vec<StaffMessage>,
@@ -863,14 +863,15 @@ fn others() -> ApiError {
 }
 
 // Whether `actor` may act on the conversation as it is.
-fn permitted(ticket: &Ticket, actor: Actor, step: Step) -> bool {
-    if actor.assigns {
-        return true;
-    }
-    match step {
-        Step::Assign(_) | Step::Escalate => false,
-        Step::Reopen => true,
-        _ if ticket.state.owned() => ticket.assignee == Some(actor.account),
+fn permitted(ticket: &Ticket, actor: Actor, action: Action) -> bool {
+    let own = ticket.assignee == Some(actor.account);
+    match action {
+        // Nobody answers in the place of the owner. They take it over first.
+        Action::Reply => own,
+        _ if actor.assigns => true,
+        Action::Assign | Action::Escalate => false,
+        Action::Reopen => true,
+        _ if ticket.state.owned() => own,
         _ => ticket.state != State::Escalated,
     }
 }
@@ -903,7 +904,7 @@ fn check(
             "The conversation changed. Refresh it and retry with the current revision",
         ));
     }
-    if !permitted(ticket, actor, step) {
+    if !permitted(ticket, actor, step.action()) {
         return Err(others());
     }
     if let Step::Assign(account) = step
@@ -1128,11 +1129,13 @@ fn range(
     Ok(found)
 }
 
-/// The newest `limit` messages, or those before `before`.
+/// The newest `limit` messages, or those before `before`, and what `viewer`
+/// can do.
 pub fn thread(
     tx: &impl ReadTransaction,
     network: NetworkId,
     id: TicketId,
+    viewer: Actor,
     before: Option<u64>,
     limit: u64,
 ) -> Result<Thread, ApiError> {
@@ -1157,7 +1160,11 @@ pub fn thread(
         .collect();
     let actions = Action::ALL
         .into_iter()
-        .filter(|a| *a != Action::Message && a.next(ticket.state).is_some())
+        .filter(|a| {
+            *a != Action::Message
+                && a.next(ticket.state).is_some()
+                && permitted(&ticket, viewer, *a)
+        })
         .collect();
     Ok(Thread {
         ticket,

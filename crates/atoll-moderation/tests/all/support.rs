@@ -138,7 +138,7 @@ impl Net {
 
     fn thread(&self, id: TicketId) -> support::Thread {
         self.store
-            .read(|tx| Ok(support::thread(tx, self.network, id, None, 100)?))
+            .read(|tx| Ok(support::thread(tx, self.network, id, staff(), None, 100)?))
             .unwrap()
     }
 
@@ -558,7 +558,7 @@ fn erasure_and_retention_remove_the_bodies() {
     assert_eq!(erase(privacy::Protection::Ordinary), 1);
     let gone = net
         .store
-        .read(|tx| Ok(support::thread(tx, net.network, id, None, 10)));
+        .read(|tx| Ok(support::thread(tx, net.network, id, staff(), None, 10)));
     assert_eq!(code(gone.unwrap()), ErrorCode::NotFound);
     let pending = net.store.read(|tx| Ok(support::pending(tx, net.network)?));
     assert!(pending.unwrap().is_empty());
