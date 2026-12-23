@@ -534,18 +534,26 @@ mod tests {
             },
         ] {
             let mut peer = send(endpoint, &invalid)?;
-            for _ in 0..100 {
+            peer.set_nonblocking(true)?;
+            // The listener may see the connection only after a few polls, so
+            // wait for the refusal itself: the closed stream.
+            let start = Instant::now();
+            loop {
                 assert!(
                     link.poll(&launch, None, false, Instant::now(), &mut Vec::new())?
                         .is_none()
                 );
-                if link.peer.is_none() {
-                    break;
+                match peer.read(&mut [0]) {
+                    Ok(count) => {
+                        assert_eq!(count, 0);
+                        break;
+                    }
+                    Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
                 }
+                assert!(start.elapsed() < TIMEOUT);
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert!(link.pending.is_some() && link.peer.is_none());
-            assert_eq!(peer.read(&mut [0])?, 0);
         }
         let mut peer = send(endpoint, &hello)?;
         let preparing = loop {
