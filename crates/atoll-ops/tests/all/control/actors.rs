@@ -14,8 +14,9 @@ use atoll_types::{ContentId, instances::ConsoleReceipt};
 
 const TARGET: Target = Target::Java26_4_1;
 
-fn stage_rig(store: &Store, release: ReleaseId) -> ContentId {
-    let rig = ContentId::generate();
+// A rig and a mob that stands on it.
+fn stage_rig(store: &Store, release: ReleaseId) -> (ContentId, ContentId) {
+    let (rig, mob) = (ContentId::generate(), ContentId::generate());
     let source = json!({
         "meta":{"format_version":"5.0"}, "resolution":{"width":16,"height":16},
         "textures":[{"name":"skin.png","source":concat!(
@@ -37,7 +38,10 @@ fn stage_rig(store: &Store, release: ReleaseId) -> ContentId {
     let content = serde_json::from_value(json!({
         "assets":{"demo:actor.bbmodel":hash},
         "entries":[{"id":rig,"key":"demo:actor","schema_version":atoll_content::SCHEMA_VERSION,
-            "definition":{"kind":"rig","data":{"model":{"path":"demo:actor.bbmodel","hash":hash}}}}]
+            "definition":{"kind":"rig","data":{"model":{"path":"demo:actor.bbmodel","hash":hash}}}},
+            {"id":mob,"key":"demo:golem","schema_version":atoll_content::SCHEMA_VERSION,
+            "definition":{"kind":"mob","data":{"model":rig,"hitboxes":[],
+                "stats":{"max_health":20.0,"movement_speed":0.2,"attack_damage":2.0}}}}]
     }))
     .unwrap();
     let pack = compile(&content, store.blobs(), CompileOptions::new(TARGET)).unwrap();
@@ -50,7 +54,7 @@ fn stage_rig(store: &Store, release: ReleaseId) -> ContentId {
     PackHost::new(store.clone())
         .stage("local", release, &pack)
         .unwrap();
-    rig
+    (rig, mob)
 }
 
 #[tokio::test]
@@ -61,7 +65,7 @@ async fn actors_require_a_published_rig_and_queue_only_reviewed_commands() {
     let replica = f.ready_replica(&host).await;
     let release =
         serde_json::from_value(f.template["manifest"]["content_release"].clone()).unwrap();
-    let rig = stage_rig(&host.store, release);
+    let (rig, _) = stage_rig(&host.store, release);
     let staff = host.client(Principal::new("tester", [CONSOLE_GRANT]).authenticated(
         PrincipalKind::Staff,
         TokenId::generate(),
@@ -178,4 +182,135 @@ async fn actors_require_a_published_rig_and_queue_only_reviewed_commands() {
         }
         cursor["console"][0]["after"] = json!(receipt.sequence);
     }
+}
+
+#[tokio::test]
+async fn mobs_require_a_published_definition_and_reach_the_node_once_approved() {
+    use atoll_ops::mob_live::{Command, PREFIX};
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let replica = f.ready_replica(&host).await;
+    let release =
+        serde_json::from_value(f.template["manifest"]["content_release"].clone()).unwrap();
+    let (rig, mob) = stage_rig(&host.store, release);
+    let client = |grants: &[&str]| {
+        let principal = Principal::new("tester", grants.iter().copied());
+        host.client(principal.authenticated(
+            PrincipalKind::Staff,
+            TokenId::generate(),
+            TestAuthority,
+        ))
+    };
+    let staff = client(&[CONSOLE_GRANT, "ops.production"]);
+    let mut target = f.group.clone();
+    target["instance_id"] = json!(replica.replica);
+    target["generation"] = json!(replica.generation);
+    // The final removal needs more than the console.
+    let console = client(&[CONSOLE_GRANT]);
+    let plan = console.plan("mob.clear", &target).await;
+    let refused = console.apply("mob.clear", target.clone(), &plan).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+    let mut spawn = target.clone();
+    spawn["release"] = json!(release);
+    spawn["mob"] = json!(mob);
+    spawn["position"] = json!([1.5, 65., -2.]);
+    let refused = async |field: &str, value: Value| {
+        let mut input = spawn.clone();
+        input[field] = value;
+        staff.preview("mob.spawn", input).await.unwrap_err().code
+    };
+    assert_eq!(refused("yaw", json!(0)).await, ErrorCode::NotFound);
+    let published = PackHost::new(host.store.clone())
+        .publish("local", release, TARGET)
+        .unwrap();
+    // The rig is released, but it is no mob.
+    assert_eq!(refused("mob", json!(rig)).await, ErrorCode::NotFound);
+    assert_eq!(refused("yaw", json!(181)).await, ErrorCode::InvalidInput);
+    let far = json!([31_000_000, 0, 0]);
+    assert_eq!(refused("position", far).await, ErrorCode::InvalidInput);
+    let old = json!(replica.generation + 1);
+    assert_eq!(refused("generation", old).await, ErrorCode::Conflict);
+
+    let node = f.node.client(&host);
+    let mut cursor = f.node.reference();
+    cursor["console"] = json!([{
+        "instance_id":replica.replica, "generation":replica.generation, "after":0
+    }]);
+    spawn["yaw"] = json!(-90);
+    let place = [1.5, 65., -2.];
+    for (name, input, expected) in [
+        (
+            "mob.spawn",
+            spawn.clone(),
+            Command::Spawn(release, mob, published.registry, place, -90),
+        ),
+        ("mob.clear", target.clone(), Command::Clear(None)),
+    ] {
+        let descriptor = host.registry.descriptor(name).unwrap();
+        let risk = match expected {
+            Command::Spawn(..) => Risk::Write,
+            Command::Clear(_) => Risk::Destructive,
+        };
+        assert_eq!(descriptor.risk, risk);
+        assert_eq!(descriptor.capability, CONSOLE_GRANT);
+        host.operator().denied(name, input.clone()).await;
+        let plan = staff.plan(name, &input).await;
+        assert_eq!(
+            node.read(NODE_ACCESS, cursor.clone()).await["console"],
+            json!([])
+        );
+        let receipt: ConsoleReceipt =
+            serde_json::from_value(staff.apply(name, input, &plan).await.unwrap()).unwrap();
+        let work: Work =
+            serde_json::from_value(node.read(NODE_ACCESS, cursor.clone()).await).unwrap();
+        let [delivery] = &work.console[..] else {
+            panic!("expected one line")
+        };
+        let command = delivery.queued.command.strip_prefix(PREFIX).unwrap();
+        assert_eq!(serde_json::from_str::<Command>(command).unwrap(), expected);
+        cursor["console"][0]["after"] = json!(receipt.sequence);
+    }
+
+    // Before anything is removed, the plan says how many mobs that are.
+    let unknown = staff.plan("mob.clear", &target).await.impact;
+    assert_eq!(unknown.changes["mobs"], Value::Null);
+    let snapshot = f.node.poll(&host).await;
+    let mut heartbeat = f.node.ready_heartbeat(&snapshot);
+    let gone = ContentId::generate();
+    heartbeat["instances"][0]["runtime"]["mobs"] = json!({
+        mob.to_string(): {"live": 3, "saved": 0},
+        gone.to_string(): {"live": 0, "saved": 2},
+    });
+    node.change(control::NODE_HEARTBEAT, heartbeat.clone())
+        .await;
+    for (kind, live, saved) in [(Some(mob), 3, 0), (Some(gone), 0, 2), (None, 3, 2)] {
+        let mut input = target.clone();
+        input["mob"] = json!(kind);
+        let impact = staff.plan("mob.clear", &input).await.impact;
+        assert_eq!(
+            impact.changes["mobs"],
+            json!({"live": live, "saved": saved})
+        );
+        assert!(impact.approvals.contains(&"ops.production".to_owned()));
+        assert!(
+            impact
+                .recovery
+                .iter()
+                .any(|text| text.contains("do not come back"))
+        );
+    }
+
+    // The number is only shown. The plan stays valid when a mob dies.
+    let plan = staff.plan("mob.clear", &target).await;
+    heartbeat["instances"][0]["runtime"]["mobs"][mob.to_string()]["live"] = json!(1);
+    node.change(control::NODE_HEARTBEAT, heartbeat).await;
+    let now = staff.plan("mob.clear", &target).await.impact;
+    assert_eq!(now.changes["mobs"], json!({"live": 1, "saved": 2}));
+    let mut other = target.clone();
+    other["mob"] = json!(mob);
+    let refused = staff.apply("mob.clear", other, &plan).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Conflict);
+    staff.apply("mob.clear", target, &plan).await.unwrap();
 }

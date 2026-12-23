@@ -293,7 +293,14 @@ of an edit is written after the edit, because its result is part of it. So a
 crash in between loses the record, and if the store fails, the log of the
 process says that one is missing. The world is saved after that, so the crash
 usually takes the edit too. Blocks placed by hand leave no record.
-`build.edits` lists the index for holders of `audit.read`.
+`build.edits` lists the index of a project for holders of `maps.audit`, with its
+network selected. The built-in roles `owner`, `admin` and `duty.audit` have it,
+for one network or for all. `audit.read` cannot be held for a network, and a
+map lives in one. As with the audit log, no API or agent token and no linked
+character gets this grant. The list is an audit view: **a map's own access list
+does not hide it from these three roles**, although it does hide
+`build.history`. They are the roles that read the audit log, which already names
+every edit.
 
 The [builder's guide](../guide/building.md) has the commands and the grammar of
 patterns and masks. `crates/atoll-build/src/syntax.rs` reads both.

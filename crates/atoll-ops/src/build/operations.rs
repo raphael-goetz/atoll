@@ -20,24 +20,33 @@ use serde_json::json;
 
 use super::{
     Area, BuildAction, BuildEdit, BuildHost, Builds, HistoryEntry, IndexedEdit, LostSession,
-    PreparedRun, ProjectRef, RUN_TOPIC, RunRequest, RunState,
+    MAPS_AUDIT, PreparedRun, ProjectRef, RUN_TOPIC, RunRequest, RunState,
 };
 use crate::{
     Context, Impact, Mutation, Operation, Preview, Principal, ReadOperation, RegistrationError,
     Registry, Risk, WriteServices,
     assets::{self, AssetEntry},
+    context::NETWORK_ADVICE,
 };
 
 /// Opening a world and reading a large area takes longer than one request.
 const BUDGET: Duration = Duration::from_secs(120);
 
-fn host(ctx: &Context) -> Result<Arc<dyn BuildHost>, ApiError> {
-    if !ctx.principal.scope.starts_with("network:") {
-        return Err(ApiError::new(
+/// Build projects belong to networks.
+fn in_network(ctx: &Context) -> Result<(), ApiError> {
+    if ctx.principal.scope.starts_with("network:") {
+        Ok(())
+    } else {
+        Err(ApiError::new(
             ErrorCode::Forbidden,
-            "Select a network before editing a build project",
-        ));
+            "Select the network of the build project",
+        )
+        .with_guidance(NETWORK_ADVICE))
     }
+}
+
+fn host(ctx: &Context) -> Result<Arc<dyn BuildHost>, ApiError> {
+    in_network(ctx)?;
     Ok(ctx
         .service::<Builds>()
         .map_err(|_| {
@@ -716,8 +725,8 @@ impl Operation for ListEdits {
     type Output = Vec<IndexedEdit>;
     const NAME: &'static str = "build.edits";
     const SUMMARY: &'static str = "List every builder's bulk edits of a build project";
-    const DESCRIPTION: &'static str = "Who changed how much, where and when, oldest first, from the game and the API. The index keeps the last 100 edits of each builder and branch. Blocks placed by hand are not in it.";
-    const CAPABILITY: &'static str = "audit.read";
+    const DESCRIPTION: &'static str = "Who changed how much, where and when, oldest first, from the game and the API. The index keeps the last 100 edits of each builder and branch. Blocks placed by hand are not in it. Unlike the audit log, it belongs to one network, so select that network.";
+    const CAPABILITY: &'static str = MAPS_AUDIT;
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
 }
@@ -728,6 +737,7 @@ impl ReadOperation for ListEdits {
         ctx: &Context,
         input: HistoryInput,
     ) -> Result<Vec<IndexedEdit>, ApiError> {
+        in_network(ctx)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
         let scope = ctx.principal.scope.clone();
         // Without a host here, no world is open.

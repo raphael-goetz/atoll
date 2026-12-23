@@ -405,7 +405,7 @@ async fn the_index_of_edits_follows_the_last_revision_or_the_open_world() {
         })
         .unwrap();
     let read = async || {
-        let ctx = f.ctx(SCOPE, &["maps.read", "audit.read"]);
+        let ctx = f.ctx(SCOPE, &[MAPS_AUDIT]);
         let call = Call {
             input: json!({"map": map}),
             mode: Mode::Apply,
@@ -434,6 +434,17 @@ async fn the_index_of_edits_follows_the_last_revision_or_the_open_world() {
     // The host was killed: the undo and the second edit did not happen.
     *f.fake.open.lock().unwrap() = None;
     assert_eq!(read().await, [entry(1, false, true)]);
+    // No map is found without its network, so the answer asks for that.
+    let call = Call {
+        input: json!({"map": map}),
+        mode: Mode::Apply,
+        plan_id: None,
+    };
+    let global = f.ctx("local", &[MAPS_AUDIT]);
+    let error = f.registry.dispatch(&global, "build.edits", call).await;
+    let error = error.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert!(error.message.contains("Select the network"), "{error:?}");
 }
 
 #[tokio::test]
@@ -462,7 +473,11 @@ async fn grants_and_a_network_are_required() {
                     "to": [0, 64, 0]},
             }),
         ),
-        (f.ctx(SCOPE, &["maps.read"]), "build.edits", fill()),
+        (
+            f.ctx(SCOPE, &["maps.read", "maps.write", "audit.read"]),
+            "build.edits",
+            json!({"map": MapId::generate()}),
+        ),
     ] {
         let error = f.plan(&ctx, name, &input).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::Forbidden, "{name}");

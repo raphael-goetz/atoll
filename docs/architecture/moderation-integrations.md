@@ -182,8 +182,11 @@ Otherwise it answers at once and the
   requester still holds `moderation.assist` and `moderation.read`, and
   `moderation.evidence` if chat is to be sent. If a check fails, nothing more is
   sent, nothing is stored, and the job ends as `failed`. The code is `forbidden`
-  for a withdrawn grant or approval, `unauthorized` for an ended session or a
-  disabled account, and `conflict` for the rest.
+  for a withdrawn grant or approval, `unauthorized` for a disabled or removed
+  account or an ended API token, and `conflict` for the rest.
+- The job belongs to the account that asked, not to its session. A moderator can
+  start an assessment, sign out or close the browser, and find the result at the
+  case later. A job that an API token started ends when the token does.
 - Before every request it also looks up the people of the case again. If one of
   them was erased meanwhile, nothing more is sent and the attempt ends as
   `person_unknown`.
@@ -198,8 +201,9 @@ Otherwise it answers at once and the
 - `job.cancel` ends the job at once, and no repair follows. A request that is
   already on its way cannot be taken back: within half a second the connection
   is closed and the request is charged in full, because the provider may have
-  worked on it. The same happens when an erasure removes the request. A new
-  request for the case waits until the old one is closed.
+  worked on it. The same happens when an erasure removes the request or a
+  failed check ends the job. If the answer had already arrived, only its real
+  usage is charged. A new request for the case waits until the old one is closed.
 - While the job waits, it writes no job event. Clients hear when it is queued,
   when it starts and when it ends. Studio reads only `moderation.assist.get` in
   the meantime, every five seconds.
