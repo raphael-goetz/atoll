@@ -160,13 +160,17 @@ impl Clicks {
         }
     }
 
-    /// Count a run before it starts, however it ends.
-    fn count(&self, key: (NetworkId, String), player: PlayerId) {
-        let now = Instant::now();
+    /// Start the player's waiting time, whatever becomes of the click.
+    fn wait(&self, key: &(NetworkId, String), player: PlayerId) {
         let mut all = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
-        let runs = all.entry(key).or_default();
-        runs.recent.push_back(now);
-        runs.players.insert(player, now);
+        let runs = all.entry(key.clone()).or_default();
+        runs.players.insert(player, Instant::now());
+    }
+
+    /// Count a run for all players before it starts, however it ends.
+    fn count(&self, key: (NetworkId, String)) {
+        let mut all = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        all.entry(key).or_default().recent.push_back(Instant::now());
     }
 
     fn known(&self, key: Key) -> bool {
@@ -700,6 +704,9 @@ impl Job {
         if let Some(refused) = auth.clicks.limited(&limit, self.click.player, &approved) {
             return Ok(refused);
         }
+        // A dry run that fails writes an audit row, so it costs the player's
+        // waiting time as well. It takes nothing from the other players.
+        auth.clicks.wait(&limit, self.click.player);
         let base = self.context(auth, Some(&approved.capability));
         let context = || {
             let mut ctx = base.fresh().with_audit_request(AuditRequest {
@@ -731,7 +738,7 @@ impl Job {
             // Somebody has to confirm this. A click is no confirmation.
             return Ok(ClickOutcome::NotApproved);
         }
-        auth.clicks.count(limit, self.click.player);
+        auth.clicks.count(limit);
         let mut attempts = 0;
         loop {
             call.mode = Mode::Plan;
@@ -1582,15 +1589,17 @@ mod tests {
         let arcade = host.group_of("arcade", "hub", "lobby").await;
         let live = host.group("production").await;
         let server = InstanceId::generate();
-        let (player, _) = host.login(1, server);
         host.approve(approval(live, 1, 600)).await;
-        for _ in 0..260 {
+        // Each player has a waiting time, so every click is another player's.
+        for id in 0..260 {
+            let (player, _) = host.login(100 + id, server);
             let job = host.job(player, server, scale(1));
             let outcome = job.finish(&host.registry, &host.auth).await;
             assert_eq!(outcome, NotApproved);
         }
         // Neither this network nor another one of the installation notices.
         host.approve(approval(arcade, 1, 600)).await;
+        let (player, _) = host.login(1, server);
         let job = host.job(player, server, scale(1));
         assert_eq!(job.finish(&host.registry, &host.auth).await, Done);
         let second = host.second().await;
@@ -1681,6 +1690,34 @@ mod tests {
                 .await;
             assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidInput);
         }
+    }
+
+    #[tokio::test]
+    async fn a_failing_dry_run_starts_the_waiting_time_and_leaves_one_audit_row() {
+        let host = Host::new().await;
+        let server = InstanceId::generate();
+        let (player, _) = host.login(1, server);
+        let (other, _) = host.login(2, server);
+        // The approved group is gone, so already the dry run fails.
+        host.approve(approval(GroupId::generate(), 60, 1)).await;
+        let rows = async || {
+            let call = Call {
+                input: json!({"operation":"group.scale"}),
+                ..Call::default()
+            };
+            let ctx = host.admin.fresh();
+            let page = host.registry.dispatch(&ctx, "audit.query", call).await;
+            page.unwrap()["items"].as_array().unwrap().len()
+        };
+        let first = host.add(server, 1, player, scale(1));
+        let second = host.add(server, 2, player, scale(1));
+        assert_eq!(host.run(second).await, TooSoon);
+        assert_eq!(host.state(first), State::Ended(ClickOutcome::Failed));
+        assert_eq!(rows().await, 1);
+        // It used nothing of the one run a minute that all players share.
+        let key = host.add(server, 3, other, scale(1));
+        assert_eq!(host.run(key).await, ClickOutcome::Failed);
+        assert_eq!(rows().await, 2);
     }
 
     /// An operation that takes longer than a click may.

@@ -287,7 +287,9 @@ until it is revoked and holds for every menu of the network.
   with the nearest ones.
 - A click first runs the operation as a dry run, which stores nothing. If that
   asks for a confirmation, for example in a production environment, the click
-  is refused. A plan that is not carried out is removed at once.
+  is refused. The player's waiting time starts before the dry run, so a click
+  that fails there counts as well. The limit for all players counts only what
+  passes it. A plan that is not carried out is removed at once.
 - Each network has its own turn: its operations run one after the other, and a
   slow one does not delay another network. One operation may take three
   seconds. After that the click fails.
