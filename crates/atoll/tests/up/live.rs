@@ -88,10 +88,10 @@ fn motd(text: &str) -> Value {
 }
 
 /// Ping until the server list shows the text.
-async fn shows(ready: &Ready, text: &str) -> Result<atoll_wire::status::Status> {
+async fn shows(ready: &Ready, text: &str) -> Result<atoll_wire::Status> {
     let started = Instant::now();
     loop {
-        let status = atoll_wire::status::ping(ready.public).await?;
+        let status = atoll_wire::ping(ready.public).await?;
         if status.motd.contains(text) {
             println!("{text:?} after {:?}", started.elapsed());
             return Ok(status);
@@ -130,7 +130,7 @@ async fn a_published_motd_shows_in_the_server_list_without_a_restart() -> Result
     let (network, ready) = Network::start(data.path(), true).await?;
     let owner = ready.studio(&password).await?;
     let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
-    let configured = atoll_wire::status::ping(ready.public).await?;
+    let configured = atoll_wire::ping(ready.public).await?;
 
     let (entry, first) = create(
         &staff,
@@ -172,7 +172,7 @@ async fn a_published_motd_shows_in_the_server_list_without_a_restart() -> Result
     };
     sleep(Duration::from_secs(1)).await;
     ensure!(
-        atoll_wire::status::ping(ready.public)
+        atoll_wire::ping(ready.public)
             .await?
             .motd
             .contains("First light")
