@@ -143,7 +143,8 @@ pub enum Scope {
 pub struct BindingCatalog {
     viewer: Types,
     public: Types,
-    groups: std::collections::BTreeSet<atoll_types::GroupId>,
+    // None accepts every group ID. The router refuses one that is unknown.
+    groups: Option<std::collections::BTreeSet<atoll_types::GroupId>>,
     actions: ActionCatalog,
 }
 
@@ -169,7 +170,7 @@ impl Default for BindingCatalog {
         Self {
             viewer,
             public,
-            groups: Default::default(),
+            groups: None,
             actions: ActionCatalog::default(),
         }
     }

@@ -617,7 +617,7 @@ async fn api_delegation_cannot_use_staff_drafts_and_validation_keeps_the_reviewe
 // A fresh installation: built-in schemas, and an author with only the grants
 // of the developer role.
 #[tokio::test]
-async fn authors_can_bind_dispatched_menu_actions_but_not_undispatched_ones() {
+async fn authors_can_bind_every_menu_action_except_rewards() {
     let f = Fixture::new();
     let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
     for op in ["schema.install_packs", "schema.install_interactions"] {
@@ -686,28 +686,57 @@ async fn authors_can_bind_dispatched_menu_actions_but_not_undispatched_ones() {
         "/pages/0/slots/0/action/menu"
     );
 
-    for (action, path) in [
-        (json!({"kind": "give_kit", "kit": target}), "kit"),
-        (json!({"kind": "give_reward", "reward": target}), "reward"),
-        (
-            json!({"kind": "transfer", "network": target, "route": "duel"}),
-            "route",
+    // Nothing carries out a reward yet, so no author may promise one.
+    let call = Call {
+        mode: Mode::Plan,
+        input: add(
+            "hub:refused",
+            3,
+            builtin::MENU,
+            menu(json!({"kind": "give_reward", "reward": target})),
         ),
-    ] {
-        let call = Call {
-            mode: Mode::Plan,
-            input: add("hub:refused", 3, builtin::MENU, menu(action)),
-            plan_id: None,
-        };
-        let error = author
-            .ops
-            .dispatch(&author.ctx.fresh(), "kraken.draft.add", call)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.details["path"],
-            format!("/pages/0/slots/0/action/{path}")
+        plan_id: None,
+    };
+    let error = author
+        .ops
+        .dispatch(&author.ctx.fresh(), "kraken.draft.add", call)
+        .await
+        .unwrap_err();
+    assert_eq!(error.details["path"], "/pages/0/slots/0/action/reward");
+
+    // The remaining kinds need the schemas of a game, a kit and the network.
+    staff
+        .change("kraken.schema.install_gameplay", json!({}))
+        .await;
+    let kit = json!({"inventory_slots": 9, "entries": [
+        {"id": "kitentry_01J00000000000000000000001", "slot": 0, "item": icon, "quantity": 1}]});
+    let kit = author
+        .change("kraken.draft.add", add("hub:kit", 3, builtin::KIT, kit))
+        .await["entry_id"]
+        .clone();
+    let routes = json!({"routes": {"duel": atoll_types::GroupId::generate()}});
+    let settings = author
+        .change(
+            "kraken.draft.add",
+            add("hub:network", 4, builtin::NETWORK_SETTINGS, routes),
+        )
+        .await["entry_id"]
+        .clone();
+    for (n, action) in [
+        json!({"kind": "give_kit", "kit": kit}),
+        json!({"kind": "transfer", "network": settings, "route": "duel"}),
+        json!({"kind": "run_operation", "operation": "group.scale", "parameters": {"replicas": 1}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = add(
+            &format!("hub:menu{n}"),
+            5 + n as u64,
+            builtin::MENU,
+            menu(action),
         );
+        author.change("kraken.draft.add", input).await;
     }
-    author.submit(id, 3).await;
+    author.submit(id, 8).await;
 }

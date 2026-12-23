@@ -377,6 +377,11 @@ pub(super) fn Explorer() -> Element {
             "Menu and NPC",
             "Install menu and NPC schemas",
         ),
+        (
+            "schema.install_gameplay",
+            "Game and network",
+            "Install game, kit and network schemas",
+        ),
     ] {
         if cms.can(name) {
             actions.push(

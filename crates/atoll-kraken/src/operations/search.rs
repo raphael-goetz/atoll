@@ -423,6 +423,32 @@ impl Change for InstallInteractionSchemas {
     }
 }
 
+/// Install the game, map, kit, reward and network settings schemas as one
+/// staff action. Safe to repeat. A route may name every group; the router
+/// refuses one that does not exist.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstallGameplaySchemas {}
+
+impl Change for InstallGameplaySchemas {
+    type Output = Installed;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        actor: Actor,
+    ) -> Result<Prepared<Installed>> {
+        use builtin::{GAME, KIT, MAP, NETWORK_SETTINGS, REWARD};
+        let schemas = builtin::BindingCatalog::default()
+            .schemas()
+            .into_iter()
+            .filter(|s| [GAME, MAP, KIT, REWARD, NETWORK_SETTINGS].contains(&s.id.as_str()))
+            .collect();
+        install_catalog(tx, cms, actor, schemas)
+    }
+}
+
 fn install_catalog(
     tx: &impl ReadTransaction,
     cms: &Kraken,

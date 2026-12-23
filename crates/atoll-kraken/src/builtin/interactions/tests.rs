@@ -48,7 +48,7 @@ fn documented_pages_and_conversation_check_every_binding_and_reference() {
     let npc = schema(&catalog, NPC);
     let pages = example(GUIDE, 1);
     let guide = example(GUIDE, 2);
-    let check = |permission: &str| matches!(permission, "routes.transfer" | "cms.write");
+    let check = |permission: &str| permission == "cms.write";
     let edges = local(&menu, &pages, &check).unwrap();
     assert_eq!(
         edges
@@ -63,8 +63,8 @@ fn documented_pages_and_conversation_check_every_binding_and_reference() {
     assert_eq!(links[0].schema, MENU);
     assert_eq!(links[0].path, "/dialogue/0/choices/0/action/menu");
     assert_eq!(
-        local(&menu, &pages, &|p| p == "routes.transfer").unwrap_err(),
-        "/pages/1/slots/0/action/event"
+        local(&menu, &pages, &|_| false).unwrap_err(),
+        "/pages/0/slots/0/action/route"
     );
     assert_eq!(
         local(&npc, &guide, &|_| false).unwrap_err(),
@@ -84,8 +84,13 @@ fn rejects_bad_slots_unknown_actions_unapproved_operations_and_inline_clicks() {
         ),
         (
             "/pages/1/slots/0/action",
-            json!({"kind":"run_operation","operation":"system.info","parameters":{}}),
+            json!({"kind":"run_operation","operation":"raw command","parameters":{}}),
             "/pages/1/slots/0/action/operation",
+        ),
+        (
+            "/pages/1/slots/0/action",
+            json!({"kind":"run_operation","operation":"system.info","parameters":{"text":"say hi"}}),
+            "/pages/1/slots/0/action/parameters/text",
         ),
         (
             "/pages/1/slots/0/action",

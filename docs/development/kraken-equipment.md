@@ -51,6 +51,9 @@ Number ordinary inventory slots from zero, with 1–36 slots available.
 Equipment uses `head`, `chest`, `legs`, `feet` or `off_hand` and holds one
 item per slot. The main hand is the selected hotbar position.
 
+`cooldown_seconds` is optional. It is the shortest time before a menu's
+`give_kit` action gives the same player this kit again, up to 7 days.
+
 Save a player's preferences per kit as a map from entry ID to inventory
 slot. Call `kit.resolve_layout(&saved)?` on the pinned definition. Only
 the inventory position is customizable. The algorithm ignores retired

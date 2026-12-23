@@ -128,7 +128,10 @@ pub(crate) fn local(
     match schema.id.as_str() {
         GAME => decode::<Game>(payload)?.validate(),
         MAP => decode::<Map>(payload)?.validate().map(|()| Vec::new()),
-        NETWORK_SETTINGS => decode::<NetworkSettings>(payload)?.validate(&catalog(schema, GROUPS)?),
+        NETWORK_SETTINGS => {
+            let groups: Option<_> = catalog(schema, GROUPS)?;
+            decode::<NetworkSettings>(payload)?.validate(groups.as_ref())
+        }
         KIT => decode::<Kit>(payload)?.validate(),
         REWARD => decode::<Reward>(payload)?.validate(),
         MENU => decode::<Menu>(payload)?.validate(

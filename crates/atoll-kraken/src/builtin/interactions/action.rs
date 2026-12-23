@@ -57,7 +57,7 @@ pub enum Action {
 }
 
 /// Parameter domains for operations exposed to authored interactions.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Parameter {
     /// A JSON boolean.
@@ -138,11 +138,16 @@ struct Operation {
 pub struct ActionCatalog {
     destinations: BTreeMap<DestinationKind, Policy>,
     operations: BTreeMap<String, Operation>,
+    /// Capability to name an operation without a registration here. Naming
+    /// one grants nothing: the control plane runs only operations that its
+    /// own approval list holds at the moment of the click.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unlisted: Option<String>,
 }
 
 /// The kinds a server dispatches need only the editing capability, which the
-/// built-in developer and admin roles hold. The others need a capability that
-/// no built-in role grants, so a fresh installation refuses them at authoring.
+/// built-in developer and admin roles hold. Rewards need a capability that no
+/// built-in role grants, so a fresh installation refuses them at authoring.
 impl Default for ActionCatalog {
     fn default() -> Self {
         use DestinationKind::*;
@@ -150,9 +155,9 @@ impl Default for ActionCatalog {
             destinations: [
                 (OpenMenu, "cms.write"),
                 (EmitEvent, "cms.write"),
-                (GiveKit, "kits.give"),
+                (GiveKit, "cms.write"),
                 (GiveReward, "rewards.give"),
-                (Transfer, "routes.transfer"),
+                (Transfer, "cms.write"),
             ]
             .map(|(kind, permission)| {
                 (
@@ -165,6 +170,7 @@ impl Default for ActionCatalog {
             })
             .into(),
             operations: BTreeMap::new(),
+            unlisted: Some("cms.write".into()),
         }
     }
 }
@@ -266,6 +272,7 @@ impl ActionCatalog {
 
     /// Expose a trusted operation with its exact capability and an explicit
     /// bounded subset of the input contract approved for player interactions.
+    /// From the first registration on, only registered operations can be named.
     pub fn register_operation(
         &mut self,
         operation: &str,
@@ -292,6 +299,7 @@ impl ActionCatalog {
                 "declare at most 16 named, bounded parameters",
             ));
         }
+        self.unlisted = None;
         self.operations.insert(
             operation.into(),
             Operation {
@@ -333,6 +341,13 @@ impl ActionCatalog {
                 operation,
                 parameters,
             } => {
+                if let Some(permission) = &self.unlisted
+                    && dotted(operation)
+                {
+                    require(permission, allows, &format!("{path}/operation"))?;
+                    check_literals(parameters, &format!("{path}/parameters"))?;
+                    return Ok(None);
+                }
                 let rule = self
                     .operations
                     .get(operation)
@@ -381,6 +396,36 @@ fn require(permission: &str, allows: &dyn Fn(&str) -> bool, path: &str) -> Resul
         return Err(Problem::new(path, "binding exceeds the actor's authority"));
     }
     Ok(())
+}
+
+/// The bounds every parameter domain shares, for an operation whose domains
+/// only the control plane knows.
+fn check_literals(values: &Values, path: &str) -> Result<(), Problem> {
+    if values.len() > 16 {
+        return Err(Problem::new(path, "limit the operation to 16 parameters"));
+    }
+    for (key, value) in values {
+        if !name(key) || matches!(value, Value::Text(text) if !name(text)) {
+            return Err(Problem::new(
+                format!("{path}/{}", escape(key)),
+                "use a short name with a number, a boolean or a literal identifier",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Check a click's literal values against the domains an operator approved:
+/// every parameter is present, in its domain, and no other one is.
+pub fn check_parameters(
+    parameters: &BTreeMap<String, Parameter>,
+    values: &Values,
+) -> Result<(), Problem> {
+    Operation {
+        permission: String::new(),
+        parameters: parameters.clone(),
+    }
+    .check(values, "/parameters")
 }
 
 impl Operation {
