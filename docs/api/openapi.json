@@ -52272,12 +52272,15 @@
                 "type": "integer"
               },
               "runs_per_minute": {
-                "default": 30,
-                "description": "Runs by all players of the network together within one minute.",
+                "default": null,
+                "description": "Runs by all players of the network together within one minute. Without\na value 30, and 10 for an operation with the grant `instance.console`.\nThose share the 30 console commands a minute of a server with staff.",
                 "format": "uint32",
                 "maximum": 600,
                 "minimum": 1,
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -52448,12 +52451,15 @@
                 "type": "integer"
               },
               "runs_per_minute": {
-                "default": 30,
-                "description": "Runs by all players of the network together within one minute.",
+                "default": null,
+                "description": "Runs by all players of the network together within one minute. Without\na value 30, and 10 for an operation with the grant `instance.console`.\nThose share the 30 console commands a minute of a server with staff.",
                 "format": "uint32",
                 "maximum": 600,
                 "minimum": 1,
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -52632,12 +52638,15 @@
                 "type": "integer"
               },
               "runs_per_minute": {
-                "default": 30,
-                "description": "Runs by all players of the network together within one minute.",
+                "default": null,
+                "description": "Runs by all players of the network together within one minute. Without\na value 30, and 10 for an operation with the grant `instance.console`.\nThose share the 30 console commands a minute of a server with staff.",
                 "format": "uint32",
                 "maximum": 600,
                 "minimum": 1,
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -100310,7 +100319,7 @@
     },
     "/v1/operations/menu.actions.approve": {
       "post": {
-        "description": "The operation then runs with only its own grant for every player who can open a menu with an entry that names it, until it is revoked. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute.",
+        "description": "The operation then runs with only its own grant for every player who can open a menu with an entry that names it, until it is revoked. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute. Without a value that is 30, and 10 for an operation with the grant instance.console, which leaves most of a server's console allowance to staff.",
         "operationId": "menu.actions.approve",
         "parameters": [
           {
