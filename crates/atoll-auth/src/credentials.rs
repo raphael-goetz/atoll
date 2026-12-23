@@ -376,6 +376,26 @@ impl atoll_ops::ReviewerAuthority for Authenticator {
         }
         Ok(())
     }
+
+    fn reaches(&self, principal: &Principal, scope: &str) -> BTreeSet<String> {
+        let (Some(credential), Ok(scope)) = (principal.credential(), parse_scope(scope)) else {
+            return BTreeSet::new();
+        };
+        self.store
+            .read(|tx| {
+                let row = tx.get(CREDENTIALS, &credential)?.ok_or_else(denied)?.value;
+                if row.issuer.to_string() != principal.id
+                    || row.kind() != principal.kind()
+                    || principal.generation() != Some(generation(&row.verifier))
+                {
+                    return Ok(BTreeSet::new());
+                }
+                let agent = !principal.policy_revision().is_empty();
+                let (grants, _) = row.grants(tx, scope.as_ref(), Timestamp::now(), agent)?;
+                Ok(grants)
+            })
+            .unwrap_or_default()
+    }
 }
 
 fn validate_format(secret: &str, kind: PrincipalKind) -> Result<(), ApiError> {

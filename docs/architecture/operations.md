@@ -26,7 +26,7 @@ struct ShowVersion;
 impl Operation for ShowVersion {
     type Input = Options;
     type Output = Version;
-    const NAME: &'static str = "system.version";
+    const NAME: &'static str = "example.version";
     const SUMMARY: &'static str = "Show the Atoll version";
     const DESCRIPTION: &'static str = "Include the product name when labeled is true.";
     const CAPABILITY: &'static str = "system.read";
@@ -59,17 +59,33 @@ The [chat operations](chat.md#configure-and-inspect) describe which reads
 require a live case grant and how to publish a filter revision.
 Keep the dotted name stable and bump `VERSION` for incompatible changes. The
 registry filters discovery and checks the capability again before execution.
-Rebuild and compare the following calls with the same principal.
+`example.version` above is only an example and not part of Atoll. Every
+registered operation is reachable in the same three ways. These are the calls
+for `system.info`, which exists on every host. Compare them with the same
+principal after a rebuild.
 
 | Surface | Call after registration |
 | --- | --- |
-| CLI | `atoll system version --labeled` or `atoll ops call system.version --input '{"labeled":true}'` |
-| REST | `POST /v1/operations/system.version` with `{"input":{"labeled":true}}` on the host's `atoll_api::Api::router` |
-| MCP | Start `atoll mcp --profile build` with an [authenticated profile](ai.md) and call `system_version` with `{"labeled":true}` |
+| CLI | `atoll system info` or `atoll ops call system.info --input '{}'` |
+| REST | `POST /v1/operations/system.info` with `{"input":{}}` on the host's `atoll_api::Api::router` |
+| MCP | Start `atoll mcp --profile build` with an [authenticated profile](ai.md) and call `system_info` with `{}` |
 
-Use `atoll ops describe system.version` to check both schemas. For nested inputs,
-`--input @file.json` reads a file and `--input -` reads stdin. MCP wraps inputs
-that would collide with `mode`, `plan_id`, `approval_token` or `cursor` under `input`.
+Use `atoll ops describe system.info` to check both schemas. For nested inputs,
+`--input @file.json` reads a file and `--input -` reads stdin. The CLI calls a
+running host after `atoll auth login`, or with `--server` or `ATOLL_SERVER`;
+otherwise it answers from this machine.
+
+MCP arguments have one shape per tool, and the tool's input schema shows it.
+Operation fields go at the top level next to `mode`, for example
+`{"mode":"plan","group_id":"grp_...","replicas":2}`. The only exception is an
+operation whose own input is not a plain object or has a field named `mode`,
+`plan_id`, `approval_token` or `cursor`: all its fields go inside `input`. The
+other shape is refused with an error that shows the expected arguments.
+
+A rejected input names the field in `details.path`, and for a misspelled one
+the nearest valid name in `details.suggestion`. Attach the next step to a
+refusal with `ApiError::with_guidance` when the generic advice for its error
+category would send the caller the wrong way.
 
 ## Changes that require a plan
 
@@ -120,7 +136,8 @@ through MCP or the public plan index.
 
 Use `HUMAN_CONFIRMATION` for protected operations beyond the built-in risk
 and capability checks. A staff session can confirm another credential's
-pending proposal with `plan.approve`. The host supplies `ReviewerAuthority`
+pending proposal with `plan.approve`. `plan.list` shows the proposals the
+caller may confirm. The host supplies `ReviewerAuthority`
 to verify the recorded staff session again in the apply transaction.
 See [agent review and ordered batches](ai.md#authority-and-review).
 

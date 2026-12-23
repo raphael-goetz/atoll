@@ -196,6 +196,34 @@ impl Buffer {
         Ok(())
     }
 
+    // Drop what these players sent and take them off the recipient lists of
+    // what others sent.
+    fn forget(&mut self, players: &BTreeSet<PlayerRef>) -> Result<(), ApiError> {
+        for player in players {
+            for sequence in self.authors.remove(player).unwrap_or_default() {
+                if let Some(entry) = self.entries.remove(&sequence) {
+                    self.bytes -= entry.cost();
+                }
+            }
+        }
+        let names: Vec<String> = players.iter().map(ToString::to_string).collect();
+        for entry in self.entries.values_mut() {
+            // Decode only what mentions one of them.
+            let text = std::str::from_utf8(&entry.bytes).map_err(|_| unavailable())?;
+            if !names.iter().any(|name| text.contains(name)) {
+                continue;
+            }
+            let mut evidence = entry.decode()?;
+            strip(&mut evidence, players);
+            let before = entry.cost();
+            entry.bytes = serde_json::to_vec(&evidence)
+                .map_err(|_| unavailable())?
+                .into();
+            self.bytes = self.bytes - before + entry.cost();
+        }
+        Ok(())
+    }
+
     fn get(&self, id: MessageId, now: Timestamp) -> Option<&Entry> {
         self.entries
             .values()
@@ -207,6 +235,15 @@ impl Buffer {
 struct Buffers {
     public: Buffer,
     private: BTreeMap<String, Buffer>,
+    // Erased players. A session that outlives the erasure for a moment must
+    // not refill the buffers.
+    erased: BTreeSet<PlayerRef>,
+}
+
+fn strip(evidence: &mut Evidence, players: &BTreeSet<PlayerRef>) {
+    for shown in &mut evidence.dispatch.displayed {
+        shown.recipients.retain(|player| !players.contains(player));
+    }
 }
 
 /// Shared read handle. All user-facing accesses must pass through the registry
@@ -224,6 +261,7 @@ impl History {
             buffers: Arc::new(Mutex::new(Buffers {
                 public: Buffer::new(config.public_window),
                 private: private_buffers(config),
+                erased: BTreeSet::new(),
             })),
         }
     }
@@ -257,8 +295,34 @@ impl History {
         Ok(())
     }
 
+    /// Drop the messages of erased players and their entries as recipients of
+    /// other messages. Supply every current row of [crate::privacy::erased].
+    /// Until a row is pruned, nothing about that player is captured again.
+    pub fn forget(&self, network: NetworkId, erased: &BTreeSet<PlayerRef>) -> Result<(), ApiError> {
+        let mut buffers = self.lock(network)?;
+        let new: BTreeSet<_> = erased.difference(&buffers.erased).copied().collect();
+        if !new.is_empty() {
+            buffers.public.forget(&new)?;
+            for buffer in buffers.private.values_mut() {
+                buffer.forget(&new)?;
+            }
+        }
+        // Remember them only after every buffer succeeded, so a failure retries.
+        buffers.erased.clone_from(erased);
+        Ok(())
+    }
+
     pub(crate) fn capture(&self, policy: Retention, evidence: &Evidence) -> Result<(), ApiError> {
         let mut buffers = self.lock(self.network)?;
+        if buffers.erased.contains(&evidence.dispatch.record.sender) {
+            return Ok(());
+        }
+        let stripped = (!buffers.erased.is_empty()).then(|| {
+            let mut copy = evidence.clone();
+            strip(&mut copy, &buffers.erased);
+            copy
+        });
+        let evidence = stripped.as_ref().unwrap_or(evidence);
         match policy {
             Retention::Public => buffers.public.push(evidence),
             Retention::Private(None) => Ok(()),

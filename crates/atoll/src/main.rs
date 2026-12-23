@@ -2,11 +2,14 @@
 
 mod backup;
 mod bootstrap;
+#[cfg(test)]
+mod documented;
 mod friendly;
 mod mcp;
 mod node;
 mod remote;
 mod serve;
+mod session;
 mod studio;
 mod up;
 
@@ -30,7 +33,8 @@ async fn main() -> anyhow::Result<ExitCode> {
     }
     let registry = atoll_auth::registry().context("building operation registry")?;
     let ctx = Context::local();
-    let matches = match command(&registry, &ctx).try_get_matches() {
+    let mut cli = command(&registry, &ctx);
+    let matches = match cli.try_get_matches_from_mut(std::env::args_os()) {
         Ok(matches) => matches,
         Err(error) if error.exit_code() == 2 && std::env::args_os().any(|a| a == "--json") => {
             let failure = ctx.annotate(invalid("Invalid command or arguments. Check --help"));
@@ -40,12 +44,10 @@ async fn main() -> anyhow::Result<ExitCode> {
         }
         Err(error) => error.exit(),
     };
-    let result = if !matches!(matches.subcommand_name(), Some("ops" | "agent"))
-        && ["server", "token", "scope"]
-            .iter()
-            .any(|s| matches.contains_id(s))
-    {
-        Err(invalid("Remote options require an ops or agent command"))
+    let result = if let Err(error) = remote::check_leading(&cli, &matches) {
+        Err(error)
+    } else if let Some(result) = session::run(&matches).await {
+        result
     } else if let Some(args) = matches.subcommand_matches("up") {
         match up::run(registry, args).await {
             Ok(()) => return Ok(ExitCode::SUCCESS),
@@ -64,23 +66,34 @@ async fn main() -> anyhow::Result<ExitCode> {
             Err(error) => Err(error),
         }
     } else if matches.subcommand_name() == Some("agent") {
-        mcp::issue(&matches).await
+        mcp::issue(&matches)
+            .await
+            .map_err(|error| remote::sign_in_advice(error, &matches))
     } else if let Some(args) = matches
         .subcommand_matches("api")
         .and_then(|api| api.subcommand_matches("serve"))
     {
         serve::run(registry, args).await
     } else {
-        execute(&registry, &ctx, &matches).await
+        let call = execute(&registry, &ctx, &matches).await;
+        call.map_err(|error| remote::sign_in_advice(error, &matches))
     };
     match result {
         Ok(value) => {
+            let left_out = if listing(&matches) && !matches.get_flag("json") {
+                remote::left_out(&matches, &value).await
+            } else {
+                None
+            };
             let mut out = io::stdout().lock();
             if matches.get_flag("json") {
                 serde_json::to_writer(&mut out, &value)?;
                 writeln!(out)?;
             } else {
                 human_output(&mut out, &matches, &value)?;
+                if let Some(line) = left_out {
+                    writeln!(out, "{line}")?;
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -110,6 +123,13 @@ async fn main() -> anyhow::Result<ExitCode> {
             Ok(exit_code(error.code))
         }
     }
+}
+
+/// Whether the command is `atoll ops list`.
+fn listing(matches: &ArgMatches) -> bool {
+    matches
+        .subcommand_matches("ops")
+        .is_some_and(|ops| ops.subcommand_name() == Some("list"))
 }
 
 fn exit_code(code: ErrorCode) -> ExitCode {
@@ -155,6 +175,9 @@ fn human_output(out: &mut impl Write, matches: &ArgMatches, value: &Value) -> io
     } else {
         writeln!(out, "{result:#}")?;
     }
+    if let Some(hint) = remote::next_step(result, remote::uses_token(matches)) {
+        writeln!(out, "{hint}")?;
+    }
     if let Some(next) = value["next_cursor"].as_str() {
         writeln!(out, "Continue with --cursor {next}")?;
     }
@@ -178,8 +201,10 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
                 .arg(arg!(--input <JSON> "Inline JSON, @file or - for stdin").default_value("{}"))
                 .arg(arg!(--cursor <HANDLE> "Continue a remote read").conflicts_with_all(["plan", "apply", "review"]))
                 .arg(arg!(--"idempotency-key" <ID> "Remote apply request ID (defaults to the plan's ULID)"))
-                .arg(arg!(--review "Review and confirm a new plan interactively with ATOLL_SESSION")
-                    .conflicts_with_all(["dry-run", "plan", "apply"])),
+                .arg(arg!(--review "Show a new plan and confirm it at the terminal, signed in as staff")
+                    .conflicts_with_all(["dry-run", "plan", "apply"]))
+                .arg(arg!(--"approve-plan" <DIGEST> "With --apply: confirm the plan you reviewed by its digest, signed in as staff")
+                    .requires("apply")),
         ))
         .subcommand(
             Command::new("upload")
@@ -208,22 +233,21 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .arg(arg!(--json "Emit machine-readable JSON").global(true))
-        .arg(arg!(--server <URL> "Remote ops endpoint (or ATOLL_SERVER)").global(true))
-        .arg(arg!(--token <TOKEN> "API token for ops (prefer ATOLL_TOKEN)").global(true))
-        .arg(arg!(--scope <JSON> "Exact scope for remote ops").global(true))
+        .args(remote::leading_options())
         .subcommand(serve::command())
         .subcommand(up::command())
         .subcommand(up::status_command())
         .subcommand(node::command())
         .subcommand(
             Command::new("auth")
-                .about("Manage authentication")
+                .about("Sign in, sign out and create the first owner")
                 .subcommand_required(true)
+                .subcommands(session::commands())
                 .subcommand(bootstrap::command()),
         )
         .subcommand(backup::command())
         .subcommand(backup::restore_command())
-        .subcommand(ops)
+        .subcommand(remote::options(ops, &remote::OPTIONS))
         .subcommand(mcp::agent_command())
         .subcommand(mcp::command());
     for descriptor in registry.descriptors(&ctx.principal) {
@@ -342,14 +366,20 @@ async fn execute(
         if args.get_flag("review")
             || args.contains_id("idempotency-key")
             || args.contains_id("cursor")
+            || args.contains_id("approve-plan")
         {
             return Err(invalid(
-                "Review, idempotency keys and cursors require a remote server",
+                "Review, plan approval, idempotency keys and cursors require a remote server. Run atoll auth login or supply --server",
             ));
         }
         (name.clone(), args, input)
     } else {
-        friendly::parse(matches)
+        let (name, args, input) = friendly::parse(matches);
+        if let Some(remote) = remote::Remote::from_args(matches)? {
+            let call = make_call(args, input)?;
+            return remote.generated(&name, args, call).await;
+        }
+        (name, args, input)
     };
     let call = make_call(args, input)?;
     registry.dispatch(ctx, &name, call).await

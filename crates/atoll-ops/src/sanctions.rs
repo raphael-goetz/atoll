@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use atoll_moderation::{
-    cases,
+    cases::{self, Status},
     decisions::{self, Assessment, Change, Confirmation},
 };
 use atoll_store::{ReadTransaction, Storage, WriteTx};
@@ -24,7 +24,8 @@ use serde_json::{Value, json};
 
 use crate::{
     Context, Impact, Mutation, Operation, Preview, PrincipalKind, ReadOperation, RegistrationError,
-    Registry, ReviewRules, Risk, WriteServices, encode, mutation::VerifiedReview,
+    Registry, ReviewRules, Risk, WriteServices, context::needs_network, encode,
+    mutation::VerifiedReview,
 };
 
 const PERMANENT: &str = "moderation.permanent";
@@ -45,7 +46,7 @@ fn identity(ctx: &Context) -> Result<(NetworkId, AccountId), ApiError> {
         .scope
         .strip_prefix("network:")
         .and_then(|id| id.parse().ok())
-        .ok_or_else(denied)?;
+        .ok_or_else(|| needs_network(denied(), principal))?;
     Ok((network, principal.id.parse().map_err(|_| denied())?))
 }
 
@@ -160,6 +161,15 @@ fn check_issue(
     if case.subject != issue.subject {
         return Err(invalid(
             "case_id: this case is about another player. Open a case about the subject with moderation.case.open",
+        ));
+    }
+    if case.status == Status::Resolved {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            format!(
+                "case_id: {} is resolved. Open a new case about the subject with moderation.case.open",
+                case.id
+            ),
         ));
     }
     Ok(())

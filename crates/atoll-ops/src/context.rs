@@ -297,6 +297,19 @@ impl Context {
     }
 }
 
+/// Next step when an operation works on one network and none is selected.
+pub(crate) const NETWORK_ADVICE: &str = "Select a network: send the header X-Atoll-Scope: {\"network\":\"<network ID>\"} (CLI: --scope '{\"network\":\"<network ID>\"}'). network.list shows the IDs. Your role also needs the operation's capability there.";
+
+/// Point out the missing network when `error` comes from a principal without
+/// one. Other refusals keep their own advice.
+pub(crate) fn needs_network(error: ApiError, principal: &Principal) -> ApiError {
+    if principal.scope.starts_with("network:") {
+        error
+    } else {
+        error.with_guidance(NETWORK_ADVICE)
+    }
+}
+
 pub(crate) fn timeout() -> ApiError {
     let mut error = ApiError::new(ErrorCode::Unavailable, "Request deadline elapsed");
     error.retryable = true;

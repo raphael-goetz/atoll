@@ -10,7 +10,7 @@ mod resources;
 
 use std::sync::Arc;
 
-use atoll_ops::{Call, Context, Descriptor, Mode, PlanId, Registry, Risk};
+use atoll_ops::{Call, Context, Descriptor, Mode, PlanId, Principal, Registry, Risk};
 use atoll_types::{ApiError, ErrorCode, OperationId};
 use pages::Pager;
 use rmcp::{
@@ -99,7 +99,7 @@ impl OperationServer {
         &self,
         ctx: &mut Context,
         op: &Descriptor,
-        mut args: JsonObject,
+        args: JsonObject,
     ) -> Result<Value, ApiError> {
         if !self.allowed(op) {
             // Audit a denial before parsing any field of a hidden operation.
@@ -113,21 +113,19 @@ impl OperationServer {
                 })
                 .await;
         }
-        let cursor = args.remove("cursor");
-        let (call, token) = decode_call(&op.input_schema, args)?;
-        if token.is_some() && call.mode != Mode::Apply {
-            return Err(ApiError::new(
-                ErrorCode::InvalidInput,
-                "Pass approval_token only with mode=apply",
-            ));
-        }
-        if op.risk != Risk::Read && call.mode != Mode::DryRun {
-            if cursor.is_some() {
-                return Err(ApiError::new(
-                    ErrorCode::InvalidInput,
-                    "Only reads and dry-runs accept cursors",
-                ));
+        let sent = args.clone();
+        let Prepared { call, token, pager } = match prepare(&ctx.principal, op, args) {
+            Ok(prepared) => prepared,
+            // The registry audits this refusal like any other bad input.
+            Err(error) => {
+                let refused = |_: &Descriptor, _: &mut Value| Err(error);
+                return self
+                    .registry
+                    .dispatch_with_input(ctx, op.name, as_sent(&op.input_schema, sent), refused)
+                    .await;
             }
+        };
+        let Some(pager) = pager else {
             if call.mode == Mode::Apply
                 && let Some(id) = call.plan_id
             {
@@ -138,16 +136,7 @@ impl OperationServer {
                 None => ctx.clone(),
             };
             return pages::mutation(self.registry.dispatch(&ctx, op.name, call).await?);
-        }
-        let cursor = cursor
-            .as_ref()
-            .map(|value| {
-                value
-                    .as_str()
-                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidInput, "Invalid cursor"))
-            })
-            .transpose()?;
-        let pager = Pager::new(&ctx.principal, op.name, &call.input, cursor)?;
+        };
         let output = self
             .registry
             .dispatch_with_input(ctx, op.name, call, |op, input| pager.prepare(op, input))
@@ -439,6 +428,59 @@ fn input_schema(schema: &Value, supports_plan: bool) -> JsonObject {
     root
 }
 
+/// A tool call whose arguments have the advertised shape.
+struct Prepared {
+    call: Call,
+    token: Option<String>,
+    /// Continues a read or a dry-run. None for a plan or an apply.
+    pager: Option<Pager>,
+}
+
+fn prepare(
+    principal: &Principal,
+    op: &Descriptor,
+    mut args: JsonObject,
+) -> Result<Prepared, ApiError> {
+    let invalid = |message: &str| ApiError::new(ErrorCode::InvalidInput, message);
+    let cursor = args.remove("cursor");
+    let (call, token) = decode_call(&op.input_schema, args)?;
+    if token.is_some() && call.mode != Mode::Apply {
+        return Err(invalid("Pass approval_token only with mode=apply"));
+    }
+    let pager = if op.risk != Risk::Read && call.mode != Mode::DryRun {
+        if cursor.is_some() {
+            return Err(invalid("Only reads and dry-runs accept cursors"));
+        }
+        None
+    } else {
+        let cursor = cursor
+            .as_ref()
+            .map(|value| value.as_str().ok_or_else(|| invalid("Invalid cursor")))
+            .transpose()?;
+        Some(Pager::new(principal, op.name, &call.input, cursor)?)
+    };
+    Ok(Prepared { call, token, pager })
+}
+
+/// What a refused call asked for, for its redacted audit row. The controls
+/// are left out, because one of them may be a secret.
+fn as_sent(schema: &Value, mut args: JsonObject) -> Call {
+    for control in ["approval_token", "cursor", "plan_id"] {
+        args.remove(control);
+    }
+    let mode = args.remove("mode");
+    let wrapped = (!inline_input(schema))
+        .then(|| args.remove("input"))
+        .flatten();
+    Call {
+        mode: mode
+            .and_then(|mode| serde_json::from_value(mode).ok())
+            .unwrap_or_default(),
+        input: wrapped.unwrap_or(Value::Object(args)),
+        plan_id: None,
+    }
+}
+
 fn decode_call(schema: &Value, mut args: JsonObject) -> Result<(Call, Option<String>), ApiError> {
     let token = match args.remove("approval_token") {
         None | Some(Value::Null) => None,
@@ -450,28 +492,98 @@ fn decode_call(schema: &Value, mut args: JsonObject) -> Result<(Call, Option<Str
             ));
         }
     };
-    if inline_input(schema) {
-        let mut envelope = JsonObject::new();
-        for key in ["mode", "plan_id"] {
-            if let Some(value) = args.remove(key) {
-                envelope.insert(key.into(), value);
-            }
-        }
-        envelope.insert("input".into(), Value::Object(args));
-        args = envelope;
-    } else if !args.contains_key("input") {
-        return Err(ApiError::new(
+    let inline = inline_input(schema);
+    let misplaced = if inline {
+        args.contains_key("input") && schema["properties"].get("input").is_none()
+    } else {
+        !args.contains_key("input")
+            || args
+                .keys()
+                .any(|key| !["input", "mode", "plan_id"].contains(&key.as_str()))
+    };
+    if misplaced {
+        let expected = expected_shape(schema, inline);
+        let place = if inline {
+            "Pass the operation's fields next to mode, not inside input"
+        } else {
+            "Pass the operation's fields inside input, and only mode, plan_id, approval_token and cursor next to it"
+        };
+        let mut error = ApiError::new(
             ErrorCode::InvalidInput,
-            "Supply the input argument",
-        ));
+            format!("{place}. Expected arguments: {expected}"),
+        );
+        error.details = json!({"path": "input", "expected": expected});
+        return Err(error);
     }
-    let call = serde_json::from_value(Value::Object(args)).map_err(|_| {
-        ApiError::new(
-            ErrorCode::InvalidInput,
-            "Check the tool arguments against the advertised schema",
-        )
-    })?;
-    Ok((call, token))
+    let control = |name: &str, message: &str| {
+        let mut error = ApiError::new(ErrorCode::InvalidInput, message);
+        error.details = json!({"path": name});
+        error
+    };
+    let mode = match args.remove("mode") {
+        None => Mode::default(),
+        Some(value) => serde_json::from_value(value)
+            .map_err(|_| control("mode", "mode must be dry_run, plan or apply"))?,
+    };
+    let plan_id = match args.remove("plan_id") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(serde_json::from_value(value).map_err(|_| {
+            control(
+                "plan_id",
+                "plan_id must be the ID that mode=plan returned, such as plan_01J...",
+            )
+        })?),
+    };
+    let input = if inline {
+        Value::Object(args)
+    } else {
+        args.remove("input").unwrap_or_default()
+    };
+    Ok((
+        Call {
+            input,
+            mode,
+            plan_id,
+        },
+        token,
+    ))
+}
+
+/// Example arguments in the one accepted shape: every required field, or the
+/// first few optional ones, with its type in place of a value.
+fn expected_shape(schema: &Value, inline: bool) -> Value {
+    let required: Vec<_> = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let properties = schema["properties"].as_object();
+    let fields: JsonObject = properties
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| required.is_empty() || required.contains(&name.as_str()))
+        .take(8)
+        .map(|(name, field)| {
+            let field = field["$ref"]
+                .as_str()
+                .and_then(|reference| schema.pointer(reference.strip_prefix('#')?))
+                .unwrap_or(field);
+            let kind = match &field["type"] {
+                Value::String(kind) => kind.as_str(),
+                Value::Array(kinds) => kinds.first().and_then(Value::as_str).unwrap_or("value"),
+                _ => "value",
+            };
+            (name.clone(), json!(format!("<{kind}>")))
+        })
+        .collect();
+    if inline {
+        let mut shape = fields;
+        shape.insert("mode".into(), json!("plan"));
+        Value::Object(shape)
+    } else {
+        json!({"mode": "plan", "input": fields})
+    }
 }
 
 /// Transport failures. Handshake messages can contain client data and are
@@ -540,6 +652,44 @@ mod tests {
         assert_eq!(call.input, json!({"items": [1, 2]}));
         assert_eq!(call.plan_id, Some(id));
         assert_eq!(call.mode, Mode::Apply);
+    }
+
+    #[test]
+    fn a_misplaced_input_is_answered_with_the_expected_shape() {
+        let schema = json!({
+            "type": "object", "required": ["group_id", "replicas"],
+            "properties": {
+                "group_id": {"$ref": "#/$defs/Id"}, "replicas": {"type": "integer"},
+                "note": {"type": ["string", "null"]}
+            },
+            "$defs": {"Id": {"type": "string"}}
+        });
+        let args = |value: Value| value.as_object().cloned().unwrap();
+        let reject = |schema: &Value, value| decode_call(schema, args(value)).unwrap_err();
+        let nested = json!({"mode": "plan", "input": {"group_id": "marker", "replicas": 2}});
+        let error = reject(&schema, nested);
+        assert_eq!(
+            error.details["expected"],
+            json!({"mode": "plan", "group_id": "<string>", "replicas": "<integer>"})
+        );
+        assert!(error.message.contains("not inside input"), "{error}");
+        assert!(error.message.contains("\"replicas\":\"<integer>\""));
+        assert!(!json!(error).to_string().contains("marker"));
+
+        // Fields that collide with a control are the only wrapped ones.
+        let wrapped = json!({"type": "object", "required": ["mode"],
+            "properties": {"mode": {"type": "string"}}});
+        for flat in [json!({"mode": "ask"}), json!({"input": {}, "text": "x"})] {
+            let error = reject(&wrapped, flat);
+            assert_eq!(
+                error.details["expected"],
+                json!({"mode": "plan", "input": {"mode": "<string>"}})
+            );
+        }
+        let error = reject(&schema, json!({"mode": "preview"}));
+        assert_eq!(error.details["path"], "mode");
+        let error = reject(&schema, json!({"plan_id": "x"}));
+        assert_eq!(error.details["path"], "plan_id");
     }
 
     #[test]

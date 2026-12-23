@@ -56870,6 +56870,52 @@
                   "appeal_decided"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Ownership moved without the previous assignee: a moderator took over\nfrom someone who can no longer moderate, or a directory manager\nreassigned or released the case.",
+                "properties": {
+                  "reassigned": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AccountId",
+                        "description": "Who made the change."
+                      },
+                      "from": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AccountId"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Previous assignee, absent when the case was open."
+                      },
+                      "to": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/AccountId"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "New assignee, absent when the case was released."
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "from",
+                      "to"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reassigned"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -57857,6 +57903,52 @@
                   "appeal_decided"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Ownership moved without the previous assignee: a moderator took over\nfrom someone who can no longer moderate, or a directory manager\nreassigned or released the case.",
+                "properties": {
+                  "reassigned": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AccountId",
+                        "description": "Who made the change."
+                      },
+                      "from": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AccountId"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Previous assignee, absent when the case was open."
+                      },
+                      "to": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/AccountId"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "New assignee, absent when the case was released."
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "from",
+                      "to"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reassigned"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -58756,6 +58848,52 @@
                 },
                 "required": [
                   "appeal_decided"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Ownership moved without the previous assignee: a moderator took over\nfrom someone who can no longer moderate, or a directory manager\nreassigned or released the case.",
+                "properties": {
+                  "reassigned": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AccountId",
+                        "description": "Who made the change."
+                      },
+                      "from": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AccountId"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Previous assignee, absent when the case was open."
+                      },
+                      "to": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.get.Output/$defs/AccountId"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "New assignee, absent when the case was released."
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "from",
+                      "to"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reassigned"
                 ],
                 "type": "object"
               }
@@ -59714,6 +59852,52 @@
                   "appeal_decided"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Ownership moved without the previous assignee: a moderator took over\nfrom someone who can no longer moderate, or a directory manager\nreassigned or released the case.",
+                "properties": {
+                  "reassigned": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AccountId",
+                        "description": "Who made the change."
+                      },
+                      "from": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AccountId"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Previous assignee, absent when the case was open."
+                      },
+                      "to": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.list.Output/$defs/AccountId"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "New assignee, absent when the case was released."
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "from",
+                      "to"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reassigned"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -60124,6 +60308,112 @@
           "evidence"
         ],
         "title": "Filed",
+        "type": "object"
+      },
+      "moderation.case.reassign.Input": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.case.reassign.Input/$defs/AccountId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Moderator who takes the case. Omit to release it to the open cases."
+          },
+          "expected_revision": {
+            "description": "Revision you last observed. A stale value returns a conflict.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/moderation.case.reassign.Input/$defs/CaseId"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision"
+        ],
+        "title": "ReassignInput",
+        "type": "object"
+      },
+      "moderation.case.reassign.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "CaseId": {
+            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Status": {
+            "description": "Lifecycle state.",
+            "oneOf": [
+              {
+                "const": "open",
+                "description": "Waiting for a staff member.",
+                "type": "string"
+              },
+              {
+                "const": "claimed",
+                "description": "One staff member owns the case.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Closed with a recorded outcome.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Ownership after the change, without case content.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.case.reassign.Output/$defs/AccountId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/moderation.case.reassign.Output/$defs/CaseId"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/moderation.case.reassign.Output/$defs/Status"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "status",
+          "assignee"
+        ],
+        "title": "Ownership",
         "type": "object"
       },
       "moderation.case.report.Input": {
@@ -60838,6 +61128,52 @@
                 },
                 "required": [
                   "appeal_decided"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Ownership moved without the previous assignee: a moderator took over\nfrom someone who can no longer moderate, or a directory manager\nreassigned or released the case.",
+                "properties": {
+                  "reassigned": {
+                    "properties": {
+                      "by": {
+                        "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AccountId",
+                        "description": "Who made the change."
+                      },
+                      "from": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AccountId"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Previous assignee, absent when the case was open."
+                      },
+                      "to": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/AccountId"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "New assignee, absent when the case was released."
+                      }
+                    },
+                    "required": [
+                      "by",
+                      "from",
+                      "to"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "reassigned"
                 ],
                 "type": "object"
               }
@@ -61607,7 +61943,7 @@
           },
           "limits": {
             "$ref": "#/components/schemas/moderation.staff.set.Input/$defs/RoleLimits",
-            "description": "New limits. The rank must be below yours and nothing may exceed your own limits."
+            "description": "New limits. The rank must be below yours and nothing may exceed your own limits,\nexcept address_ranges, which you may grant without holding it."
           }
         },
         "required": [
@@ -68852,6 +69188,246 @@
           "approval"
         ],
         "title": "View",
+        "type": "object"
+      },
+      "plan.list.Input": {
+        "additionalProperties": false,
+        "title": "Waiting",
+        "type": "object"
+      },
+      "plan.list.Output": {
+        "$defs": {
+          "Decision": {
+            "enum": [
+              "not_required",
+              "pending",
+              "confirmed",
+              "stale"
+            ],
+            "type": "string"
+          },
+          "Entry": {
+            "description": "A protected plan that waits for a confirmation. Read the exact effects and\nthe digest with `plan.get` in the plan's scope before confirming it.",
+            "properties": {
+              "affected_players": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "approval": {
+                "$ref": "#/components/schemas/plan.list.Output/$defs/Decision",
+                "description": "`pending`, or `stale` if an earlier confirmation is no longer valid."
+              },
+              "approvals": {
+                "description": "Confirmations the plan still needs.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "expires_at": {
+                "$ref": "#/components/schemas/plan.list.Output/$defs/Timestamp"
+              },
+              "operation": {
+                "description": "Operation the plan would run.",
+                "type": "string"
+              },
+              "plan_id": {
+                "$ref": "#/components/schemas/plan.list.Output/$defs/PlanId"
+              },
+              "requested_by": {
+                "description": "Opaque account that asked for the change.",
+                "type": "string"
+              },
+              "requester": {
+                "$ref": "#/components/schemas/plan.list.Output/$defs/PrincipalKind",
+                "description": "Kind of credential that created the plan."
+              },
+              "resources": {
+                "description": "References of the affected resources.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "risk": {
+                "$ref": "#/components/schemas/plan.list.Output/$defs/Risk"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/plan.list.Output/$defs/Scope"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Scope to select for reading, confirming and applying the plan. Null\nfor the whole installation."
+              }
+            },
+            "required": [
+              "plan_id",
+              "operation",
+              "scope",
+              "risk",
+              "requested_by",
+              "requester",
+              "approval",
+              "expires_at",
+              "approvals",
+              "resources",
+              "affected_players"
+            ],
+            "type": "object"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlanId": {
+            "pattern": "^plan_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PrincipalKind": {
+            "description": "Credential audience, assigned by the trusted host.",
+            "oneOf": [
+              {
+                "const": "anonymous",
+                "description": "Unauthenticated login exchange only.",
+                "type": "string"
+              },
+              {
+                "const": "local",
+                "description": "Local process without a staff credential.",
+                "type": "string"
+              },
+              {
+                "const": "staff",
+                "description": "Interactive staff session.",
+                "type": "string"
+              },
+              {
+                "const": "api",
+                "description": "Personal API credential.",
+                "type": "string"
+              },
+              {
+                "const": "node",
+                "description": "Enrolled node.",
+                "type": "string"
+              },
+              {
+                "const": "server",
+                "description": "Enrolled game server.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "Delegated MCP client.",
+                "type": "string"
+              }
+            ]
+          },
+          "Risk": {
+            "description": "Consequence of executing an operation.",
+            "oneOf": [
+              {
+                "const": "read",
+                "description": "Does not change authoritative state.",
+                "type": "string"
+              },
+              {
+                "const": "write",
+                "description": "Changes state after planning.",
+                "type": "string"
+              },
+              {
+                "const": "destructive",
+                "description": "Removes data or causes difficult-to-reverse effects.",
+                "type": "string"
+              },
+              {
+                "const": "production",
+                "description": "Affects the live network.",
+                "type": "string"
+              }
+            ]
+          },
+          "Scope": {
+            "description": "Exact resource boundary. An omitted assignment scope grants installation-wide access.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A single network.",
+                "properties": {
+                  "network": {
+                    "$ref": "#/components/schemas/plan.list.Output/$defs/NetworkId"
+                  }
+                },
+                "required": [
+                  "network"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single group.",
+                "properties": {
+                  "group": {
+                    "$ref": "#/components/schemas/plan.list.Output/$defs/GroupId"
+                  }
+                },
+                "required": [
+                  "group"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single content namespace.",
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "namespace"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "The newest plans that wait for a confirmation.",
+        "properties": {
+          "more": {
+            "description": "Older plans wait too. Confirm or wait for some of these, or select\none scope, to see them.",
+            "type": "boolean"
+          },
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/plan.list.Output/$defs/Entry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plans",
+          "more"
+        ],
+        "title": "Listing",
         "type": "object"
       },
       "player.directory.Input": {
@@ -103418,7 +103994,7 @@
     },
     "/v1/operations/moderation.case.claim": {
       "post": {
-        "description": "Supply the observed revision and change claim. Exactly one concurrent claim wins. The loser receives a conflict and must refresh.",
+        "description": "Supply the observed revision and change claim. Exactly one concurrent claim wins. The loser receives a conflict and must refresh. A case whose assignee can no longer moderate this network can be claimed too.",
         "operationId": "moderation.case.claim",
         "parameters": [
           {
@@ -103987,6 +104563,139 @@
         "x-version": 1
       }
     },
+    "/v1/operations/moderation.case.reassign": {
+      "post": {
+        "description": "For staff directory managers, also while the current assignee is still on the team. The new assignee needs moderation.read and moderation.sanction in this network and must not have issued a sanction whose appeal is pending. The timeline records who moved the case, from whom and to whom.",
+        "operationId": "moderation.case.reassign",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.case.reassign.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/moderation.case.reassign.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Give an unresolved case to another moderator or release it",
+        "x-capability": "moderation.staff",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/moderation.case.report": {
       "post": {
         "description": "Linked players only. Preserves still-buffered public messages from the subject that were delivered to you and returns the case reference. Expired messages leave an evidence-unavailable status. Reports are rate limited and never sanction on their own.",
@@ -104338,7 +105047,7 @@
     },
     "/v1/operations/moderation.staff.remove": {
       "post": {
-        "description": "The account keeps the role default limits while a role grants it moderation.sanction; remove the role with role.assign and remove: true to withdraw moderation entirely. Character bindings of the entry are removed too.",
+        "description": "The account keeps the role default limits while a role grants it moderation.sanction; remove the role with role.assign and remove: true to withdraw moderation entirely. Character bindings of the entry are removed too, and the cases the account has claimed go back to the open cases.",
         "operationId": "moderation.staff.remove",
         "parameters": [
           {
@@ -104471,7 +105180,7 @@
     },
     "/v1/operations/moderation.staff.set": {
       "post": {
-        "description": "Set the rank, maximum timed duration, scopes, kinds and address-range permission of one staff account in this network. Staff with moderation.sanction and no entry use the role default limits. Nobody changes their own entry or grants more than they hold.",
+        "description": "Set the rank, maximum timed duration, scopes, kinds and address-range permission of one staff account in this network. Staff with moderation.sanction and no entry use the role default limits. Nobody changes their own entry or grants more than they hold, with one exception: nobody has address ranges by default, managers included, and a manager can grant them to someone else without holding them.",
         "operationId": "moderation.staff.set",
         "parameters": [
           {
@@ -107892,6 +108601,89 @@
           }
         ],
         "summary": "Read a pending plan and its approval status",
+        "x-capability": "plans.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/plan.list": {
+      "post": {
+        "description": "Staff see the plans they may confirm, newest first and at most 100; without a selected scope, those of every scope their role reaches. Other credentials see their own waiting plans. A plan whose confirmation is no longer valid waits again. Read one with plan.get, then confirm it with plan.approve.",
+        "operationId": "plan.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/plan.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/plan.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List protected plans that wait for a confirmation",
         "x-capability": "plans.read",
         "x-idempotent": true,
         "x-risk": "read",
