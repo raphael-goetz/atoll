@@ -16,7 +16,7 @@ mod studio;
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_store::{BlobId, ReadTransaction, Table, WriteTransaction, WriteTx};
-use atoll_types::{AccountId, ApiError, ContentId, ErrorCode, Impact, NetworkId, TokenId};
+use atoll_types::{AccountId, ApiError, ContentId, ErrorCode, GroupId, Impact, NetworkId, TokenId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -115,6 +115,9 @@ pub struct Prepared<T> {
     pub observed: Value,
     /// Authorized public effects for review.
     pub impact: Impact,
+    /// Groups that the network settings in this change send players to, by
+    /// entry key and route. The host knows what kind of group each one is.
+    pub routes: BTreeMap<String, GroupId>,
     resource: Option<history::Resource>,
     apply: Box<Commit<T>>,
 }
@@ -128,10 +131,43 @@ impl<T> Prepared<T> {
         Self {
             observed,
             impact,
+            routes: BTreeMap::new(),
             resource: None,
             apply: Box::new(apply),
         }
     }
+
+    fn leading_to(mut self, routes: BTreeMap<String, GroupId>) -> Self {
+        self.routes = routes;
+        self
+    }
+}
+
+/// The routes of one entry, if it holds network settings.
+fn routes_of(key: &crate::ContentKey, schema: &str, payload: &Value) -> BTreeMap<String, GroupId> {
+    if schema != crate::builtin::NETWORK_SETTINGS {
+        return BTreeMap::new();
+    }
+    serde_json::from_value::<crate::builtin::NetworkSettings>(payload.clone())
+        .map(|settings| settings.routes)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(route, group)| (format!("{} {route}", key.as_str()), group))
+        .collect()
+}
+
+/// The routes of every network settings entry in a release.
+fn release_routes(
+    cms: &Kraken,
+    manifest: &crate::ReleaseManifest,
+) -> Result<BTreeMap<String, GroupId>> {
+    let mut routes = BTreeMap::new();
+    for row in manifest.content.values() {
+        if row.schema == crate::builtin::NETWORK_SETTINGS {
+            routes.extend(routes_of(&row.key, &row.schema, &cms.payload(row.digest)?));
+        }
+    }
+    Ok(routes)
 }
 
 /// A planned operation. Preview does not persist revisions, blobs or votes.

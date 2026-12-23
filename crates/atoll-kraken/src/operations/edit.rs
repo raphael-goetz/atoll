@@ -346,3 +346,9 @@ fn stage(
     })
     .tracking(history::Resource::Draft(draft_id)))
 }
+    let routes = if row.tombstone {
+        BTreeMap::new()
+    } else {
+        routes_of(&row.key, &row.schema, &normalized)
+    };
+    .leading_to(routes)
