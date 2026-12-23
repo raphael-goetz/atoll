@@ -1,7 +1,11 @@
 //! Custom mobs against real Java sessions (CT-046): two boxes share one health
 //! pool, a melee goal reaches the player, and a death happens once.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use atoll_content::{ContentId, ContentSet, ItemRegistry};
 use atoll_model::{RigNode, RuntimeDisplay, RuntimeRig};
@@ -10,7 +14,7 @@ use atoll_pumpkin::{
     mobs::{MobContent, MobInfo, MobKind, Mobs, SpawnRefusal},
 };
 use atoll_testkit::{Bot, BotEvent, BotOptions, InteractionChange};
-use atoll_wire::player::PlayerPacket;
+use atoll_wire::{items::ItemPacket, player::PlayerPacket};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
@@ -56,12 +60,18 @@ fn kind(n: usize, stats: &Value, goals: &Value, rules: &Value) -> Result<MobKind
     )?)
 }
 
+/// `natural` turns on the engine's AI and spawning, which spawn rules need.
 async fn start(
     dir: &std::path::Path,
-    profile: Distro,
+    natural: bool,
     kinds: Vec<MobKind>,
 ) -> Result<(RunningEngine, Mobs)> {
-    // Mobs do not depend on the engine's own AI, which this profile lacks.
+    // Not the build profile: there a bot without a role is a visitor, and the
+    // server refuses the clicks of a visitor whose game mode a command changed.
+    let mut settings = Distro::Dev.settings();
+    // Mobs do not depend on the engine's own AI.
+    settings.capabilities.mob_ai = natural;
+    settings.capabilities.natural_spawning = natural;
     let engine = Engine::start(EngineConfig {
         data_dir: dir.into(),
         online_mode: false,
@@ -69,7 +79,7 @@ async fn start(
         view_distance: 3,
         simulation_distance: 2,
         world: WorldKind::Flat,
-        ..profile.settings()
+        ..settings
     })
     .await?;
     let set: ContentSet = serde_json::from_value(json!({"entries": [{
@@ -150,7 +160,7 @@ async fn two_boxes_share_one_health_pool_and_the_mob_dies_once() -> Result {
         "hurt_cooldown_ticks": 0});
     let (engine, mobs) = start(
         dir.path(),
-        Distro::Build,
+        false,
         vec![kind(1, &stats, &json!([]), &json!([]))?],
     )
     .await?;
@@ -199,6 +209,18 @@ async fn two_boxes_share_one_health_pool_and_the_mob_dies_once() -> Result {
     let totals = mobs.totals();
     assert_eq!((totals.wounds, totals.deaths, totals.drops), (3, 1, 1));
     assert!(mobs.list().is_empty());
+    // The one stack lies where the mob stood, until a player walks there.
+    assert_eq!(engine.item_entities().len(), 1);
+    one.move_to(x, y, z + 2.).await?;
+    one.wait_for(
+        |event| {
+            matches!(event, BotEvent::Item(ItemPacket::Slot { window: 0, stack: Some(stack), .. })
+                if stack.material == "minecraft:bone" && stack.count == 2)
+        },
+        WAIT,
+    )
+    .await?;
+    assert_eq!(engine.item_entities().len(), 0);
     engine.shutdown().await?;
     Ok(())
 }
@@ -210,7 +232,7 @@ async fn a_melee_goal_walks_to_the_bot_and_hurts_it() -> Result {
     let goals = json!([{"kind": "melee", "reach": 1.0, "cooldown_ticks": 20, "range": 16.0}]);
     let (engine, mobs) = start(
         dir.path(),
-        Distro::Build,
+        false,
         vec![kind(1, &stats, &goals, &json!([]))?],
     )
     .await?;
@@ -252,6 +274,36 @@ async fn a_melee_goal_walks_to_the_bot_and_hurts_it() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_that_only_watches_sees_a_mob_wander_around_its_home() -> Result {
+    let dir = tempfile::tempdir()?;
+    let stats = json!({"max_health": 4.0, "movement_speed": 0.2, "attack_damage": 0.0});
+    let goals = json!([{"kind": "wander", "radius": 6.0}]);
+    let mob = kind(1, &stats, &goals, &json!([]))?;
+    let (engine, mobs) = start(dir.path(), false, vec![mob]).await?;
+    let mut bot = Bot::connect_embedded(&engine, BotOptions::named("Watcher")).await?;
+    let [x, y, z] = bot.position();
+    mobs.spawn(id(1)?, [x, y, z + 4.], 180.)?;
+    let home = only(&mobs)?.home;
+    let boxes = engine.actors().hitbox_entities(only(&mobs)?.actor)?;
+    shown(&mut bot, &boxes).await?;
+    let away = |at: &[f64; 3]| (at[0] - home[0]).hypot(at[2] - home[2]);
+    let event = bot
+        .wait_for(
+            |event| {
+                matches!(event, BotEvent::Interaction(InteractionChange::Moved(id, at))
+                    if *id == boxes[0] && away(at) > 0.5)
+            },
+            WAIT,
+        )
+        .await?;
+    if let BotEvent::Interaction(InteractionChange::Moved(_, at)) = event {
+        assert!(away(&at) < 7., "{at:?} is too far from {home:?}");
+    }
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rules_spawn_near_a_player_up_to_their_cap() -> Result {
     let dir = tempfile::tempdir()?;
     let stats = json!({"max_health": 4.0, "movement_speed": 0.0, "attack_damage": 0.0});
@@ -261,18 +313,41 @@ async fn rules_spawn_near_a_player_up_to_their_cap() -> Result {
         kind(1, &stats, &none, &rule("minecraft:plains"))?,
         kind(2, &stats, &none, &rule("minecraft:desert"))?,
     ];
-    let (engine, mobs) = start(dir.path(), Distro::Dev, kinds).await?;
-    let bot = Bot::connect_embedded(&engine, BotOptions::named("Lure")).await?;
+    let (engine, mobs) = start(dir.path(), true, kinds).await?;
+    let mut bot = Bot::connect_embedded(&engine, BotOptions::named("Lure")).await?;
+    let at = bot.position();
+    // The bot sees two mobs with two boxes each.
+    let mut seen = BTreeSet::new();
+    while seen.len() < 4 {
+        let event = bot
+            .wait_for(
+                |event| matches!(event, BotEvent::Interaction(InteractionChange::Spawned(..))),
+                WAIT,
+            )
+            .await
+            .map_err(|error| format!("{error}, saw {seen:?}: {:?}", mobs.spawn_rules()))?;
+        if let BotEvent::Interaction(InteractionChange::Spawned(id, _)) = event {
+            seen.insert(id);
+        }
+    }
+    // Every later attempt is refused, so it stays at two.
     let elsewhere = Some(SpawnRefusal::Biome("minecraft:plains".into()));
+    let before = mobs.spawn_rules()[0].refused;
     until(&engine, || {
-        mobs.spawn_rules()[0].last == Some(SpawnRefusal::KindCap(2))
+        let rules = mobs.spawn_rules();
+        rules[0].refused >= before + 3
+            && rules[0].last == Some(SpawnRefusal::KindCap(2))
+            && rules[1].last == elsewhere
     })
-    .await
-    .map_err(|error| format!("{error}: {:?}", mobs.spawn_rules()))?;
-    until(&engine, || mobs.spawn_rules()[1].last == elsewhere).await?;
+    .await?;
+    while let Ok(event) = bot.events().try_recv() {
+        assert!(
+            !matches!(event, BotEvent::Interaction(InteractionChange::Spawned(..))),
+            "a third mob: {event:?}"
+        );
+    }
     let live = mobs.list();
     assert_eq!(live.len(), 2);
-    let at = bot.position();
     for mob in &live {
         assert!(mob.natural && mob.kind == id(1)?);
         let away = (mob.home[0] - at[0]).hypot(mob.home[2] - at[2]);
