@@ -177,7 +177,16 @@ impl Network {
         args: &[&str],
         log: Stdio,
     ) -> Result<(Self, Ready)> {
-        let (mut command, _fixture) = up(data, offline, true)?;
+        let (command, _fixture) = up(data, offline, true)?;
+        Self::launch(command, offline, args, log).await
+    }
+
+    async fn launch(
+        mut command: Command,
+        offline: bool,
+        args: &[&str],
+        log: Stdio,
+    ) -> Result<(Self, Ready)> {
         command.args(args).stderr(log);
         let mut network = Self(command.spawn()?);
         let mut out = BufReader::new(network.0.stdout.as_mut().unwrap()).lines();
@@ -3352,4 +3361,279 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
     let name = folder.file_name().and_then(|name| name.to_str());
     ensure!(message.contains(name.context("folder name")?), "{failure}");
     Ok(())
+}
+
+/// Wait until the game's only server is ready with a component.
+async fn game_server(staff: &Client, component: &Value) -> Result<Value> {
+    timeout(WAIT * 3, async {
+        loop {
+            let game = staff
+                .read::<Value>("game.get", &json!({"key": "hill"}))
+                .await?
+                .output;
+            let servers = game["servers"].as_array().context("no servers")?;
+            let live: Vec<_> = servers
+                .iter()
+                .filter(|row| row["phase"] == "ready")
+                .collect();
+            if live.len() == 1 && live[0]["component"] == *component {
+                return Ok(game);
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .context("waiting for the game's server")?
+}
+
+async fn game_report(staff: &Client) -> Result<Value> {
+    let job = change(staff, "game.test", json!({"key": "hill"})).await?;
+    timeout(Duration::from_secs(600), async {
+        loop {
+            let state = staff.read::<Value>("job.get", &job).await?.output;
+            match state["state"].as_str() {
+                Some("queued" | "running") => sleep(Duration::from_secs(1)).await,
+                Some("committed") => break,
+                _ => anyhow::bail!("{state}"),
+            }
+        }
+        Ok(staff
+            .read::<Value>("game.report", &json!({"key": "hill"}))
+            .await?
+            .output)
+    })
+    .await
+    .context("waiting for the test")?
+}
+
+fn levels(report: &Value) -> Vec<bool> {
+    report["report"]["levels"]
+        .as_array()
+        .map(|levels| levels.iter().map(|row| row["passed"] == true).collect())
+        .unwrap_or_default()
+}
+
+// GM-041, GM-043, AI-018, AI-043: a fresh installation makes, tests, plays,
+// publishes and rolls back a game. No model is configured and nothing is
+// compiled on the host.
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Result<()> {
+    let guests = atoll_game_host::testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))
+        .map_err(anyhow::Error::msg)?;
+    // A build from source reads its templates from the working directory.
+    let home = tempfile::tempdir()?;
+    let games = home.path().join("target/games");
+    fs::create_dir_all(&games)?;
+    for (name, from) in [
+        ("capture", &guests.capture),
+        ("ring", &guests.ring),
+        ("parkour", &guests.parkour),
+    ] {
+        fs::copy(from, games.join(format!("{name}.wasm")))?;
+    }
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let first = (22_900_u16..23_000)
+        .step_by(5)
+        .find(|first| {
+            (*first..first + 5)
+                .all(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
+        })
+        .context("no free block of ports")?;
+    let range = format!("{first}-{}", first + 4);
+    let (mut command, fixture) = up(dir.path(), true, true)?;
+    if fixture.is_none() && !cfg!(feature = "embed-studio") {
+        let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/studio");
+        command.arg("--studio-dir").arg(bundle);
+    }
+    command.current_dir(home.path());
+    let (network, ready) =
+        Network::launch(command, true, &["--game-ports", &range], Stdio::inherit()).await?;
+    let scope = Scope::Network(ready.network_id);
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(scope.clone());
+
+    // The same input through Studio's session, a REST token, MCP and the CLI.
+    let issue = |kind: &str| {
+        json!({
+            "kind": kind, "scope": scope, "label": "games",
+            "capabilities": ["cms.write", "content.read", "maps.write", "maps.release"],
+            "expires_at": Timestamp::now().checked_add(Duration::from_secs(600)).unwrap(),
+        })
+    };
+    let api = change(&owner, "token.create", issue("api")).await?;
+    let api = api["token"].as_str().context("no API token")?.to_owned();
+    let agent = change(&owner, "token.create", issue("agent")).await?;
+    let agent = agent["token"]
+        .as_str()
+        .context("no agent token")?
+        .to_owned();
+    change(&staff, "kraken.schema.install_gameplay", json!({})).await?;
+    change(&staff, "kraken.schema.install_packs", json!({})).await?;
+    let input = json!({"template": "capture", "key": "hill", "name": "Hill",
+        "values": {"numbers": {"target": 3}}});
+    let studio = staff.plan("game.scaffold", &input).await?.impact.changes["manifest"].clone();
+    ensure!(studio["component"].is_string(), "{studio}");
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()?;
+    let rest: Value = http
+        .post(format!("{}/v1/operations/game.scaffold", ready.origin()))
+        .bearer_auth(&api)
+        .header("x-atoll-scope", json!(scope).to_string())
+        .json(&json!({"mode": "plan", "input": input}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let mut arguments = input.clone();
+    arguments["mode"] = json!("plan");
+    let mcp: Value = http
+        .post(format!("{}/v1/mcp", ready.origin()))
+        .header("accept", "application/json, text/event-stream")
+        .header("x-atoll-scope", json!(scope).to_string())
+        .header("mcp-protocol-version", "2025-11-25")
+        .bearer_auth(&agent)
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "game_scaffold", "arguments": arguments}}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let cli = |args: &[&str]| {
+        let mut command = atoll();
+        command
+            .args(["--json", "--server", &ready.origin(), "--scope"])
+            .arg(json!(scope).to_string())
+            .args(args)
+            .env("ATOLL_TOKEN", &api);
+        command
+    };
+    let shown = cli(&["ops", "call", "game.scaffold", "--plan", "--input"])
+        .arg(input.to_string())
+        .output()
+        .await?;
+    ensure!(shown.status.success(), "{shown:?}");
+    let plan: Value = serde_json::from_slice(&shown.stdout)?;
+    let manifest = |value: &Value| -> Result<String> {
+        fn find(value: &Value) -> Option<&Value> {
+            match value {
+                Value::Object(map) => map.get("manifest").or_else(|| map.values().find_map(find)),
+                Value::Array(rows) => rows.iter().find_map(find),
+                _ => None,
+            }
+        }
+        Ok(find(value)
+            .with_context(|| format!("no manifest in {value}"))?
+            .to_string())
+    };
+    for (surface, value) in [("REST", &rest), ("MCP", &mcp), ("CLI", &plan)] {
+        ensure!(manifest(value)? == studio.to_string(), "{surface}: {value}");
+    }
+
+    let written = cli(&["ops", "call", "game.scaffold", "--input"])
+        .arg(input.to_string())
+        .args(["--apply", plan["plan_id"].as_str().context("no plan")?])
+        .output()
+        .await?;
+    ensure!(written.status.success(), "{written:?}");
+
+    let report = game_report(&staff).await?;
+    ensure!(levels(&report) == [true; 5], "{report}");
+    let built = change(&staff, "game.deploy", json!({"key": "hill"})).await?;
+    let game = game_server(&staff, &built["component"]).await?;
+
+    // Two players queue for the game and finish a match.
+    change(
+        &staff,
+        "queue.settings.set",
+        json!({
+            "network_id": ready.network_id, "expected_revision": 0, "policy": {"rooms": [{
+                "host": "127.0.0.1", "group": game["group_id"], "minimum": 2, "shorten_at": 2,
+                "capacity": 2, "countdown_seconds": 0, "short_seconds": 0,
+                "matchmaking": {"revision": 1, "teams": 2, "team_size": 1,
+                    "prepare_seconds": 60, "round_seconds": 600}
+            }]}
+        }),
+    )
+    .await?;
+    let mut bots = Vec::new();
+    for name in ["Hill1", "Hill2"] {
+        bots.push(Bot::connect(ready.public, BotOptions::named(name)).await?);
+    }
+    let mut red = None;
+    for (index, bot) in bots.iter_mut().enumerate() {
+        let seen = until(bot, |seen| {
+            told(seen, "team red") || told(seen, "team blue")
+        })
+        .await?;
+        if told(&seen, "team red") {
+            red = Some(index);
+        }
+    }
+    sleep(Duration::from_secs(1)).await;
+    let red = &mut bots[red.context("nobody is red")?];
+    red.move_to(11.5, 64.0, 1.0).await?;
+    until(red, |seen| told(seen, "red wins")).await?;
+    drop(bots);
+
+    let published = change(&staff, "game.publish", json!({"key": "hill"})).await?;
+    ensure!(published["release_id"].is_string(), "{published}");
+
+    // Another kit needs a new test before it is deployed or published.
+    let mut other = input.clone();
+    other["values"]["kits"] =
+        json!({"red": [{"item": "minecraft:stone_sword", "quantity": 1, "slot": 0}]});
+    change(&staff, "game.scaffold", other).await?;
+    let refused = staff.plan("game.publish", &json!({"key": "hill"})).await;
+    ensure!(matches!(&refused, Err(error) if error.code == ErrorCode::Conflict));
+    let report = game_report(&staff).await?;
+    ensure!(levels(&report) == [true; 5], "{report}");
+    staff.plan("game.publish", &json!({"key": "hill"})).await?;
+
+    let second = replanned(&staff, "game.deploy", json!({"key": "hill"})).await?;
+    ensure!(second["revision"] != built["revision"]);
+    // Both builds run the template's component, so compare the revision.
+    let serving = |revision: Value| {
+        let staff = staff.clone();
+        let input = json!({"network_id": ready.network_id, "group_id": game["group_id"]});
+        async move {
+            timeout(WAIT * 4, async {
+                loop {
+                    let group = staff.read::<Value>("group.get", &input).await?.output;
+                    if group["revision"] == revision && group["rollout"]["status"] != "running" {
+                        return anyhow::Ok(());
+                    }
+                    sleep(Duration::from_secs(1)).await;
+                }
+            })
+            .await
+            .context("waiting for the rollout")?
+        }
+    };
+    serving(second["revision"].clone()).await?;
+    let back = replanned(&staff, "game.rollback", json!({"key": "hill"})).await?;
+    ensure!(back["revision"] == built["revision"], "{back}");
+    serving(built["revision"].clone()).await?;
+
+    // This one starts, and a time limit below the needed points ends it.
+    let hopeless = json!({"template": "capture", "key": "hill", "name": "Hill",
+        "values": {"numbers": {"target": 100, "interval": 200, "time_limit": 200}}});
+    change(&staff, "game.scaffold", hopeless).await?;
+    let report = game_report(&staff).await?;
+    ensure!(
+        levels(&report) == [true, true, true, false, false],
+        "{report}"
+    );
+    ensure!(
+        staff
+            .plan("game.publish", &json!({"key": "hill"}))
+            .await
+            .is_err()
+    );
+    network.shutdown().await
 }

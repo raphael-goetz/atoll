@@ -54,6 +54,7 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+atoll-game-host = { workspace = true, features = ["testing"] }
 atoll-kraken.workspace = true
 rcgen = { workspace = true, features = ["pem", "ring"] }
 reqwest.workspace = true

@@ -192,6 +192,12 @@ fn expected(expect: &Expect, winner: Option<&str>) -> bool {
 
 fn proved(round: &Round, scenario: &Scenario, objective: bool) -> Result<(), Fault> {
     let path = if objective { "steps" } else { "failure" };
+    if round.timers > 0 {
+        return fault(format!(
+            "{} timers still run after the round of {path}",
+            round.timers
+        ));
+    }
     let winner = round.winner.as_deref();
     if objective && !expected(&scenario.expect, winner) {
         let ended = winner.map_or_else(|| "nobody won".into(), |winner| format!("{winner} won"));
@@ -205,12 +211,6 @@ fn proved(round: &Round, scenario: &Scenario, objective: bool) -> Result<(), Fau
     }
     if let Some(step) = round.stuck {
         return fault(format!("the round ended with the bots at {path}/{step}"));
-    }
-    if round.timers > 0 {
-        return fault(format!(
-            "{} timers still run after the round of {path}",
-            round.timers
-        ));
     }
     Ok(())
 }

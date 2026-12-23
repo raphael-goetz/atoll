@@ -37,7 +37,7 @@ const ENVIRONMENT: &str = "dev";
 /// so it does not follow the number of seats.
 const CONNECTIONS: u32 = 24;
 
-/// Java's protocol number and the profile of one match on a local node.
+/// Server configuration of an arena with one match on a local node.
 const CONFIG: &str = r#"[server]
 distro = "arena"
 april_fools = false
