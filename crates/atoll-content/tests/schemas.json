@@ -1619,6 +1619,44 @@
           }
         ]
       },
+      "Hitbox": {
+        "description": "One damage target of an actor. Players aim at an upright box with a square\nbase that encloses this one, but the server tests this exact box. Split a\nlong, thin or slanted target into several short boxes. Otherwise a click on\nthe empty part of the enclosing box is taken from whatever is behind it and\nhas no effect.",
+        "type": "object",
+        "properties": {
+          "bone": {
+            "description": "Name of the model bone to follow. The corners are then relative to\nthe bone's pivot, and the box moves, turns and scales with the bone.\nWithout it the box stays at the actor's origin.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max": {
+            "description": "Upper corner, strictly above the minimum along every axis.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          },
+          "min": {
+            "description": "Lower corner.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "min",
+          "max"
+        ]
+      },
       "Hud": {
         "description": "Ordered canvas, in unscaled font pixels. Existing glyph-only documents\nuse an action bar and a 182-pixel canvas.",
         "type": "object",
@@ -2401,10 +2439,10 @@
             }
           },
           "hitboxes": {
-            "description": "Damage targets relative to the actor.",
+            "description": "Damage targets relative to the actor, at most 64. Walls do not protect a\ntarget: a click within reach counts even through a block. A game that cares\nmust check the line of sight itself.",
             "type": "array",
             "items": {
-              "$ref": "#/$defs/Bounds"
+              "$ref": "#/$defs/Hitbox"
             }
           },
           "model": {

@@ -20,15 +20,55 @@ pub struct Bounds {
 
 impl Bounds {
     fn inspect(&self, cx: &mut Inspect<'_>) {
-        cx.position("/min", &self.min);
-        cx.position("/max", &self.max);
-        for axis in 0..3 {
-            if self.max[axis] <= self.min[axis] {
-                cx.invalid(
-                    &format!("/max/{axis}"),
-                    "Box must have positive extent along this axis",
-                );
-            }
+        inspect_corners(cx, &self.min, &self.max);
+    }
+}
+
+fn inspect_corners(cx: &mut Inspect<'_>, min: &Vec3, max: &Vec3) {
+    cx.position("/min", min);
+    cx.position("/max", max);
+    for (axis, (low, high)) in min.iter().zip(max).enumerate() {
+        if high <= low {
+            cx.invalid(
+                &format!("/max/{axis}"),
+                "Box must have positive extent along this axis",
+            );
+        }
+    }
+}
+
+/// Most hitboxes one actor can have. Each one is an entity that every client
+/// in range tracks.
+pub const MAX_HITBOXES: usize = 64;
+
+/// One damage target of an actor. Players aim at an upright box with a square
+/// base that encloses this one, but the server tests this exact box. Split a
+/// long, thin or slanted target into several short boxes. Otherwise a click on
+/// the empty part of the enclosing box is taken from whatever is behind it and
+/// has no effect.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hitbox {
+    /// Lower corner.
+    pub min: Vec3,
+    /// Upper corner, strictly above the minimum along every axis.
+    pub max: Vec3,
+    /// Name of the model bone to follow. The corners are then relative to
+    /// the bone's pivot, and the box moves, turns and scales with the bone.
+    /// Without it the box stays at the actor's origin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bone: Option<String>,
+}
+
+impl Hitbox {
+    fn inspect(&self, cx: &mut Inspect<'_>) {
+        inspect_corners(cx, &self.min, &self.max);
+        if self
+            .bone
+            .as_ref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            cx.invalid("/bone", "Name a bone, or leave the field out");
         }
     }
 }
@@ -244,8 +284,10 @@ pub struct Mob {
     pub model: ContentId,
     /// Base statistics.
     pub stats: MobStats,
-    /// Damage targets relative to the actor.
-    pub hitboxes: Vec<Bounds>,
+    /// Damage targets relative to the actor, at most 64. Walls do not protect a
+    /// target: a click within reach counts even through a block. A game that cares
+    /// must check the line of sight itself.
+    pub hitboxes: Vec<Hitbox>,
     /// Highest priority first.
     #[serde(default)]
     pub goals: Vec<Goal>,
@@ -274,8 +316,14 @@ impl Mob {
                 cx.invalid(path, "Stat must be finite and nonnegative");
             }
         }
-        for (i, bounds) in self.hitboxes.iter().enumerate() {
-            cx.at(&format!("/hitboxes/{i}"), |cx| bounds.inspect(cx));
+        if self.hitboxes.len() > MAX_HITBOXES {
+            cx.invalid(
+                "/hitboxes",
+                format!("An actor can have at most {MAX_HITBOXES} hitboxes"),
+            );
+        }
+        for (i, hitbox) in self.hitboxes.iter().enumerate() {
+            cx.at(&format!("/hitboxes/{i}"), |cx| hitbox.inspect(cx));
         }
         for (i, goal) in self.goals.iter().enumerate() {
             cx.at(&format!("/goals/{i}"), |cx| goal.inspect(cx));

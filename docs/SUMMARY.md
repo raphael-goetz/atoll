@@ -6,6 +6,7 @@
 
 - [Installation](guide/installation.md)
 - [Quickstart](guide/quickstart.md)
+- [Publish content](guide/publish-content.md)
 - [Upload assets and worlds](guide/assets.md)
 - [Upgrades and backups](guide/upgrades.md)
 - [Moderation team](guide/moderation.md)
@@ -28,6 +29,7 @@
 - [Server distros](architecture/distros.md)
 - [Replica scaling](architecture/autoscaling.md)
 - [Rollouts](architecture/rollouts.md)
+- [Content on deployed servers](architecture/content-delivery.md)
 - [Performance](architecture/performance.md)
 - [Actor runtime](architecture/actor-runtime.md)
 - [Chat dispatch and evidence](architecture/chat.md)

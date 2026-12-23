@@ -20,9 +20,6 @@
 mod native_map;
 #[path = "support/managed_sounds.rs"]
 mod sounds;
-// Shared with other programs, which also provision releases without artifacts.
-#[allow(dead_code)]
-mod support;
 
 use std::{
     env, fs,

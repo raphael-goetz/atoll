@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 use anyhow::Result;
 use atoll_store::{BlobId, Storage, Store};
 use atoll_world::{
-    ChunkObject, Decision, Dependencies, Generator, MapId, MapReleaseId, MapStore, RegionIndex,
+    ChunkObject, Decision, Generator, MapId, MapReleaseId, MapStore, RegionIndex,
     ValidationProfile, chunk::ChunkKind,
 };
 use xxhash_rust::xxh64::xxh64;
@@ -20,15 +20,8 @@ pub(super) struct Published {
     pub(super) revision: BlobId,
 }
 
-/// `bind` may return a content registry for the new map. The registry can name
-/// the map, so the map gets its ID first.
-pub(super) fn publish(
-    store: &Store,
-    runtime: BlobId,
-    checkpoint: &Path,
-    bind: impl FnOnce(MapId) -> Result<Option<BlobId>>,
-) -> Result<Published> {
-    let mut profile = ValidationProfile::vanilla(runtime);
+pub(super) fn publish(store: &Store, runtime: BlobId, checkpoint: &Path) -> Result<Published> {
+    let profile = ValidationProfile::vanilla(runtime);
     let maps = MapStore::new(store.clone());
     let base = maps.stage_new(Generator::Flat)?;
     let mut manifest = maps.manifest(base.id())?;
@@ -75,20 +68,11 @@ pub(super) fn publish(
     );
     let revision = store.blobs().put(&serde_json::to_vec(&manifest)?)?;
     let prepared = maps.verify(revision)?;
-    let id = store.write(|tx| Ok(maps.create(tx, "local", "Native", None, &prepared)?.id))?;
-    let mut revision = revision;
-    if let Some(registry) = bind(id)? {
-        let dependencies = Dependencies {
-            registry: Some(registry),
-            ..Dependencies::default()
-        };
-        profile.target.dependencies.registry = Some(registry);
-        revision = maps.update_dependencies("local", id, "main", revision, dependencies)?;
-    }
-    store.write(|tx| {
-        maps.configure(tx, "local", "builder", id, None, &profile)?
+    let id = store.write(|tx| {
+        let map = maps.create(tx, "local", "Native", None, &prepared)?.id;
+        maps.configure(tx, "local", "builder", map, None, &profile)?
             .commit(tx)?;
-        Ok(())
+        Ok(map)
     })?;
     let release = store.write(|tx| {
         let key = maps

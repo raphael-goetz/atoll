@@ -52,7 +52,13 @@ async fn publish(host: &Host, template: &Value, salt: &[u8]) -> u64 {
 
 /// Advance every running assignment of the node to Ready, then report
 /// healthy samples for all of them, keeping the node's inventory fresh.
-async fn serve(host: &Host, node: &FakeNode, group: &Value, tick_ns: u64, phase: Option<&str>) {
+pub(super) async fn serve(
+    host: &Host,
+    node: &FakeNode,
+    group: &Value,
+    tick_ns: u64,
+    phase: Option<&str>,
+) {
     let phases: HashMap<String, String> = instances(host, group)
         .await
         .into_iter()
@@ -100,7 +106,7 @@ async fn serve(host: &Host, node: &FakeNode, group: &Value, tick_ns: u64, phase:
 }
 
 /// Confirm the exit of every draining lifetime on this node.
-async fn exit_drained(host: &Host, node: &FakeNode) -> usize {
+pub(super) async fn exit_drained(host: &Host, node: &FakeNode) -> usize {
     let mut exited = 0;
     for a in node.poll(host).await["assignments"].as_array().unwrap() {
         if a["intent"] == "drain" {

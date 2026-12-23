@@ -13,16 +13,17 @@ use atoll_pack::compiler::release_sound_registry;
 use atoll_pumpkin::{RunningEngine, SoundClock, SoundContent, Sounds};
 use atoll_types::{ReleaseId, TemplateId};
 
-/// Load sounds from the release's private registry artifact and start its
-/// emitters. Viewers hear them only once the proxy reports the same release
+/// Load sounds from the release's private registry artifact, or from `staged`,
+/// the verified registry of its Java build, and start its emitters. Viewers hear them only once the proxy reports the same release
 /// applied. A release without sounds installs nothing.
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
+    staged: Option<&[u8]>,
     template: Option<TemplateId>,
     map: Option<&ArenaMap>,
 ) -> Result<Option<Sounds>> {
-    let Some(content) = load(active, template)? else {
+    let Some(content) = load(active, staged, template)? else {
         return Ok(None);
     };
     if let Some(map) = map
@@ -42,12 +43,13 @@ pub(crate) fn install(
 
 fn load(
     active: Option<&(View, ReleaseId)>,
+    staged: Option<&[u8]>,
     template: Option<TemplateId>,
 ) -> Result<Option<SoundContent>> {
     let Some((view, release)) = active else {
         return Ok(None);
     };
-    let Some(bytes) = view.artifact(REGISTRY_ARTIFACT) else {
+    let Some(bytes) = view.artifact(REGISTRY_ARTIFACT).or(staged) else {
         return Ok(None);
     };
     let Some(registry) =
@@ -144,8 +146,8 @@ mod tests {
             ..Default::default()
         })
         .await?;
-        assert!(install(&engine, None, Some(template), None)?.is_none());
-        let mut content = load(Some(&pinned), Some(template))?.context("no sounds")?;
+        assert!(install(&engine, None, None, Some(template), None)?.is_none());
+        let mut content = load(Some(&pinned), None, Some(template))?.context("no sounds")?;
         assert_eq!(content.release, Some(pin.release));
         assert!(!content.direct_pack);
         // This bot joins without the proxy that would report its pack. The

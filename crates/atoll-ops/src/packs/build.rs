@@ -3,16 +3,24 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use atoll_content::{AssetHash, ContentId, Key};
-use atoll_kraken::operations::{DiffTarget, PackSnapshot};
+use atoll_kraken::{
+    Kraken,
+    operations::{DiffTarget, PackSnapshot},
+};
 use atoll_pack::{
     compiler::{AssetSource, CompileOptions, CompiledPack, PackLayer, PackManifest, compile},
     host::PreparedBuild,
 };
 use atoll_store::{BlobError, BlobId, BlobStore, Storage, Store};
+use atoll_types::{OperationId, Timestamp};
 use serde_json::json;
 
 use super::*;
-use crate::kraken;
+use crate::{
+    AuditSink, Mode, PrincipalKind,
+    audit::{AuditMetadata, AuditRequest, AuditRow, Outcome},
+    kraken,
+};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -75,18 +83,85 @@ struct CheckResult {
 
 type Parent = Option<(ReleaseId, BlobId)>;
 
+/// The release before this one. Collected releases keep their place in the
+/// history, because their builds still hold the carriers of custom blocks.
+fn parent(cms: &Kraken, release: ReleaseId) -> Result<Option<ReleaseId>, ApiError> {
+    match cms.previous_release(release) {
+        Ok(previous) => Ok(previous),
+        Err(e) if e.code == ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The nearest ancestor with a build. A release without one, for example
+/// because no group followed it, does not end the search: a custom block
+/// must keep its carrier for as long as worlds may contain it.
+///
+/// `reserving` skips builds that a restored release took from an earlier
+/// one, because they lack what the releases in between reserved.
 fn predecessor(
     tx: &impl ReadTransaction,
+    cms: &Kraken,
     scope: &str,
     release: Option<ReleaseId>,
     target: Target,
+    reserving: bool,
 ) -> Result<Parent, ApiError> {
-    let Some(id) = release else { return Ok(None) };
-    match PackHost::inspect(tx, scope, id, target) {
-        Ok((info, _)) => Ok(Some((id, info.manifest))),
-        Err(HostError::NotFound) => Ok(None),
-        Err(e) => Err(e.into()),
+    let (mut next, mut fallback) = (release, None);
+    while let Some(id) = next {
+        match PackHost::inspect(tx, scope, id, target) {
+            Ok((info, _)) => {
+                let found = Some((id, info.manifest));
+                if !reserving || !PackHost::reused(tx, scope, id, target)? {
+                    return Ok(found);
+                }
+                fallback = fallback.or(found);
+            }
+            Err(HostError::NotFound) => {}
+            Err(e) => return Err(e.into()),
+        }
+        next = parent(cms, id)?;
     }
+    Ok(fallback)
+}
+
+/// An earlier release with a build and the same content digest. Library
+/// files are bound by path, so compiling a restored release again could give
+/// it another pack than it had. Releases of its own history come first.
+/// Another environment is asked only while this one has no build yet,
+/// since its builds can use other carriers.
+fn reusable(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    scope: &str,
+    release: ReleaseId,
+    target: Target,
+) -> Result<Option<ReleaseId>, ApiError> {
+    let manifest = cms.release(release)?;
+    let built = PackHost::built(tx, scope, target)?;
+    let same = |id: ReleaseId| match cms.release(id) {
+        Ok(earlier) => Ok(earlier.digest == manifest.digest),
+        Err(e) if e.code == ErrorCode::NotFound => Ok(false),
+        Err(e) => Err(e),
+    };
+    let (mut next, mut own) = (manifest.parent, false);
+    while let Some(id) = next {
+        if built.contains(&id) {
+            own = true;
+            if same(id)? {
+                return Ok(Some(id));
+            }
+        }
+        next = parent(cms, id)?;
+    }
+    if !own {
+        for id in built {
+            if id != release && same(id)? {
+                return Ok(Some(id));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn manifest(store: &Store, id: BlobId) -> Result<PackManifest, ApiError> {
@@ -189,17 +264,171 @@ impl AssetSource for Assets<'_> {
 struct Inputs {
     snapshot: PackSnapshot,
     parent: Option<(ReleaseId, PackManifest)>,
+    /// Build whose carrier table the next one extends.
+    reserved: Option<PackManifest>,
     staged: Option<(HostedRelease, bool)>,
+    /// Build of an earlier release that this one will take, if not staged yet.
+    reusable: Option<HostedRelease>,
 }
 
-fn inputs(ctx: &Context, source: DiffTarget, target: Target) -> Result<Inputs, ApiError> {
-    kraken::actor(ctx)?;
-    let cms = kraken::service(ctx)?;
-    let store = &ctx.service::<WriteServices>()?.store;
-    let scope = &ctx.principal.scope;
-    let (snapshot, base, staged) = store.read(|tx| {
+// Describe the build that exists, or the one that `pack.build` would make.
+fn check(site: &Site, source: DiffTarget, target: Target) -> Result<CheckResult, ApiError> {
+    let source = site.inputs(source, target)?;
+    let p = target.profile();
+    let profile = Profile {
+        target,
+        format: format!("{}.{}", p.pack_format, p.minor),
+        max_bytes: p.max_bytes,
+        max_files: p.max_files,
+        playable: target == pinned(),
+    };
+    let staged = source.staged.as_ref().map(|(info, _)| info);
+    let (summary, diagnostics) = if let Some(info) = staged.or(source.reusable.as_ref()) {
+        let m = manifest(&site.store, info.manifest)?;
+        (Some(summary(&m, source.parent.as_ref())), vec![])
+    } else {
+        let (pack, diagnostics) = compile_inputs(site, &source, target)?;
+        (
+            pack.map(|p| summary(&p.manifest, source.parent.as_ref())),
+            diagnostics,
+        )
+    };
+    Ok(CheckResult {
+        profile,
+        edit_version: source.snapshot.edit_version,
+        pinned: source.staged.is_some(),
+        published: source.staged.is_some_and(|(_, published)| published),
+        summary,
+        diagnostics,
+    })
+}
+
+/// The authorized network whose frozen inputs a build may read.
+struct Site {
+    store: Store,
+    cms: Kraken,
+    scope: String,
+}
+
+impl Site {
+    fn of(ctx: &Context) -> Result<Self, ApiError> {
+        Ok(Self {
+            store: ctx.service::<WriteServices>()?.store.clone(),
+            cms: kraken::service(ctx)?,
+            scope: ctx.principal.scope.clone(),
+        })
+    }
+
+    fn inputs(&self, source: DiffTarget, target: Target) -> Result<Inputs, ApiError> {
+        read_inputs(&self.store, &self.cms, &self.scope, source, target)
+    }
+
+    fn stage(&self, release: ReleaseId, target: Target) -> Result<PreparedBuild, ApiError> {
+        let host = PackHost::new(self.store.clone());
+        let earlier = self
+            .store
+            .read(|tx| Ok(reusable(tx, &self.cms, &self.scope, release, target)?))?;
+        if let Some(earlier) = earlier {
+            return Ok(host.prepare_reuse(&self.scope, earlier, release, target)?);
+        }
+        let source = self.inputs(DiffTarget::Release(release), target)?;
+        let (pack, issues) = compile_inputs(self, &source, target)?;
+        let pack = pack.ok_or_else(|| {
+            let mut err = ApiError::new(
+                ErrorCode::InvalidInput,
+                "Pack validation failed. Check the release for diagnostics.",
+            );
+            err.details = json!({"issues":issues});
+            err
+        })?;
+        Ok(host.prepare_stage(&self.scope, release, &pack)?)
+    }
+}
+
+/// Build and publish the Java pack of a release that a server group follows.
+/// The release has passed Kraken's review, and players cannot join a server
+/// that runs it before its pack is public. An existing build is kept, and a
+/// restored release gets the one its content had before. Each
+/// step commits together with its audit entry.
+pub(crate) fn publish_followed(
+    store: &Store,
+    audit: &dyn AuditSink,
+    network: atoll_types::NetworkId,
+    release: ReleaseId,
+) -> Result<(), ApiError> {
+    let site = Site {
+        store: store.clone(),
+        cms: Kraken::new(store.clone(), network),
+        scope: format!("network:{network}"),
+    };
+    let staged = store.read(|tx| Ok(PackHost::inspect(tx, &site.scope, release, pinned())))?;
+    match staged {
+        Ok((_, true)) => return Ok(()),
+        Ok((_, false)) => {}
+        Err(HostError::NotFound) => {
+            let build = site.stage(release, pinned())?;
+            let row = automatic(&site, release, Stage::NAME)?;
+            store.write(|tx| {
+                build
+                    .commit(tx)?
+                    .ok_or(HostError::Conflict)
+                    .map_err(ApiError::from)?;
+                Ok(audit.access(tx, row)?)
+            })?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let publication = PackHost::new(store.clone()).prepare(&site.scope, release, pinned())?;
+    let row = automatic(&site, release, Publish::NAME)?;
+    store.write(|tx| {
+        publication.commit(tx)?;
+        Ok(audit.access(tx, row)?)
+    })?;
+    Ok(())
+}
+
+// The account that published or rolled back to the release caused the step.
+// The local controller ran it, which the principal kind and surface state.
+fn automatic(
+    site: &Site,
+    release: ReleaseId,
+    operation: &'static str,
+) -> Result<AuditRow, ApiError> {
+    let cause = site.cms.release_audit(release)?;
+    Ok(AuditRow {
+        actor: cause.publisher.to_string(),
+        kind: PrincipalKind::Local,
+        delegation: None,
+        operation: operation.into(),
+        scope: site.scope.clone(),
+        target: release.to_string(),
+        request_id: OperationId::generate(),
+        timestamp: Timestamp::now(),
+        outcome: Outcome::Success,
+        metadata: AuditMetadata {
+            risk: Some(Risk::Write),
+            request: Some(AuditRequest {
+                surface: "automatic".into(),
+                tool: operation.into(),
+                mode: Mode::Apply,
+                params: json!({"release": release, "target": pinned()}),
+            }),
+            ..Default::default()
+        },
+    })
+}
+
+fn read_inputs(
+    store: &Store,
+    cms: &Kraken,
+    scope: &str,
+    source: DiffTarget,
+    target: Target,
+) -> Result<Inputs, ApiError> {
+    let (snapshot, base, reserved, staged, reusable) = store.read(|tx| {
         let snapshot = cms.pack_snapshot(tx, source)?;
-        let base = predecessor(tx, scope, snapshot.base, target)?;
+        let base = predecessor(tx, cms, scope, snapshot.base, target, false)?;
+        let reserved = predecessor(tx, cms, scope, snapshot.base, target, true)?;
         let staged = match source {
             DiffTarget::Release(id) => match PackHost::inspect(tx, scope, id, target) {
                 Ok(pair) => Some(pair),
@@ -208,15 +437,28 @@ fn inputs(ctx: &Context, source: DiffTarget, target: Target) -> Result<Inputs, A
             },
             _ => None,
         };
-        Ok((snapshot, base, staged))
+        let earlier = match (source, &staged) {
+            (DiffTarget::Release(id), None) => reusable(tx, cms, scope, id, target)?,
+            _ => None,
+        };
+        let earlier = earlier
+            .map(|id| PackHost::inspect(tx, scope, id, target).map(|(info, _)| info))
+            .transpose()
+            .map_err(ApiError::from)?;
+        Ok((snapshot, base, reserved, staged, earlier))
     })?;
     let parent = base
         .map(|(id, digest)| manifest(store, digest).map(|m| (id, m)))
         .transpose()?;
+    let reserved = reserved
+        .map(|(_, digest)| manifest(store, digest))
+        .transpose()?;
     Ok(Inputs {
         snapshot,
         parent,
+        reserved,
         staged,
+        reusable,
     })
 }
 
@@ -237,11 +479,10 @@ fn issue(
 }
 
 fn compile_inputs(
-    ctx: &Context,
+    site: &Site,
     inputs: &Inputs,
     target: Target,
 ) -> Result<(Option<CompiledPack>, Vec<Issue>), ApiError> {
-    let store = &ctx.service::<WriteServices>()?.store;
     // Bound the number of expanded asset sets resident in the embedded host.
     static COMPILER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _permit = COMPILER.try_lock().map_err(|_| {
@@ -253,7 +494,7 @@ fn compile_inputs(
     let snapshot = &inputs.snapshot;
     let mut bindings = BTreeMap::new();
     let mut assets = Assets {
-        blobs: store.blobs(),
+        blobs: site.store.blobs(),
         allowed: HashSet::new(),
     };
     for (name, &digest) in &snapshot.artifacts {
@@ -268,7 +509,9 @@ fn compile_inputs(
     }
     // Files registered in this scope's asset library are bound to it as well,
     // by path for model texture references and by hash for direct reads.
-    let library = store.read(|tx| crate::assets::bindings(tx, &ctx.principal.scope))?;
+    let library = site
+        .store
+        .read(|tx| crate::assets::bindings(tx, &site.scope))?;
     for (path, digest) in library {
         if let (Ok(key), Ok(hash)) = (path.parse::<Key>(), digest.to_string().parse::<AssetHash>())
         {
@@ -276,7 +519,7 @@ fn compile_inputs(
             assets.allowed.insert(digest);
         }
     }
-    let content = match kraken::service(ctx)?.hud_content(&snapshot.entries, bindings) {
+    let content = match site.cms.hud_content(&snapshot.entries, bindings) {
         Ok(content) => content,
         Err(e) if e.code == ErrorCode::InvalidInput => {
             let entry = e.details["id"].as_str().and_then(|id| id.parse().ok());
@@ -286,7 +529,7 @@ fn compile_inputs(
         Err(e) => return Err(e),
     };
     let mut options = CompileOptions::new(target);
-    options.previous = inputs.parent.as_ref().map(|(_, m)| &m.allocations);
+    options.previous = inputs.reserved.as_ref().map(|m| &m.allocations);
     let (pack, findings) = match compile(&content, &assets, options) {
         Ok(mut pack) => {
             let issues = std::mem::take(&mut pack.warnings);
@@ -327,34 +570,8 @@ impl ReadOperation for Check {
     async fn execute(&self, ctx: &Context, input: CheckInput) -> Result<CheckResult, ApiError> {
         let ctx = ctx.clone();
         tokio::task::spawn_blocking(move || {
-            let target = input.target;
-            let source = inputs(&ctx, input.source, target)?;
-            let p = target.profile();
-            let profile = Profile {
-                target,
-                format: format!("{}.{}", p.pack_format, p.minor),
-                max_bytes: p.max_bytes,
-                max_files: p.max_files,
-                playable: target == pinned(),
-            };
-            let (summary, diagnostics) = if let Some((info, _)) = &source.staged {
-                let m = manifest(&ctx.service::<WriteServices>()?.store, info.manifest)?;
-                (Some(summary(&m, source.parent.as_ref())), vec![])
-            } else {
-                let (pack, diagnostics) = compile_inputs(&ctx, &source, target)?;
-                (
-                    pack.map(|p| summary(&p.manifest, source.parent.as_ref())),
-                    diagnostics,
-                )
-            };
-            Ok(CheckResult {
-                profile,
-                edit_version: source.snapshot.edit_version,
-                pinned: source.staged.is_some(),
-                published: source.staged.is_some_and(|(_, published)| published),
-                summary,
-                diagnostics,
-            })
+            kraken::actor(&ctx)?;
+            check(&Site::of(&ctx)?, input.source, input.target)
         })
         .await
         .map_err(worker_error)?
@@ -376,17 +593,8 @@ impl Operation for Stage {
 struct Staging(Result<PreparedBuild, ApiError>);
 
 fn stage(ctx: &Context, input: &Selection) -> Result<PreparedBuild, ApiError> {
-    let source = inputs(ctx, DiffTarget::Release(input.release), input.target)?;
-    let (pack, issues) = compile_inputs(ctx, &source, input.target)?;
-    let pack = pack.ok_or_else(|| {
-        let mut err = ApiError::new(
-            ErrorCode::InvalidInput,
-            "Pack validation failed. Check the release for diagnostics.",
-        );
-        err.details = json!({"issues":issues});
-        err
-    })?;
-    Ok(host(ctx)?.prepare_stage(&ctx.principal.scope, input.release, &pack)?)
+    kraken::actor(ctx)?;
+    Site::of(ctx)?.stage(input.release, input.target)
 }
 
 impl Mutation for Stage {
@@ -403,8 +611,10 @@ impl Mutation for Stage {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         kraken::actor(ctx)?;
-        let source = kraken::service(ctx)?.pack_snapshot(tx, DiffTarget::Release(input.release))?;
-        let base = predecessor(tx, &ctx.principal.scope, source.base, input.target)?;
+        let cms = kraken::service(ctx)?;
+        let source = cms.pack_snapshot(tx, DiffTarget::Release(input.release))?;
+        let scope = &ctx.principal.scope;
+        let base = predecessor(tx, &cms, scope, source.base, input.target, true)?;
         Ok(Preview {
             observed: encode((source.digest, base))?,
             impact: Impact {
@@ -439,4 +649,223 @@ impl Mutation for Stage {
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(Check)?;
     registry.register_mutation(Stage)
+}
+
+#[cfg(test)]
+mod tests {
+    use atoll_kraken::{
+        ContentRevision, DraftEdit,
+        builtin::{BLOCK, ITEM},
+    };
+    use atoll_types::{AccountId, NetworkId};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    use super::*;
+    use crate::AuditEvent;
+
+    /// Two plain textures, 16 by 16 pixels.
+    const RED: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mM4ISdHEmIY1TCqYfhqAADkYgQQ6ZuA8QAAAABJRU5ErkJggg==";
+    const BLUE: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mOQkztBEmIY1TCqYfhqAACQUwQQlNl6vgAAAABJRU5ErkJggg==";
+
+    struct Audit;
+
+    impl AuditSink for Audit {
+        fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+            Ok(())
+        }
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        store: Store,
+        network: NetworkId,
+        cms: Kraken,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path()).unwrap();
+            let network = NetworkId::generate();
+            let cms = Kraken::new(store.clone(), network);
+            cms.register_items().unwrap();
+            cms.register_blocks().unwrap();
+            Self {
+                _dir: dir,
+                store,
+                network,
+                cms,
+            }
+        }
+
+        fn scope(&self) -> String {
+            format!("network:{}", self.network)
+        }
+
+        fn item(&self, name: &str) -> ContentRevision {
+            let model =
+                br#"{"parent":"minecraft:item/generated","textures":{"layer0":"demo:coin"}}"#;
+            let path = format!("demo:{name}.json");
+            let hash = crate::assets::bind(&self.store, &self.scope(), &path, model);
+            let payload = json!({"display_name": [{"text": name}], "material": "minecraft:paper",
+                "model": {"path": path, "hash": hash}});
+            let key = format!("demo:{name}").parse().unwrap();
+            self.cms.create(key, ITEM, 1, payload).unwrap()
+        }
+
+        fn block(&self, name: &str) -> ContentRevision {
+            let model = br#"{"parent":"minecraft:block/stone"}"#;
+            let path = format!("demo:{name}.json");
+            let hash = crate::assets::bind(&self.store, &self.scope(), &path, model);
+            let payload = json!({"model": {"path": path, "hash": hash}, "hardness": 1.0,
+                "carrier": "note_block", "collision": "full"});
+            let key = format!("demo:{name}").parse().unwrap();
+            self.cms.create(key, BLOCK, 1, payload).unwrap()
+        }
+
+        fn release(&self, edits: &[DraftEdit]) -> ReleaseId {
+            let author = AccountId::generate();
+            let draft = self.cms.create_draft("dev", "Next", author).unwrap();
+            let draft = self
+                .cms
+                .save_draft(draft.id, draft.edit_version, edits)
+                .unwrap();
+            self.publish(draft)
+        }
+
+        fn restore(&self, release: ReleaseId) -> ReleaseId {
+            self.publish(self.cms.rollback(release, AccountId::generate()).unwrap())
+        }
+
+        fn publish(&self, draft: atoll_kraken::Draft) -> ReleaseId {
+            let candidate = self.cms.submit_draft(draft.id, draft.edit_version).unwrap();
+            self.cms
+                .publish(draft.id, candidate.digest, draft.author)
+                .unwrap()
+                .release
+        }
+
+        fn follow(&self, release: ReleaseId) -> HostedRelease {
+            // Another test may hold the only compiler of this process.
+            while let Err(error) = publish_followed(&self.store, &Audit, self.network, release) {
+                assert_eq!(error.code, ErrorCode::RateLimited, "{error:?}");
+                pause();
+            }
+            let build = self
+                .store
+                .read(|tx| {
+                    let scope = self.scope();
+                    Ok(PackHost::inspect(tx, &scope, release, pinned()))
+                })
+                .unwrap();
+            let (info, published) = build.unwrap();
+            assert!(published && info.release == release);
+            info
+        }
+
+        fn carrier(&self, build: &HostedRelease, block: &ContentRevision) -> Value {
+            let manifest = manifest(&self.store, build.manifest).unwrap();
+            let table = serde_json::to_value(manifest.allocations.blocks.assignments).unwrap();
+            let id = json!(block.id);
+            let mut rows = table.as_array().unwrap().iter();
+            rows.find(|row| row["id"] == id).unwrap()["slot"].clone()
+        }
+    }
+
+    // Free carriers go to blocks in ID order, so IDs must differ in time.
+    fn pause() {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+
+    #[test]
+    fn a_restored_release_gets_the_pack_it_had() {
+        let f = Fixture::new();
+        let bind = |png: &str| {
+            let bytes = STANDARD.decode(png).unwrap();
+            crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &bytes);
+        };
+        bind(RED);
+        let first = f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
+        let a = f.follow(first);
+        // The same path now holds another file.
+        bind(BLUE);
+        let second = f.release(&[DraftEdit::Pin(f.item("gem").reference())]);
+        let b = f.follow(second);
+        assert_ne!(a.packs, b.packs);
+
+        let restored = f.restore(first);
+        assert_ne!(restored, first);
+        // The check describes that pack too, not one from today's files.
+        let site = Site {
+            store: f.store.clone(),
+            cms: f.cms.clone(),
+            scope: f.scope(),
+        };
+        let report = check(&site, DiffTarget::Release(restored), pinned()).unwrap();
+        assert!(!report.pinned && report.diagnostics.is_empty());
+        assert_eq!(report.summary.unwrap().packs, a.packs);
+        let again = f.follow(restored);
+        assert_eq!(again.packs, a.packs);
+        // Retention keeps the release whose build this one took over.
+        let sources = f
+            .store
+            .read(|tx| Ok(PackHost::sources(tx, &f.scope(), &[restored].into())))
+            .unwrap();
+        assert_eq!(sources.unwrap(), [first].into());
+        assert_eq!((again.manifest, again.registry), (a.manifest, a.registry));
+        let host = PackHost::new(f.store.clone());
+        assert!(host.open(a.packs[0].pack.blake3).unwrap().is_some());
+        // Changed content is compiled with the current files again.
+        let row = f.item("ticket");
+        let next = f.follow(f.release(&[DraftEdit::Pin(row.reference())]));
+        assert_ne!(next.packs, a.packs);
+    }
+
+    #[test]
+    fn a_block_keeps_its_carrier_across_releases_without_a_build() {
+        let f = Fixture::new();
+        let texture = STANDARD.decode(RED).unwrap();
+        crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &texture);
+        // A table built anew would hand the first carrier to the older ID.
+        let tile = f.block("tile");
+        pause();
+        let lamp = f.block("lamp");
+        let first = f.release(&[DraftEdit::Pin(lamp.reference())]);
+        let before = f.carrier(&f.follow(first), &lamp);
+        // Nobody follows these releases, so they have no build.
+        f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
+        f.release(&[DraftEdit::Pin(f.item("gem").reference())]);
+        // Collection removes them and the first one, but not its table.
+        let policy = atoll_kraken::retention::RetentionPolicy {
+            keep_releases: 1,
+            keep_revisions: 1,
+            pinned: Default::default(),
+        };
+        let plan = f.cms.plan_retention(&policy).unwrap();
+        assert_eq!(plan.releases.len(), 2);
+        f.cms.apply_retention(&policy, plan.digest).unwrap();
+        assert!(f.cms.release(first).is_err());
+        let next = f.follow(f.release(&[DraftEdit::Pin(tile.reference())]));
+        assert_eq!(f.carrier(&next, &lamp), before);
+        assert_ne!(f.carrier(&next, &tile), before);
+    }
+
+    #[test]
+    fn a_restored_build_does_not_hide_later_carriers() {
+        let f = Fixture::new();
+        let brick = f.block("brick");
+        pause();
+        let lamp = f.block("lamp");
+        pause();
+        let tile = f.block("tile");
+        let first = f.release(&[DraftEdit::Pin(lamp.reference())]);
+        f.follow(first);
+        let second = f.follow(f.release(&[DraftEdit::Pin(tile.reference())]));
+        let before = [&lamp, &tile].map(|block| f.carrier(&second, block));
+        f.follow(f.restore(first));
+        // The tile returns together with a block that has an older ID.
+        let edits = [&brick, &tile].map(|row| DraftEdit::Pin(row.reference()));
+        let next = f.follow(f.release(&edits));
+        assert_eq!([&lamp, &tile].map(|block| f.carrier(&next, block)), before);
+    }
 }

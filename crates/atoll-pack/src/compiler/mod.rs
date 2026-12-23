@@ -329,6 +329,20 @@ pub fn compile(
     )?);
     let mut output = render::Renderer::new(content, blobs, &profile, plan);
     output.generate()?;
+    let unknown = content.check_hitbox_bones(&output.bones);
+    if !unknown.is_empty() {
+        return Err(CompileError {
+            diagnostics: unknown
+                .into_iter()
+                .map(|d| Diagnostic {
+                    severity: d.severity,
+                    code: DiagnosticCode::Content(d.code),
+                    path: d.path,
+                    message: d.message,
+                })
+                .collect(),
+        });
+    }
     output.merge(options.overlays)?;
     warnings.append(&mut output.warnings);
     archive::package(output, &options, &selected, warnings).map_err(Into::into)

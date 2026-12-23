@@ -383,25 +383,25 @@ async fn acceptance() -> Result<()> {
         .join(instance.assignment.id.to_string());
     drop(socket);
 
-    // The configuration is present, but its required content is not. Fail
-    // before acquiring a world writer and recover only on a fresh generation.
+    // The node cannot provision the pinned content. Fail before starting a
+    // process or acquiring a world writer, and recover on a fresh generation.
+    // It replaces the hand-written content section with its own.
     let cold = &instance.assignment;
     let _cold = Attempt(instance_root.join(cold.generation.to_string()));
-    let failed = host.until(Phase::Failed).await?;
-    ensure!(failed.transitions.last().is_some_and(
-        |t| t.reason == "startup_failed" && t.outcome == Some(RuntimeOutcome::StartupFailed)
-    ));
-    ensure!(!failed.transitions.iter().any(|t| t.phase == Phase::Ready));
     let runtime_data = instance_root.join("data");
+    let obstacle = runtime_data.join("kraken-cache-v1");
+    fs::create_dir_all(&runtime_data)?;
+    fs::write(&obstacle, [])?;
+    let failed = host.until(Phase::Failed).await?;
+    ensure!(
+        failed
+            .transitions
+            .last()
+            .is_some_and(|t| t.reason == "content_staging_failed")
+    );
+    ensure!(!failed.transitions.iter().any(|t| t.phase == Phase::Ready));
     ensure!(!runtime_data.join("world").try_exists()?);
-    fs::rename(
-        runtime_data.join("kraken-cache-v1"),
-        data.join("empty-cache"),
-    )?;
-    fs::rename(
-        staging.join("kraken-cache-v1"),
-        runtime_data.join("kraken-cache-v1"),
-    )?;
+    fs::remove_file(&obstacle)?;
     host.reconcile(cold).await?;
     let assignment = check_failures(&mut host, &instance_root).await?;
     let _attempt = Attempt(instance_root.join(assignment.generation.to_string()));
@@ -489,7 +489,7 @@ async fn acceptance() -> Result<()> {
             None,
         )
         .await?;
-        let native = native_map::publish(&store, runtime, &checkpoint, |_| Ok(None))?;
+        let native = native_map::publish(&store, runtime, &checkpoint)?;
         managed_arena(
             &mut host,
             data,

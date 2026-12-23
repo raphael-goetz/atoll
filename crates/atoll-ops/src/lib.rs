@@ -19,6 +19,7 @@ pub mod chat;
 mod context;
 pub mod control;
 pub mod discord;
+pub mod follow;
 mod hooks;
 mod hud;
 pub mod hud_live;

@@ -17,10 +17,11 @@ pub const ASSISTANT_MODES: [(&str, &str); 3] =
 
 /// Content families the assistant can draft to completion on a host today.
 ///
-/// Mobs need a rigged model entry, which needs an uploaded asset, and menus
-/// need a schema no operation installs yet, so neither is offered: a kind in
-/// this list must be able to end in a staged, valid draft.
-pub const ASSISTANT_KINDS: &[(&str, &str)] = &[("item", "Item")];
+/// A kind in this list must be able to end in a staged, valid draft with what
+/// a staff member can do in the product. A menu may first need its schema or
+/// a released item; the host then says so before the model is called. Mobs
+/// are not offered: nothing creates the rigged model entry they need.
+pub const ASSISTANT_KINDS: &[(&str, &str)] = &[("item", "Item"), ("menu", "Menu")];
 
 /// A validated content proposal, shown before it is staged.
 #[derive(Clone, Debug, PartialEq)]
@@ -396,7 +397,8 @@ mod tests {
 
     #[test]
     fn only_kinds_that_can_finish_are_offered() {
-        assert_eq!(ASSISTANT_KINDS, [("item", "Item")]);
+        // No operation or editor creates the rigged model entry of a mob.
+        assert_eq!(ASSISTANT_KINDS, [("item", "Item"), ("menu", "Menu")]);
     }
 
     #[test]

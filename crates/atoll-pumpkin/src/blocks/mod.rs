@@ -102,7 +102,7 @@ pub(crate) struct BlockRuntime {
     path: PathBuf,
 }
 
-fn resolve_state(name: &str, selector: &str) -> Option<BlockStateId> {
+pub(crate) fn resolve_state(name: &str, selector: &str) -> Option<BlockStateId> {
     let block = Block::from_name(name)?;
     let properties = selector
         .split(',')
@@ -188,7 +188,7 @@ impl BlockRuntime {
         resolve_state(name, selector)
     }
 
-    fn stored(&self, position: &BlockPos) -> Option<StoredBlock> {
+    pub(crate) fn stored(&self, position: &BlockPos) -> Option<StoredBlock> {
         let (chunk, local) = split(position)?;
         self.chunks().get(&chunk)?.get(local).cloned()
     }
@@ -202,7 +202,7 @@ impl BlockRuntime {
 
     /// Validate an edit against the current revision, then perform the
     /// physical write. The guard commits the sidecar under the chunk lock.
-    fn write(
+    pub(crate) fn write(
         &self,
         world: &Arc<World>,
         position: BlockPos,
@@ -303,6 +303,11 @@ impl BlockWriteGuard for BlockRuntime {
 pub(crate) struct Slot(std::sync::OnceLock<Arc<BlockRuntime>>);
 
 impl Slot {
+    /// The installed runtime, if the world has custom blocks.
+    pub(crate) fn runtime(&self) -> Option<Arc<BlockRuntime>> {
+        self.0.get().cloned()
+    }
+
     /// Persist the sidecar before the world is published. No-op without blocks.
     pub(crate) fn save(&self) -> Result<(), EngineError> {
         self.0.get().map_or(Ok(()), |runtime| runtime.save())

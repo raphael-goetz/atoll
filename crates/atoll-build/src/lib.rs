@@ -2,7 +2,11 @@
 //! Bind authenticated accounts to verified Java UUIDs before issuing visits.
 //! Call Project::evict_idle periodically, including after the last visit.
 
+pub mod apply;
+mod bulk;
+pub mod edit;
 mod host;
+pub mod journal;
 #[cfg(test)]
 mod tests;
 
@@ -14,6 +18,7 @@ use atoll_store::{Storage, Store};
 use atoll_world::{WorkspaceGrant, WorldError};
 use uuid::Uuid;
 
+pub use atoll_pumpkin::state_from_name;
 pub use host::Project;
 
 /// Independent project settings. Terrain capabilities are fixed while the
@@ -68,6 +73,34 @@ pub enum Error {
     /// Target must be a loaded in-bounds block and the state must be valid.
     #[error("invalid or unloaded block")]
     Block,
+    /// A bulk edit was refused before it wrote anything.
+    #[error(transparent)]
+    Edit(#[from] edit::EditError),
+    /// The builder cancelled a bulk edit. The world is as it was before.
+    #[error("edit cancelled")]
+    Cancelled,
+    /// A bulk edit stopped early and was taken back, but some places held
+    /// something the edit never wrote. They stay as they are.
+    #[error("{cause}; places left alone because they had changed: {}", .conflicts.len())]
+    RolledBack {
+        /// Why it stopped.
+        cause: Box<Error>,
+        /// What the rollback left alone.
+        conflicts: Vec<edit::Conflict>,
+    },
+    /// The world holds the whole edit, but the history does not: nobody can
+    /// undo it.
+    #[error("the edit is in the world but could not be entered into the history: {0}")]
+    Unrecorded(Box<Error>),
+    /// The history has no such edit, or it is not in a state for this.
+    #[error("no such edit to undo or redo")]
+    NoSuchEdit,
+    /// The edit index failed.
+    #[error(transparent)]
+    Index(#[from] atoll_store::Error),
+    /// A journal record failed.
+    #[error(transparent)]
+    Record(#[from] atoll_store::BlobError),
     /// Catalog failure.
     #[error(transparent)]
     World(#[from] WorldError),
@@ -126,6 +159,7 @@ pub struct Visit {
     roster: Arc<host::Roster>,
     id: Uuid,
     access: Arc<Access>,
+    bulk: Arc<bulk::Bulk>,
 }
 
 impl Visit {
@@ -151,6 +185,7 @@ impl Visit {
         Ok(Edit {
             engine: self.engine.clone(),
             access: self.access.clone(),
+            bulk: self.bulk.clone(),
         })
     }
 }
@@ -166,6 +201,7 @@ impl Drop for Visit {
 pub struct Edit {
     engine: Arc<RunningEngine>,
     access: Arc<Access>,
+    bulk: Arc<bulk::Bulk>,
 }
 
 impl Edit {

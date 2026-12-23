@@ -32,6 +32,7 @@
 //! # }
 //! ```
 
+mod interactions;
 mod items;
 mod session;
 mod terrain;
@@ -52,6 +53,7 @@ use tokio::{
 use uuid::Uuid;
 
 pub use atoll_wire::PROTOCOL_VERSION;
+pub use interactions::InteractionChange;
 
 /// Player identity and connection settings.
 #[derive(Clone, Debug)]
@@ -246,6 +248,14 @@ pub enum BotEvent {
         /// Anchor coordinates.
         position: [f64; 3],
     },
+    /// An entity other than a player or an item display entered view, such as
+    /// a mob, a dropped item or a projectile.
+    OtherSpawned {
+        /// Entity ID within this world.
+        entity_id: i32,
+        /// Vanilla entity key without namespace, such as `slime`.
+        kind: &'static str,
+    },
     /// Item display fields changed.
     DisplayData {
         /// Entity ID within this world.
@@ -253,6 +263,8 @@ pub enum BotEvent {
         /// Fields present in the update.
         data: atoll_wire::DisplayData,
     },
+    /// A clickable box of an actor entered view, changed its size or moved.
+    Interaction(InteractionChange),
     /// The server released these entity IDs.
     EntitiesRemoved(Vec<i32>),
     /// The server changed this client's game mode (0 survival, 1 creative,

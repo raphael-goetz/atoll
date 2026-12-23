@@ -1,4 +1,8 @@
-use std::{collections::HashMap, net::SocketAddr, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    time::Duration,
+};
 
 use atoll_wire::{
     ConfigPacket, FrameReader, FrameWriter, LoginPacket, PlayPacket, WireError, decode_config,
@@ -12,7 +16,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION};
+use crate::{Bot, BotError, BotEvent, BotOptions, InteractionChange, PROTOCOL_VERSION};
 
 type Input = Box<dyn AsyncRead + Send + Sync + Unpin>;
 type Output = Box<dyn AsyncWrite + Send + Sync + Unpin>;
@@ -216,6 +220,7 @@ struct Play {
     auto_respawn: bool,
     first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
+    interactions: HashSet<i32>,
 }
 
 impl Play {
@@ -238,6 +243,7 @@ impl Play {
             auto_respawn: true,
             first_batch: watch::Sender::new(None),
             players: HashMap::new(),
+            interactions: HashSet::new(),
         }
     }
 
@@ -302,6 +308,7 @@ impl Play {
         loop {
             self.loaded = false;
             self.players.clear();
+            self.interactions.clear();
             (self.yaw, self.pitch) = (0.0, 0.0);
             self.configure(reader).await?;
             let mut login_id = None;
@@ -524,13 +531,22 @@ impl Play {
                 entity_id,
                 position,
             } => {
+                if self.interactions.contains(&entity_id) {
+                    self.emit(BotEvent::Interaction(InteractionChange::Moved(
+                        entity_id, position,
+                    )));
+                }
                 self.track(entity_id, |_| position);
             }
             PlayPacket::EntitiesRemoved(ids) => {
                 for id in &ids {
                     self.players.remove(id);
+                    self.interactions.remove(id);
                 }
                 self.emit(BotEvent::EntitiesRemoved(ids));
+            }
+            PlayPacket::OtherSpawned { entity_id, kind } => {
+                self.emit(BotEvent::OtherSpawned { entity_id, kind });
             }
             PlayPacket::DisplaySpawned {
                 entity_id,
@@ -544,6 +560,22 @@ impl Play {
             PlayPacket::DisplayData { entity_id, data } => {
                 self.emit(BotEvent::DisplayData { entity_id, data });
             }
+            PlayPacket::InteractionSpawned {
+                entity_id,
+                position,
+            } => {
+                self.interactions.insert(entity_id);
+                self.emit(BotEvent::Interaction(InteractionChange::Spawned(
+                    entity_id, position,
+                )));
+            }
+            PlayPacket::InteractionData {
+                entity_id,
+                width,
+                height,
+            } => self.emit(BotEvent::Interaction(InteractionChange::Sized(
+                entity_id, width, height,
+            ))),
             PlayPacket::Login { .. } | PlayPacket::StartConfiguration => {
                 return Err(WireError::Invalid("unexpected play transition").into());
             }

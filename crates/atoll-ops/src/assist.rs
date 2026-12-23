@@ -405,7 +405,7 @@ impl Operation for Configure {
     type Output = Configured;
     const NAME: &'static str = "moderation.assist.configure";
     const SUMMARY: &'static str = "Turn AI moderation assist on or off";
-    const DESCRIPTION: &'static str = "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence, which is withdrawn when the address of the provider changes. Turning it on clears an automatic pause after a spent budget or a provider failure.";
+    const DESCRIPTION: &'static str = "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence, which is withdrawn when the address or kind of the provider changes. Turning it on clears an automatic pause after a spent budget or a provider failure.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = MANAGE;
     const IDEMPOTENT: bool = true;

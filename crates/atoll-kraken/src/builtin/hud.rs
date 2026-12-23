@@ -5,7 +5,7 @@ use atoll_store::Storage;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{BLOCK, FONT, HUD, ITEM, SOUND, SOUND_EMITTER, content};
+use super::{PACK_SCHEMAS, content};
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
 pub(super) fn font_dependencies(id: ContentId, payload: &Value) -> Result<Vec<Dependency>> {
@@ -34,10 +34,6 @@ impl<S: Storage> Kraken<S> {
         graph: &BTreeMap<ContentId, RevisionMetadata>,
         assets: BTreeMap<Key, AssetHash>,
     ) -> Result<ContentSet> {
-        self.frozen_content(
-            graph,
-            assets,
-            &[FONT, HUD, BLOCK, ITEM, SOUND, SOUND_EMITTER],
-        )
+        self.frozen_content(graph, assets, &PACK_SCHEMAS)
     }
 }

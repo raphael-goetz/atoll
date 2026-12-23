@@ -170,6 +170,16 @@ pub(super) async fn rollouts(registry: &Registry, auth: Authenticator) {
     let mut previous = std::collections::BTreeSet::new();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        // Groups that follow a Kraken environment get its current release
+        // as a new revision and a rolling deploy, which the pass below drives.
+        match atoll_ops::follow::follow_content(registry, &context).await {
+            Ok(errors) => {
+                for (id, error) in &errors {
+                    tracing::warn!(group=%id, code=?error.code, "Content release not followed, inspect group.get");
+                }
+            }
+            Err(error) => tracing::warn!(code=?error.code, "Content follow pass failed, retrying"),
+        }
         match atoll_ops::control::advance_rollouts(registry, &context).await {
             Ok(errors) => {
                 for (id, error) in &errors {

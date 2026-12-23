@@ -11,16 +11,22 @@ publish.workspace = true
 atoll-ops.workspace = true
 atoll-pumpkin.workspace = true
 atoll-store.workspace = true
+atoll-types.workspace = true
 atoll-world.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 atoll-testkit.workspace = true
+flate2.workspace = true
 md5.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
