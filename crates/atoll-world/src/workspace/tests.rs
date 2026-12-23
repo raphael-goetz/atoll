@@ -441,6 +441,61 @@ fn a_session_whose_last_save_did_not_finish_waits_for_a_decision() -> Result {
 }
 
 #[test]
+fn a_new_host_retires_the_writers_of_its_scope_that_no_save_waits_for() -> Result {
+    let temp = tempfile::tempdir()?;
+    let maps = MapStore::new(Store::open(temp.path())?);
+    let first = maps.stage_new(Generator::Flat)?;
+    let killed = create(&maps, &first)?.id;
+    let session = maps.open_workspace(SCOPE, killed, "main")?;
+    assert_eq!(maps.retire_writers("network:other")?, []);
+    let metadata = maps.metadata(first.id())?;
+    let change = || maps.update_metadata(SCOPE, killed, "main", first.id(), &metadata);
+    assert!(matches!(change(), Err(WorldError::InUse { .. })));
+
+    // A save that has begun is not decided by a restart.
+    maps.begin_close(&session, "build-a")?;
+    assert_eq!(maps.retire_writers(SCOPE)?, []);
+    assert!(matches!(change(), Err(WorldError::Unsaved { .. })));
+    let error = atoll_types::ApiError::from(change().unwrap_err());
+    assert!(error.message.contains("build.abandon"), "{error:?}");
+
+    maps.close_workspace(&session)?;
+    let session = maps.open_workspace(SCOPE, killed, "main")?;
+    assert_eq!(
+        maps.retire_writers(SCOPE)?,
+        [(killed, "main".to_owned(), session.generation())]
+    );
+    change()?;
+    Ok(())
+}
+
+#[test]
+fn only_the_checkpoint_that_the_receipt_names_is_kept() -> Result {
+    let temp = tempfile::tempdir()?;
+    let control = temp.path().join(".atoll");
+    let newest = BlobId::digest(b"newest").to_string();
+    for name in [newest.as_str(), "older", ".tmp123"] {
+        fs::create_dir_all(control.join("checkpoints").join(name).join("region"))?;
+    }
+    let left = || -> Result<Vec<_>> {
+        Ok(fs::read_dir(control.join("checkpoints"))?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect::<std::io::Result<_>>()?)
+    };
+    // Without a receipt nobody knows which one is the newest.
+    assert!(crate::drop_old_checkpoints(temp.path()).is_err());
+    assert_eq!(left()?.len(), 3);
+    fs::write(control.join("generation"), "4")?;
+    fs::write(
+        control.join("CURRENT"),
+        format!("generation = 4\ndigest = \"{newest}\"\n"),
+    )?;
+    crate::drop_old_checkpoints(temp.path())?;
+    assert_eq!(left()?, [newest.as_str()]);
+    Ok(())
+}
+
+#[test]
 fn a_world_is_nearly_full_before_it_cannot_be_saved() -> Result {
     let temp = tempfile::tempdir()?;
     let world = temp.path();

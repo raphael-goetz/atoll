@@ -30,7 +30,6 @@ use crate::{
         Clipboard, Conflict, EditError, Limits, Mask, Omitted, Operation, Pattern, PhysicsPolicy,
         Plan, Prepared, Revision, Selection, Transform, schematic_from_clipboard,
     },
-    journal::current,
     syntax,
 };
 
@@ -38,6 +37,9 @@ use crate::{
 const WAITING: Duration = Duration::from_secs(60);
 /// How long the result of a run can be read.
 const REMEMBERED: Duration = Duration::from_secs(600);
+/// Worlds that may be open only because of one account's plans and exports.
+/// Without this, one account could take every place of the host.
+const PLANNED: usize = 2;
 /// Admitted edits of one caller that have not started. They hold every changed
 /// block, so a further one is refused. One that is admitted has an audit
 /// record or gets it at this moment, so none of them may make room.
@@ -75,6 +77,13 @@ pub(super) struct Wanted {
 
 fn owner(caller: &Principal) -> (String, String) {
     (caller.scope.clone(), caller.id.clone())
+}
+
+fn stopping() -> ApiError {
+    ApiError::new(
+        ErrorCode::Unavailable,
+        "This network is stopping and takes no more edits",
+    )
 }
 
 fn unknown_run() -> ApiError {
@@ -308,6 +317,10 @@ impl BuildNetwork {
         let run = OperationId::generate();
         let caller = owner(caller);
         let mut runs = locked(&self.runs);
+        // Under this lock, so that a host that stops finds every run.
+        if self.is_stopping() {
+            return Err(stopping());
+        }
         let waiting = runs
             .values()
             .filter(|run| run.caller == caller && matches!(run.phase, Phase::Waiting(..)))
@@ -438,12 +451,79 @@ impl BuildNetwork {
         })
     }
 
-    /// Open a project for a caller who is not in it. Blocks.
-    fn enter(&self, caller: &Principal, project: &ProjectRef) -> Result<Edit, ApiError> {
-        let project = self.project(caller, project).map_err(api_error)?;
-        Handle::current()
-            .block_on(project.edit(caller.clone()))
-            .map_err(api_error)
+    /// Open a project for a caller who is not in it, `only` for a plan or an
+    /// export, which nobody else notices. Blocks.
+    fn enter(
+        &self,
+        caller: &Principal,
+        project: &ProjectRef,
+        only: bool,
+    ) -> Result<Edit, ApiError> {
+        if self.is_stopping() {
+            return Err(stopping());
+        }
+        let key = Key {
+            scope: caller.scope.clone(),
+            project: project.clone(),
+        };
+        let world = self.project(caller, project).map_err(api_error)?;
+        // Asked before the world opens, because that claims the branch.
+        if !self.builds(caller, project).map_err(api_error)? {
+            return Err(api_error(Error::Forbidden));
+        }
+        let handle = Handle::current();
+        let opens = only && !handle.block_on(world.is_open());
+        if opens {
+            self.plan(caller, &key)?;
+        }
+        let edit = handle.block_on(world.edit(caller.clone()));
+        if opens && !handle.block_on(world.is_open()) {
+            self.in_use(&key);
+        }
+        edit.map_err(api_error)
+    }
+
+    /// Note that a plan is about to open a world, or refuse it.
+    fn plan(&self, caller: &Principal, key: &Key) -> Result<(), ApiError> {
+        let caller = owner(caller);
+        let mut projects = locked(&self.projects);
+        let open = projects
+            .iter()
+            .filter(|(known, entry)| *known != key && entry.planned.as_ref() == Some(&caller))
+            .count();
+        if open >= PLANNED {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                format!(
+                    "{open} projects are open only because of your plans. Start one of those edits, or try again in about a minute"
+                ),
+            ));
+        }
+        if let Some(entry) = projects.get_mut(key) {
+            entry.planned = Some(caller);
+        }
+        Ok(())
+    }
+
+    /// Note that a world is not open only because of a plan.
+    pub(super) fn in_use(&self, key: &Key) {
+        if let Some(entry) = locked(&self.projects).get_mut(key) {
+            entry.planned = None;
+        }
+    }
+
+    /// Writer generation of a project's world, if it is open here. Blocks.
+    fn live(&self, key: &Key) -> Result<Option<u64>, ApiError> {
+        let open = locked(&self.projects)
+            .get(key)
+            .map(|entry| entry.project.clone());
+        match open {
+            Some(open) if Handle::current().block_on(open.is_open()) => Ok(MapStore::new(
+                self.store.clone(),
+            )
+            .writer_generation(&key.scope, key.project.map, &key.project.branch)?),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -465,7 +545,7 @@ impl BuildHost for BuildNetwork {
         action: BuildAction,
         admit: bool,
     ) -> Result<PreparedRun, ApiError> {
-        let edit = self.enter(caller, project)?;
+        let edit = self.enter(caller, project, !admit)?;
         let handle = Handle::current();
         let (step, revision, effect) = match action {
             BuildAction::Edit {
@@ -515,7 +595,12 @@ impl BuildHost for BuildNetwork {
         Ok(PreparedRun {
             // A plan holds nothing: its apply checks the world again.
             run: if admit {
-                Some(self.keep(caller, edit, step)?)
+                let run = self.keep(caller, edit, step)?;
+                self.in_use(&Key {
+                    scope: caller.scope.clone(),
+                    project: project.clone(),
+                });
+                Some(run)
             } else {
                 None
             },
@@ -531,7 +616,7 @@ impl BuildHost for BuildNetwork {
         area: Area,
         origin: [i32; 3],
     ) -> Result<ExportedArea, ApiError> {
-        let edit = self.enter(caller, project)?;
+        let edit = self.enter(caller, project, true)?;
         let copied = Handle::current()
             .block_on(edit.copy(selection(area), Mask::Any, origin, Arc::default()))
             .map_err(api_error)?;
@@ -566,17 +651,7 @@ impl BuildHost for BuildNetwork {
             scope: caller.scope.clone(),
             project: project.clone(),
         };
-        let open = locked(&self.projects)
-            .get(&key)
-            .map(|entry| entry.project.clone());
-        let live = match open {
-            Some(open) if Handle::current().block_on(open.is_open()) => {
-                MapStore::new(self.store.clone())
-                    .writer_generation(&key.scope, project.map, &project.branch)
-                    .map_err(ApiError::from)?
-            }
-            _ => None,
-        };
+        let live = self.live(&key)?;
         let branch = (key.scope, project.map.to_string(), project.branch.clone());
         let rows = self
             .store
@@ -585,7 +660,7 @@ impl BuildHost for BuildNetwork {
         Ok(rows
             .into_iter()
             .filter(|(_, row)| row.actor == caller.id)
-            .filter_map(|(number, row)| Some(entry((number, current(row, live)?))))
+            .filter_map(|(number, row)| Some(entry((number, edits::current(row, live)?))))
             .collect())
     }
 
@@ -611,6 +686,19 @@ impl BuildHost for BuildNetwork {
                 .unwrap_or(note.folder),
             at: note.at,
         })
+    }
+
+    fn open_generation(&self, scope: &str, project: &ProjectRef) -> Result<Option<u64>, ApiError> {
+        self.live(&Key {
+            scope: scope.into(),
+            project: project.clone(),
+        })
+    }
+
+    fn waits(&self, run: OperationId) -> bool {
+        locked(&self.runs)
+            .get(&run)
+            .is_some_and(|run| matches!(run.phase, Phase::Waiting(..)))
     }
 
     fn run(&self, caller: &Principal, run: OperationId) -> Result<RunState, ApiError> {

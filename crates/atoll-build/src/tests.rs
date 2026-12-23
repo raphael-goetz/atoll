@@ -817,6 +817,67 @@ async fn an_unfinished_edit_is_taken_back_before_the_last_save() -> Result {
     Ok(())
 }
 
+/// Prints how long a save stops the game. Run it alone, with
+/// `--ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "a measurement, not a check"]
+async fn measure_a_save() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Plain", Generator::Void)?;
+    let host = fixture.host(map, Physics::default());
+    let edit = host.edit(writer()).await?;
+    let instances = fixture.root.path().join("instances");
+    let session = std::fs::read_dir(instances)?.next().ok_or("no session")??;
+    let regions = session.path().join("instance/world/filler");
+    std::fs::create_dir_all(&regions)?;
+    // Files of the size of a full region. A save copies and hashes bytes and
+    // reads nothing else in them, so noise stands for chunks.
+    const REGION: usize = 8 << 20;
+    let mut noise = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut written = 0;
+    for size in [8_usize, 64, 256, 512] {
+        while written < size << 20 {
+            let bytes: Vec<u8> = (0..REGION / 8)
+                .flat_map(|_| {
+                    noise ^= noise << 13;
+                    noise ^= noise >> 7;
+                    noise ^= noise << 17;
+                    noise.to_le_bytes()
+                })
+                .collect();
+            std::fs::write(regions.join(written.to_string()), bytes)?;
+            written += REGION;
+        }
+        for _ in 0..2 {
+            // The longest time that a command waited for its tick.
+            let engine = edit.engine.clone();
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop = done.clone();
+            let clock = tokio::spawn(async move {
+                let mut longest = Duration::ZERO;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let start = Instant::now();
+                    if let Ok(receipt) = engine.commands().try_enqueue(|_| ()) {
+                        let _ = receipt.wait().await;
+                    }
+                    longest = longest.max(start.elapsed());
+                }
+                longest
+            });
+            let start = Instant::now();
+            host.save().await?;
+            let whole = start.elapsed();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            println!(
+                "measured: {size} MiB, whole save {whole:?}, the game stood still for {:?}",
+                clock.await?
+            );
+        }
+    }
+    drop(edit);
+    Ok(())
+}
+
 /// Prints how long a large edit makes the game wait. Run it alone, with
 /// `--ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

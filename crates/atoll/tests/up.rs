@@ -238,19 +238,23 @@ impl Network {
         Ok(originals)
     }
 
-    async fn shutdown(mut self) -> Result<()> {
+    async fn shutdown(self) -> Result<()> {
+        ensure!(self.stop().await?.success());
+        Ok(())
+    }
+
+    /// Interrupt the network and wait until all its processes are gone.
+    async fn stop(mut self) -> Result<std::process::ExitStatus> {
         let system = processes();
         let pid = self.pid();
         let owned = tree(&system, pid);
         let process = system.process(pid).context("up exited prematurely")?;
         assert_eq!(process.kill_with(Signal::Interrupt), Some(true));
-        ensure!(
-            timeout(WAIT, self.0.wait())
-                .await
-                .context("draining up")??
-                .success()
-        );
-        confirm_exit(&owned).await
+        let status = timeout(WAIT, self.0.wait())
+            .await
+            .context("draining up")??;
+        confirm_exit(&owned).await?;
+        Ok(status)
     }
 }
 
@@ -2814,6 +2818,26 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
     answer(mason, "build undo", "Edit 1 undone: 3 changes").await?;
     blocks(carver, area, |state| state == 0).await?;
 
+    // Both left a record in the audit log, in the name of the account.
+    let audit = async |operation: &str| -> Result<Vec<Value>> {
+        let filter = json!({"operation": operation, "actor": builders[0].0});
+        let page = staff.read::<Value>("audit.query", &filter).await?.output;
+        Ok(page["items"].as_array().cloned().unwrap_or_default())
+    };
+    let mut fills = audit("build.edit").await?;
+    fills.retain(|row| row["metadata"]["request"]["surface"] == "game");
+    ensure!(fills.len() == 1, "{fills:?}");
+    ensure!(fills[0]["outcome"] == "success", "{fills:?}");
+    ensure!(fills[0]["target"] == map, "{fills:?}");
+    let params = &fills[0]["metadata"]["request"]["params"];
+    ensure!(
+        params["kind"] == "fill" && params["changed"] == 3 && params["branch"] == "main",
+        "{params}"
+    );
+    for operation in ["build.open", "build.undo"] {
+        ensure!(audit(operation).await?.len() == 1, "{operation}");
+    }
+
     // The same project through the API, with the same history.
     let mason_api = &builders[0].1;
     let edit = json!({"map": map, "edit": {"action": "fill", "pattern": "stone",
@@ -2872,7 +2896,9 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
     }
     stranger.disconnect().await?;
     network.shutdown().await?;
-    let (network, ready) = Network::start(data.path(), true).await?;
+    let log = tempfile::NamedTempFile::new()?;
+    let output = Stdio::from(log.reopen()?);
+    let (network, ready) = Network::start_logged(data.path(), true, &[], output).await?;
     let owner = ready.studio(&password).await?;
     let staff = owner.clone().with_scope(scope.clone());
     let mut bots = Vec::new();
@@ -2984,9 +3010,26 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
         answer(carver, &corner, "Corner").await?;
     }
     answer(carver, "build fill glass", "Done: 1 change,").await?;
-
     for bot in bots {
         bot.disconnect().await?;
     }
-    network.shutdown().await
+
+    // The world cannot be saved any more, because it seems to have another
+    // writer. The network stops all the same and says what is lost.
+    let mut folders = std::fs::read_dir(data.path().join("build"))?;
+    let folder = folders.next().context("no open world")??.path();
+    std::fs::write(folder.join("instance/world/.atoll/generation"), "999")?;
+    let status = network.stop().await;
+    let said = std::fs::read_to_string(log.path())?;
+    let status = status.with_context(|| said.clone())?;
+    ensure!(!status.success(), "{said}");
+    // The last line is the answer of the command, not a log line.
+    let failure: Value = serde_json::from_str(said.trim_end().lines().last().unwrap_or_default())?;
+    let message = failure["message"].as_str().unwrap_or_default();
+    for part in ["\"Castle\"", "its last save failed", "build.abandon"] {
+        ensure!(message.contains(part), "{part}: {failure}");
+    }
+    let name = folder.file_name().and_then(|name| name.to_str());
+    ensure!(message.contains(name.context("folder name")?), "{failure}");
+    Ok(())
 }

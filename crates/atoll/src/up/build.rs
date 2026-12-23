@@ -11,7 +11,7 @@ use std::{
 use atoll_auth::Authenticator;
 use atoll_build::{
     BuildNetwork, ForwardingConfig, GameEvent, HostedServer, Pending, Players, Settings,
-    UnsavedProject,
+    UnsavedProject, UnsavedReason,
 };
 use atoll_ops::Principal;
 use atoll_proxy::{Backend, LocalCommands, SwitchError, SwitchHandle};
@@ -30,13 +30,13 @@ const COMMAND: &str = "build";
 const TRIES: usize = 40;
 
 /// Host the build worlds of this network. Nothing opens before the first
-/// visit or edit.
+/// visit or edit. What a killed process left open is free again afterwards.
 pub(super) fn host(
     data_dir: &Path,
     store: &Store,
     seed: &Seed,
     players: Arc<Guests>,
-) -> Arc<BuildNetwork> {
+) -> Result<Arc<BuildNetwork>, ApiError> {
     let settings = Settings {
         root: data_dir.join("build"),
         scope: format!("network:{}", seed.network_id),
@@ -45,7 +45,10 @@ pub(super) fn host(
             trusted_proxies: vec![Ipv4Addr::LOCALHOST.into()],
         }),
     };
-    BuildNetwork::new(store.clone(), settings, players)
+    BuildNetwork::new(store.clone(), settings, players).map_err(|error| {
+        tracing::error!(%error, "cannot free the build worlds of an earlier process");
+        ApiError::new(ErrorCode::Unavailable, "Cannot host the build worlds")
+    })
 }
 
 pub(super) fn backend(server: &HostedServer) -> Backend {
@@ -64,9 +67,13 @@ pub(super) fn unsaved(projects: &[UnsavedProject]) -> ApiError {
         .iter()
         .map(|project| {
             format!(
-                "\"{}\" (branch {}), files in {}",
+                "\"{}\" (branch {}, {}), files in {}",
                 project.name,
                 project.branch,
+                match project.reason {
+                    UnsavedReason::SaveFailed => "its last save failed",
+                    UnsavedReason::StillInUse => "still in use, and a save failed",
+                },
                 project.folder.display()
             )
         })

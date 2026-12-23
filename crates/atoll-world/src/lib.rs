@@ -74,6 +74,12 @@ pub enum WorldError {
         /// The held branch.
         branch: String,
     },
+    /// The last save of a build session has not finished, or failed.
+    #[error("the last save of branch \"{branch}\" has not finished")]
+    Unsaved {
+        /// The held branch.
+        branch: String,
+    },
     /// The caller can read the branch, but edited an older manifest.
     #[error("map revision changed to {current}")]
     StaleRevision {
@@ -130,6 +136,8 @@ pub enum WorldError {
 
 /// Detail of a refusal that names the branch held by a build session.
 const SESSION: &str = "build_session";
+/// Detail that says that the session's last save has not finished.
+const UNSAVED: &str = "unsaved";
 
 fn invalid(path: impl Into<String>, reason: &'static str) -> WorldError {
     WorldError::Invalid {
@@ -145,8 +153,11 @@ impl From<atoll_store::Error> for WorldError {
             atoll_store::Error::Rejected(e) if e.code == ErrorCode::Conflict => {
                 // A failed standalone commit crossed the store's rollback boundary.
                 if let Some(branch) = e.details[SESSION].as_str() {
-                    return Self::InUse {
-                        branch: branch.into(),
+                    let branch = branch.into();
+                    return if e.details[UNSAVED] == true {
+                        Self::Unsaved { branch }
+                    } else {
+                        Self::InUse { branch }
                     };
                 }
                 let revision = |name: &str| e.details[name].as_str()?.parse().ok();
@@ -174,10 +185,20 @@ impl From<WorldError> for ApiError {
                 let mut error = Self::new(
                     ErrorCode::Conflict,
                     format!(
-                        "Branch \"{branch}\" is open in a build session. It can be changed when the last builder has left and the session is saved, about a minute later."
+                        "Branch \"{branch}\" is open in a build session. It can be changed when that session has been saved and closed, about a minute after the last builder or edit in it."
                     ),
                 );
                 error.details = serde_json::json!({ SESSION: branch });
+                error
+            }
+            WorldError::Unsaved { branch } => {
+                let mut error = Self::new(
+                    ErrorCode::Conflict,
+                    format!(
+                        "The last save of branch \"{branch}\" in a build session has not finished. If it failed, build.abandon decides what happens to that work, and nothing else can change the branch before."
+                    ),
+                );
+                error.details = serde_json::json!({ SESSION: branch, UNSAVED: true });
                 error
             }
             WorldError::StaleRevision { expected, current } => {

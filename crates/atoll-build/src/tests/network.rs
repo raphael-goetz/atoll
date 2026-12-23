@@ -4,19 +4,29 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Mutex, OnceLock, Weak},
+    sync::{
+        Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
 };
 
 use atoll_ops::build::{
-    Area, BuildAction, BuildEdit, BuildHost, Placement, ProjectRef, RUN_TOPIC, RunRequest, RunState,
+    Area, BuildAction, BuildEdit, BuildHost, HistoryEntry, Placement, PreparedRun, ProjectRef,
+    RUN_TOPIC, RunRequest, RunState,
 };
-use atoll_store::WriteTransaction;
+use atoll_store::{
+    WriteTransaction,
+    backup::{BackupOptions, RecoveryKey, Repository},
+};
 use atoll_types::{ApiError, ErrorCode, InstanceId};
 use serde_json::json;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::{BuildNetwork, GameEvent, Hosting, Pending, Players, Settings, Slots, UnsavedProject};
+use crate::{
+    BuildNetwork, GameEvent, Hosting, Pending, Players, Settings, Slots, UnsavedProject,
+    UnsavedReason, network::Timing,
+};
 
 /// Connects a bot wherever the host sends its player.
 #[derive(Default)]
@@ -26,6 +36,8 @@ struct Crowd {
     bots: Mutex<HashMap<Uuid, Bot>>,
     told: Mutex<Vec<(Uuid, String)>>,
     records: Mutex<Vec<(String, GameEvent)>>,
+    /// Whether no lobby takes anybody.
+    full: AtomicBool,
     news: Notify,
 }
 
@@ -65,6 +77,9 @@ impl Players for Crowd {
 
     fn home(&self, player: Uuid) -> Pending<'_, bool> {
         Box::pin(async move {
+            if self.full.load(SeqCst) {
+                return false;
+            }
             let bot = self.bots.lock().unwrap().remove(&player);
             bot.unwrap().disconnect().await.is_ok()
         })
@@ -98,6 +113,14 @@ impl Crowd {
         self.bots.lock().unwrap().remove(&player).unwrap()
     }
 
+    /// How often a player was told something with this text.
+    fn count(&self, player: Uuid, text: &str) -> usize {
+        let told = self.told.lock().unwrap();
+        told.iter()
+            .filter(|(who, line)| *who == player && line.contains(text))
+            .count()
+    }
+
     /// Wait for a message with this text, and forget it and all before it.
     async fn hears(&self, player: Uuid, text: &str) -> Result<String> {
         let heard = timeout(WAIT, async {
@@ -126,6 +149,82 @@ impl Crowd {
     }
 }
 
+impl Fixture {
+    /// Change something about a map that is none of its blocks.
+    fn change_metadata(&self, map: MapId) -> std::result::Result<(), ApiError> {
+        let maps = MapStore::new(self.store.clone());
+        let (head, mut metadata) = maps.read_metadata("local", "builder", map, "main")?;
+        metadata.players.max += 1;
+        maps.update_metadata("local", map, "main", head, &metadata)?;
+        Ok(())
+    }
+
+    /// Give the builder rights to a map and to a region at its origin.
+    fn allow(&self, map: MapId, world: &[MapAction], region: &[MapAction]) -> Result {
+        let maps = MapStore::new(self.store.clone());
+        let (head, mut metadata) = maps.read_metadata("local", "builder", map, "main")?;
+        metadata.regions.insert(
+            "keep".into(),
+            ProtectedRegion {
+                dimension: "minecraft:overworld".into(),
+                shape: RegionShape::Cuboid {
+                    bounds: MapBounds {
+                        min: [0; 3],
+                        max: [5; 3],
+                    },
+                },
+                priority: 1,
+                rules: Default::default(),
+            },
+        );
+        maps.update_metadata("local", map, "main", head, &metadata)?;
+        let grants = |actions: &[MapAction]| {
+            [
+                ("admin".to_owned(), [MapAction::Admin].into()),
+                ("builder".to_owned(), actions.iter().copied().collect()),
+            ]
+            .into()
+        };
+        let policy = MapPolicy {
+            map,
+            version: 0,
+            policy: Some(MapAccess {
+                world: grants(world),
+                regions: [("keep".to_owned(), grants(region))].into(),
+            }),
+        };
+        self.store
+            .write(|tx| Ok(policy.commit(tx, "local", "admin")?))?;
+        Ok(())
+    }
+
+    fn backup(&self) -> Result {
+        let folder = tempfile::tempdir()?;
+        let repo = Repository::init(folder.path(), &RecoveryKey::generate()?.recipient())?;
+        let options = BackupOptions {
+            dedup_key: [7; 32].into(),
+            max_bytes: None,
+            created_at: None,
+        };
+        self.store.backup(&repo, &options)?;
+        Ok(())
+    }
+
+    /// The state at the corner of an area in the branch's newest revision.
+    async fn state(&self, map: MapId, area: Selection) -> Result<Option<u16>> {
+        let host = self.host(map, Physics::default());
+        let edit = host.edit(writer()).await?;
+        let copied = edit
+            .copy(area, Mask::Any, area.min(), Arc::default())
+            .await?;
+        drop(edit);
+        let now = Instant::now();
+        host.evict_idle(now).await?;
+        host.evict_idle(now + GRACE).await?;
+        Ok(copied.get([0, 0, 0]).map(|cell| cell.state))
+    }
+}
+
 struct Stage {
     fixture: Fixture,
     crowd: Arc<Crowd>,
@@ -140,13 +239,23 @@ impl Stage {
 
     /// Start a host on what an earlier one left behind.
     async fn on(fixture: Fixture) -> Result<Self> {
+        Self::timed(fixture, Timing::default()).await
+    }
+
+    async fn timed(fixture: Fixture, timing: Timing) -> Result<Self> {
+        // Says what keeps a world open. Shown for a test that fails.
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_test_writer()
+            .try_init();
         let crowd = Arc::new(Crowd::default());
         let settings = Settings {
-            root: fixture.root.path().join("instances"),
+            // Inside the data directory, as `atoll up` has it.
+            root: fixture.root.path().join("catalog/build"),
             scope: "local".into(),
             forwarding: None,
         };
-        let host = BuildNetwork::new(fixture.store.clone(), settings, crowd.clone());
+        let host = BuildNetwork::timed(fixture.store.clone(), settings, crowd.clone(), timing)?;
         crowd.host.set(Arc::downgrade(&host)).unwrap();
         let running = host.clone();
         let task = tokio::spawn(async move { running.serve().await.unwrap() });
@@ -197,10 +306,60 @@ impl Stage {
         Ok(())
     }
 
+    /// A project as the host itself has it.
+    fn project(&self, map: MapId) -> Result<Project> {
+        let branch = "main".into();
+        Ok(self.host.project(&writer(), &ProjectRef { map, branch })?)
+    }
+
+    /// Plan or admit a fill through the API.
+    async fn prepare(
+        &self,
+        map: MapId,
+        area: Selection,
+        admit: bool,
+    ) -> std::result::Result<PreparedRun, ApiError> {
+        let host = self.host.clone();
+        let project = ProjectRef {
+            map,
+            branch: "main".into(),
+        };
+        let action = BuildAction::Edit {
+            edit: BuildEdit::Fill {
+                area: Area {
+                    from: area.min(),
+                    to: area.max(),
+                },
+                pattern: "glass".into(),
+                mask: None,
+            },
+            file: None,
+            seed: 0,
+        };
+        tokio::task::spawn_blocking(move || host.prepare(&writer(), &project, action, admit))
+            .await
+            .unwrap()
+    }
+
+    async fn history(&self, map: MapId) -> Result<Vec<HistoryEntry>> {
+        let host = self.host.clone();
+        let project = ProjectRef {
+            map,
+            branch: "main".into(),
+        };
+        Ok(tokio::task::spawn_blocking(move || host.history(&writer(), &project)).await??)
+    }
+
+    /// Copies of the world that the only session keeps.
+    fn checkpoints(&self) -> Result<usize> {
+        let folder = self.session()?.join("instance/world/.atoll/checkpoints");
+        Ok(std::fs::read_dir(folder)?.count())
+    }
+
     /// The folder of the only session.
     fn session(&self) -> Result<PathBuf> {
         Ok(
-            std::fs::read_dir(self.fixture.root.path().join("instances"))?
+            std::fs::read_dir(self.fixture.root.path().join("catalog/build"))?
                 .next()
                 .ok_or("no session")??
                 .path(),
@@ -558,6 +717,9 @@ async fn a_failed_last_save_is_reported_and_waits_for_an_operator() -> Result {
             name: "Castle".into(),
             branch: "main".into(),
             folder: folder.clone(),
+            // The save was tried. A world that does not close has the other
+            // reason, and must not pass for one whose save failed.
+            reason: UnsavedReason::SaveFailed,
         }]
     );
 
@@ -565,6 +727,9 @@ async fn a_failed_last_save_is_reported_and_waits_for_an_operator() -> Result {
     let stage = Stage::on(stage.kill().await).await?;
     let builder = stage.crowd.join("Creator", writer());
     stage.say(builder, "open Castle", "build.abandon").await?;
+    // Nor can anybody else change it, and the refusal says who decides.
+    let refused = stage.fixture.change_metadata(map).err().ok_or("changed")?;
+    assert!(refused.message.contains("build.abandon"), "{refused:?}");
     let project = ProjectRef {
         map,
         branch: "main".into(),
@@ -576,6 +741,7 @@ async fn a_failed_last_save_is_reported_and_waits_for_an_operator() -> Result {
             .fixture
             .root
             .path()
+            .join("catalog")
             .join(&session.folder)
             .canonicalize()?,
         folder.canonicalize()?
@@ -593,28 +759,388 @@ async fn a_failed_last_save_is_reported_and_waits_for_an_operator() -> Result {
     stage.close().await
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_world_that_does_not_close_in_time_is_not_taken_over() -> Result {
-    let stage = Stage::new().await?;
+/// A host that does not wait long for worlds that are still in use.
+const HASTY: Timing = Timing {
+    interval: Duration::from_secs(300),
+    patience: Duration::from_secs(1),
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_world_that_is_still_in_use_is_saved_when_the_host_stops() -> Result {
+    let stage = Stage::timed(Fixture::new()?, HASTY).await?;
     let map = stage.fixture.create("Castle", Generator::Void)?;
-    let project = ProjectRef {
-        map,
-        branch: "main".into(),
-    };
-    // Whoever holds the engine keeps the world from closing.
-    let held = stage
-        .host
-        .project(&writer(), &project)?
-        .edit(writer())
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
         .await?;
+    let area = Selection::new([0, 70, 0], [1, 70, 0]);
+    stage.fill(builder, area, "stone").await?;
+    // Whoever holds the engine keeps the world from closing.
+    let project = stage.project(map)?;
+    let held = project.edit(writer()).await?;
+    stage.task.abort();
+    assert_eq!(stage.host.close().await, Ok(()));
+    let maps = MapStore::new(stage.fixture.store.clone());
+    assert_eq!(maps.writer_generation("local", map, "main")?, None);
+
+    // Nothing opens or runs any more.
+    let answer = stage.host.command(builder, "open Castle").await;
+    assert!(answer.contains("stopping"), "{answer}");
+    let error = stage.prepare(map, area, true).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    drop(held);
+    let fixture = stage.kill().await;
+    assert_eq!(fixture.state(map, area).await?, Some(STONE));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_world_in_use_that_cannot_be_saved_waits_for_an_operator() -> Result {
+    let stage = Stage::timed(Fixture::new()?, HASTY).await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let held = stage.project(map)?.edit(writer()).await?;
     let folder = stage.session()?;
+    std::fs::write(folder.join("instance/world/.atoll/generation"), "999")?;
     let lost = stage.host.close().await.unwrap_err();
     assert_eq!(lost.len(), 1);
-    assert_eq!(lost[0].folder, folder);
+    assert_eq!(
+        (&lost[0].folder, lost[0].reason),
+        (&folder, UnsavedReason::StillInUse)
+    );
     drop(held);
     let stage = Stage::on(stage.kill().await).await?;
     let builder = stage.crowd.join("Creator", writer());
     stage.say(builder, "open Castle", "build.abandon").await?;
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_player_in_the_world_does_not_keep_a_stopping_host_from_saving() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let area = Selection::new([0, 70, 0], [1, 70, 0]);
+    stage.fill(builder, area, "stone").await?;
+    stage.task.abort();
+    let start = Instant::now();
+    assert_eq!(stage.host.close().await, Ok(()));
+    // Not only after it lost its patience.
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+    let fixture = stage.kill().await;
+    assert_eq!(fixture.state(map, area).await?, Some(STONE));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_stopping_host_cancels_an_undo_in_the_game() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let area = Selection::new([0, 70, 0], [255, 73, 255]);
+    for (n, [x, y, z]) in [(1, area.min()), (2, area.max())] {
+        stage
+            .say(builder, &format!("corner {n} {x} {y} {z}"), "Corner")
+            .await?;
+    }
+    stage
+        .say(builder, "fill stone", "/build confirm writes it")
+        .await?;
+    stage.say(builder, "confirm", "Done: ").await?;
+    assert_eq!(stage.host.command(builder, "undo").await, "");
+    stage.task.abort();
+    assert_eq!(stage.host.close().await, Ok(()));
+    let history = stage.history(map).await?;
+    assert_eq!(history.len(), 1);
+    assert!(!history[0].undone, "the undo ran to its end");
+    let fixture = stage.kill().await;
+    assert_eq!(fixture.state(map, area).await?, Some(STONE));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_last_save_that_fails_while_the_signal_arrives_is_reported() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let project = stage.project(map)?;
+    drop(project.edit(writer()).await?);
+    let folder = stage.session()?;
+    std::fs::write(folder.join("instance/world/.atoll/generation"), "999")?;
+    // Nobody tells the network about this failure, as when `atoll up` drops
+    // the loop that asked for the save.
+    stage.task.abort();
+    let (now, grace) = (Instant::now(), Duration::from_secs(60));
+    assert!(project.evict_idle(now).await?.is_none());
+    assert!(project.evict_idle(now + grace).await.is_err());
+    let lost = stage.host.close().await.unwrap_err();
+    assert_eq!(lost.len(), 1);
+    assert_eq!(
+        (&lost[0].folder, lost[0].reason),
+        (&folder, UnsavedReason::SaveFailed)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_restart_frees_the_projects_of_a_killed_host() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let refused = stage.fixture.change_metadata(map).err().ok_or("changed")?;
+    assert!(refused.message.contains("open in a build session"));
+    let fixture = stage.kill().await;
+    assert!(fixture.change_metadata(map).is_err());
+    // Nobody enters the project.
+    let stage = Stage::on(fixture).await?;
+    stage.fixture.change_metadata(map)?;
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_backup_succeeds_after_a_save_and_after_a_kill() -> Result {
+    let stage = Stage::new().await?;
+    stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let interval = Duration::from_secs(300);
+    let mut now = Instant::now();
+    for x in 0..3 {
+        stage
+            .fill(
+                builder,
+                Selection::new([x, 70, 0], [x, 70, 0]),
+                "white_wool",
+            )
+            .await?;
+        now += interval;
+        stage.host.save_due(now, interval).await;
+        assert_eq!(stage.checkpoints()?, 1);
+        stage.fixture.backup()?;
+    }
+    stage
+        .fill(builder, Selection::new([9, 70, 0], [9, 70, 0]), "stone")
+        .await?;
+    let fixture = stage.kill().await;
+    fixture.backup()?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn failed_saves_leave_no_more_than_one_copy() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let project = stage.project(map)?;
+    let held = project.edit(writer()).await?;
+    // Past the size that a revision can hold, and another world each time.
+    let filler = stage.session()?.join("instance/world/filler");
+    std::fs::File::create(&filler)?.set_len((1 << 30) + 1)?;
+    let other = stage.session()?.join("instance/world/other");
+    for n in 0..3_u8 {
+        std::fs::write(&other, [n])?;
+        let error = project.save().await.unwrap_err();
+        assert!(
+            error.to_string().contains("world size limit exceeded"),
+            "{error}"
+        );
+        assert_eq!(stage.checkpoints()?, 1);
+    }
+    std::fs::remove_file(filler)?;
+    assert!(project.save().await?.is_some());
+    assert_eq!(stage.checkpoints()?, 1);
+    drop(held);
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn the_timer_of_the_host_saves_an_open_world() -> Result {
+    let timing = Timing {
+        interval: Duration::from_secs(1),
+        ..Timing::default()
+    };
+    let stage = Stage::timed(Fixture::new()?, timing).await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    let area = Selection::new([0, 70, 0], [1, 70, 0]);
+    stage.fill(builder, area, "stone").await?;
+    // Nobody asks for a save. The index knows when one had the edit.
+    let branch = ("local".into(), map.to_string(), "main".into());
+    timeout(WAIT, async {
+        loop {
+            let rows = stage
+                .fixture
+                .store
+                .read(|tx| atoll_store::edits::list(tx, &branch))
+                .unwrap();
+            if rows.iter().any(|(_, row)| row.published) {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
+    let fixture = stage.kill().await;
+    assert_eq!(fixture.state(map, area).await?, Some(STONE));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn the_ninth_project_is_refused_with_the_limit() -> Result {
+    let stage = Stage::new().await?;
+    let mut held = Vec::new();
+    for n in 0..8 {
+        let map = stage
+            .fixture
+            .create(&format!("Plot {n}"), Generator::Void)?;
+        held.push(stage.project(map)?.edit(writer()).await?);
+    }
+    stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "8 build projects are open")
+        .await?;
+    drop(held);
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn plans_open_two_worlds_per_account_and_none_without_edit_access() -> Result {
+    let stage = Stage::new().await?;
+    let area = Selection::new([0, 70, 0], [1, 70, 0]);
+    let mut maps = Vec::new();
+    for name in ["One", "Two", "Three", "Closed"] {
+        maps.push(stage.fixture.create(name, Generator::Void)?);
+    }
+    let [one, two, three, closed] = maps[..] else {
+        return Err("four maps".into());
+    };
+    let store = MapStore::new(stage.fixture.store.clone());
+    use MapAction::Read;
+    stage.fixture.allow(closed, &[Read], &[Read])?;
+    for admit in [false, true] {
+        let error = stage.prepare(closed, area, admit).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+    }
+    assert_eq!(store.writer_generation("local", closed, "main")?, None);
+
+    stage.prepare(one, area, false).await?;
+    stage.prepare(two, area, false).await?;
+    let error = stage.prepare(three, area, false).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.message.contains("because of your plans"), "{error:?}");
+    assert_eq!(store.writer_generation("local", three, "main")?, None);
+    // The same world again is no further one, and an edit is a use.
+    stage.prepare(two, area, false).await?;
+    assert!(stage.prepare(one, area, true).await?.run.is_some());
+    stage.prepare(three, area, false).await?;
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_edit_admitted_before_the_host_stops_no_longer_waits_afterwards() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let area = Selection::new([0, 70, 0], [1, 70, 0]);
+    let run = stage.prepare(map, area, true).await?.run.ok_or("no run")?;
+    assert!(stage.host.waits(run));
+    // Nothing else tells the host that `serve` has ended. The operation asks
+    // `waits` in the transaction that would write the record.
+    stage.task.abort();
+    timeout(WAIT, async {
+        while stage.host.waits(run) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let error = stage.prepare(map, area, true).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_builder_barred_from_a_region_gets_no_wand() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    use MapAction::{Edit, Read};
+    stage.fixture.allow(map, &[Read, Edit], &[Read])?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    stage
+        .say(builder, "wand", "only for builders who may build by hand")
+        .await?;
+    // Bulk edits beside the region work.
+    let area = Selection::new([20, 70, 0], [21, 70, 0]);
+    stage.fill(builder, area, "stone").await?;
+    stage.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn visitors_without_a_lobby_are_told_once_and_hold_nobody_up() -> Result {
+    let stage = Stage::new().await?;
+    stage.fixture.create("Castle", Generator::Void)?;
+    let builder = stage.crowd.join("Creator", writer());
+    let watcher = stage
+        .crowd
+        .join("Reader", Principal::new("viewer", ["maps.read"]));
+    stage
+        .say(builder, "open Castle", "You are in Castle.")
+        .await?;
+    stage.say(watcher, "open Castle", "as a visitor").await?;
+    stage.say(builder, "leave", "Back to the lobby").await?;
+    timeout(WAIT, async {
+        while stage.crowd.bots.lock().unwrap().len() > 1 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    stage.crowd.full.store(true, SeqCst);
+    let grace = Duration::from_secs(60);
+    // The builder's visit ends a moment after their client has left.
+    timeout(WAIT, async {
+        while stage.crowd.count(watcher, "The last builder has left") == 0 {
+            let now = Instant::now();
+            stage.host.send_visitors_home(now, grace);
+            stage.host.send_visitors_home(now + grace, grace);
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
+    for _ in 0..3 {
+        stage
+            .host
+            .send_visitors_home(Instant::now() + 2 * grace, grace);
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(stage.crowd.count(watcher, "The last builder has left"), 1);
+    // The next try succeeds once a lobby is there.
+    stage.crowd.full.store(false, SeqCst);
+    timeout(WAIT, async {
+        while !stage.crowd.bots.lock().unwrap().is_empty() {
+            stage
+                .host
+                .send_visitors_home(Instant::now() + 2 * grace, grace);
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
     stage.close().await
 }
 
@@ -686,22 +1212,19 @@ async fn a_visitor_neither_opens_a_project_nor_keeps_it_open() -> Result {
     stage.say(watcher, "open Castle", "as a visitor").await?;
     let grace = Duration::from_secs(60);
     let now = Instant::now();
-    stage.host.send_visitors_home(now, grace).await;
-    stage.host.send_visitors_home(now + grace, grace).await;
+    stage.host.send_visitors_home(now, grace);
+    stage.host.send_visitors_home(now + grace, grace);
     assert_eq!(stage.crowd.bots.lock().unwrap().len(), 2);
 
     stage.say(builder, "leave", "Back to the lobby").await?;
     let now = Instant::now();
-    stage.host.send_visitors_home(now, grace).await;
+    stage.host.send_visitors_home(now, grace);
     assert_eq!(stage.crowd.bots.lock().unwrap().len(), 1);
     // The answer to a leave comes before the builder has arrived in the lobby.
     timeout(WAIT, async {
         while !stage.crowd.bots.lock().unwrap().is_empty() {
-            stage.host.send_visitors_home(now, grace).await;
-            stage
-                .host
-                .send_visitors_home(now + grace + WAIT, grace)
-                .await;
+            stage.host.send_visitors_home(now, grace);
+            stage.host.send_visitors_home(now + grace + WAIT, grace);
             sleep(Duration::from_millis(50)).await;
         }
     })

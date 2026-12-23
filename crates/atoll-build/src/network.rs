@@ -6,11 +6,14 @@ mod runs;
 mod visits;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -27,7 +30,7 @@ use tokio::{sync::watch, task::spawn_blocking, time::sleep};
 use uuid::Uuid;
 
 use self::{runs::Run, visits::Guest};
-use crate::{Error, Hosting, Physics, Project, Slots, edit::EditError};
+use crate::{Error, Hosting, Physics, Project, Slots, UnsavedReason, edit::EditError};
 
 /// A world without visitors, edits and prepared runs is saved and closed
 /// after this time.
@@ -37,6 +40,9 @@ const GRACE: Duration = Duration::from_secs(60);
 const MAX_OPEN: usize = 8;
 /// A world is published this often while somebody uses it.
 const INTERVAL: Duration = Duration::from_secs(300);
+/// How long a stopping host waits for a world that is still in use, and then
+/// for its running edit, before it saves the world as it is.
+const PATIENCE: Duration = Duration::from_secs(30);
 /// Players in one build world.
 const CAPACITY: u32 = 32;
 
@@ -87,6 +93,8 @@ pub struct UnsavedProject {
     pub branch: String,
     /// Folder with the world, as far as it is known.
     pub folder: PathBuf,
+    /// What went wrong.
+    pub reason: UnsavedReason,
 }
 
 /// What the host decides about its build worlds.
@@ -115,6 +123,22 @@ pub struct HostedServer {
     pub capacity: u32,
 }
 
+/// Times that only tests change.
+#[derive(Clone, Copy)]
+pub(crate) struct Timing {
+    pub(crate) interval: Duration,
+    pub(crate) patience: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            interval: INTERVAL,
+            patience: PATIENCE,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct Key {
     scope: String,
@@ -130,8 +154,9 @@ struct Entry {
     generation: u64,
     /// Since when only visitors are in it.
     unattended: Option<Instant>,
-    /// Whether its last save failed.
-    unsaved: bool,
+    /// Scope and account whose plan opened it, while nobody else has a use
+    /// for it.
+    planned: Option<(String, String)>,
 }
 
 /// All build projects of one host. The host must own the store alone: it takes
@@ -146,6 +171,18 @@ pub struct BuildNetwork {
     runs: Mutex<HashMap<OperationId, Run>>,
     servers: watch::Sender<Vec<HostedServer>>,
     slots: Slots,
+    timing: Timing,
+    /// Whether nothing starts edits any more.
+    stopping: AtomicBool,
+}
+
+/// Ends the admission of edits with the task that starts them.
+struct Serving(Arc<BuildNetwork>);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.0.refuse();
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -153,9 +190,34 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl BuildNetwork {
-    /// Build worlds open on the first visit or edit.
-    pub fn new(store: Store, settings: Settings, players: Arc<dyn Players>) -> Arc<Self> {
-        Arc::new_cyclic(|own| Self {
+    /// Build worlds open on the first visit or edit. Blocks for a moment: the
+    /// branches that a killed host left claimed are free again afterwards,
+    /// apart from those whose last save has not finished.
+    pub fn new(
+        store: Store,
+        settings: Settings,
+        players: Arc<dyn Players>,
+    ) -> Result<Arc<Self>, Error> {
+        Self::timed(store, settings, players, Timing::default())
+    }
+
+    pub(crate) fn timed(
+        store: Store,
+        settings: Settings,
+        players: Arc<dyn Players>,
+        timing: Timing,
+    ) -> Result<Arc<Self>, Error> {
+        for (map, branch, generation) in
+            MapStore::new(store.clone()).retire_writers(&settings.scope)?
+        {
+            tracing::warn!(
+                %map,
+                branch,
+                generation,
+                "an earlier host did not save this build world, it continues from its last revision"
+            );
+        }
+        Ok(Arc::new_cyclic(|own| Self {
             store,
             settings,
             players,
@@ -165,7 +227,9 @@ impl BuildNetwork {
             runs: Mutex::default(),
             servers: watch::Sender::default(),
             slots: Slots::new(MAX_OPEN),
-        })
+            timing,
+            stopping: AtomicBool::new(false),
+        }))
     }
 
     /// The open worlds, for the proxy's directory.
@@ -240,7 +304,7 @@ impl BuildNetwork {
                 open: None,
                 generation: 0,
                 unattended: None,
-                unsaved: false,
+                planned: None,
             }
         });
         Ok(entry.project.clone())
@@ -285,7 +349,9 @@ impl BuildNetwork {
 
     /// Start admitted runs, notice players who left and close idle worlds.
     /// Ends only if the store closes. Run it once, before the first request.
+    /// Once it has ended or was dropped, the host takes no more edits.
     pub async fn serve(self: Arc<Self>) -> Result<(), Error> {
+        let _serving = Serving(self.clone());
         let mut events = self
             .store
             .subscribe_from(self.store.read(|tx| tx.outbox_tail())?);
@@ -315,9 +381,9 @@ impl BuildNetwork {
             second = second.wrapping_add(1);
             if second.is_multiple_of(5) {
                 let now = Instant::now();
-                self.save_due(now, INTERVAL).await;
-                self.send_visitors_home(now, GRACE).await;
-                self.close_idle(now).await;
+                self.save_due(now, self.timing.interval).await;
+                self.send_visitors_home(now, GRACE);
+                self.close_idle(Some(now)).await;
             }
         }
     }
@@ -352,8 +418,10 @@ impl BuildNetwork {
     }
 
     /// Visitors do not keep a world open. When the last builder has been gone
-    /// for the grace period, they go back to a lobby.
-    pub(crate) async fn send_visitors_home(&self, now: Instant, grace: Duration) {
+    /// for the grace period, they read so once and go back to a lobby. The
+    /// moves go on by themselves, because a lobby can take its time. Who could
+    /// not be moved is tried again with the next call.
+    pub(crate) fn send_visitors_home(&self, now: Instant, grace: Duration) {
         let mut attended: HashMap<Key, bool> = HashMap::new();
         for guest in locked(&self.guests).values() {
             *attended.entry(guest.key.clone()).or_default() |= guest.builds();
@@ -366,45 +434,37 @@ impl BuildNetwork {
                 left.push((key.clone(), entry.project.clone()));
             }
         }
+        for guest in locked(&self.guests).values_mut() {
+            guest.told &= attended.get(&guest.key) == Some(&false);
+        }
         for (key, project) in left {
-            for player in self.players_in(&key) {
-                self.players.tell(
-                    player,
-                    "The last builder has left, so this project closes".into(),
-                );
-                self.send_home(player).await;
-            }
-            // The grace period is over already, so close it with the next poll.
-            if let Err(error) = project
-                .evict_idle(now.checked_sub(grace).unwrap_or(now))
-                .await
-            {
-                tracing::debug!(%error, "a project without builders is not closed yet");
-            }
+            self.empty(key, project, grace);
         }
     }
 
-    /// Note a project whose last save failed.
-    fn lost(&self, key: &Key) {
-        if let Some(entry) = locked(&self.projects).get_mut(key) {
-            entry.unsaved = true;
-        }
+    /// Whether only visitors have been in a project for a while.
+    fn is_unattended(&self, key: &Key) -> bool {
+        locked(&self.projects)
+            .get(key)
+            .is_some_and(|entry| entry.unattended.is_some())
     }
 
-    async fn close_idle(&self, now: Instant) {
+    /// Save and close the worlds that nobody uses. When the host stops, there
+    /// is no `now`, and none of them gets a grace period.
+    async fn close_idle(&self, now: Option<Instant>) {
         for (key, project) in self.known() {
             let (map, branch) = (key.project.map, &key.project.branch);
-            match project.evict_idle(now).await {
-                Ok(None) => continue,
+            let closed = match now {
+                Some(now) => project.evict_idle(now).await,
+                None => project.close().await,
+            };
+            match closed {
+                Ok(None) | Err(Error::Unavailable) => {}
                 Ok(Some(revision)) => {
                     tracing::info!(%map, branch, %revision, "saved and closed a build world");
                 }
-                Err(Error::Unavailable) => {}
                 Err(error) => {
                     tracing::error!(%map, branch, %error, "a build world could not be saved");
-                    if !project.is_open().await {
-                        self.lost(&key);
-                    }
                 }
             }
             // Somebody may have opened it again since.
@@ -412,48 +472,55 @@ impl BuildNetwork {
                 && let Some(entry) = locked(&self.projects).get_mut(&key)
             {
                 entry.open = None;
+                entry.planned = None;
             }
         }
         self.announce();
     }
 
+    /// Take no more work: running edits are cancelled and taken back, and
+    /// those that wait for their start are dropped. Happens by itself when
+    /// [`Self::serve`] ends, because nothing starts an edit any more.
+    fn refuse(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.cancel_all();
+        self.forget_waiting();
+    }
+
+    fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
     /// Save and close every world. Call it when no player can be connected
     /// any more and [`Self::serve`] has ended. Running edits are cancelled and
-    /// taken back.
+    /// taken back, and no new ones begin. A world that is still in use after
+    /// half a minute is saved as it is.
     ///
     /// # Errors
     ///
-    /// The projects whose last save failed since this host started and that
-    /// nobody has given up, and those that could not be closed in time. All of
-    /// them stay closed until [`MapStore::abandon_session`].
+    /// The projects whose last work could not be saved since this host started
+    /// and that nobody has given up. All of them stay closed until
+    /// [`MapStore::abandon_session`].
     pub async fn close(&self) -> Result<(), Vec<UnsavedProject>> {
-        self.cancel_all();
-        for _ in 0..60 {
-            locked(&self.guests).clear();
-            self.forget_waiting();
-            let now = Instant::now();
-            self.close_idle(now).await;
-            self.close_idle(now + GRACE).await;
-            if self.servers.borrow().is_empty() && !self.any_open().await {
+        self.refuse();
+        let end = Instant::now() + self.timing.patience;
+        loop {
+            self.dismiss_all();
+            self.close_idle(None).await;
+            if !self.any_open().await || Instant::now() >= end {
                 break;
             }
             sleep(Duration::from_millis(500)).await;
         }
+        let mut unnoted = HashSet::new();
         for (key, project) in self.known() {
-            let (map, branch) = (key.project.map, &key.project.branch);
-            match project.give_up().await {
-                Ok(None) => {}
-                Ok(Some(folder)) => {
-                    tracing::error!(%map, branch, folder, "a build world could not be closed in time");
-                    self.lost(&key);
-                }
-                Err(error) => {
-                    tracing::error!(%map, branch, %error, "a build world could not be given up");
-                    self.lost(&key);
-                }
+            if let Err(error) = project.let_go(self.timing.patience).await {
+                let (map, branch) = (key.project.map, &key.project.branch);
+                tracing::error!(%map, branch, %error, "a build world could not be given up");
+                unnoted.insert(key);
             }
         }
-        let unsaved = self.unsaved().await;
+        let unsaved = self.unsaved(&unnoted).await;
         if unsaved.is_empty() {
             Ok(())
         } else {
@@ -470,17 +537,18 @@ impl BuildNetwork {
         false
     }
 
-    async fn unsaved(&self) -> Vec<UnsavedProject> {
+    /// The projects that failed here and wait for a decision. The store could
+    /// not note this for the `unnoted` ones.
+    async fn unsaved(&self, unnoted: &HashSet<Key>) -> Vec<UnsavedProject> {
         let mut unsaved = Vec::new();
         for (key, project) in self.known() {
-            let failed = locked(&self.projects)
-                .get(&key)
-                .is_some_and(|entry| entry.unsaved);
+            let Some(reason) = project.failure().await else {
+                continue;
+            };
             let note = project.unsaved().await;
             // Without a note, an operator has given the session up. If the
             // store cannot tell, the failure counts.
-            let lost = failed && !matches!(note, Ok(None));
-            if !lost && !project.is_open().await {
+            if matches!(note, Ok(None)) && !unnoted.contains(&key) {
                 continue;
             }
             let folder = match note {
@@ -501,6 +569,7 @@ impl BuildNetwork {
                 name,
                 branch: key.project.branch,
                 folder,
+                reason,
             });
         }
         unsaved
@@ -518,9 +587,11 @@ fn api_error(error: Error) -> ApiError {
         }
         Error::Edit(_) | Error::Block => ErrorCode::InvalidInput,
         Error::NoSuchEdit => ErrorCode::NotFound,
-        Error::Full { .. } | Error::Unsaved | Error::Unavailable | Error::Recovery => {
-            ErrorCode::Unavailable
-        }
+        Error::Full { .. }
+        | Error::Unsaved
+        | Error::Unavailable
+        | Error::Recovery
+        | Error::Slow => ErrorCode::Unavailable,
         Error::RolledBack { .. } | Error::Unrecorded(_) => ErrorCode::Internal,
         _ => {
             tracing::error!(%error, "a build world failed");

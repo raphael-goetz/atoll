@@ -22,7 +22,7 @@ use atoll_world::{WorkspaceGrant, WorldError};
 use uuid::Uuid;
 
 pub use atoll_pumpkin::{ForwardingConfig, state_from_name};
-pub use host::{Hosting, Project, Slots};
+pub use host::{Hosting, Project, Slots, UnsavedReason};
 pub use network::{
     BuildNetwork, GameEvent, HostedServer, Pending, Players, Settings, UnsavedProject,
 };
@@ -93,6 +93,9 @@ pub enum Error {
     /// Failed to publish a verified writer receipt.
     #[error("build checkpoint requires recovery")]
     Recovery,
+    /// The engine did not write a checkpoint within its time limit.
+    #[error("the world did not answer in time")]
+    Slow,
     /// Target must be a loaded in-bounds block and the state must be valid.
     #[error("invalid or unloaded block")]
     Block,

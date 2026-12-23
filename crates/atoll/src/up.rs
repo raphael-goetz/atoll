@@ -172,7 +172,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let chat =
         atoll_proxy::ChatHandle::new(seed.network_id, Default::default()).map_err(proxy_error)?;
     let players = Arc::new(build::Guests::new(auth.clone(), seed.network_id));
-    let builds = build::host(&bootstrap::directory(args)?, &store, &seed, players.clone());
+    let builds = build::host(&bootstrap::directory(args)?, &store, &seed, players.clone())?;
     let router = service
         .with_builds(atoll_ops::build::Builds(builds.clone()))
         .with_chat_history(chat.history())

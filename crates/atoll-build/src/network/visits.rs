@@ -21,7 +21,7 @@ use super::{
     runs::{self, Wanted},
 };
 use crate::{
-    Edit, Error, Visit,
+    Edit, Error, Project, Visit,
     apply::Progress,
     edit::{EditError, Mask, Operation, Prepared, Revision, Selection},
     tools::{self, CONFIRM_ABOVE, Command, Direction, HELP, Marks, NO_AREA, REACH, grouped},
@@ -34,6 +34,7 @@ const LISTED: usize = 10;
 
 const BY_HAND: &str = "The wand works only for builders who may build by hand here, and a region of this project is closed to you. Set the corners with /build corner 1 and /build corner 2";
 const OUTSIDE: &str = "Open a project first: /build open <project>";
+const STOPPING: &str = "This network is stopping. Your project is saved first";
 const BUSY: &str = "Your last command is still running. /build cancel stops an edit";
 
 /// A player in a build world, or on the way there.
@@ -46,6 +47,10 @@ pub(super) struct Guest {
     /// An edit that needs `/build confirm`.
     pending: Option<Asked>,
     work: Option<Work>,
+    /// Whether they know that the project closes.
+    pub(super) told: bool,
+    /// Whether they are on the way back to a lobby.
+    moving: bool,
 }
 
 impl Guest {
@@ -114,6 +119,9 @@ impl BuildNetwork {
             Ok(command) => command,
             Err(error) => return error,
         };
+        if self.is_stopping() {
+            return STOPPING.into();
+        }
         let result = match command {
             Command::List => self.list(player).await,
             Command::Open { project, branch } => self.open(player, project, branch).await,
@@ -211,6 +219,8 @@ impl BuildNetwork {
                     marks: Marks::default(),
                     pending: None,
                     work: None,
+                    told: false,
+                    moving: false,
                 },
             )
         };
@@ -301,6 +311,7 @@ impl BuildNetwork {
         let mut guests = locked(&self.guests);
         let guest = guests.get_mut(&player).ok_or(OUTSIDE)?;
         guest.visit = Some(Arc::new(visit));
+        self.in_use(key);
         guest.since = Instant::now();
         let name = &guest.name;
         Ok((
@@ -343,6 +354,64 @@ impl BuildNetwork {
             self.abandon(player);
         }
         home
+    }
+
+    /// Send the visitors of a project home on tasks of their own. When all have
+    /// left, the project closes with the next poll.
+    pub(super) fn empty(&self, key: Key, project: Project, grace: Duration) {
+        let Some(host) = self.own.upgrade() else {
+            return;
+        };
+        let (mut leaving, mut untold) = (Vec::new(), Vec::new());
+        for (player, guest) in locked(&self.guests).iter_mut() {
+            if guest.key == key && guest.visit.is_some() && !guest.moving {
+                guest.moving = true;
+                leaving.push(*player);
+                if !std::mem::replace(&mut guest.told, true) {
+                    untold.push(*player);
+                }
+            }
+        }
+        for player in untold {
+            self.players.tell(
+                player,
+                "The last builder has left, so this project closes".into(),
+            );
+        }
+        for player in leaving {
+            let (host, key, project) = (host.clone(), key.clone(), project.clone());
+            tokio::spawn(async move {
+                // A builder may have come back meanwhile.
+                let home = host.is_unattended(&key) && host.send_home(player).await;
+                if !home {
+                    if let Some(guest) = locked(&host.guests).get_mut(&player) {
+                        guest.moving = false;
+                    }
+                    return;
+                }
+                if !host.players_in(&key).is_empty() {
+                    return;
+                }
+                // The grace period is over already.
+                let since = Instant::now();
+                if let Err(error) = project
+                    .evict_idle(since.checked_sub(grace).unwrap_or(since))
+                    .await
+                {
+                    tracing::debug!(%error, "a project without builders is not closed yet");
+                }
+            });
+        }
+    }
+
+    /// End every visit, and what the guests still do.
+    pub(super) fn dismiss_all(&self) {
+        let guests = std::mem::take(&mut *locked(&self.guests));
+        for guest in guests.values() {
+            if let Some(work) = &guest.work {
+                work.progress.cancel();
+            }
+        }
     }
 
     /// Everybody who has arrived in a project.

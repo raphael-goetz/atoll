@@ -310,6 +310,14 @@ impl<R: Request> Mutation for Start<R> {
             .claim
             .ok_or_else(|| ApiError::new(ErrorCode::Internal, "This edit was not admitted"))?;
         let run = claim.run;
+        // The host may have begun to stop since it admitted the edit. Then
+        // nothing would start it, and it must not get a record.
+        if !host(ctx)?.waits(run) {
+            return Err(ApiError::new(
+                ErrorCode::Unavailable,
+                "This edit was dropped before it could start, because it waited too long or the network is stopping",
+            ));
+        }
         tx.append(RUN_TOPIC, RunRequest { run })?;
         claim.admitted.store(true, Ordering::Release);
         Ok(RunRef { run })
@@ -708,16 +716,26 @@ impl ReadOperation for ListEdits {
     ) -> Result<Vec<IndexedEdit>, ApiError> {
         let store = ctx.service::<WriteServices>()?.store.clone();
         let scope = ctx.principal.scope.clone();
+        // Without a host here, no world is open.
+        let builds = ctx.service::<Builds>().ok().cloned();
         on_worker(move || {
             // An unknown map or branch is an error, not an empty history.
             MapStore::new(store.clone())
                 .get(&scope, input.map)?
                 .revision(&input.branch)?;
-            let branch = (scope, input.map.to_string(), input.branch);
+            let project = ProjectRef {
+                map: input.map,
+                branch: input.branch,
+            };
+            let live = match builds {
+                Some(Builds(host)) => host.open_generation(&scope, &project)?,
+                None => None,
+            };
+            let branch = (scope, project.map.to_string(), project.branch);
             let rows = store.read(|tx| edits::list(tx, &branch))?;
             Ok(rows
                 .into_iter()
-                .filter(|(_, row)| matches!(row.state, EditState::Done | EditState::Undone))
+                .filter_map(|(number, row)| Some((number, edits::current(row, live)?)))
                 .map(|(number, row)| {
                     let count = |name: &str| row.plan[name].as_u64().unwrap_or_default();
                     let corner = |name: &str| serde_json::from_value(row.plan[name].clone()).ok();

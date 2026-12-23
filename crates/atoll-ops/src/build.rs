@@ -262,7 +262,7 @@ pub struct IndexedEdit {
     /// Whether it is taken back at the moment.
     pub undone: bool,
     /// Whether a revision of the branch holds it. Otherwise it is in the open
-    /// world only, or was lost with one that was never saved.
+    /// world only. Edits that were lost with a world are not listed.
     pub saved: bool,
 }
 
@@ -300,6 +300,14 @@ pub trait BuildHost: Send + Sync + 'static {
         caller: &Principal,
         project: &ProjectRef,
     ) -> Result<Vec<HistoryEntry>, ApiError>;
+
+    /// Writer generation of a project's world, if it is open here. With it,
+    /// [`atoll_store::edits::current`] tells what the open world holds.
+    fn open_generation(&self, scope: &str, project: &ProjectRef) -> Result<Option<u64>, ApiError>;
+
+    /// Whether an admitted run still waits for its start. A host that stops
+    /// drops those, and it starts none any more. Does not read the store.
+    fn waits(&self, run: OperationId) -> bool;
 
     /// Progress of one of the caller's own runs.
     fn run(&self, caller: &Principal, run: OperationId) -> Result<RunState, ApiError>;

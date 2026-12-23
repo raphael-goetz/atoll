@@ -30,12 +30,16 @@ pub(crate) fn unheld(
     map: MapId,
     branch: &str,
 ) -> Result<()> {
-    if leased(tx, scope, map, branch)? {
-        return Err(WorldError::InUse {
-            branch: branch.into(),
-        });
+    if !leased(tx, scope, map, branch)? {
+        return Ok(());
     }
-    Ok(())
+    let key = (scope.to_owned(), map, branch.to_owned());
+    let branch = branch.into();
+    Err(if tx.get(CLOSING, &key)?.is_some() {
+        WorldError::Unsaved { branch }
+    } else {
+        WorldError::InUse { branch }
+    })
 }
 
 /// Exclusive ownership of a branch's writable world. The base stays fixed while
@@ -157,6 +161,24 @@ fn current(root: &Path) -> Result<Current> {
         return Err(WorldError::Conflict);
     }
     Ok(saved)
+}
+
+/// Delete the checkpoints of a world that a later one has replaced, and keep
+/// the one that `CURRENT` names. The folder is then complete at every moment,
+/// so a backup can read it. Without a readable receipt nothing is deleted.
+/// Only the owner of the world's writer may call this, and not during a save.
+pub fn drop_old_checkpoints(world: &Path) -> Result<()> {
+    let control = world.join(".atoll");
+    let newest = current(&control)?.digest.to_string();
+    let checkpoints = control.join("checkpoints");
+    tree::directory(&checkpoints)?;
+    for entry in std::fs::read_dir(&checkpoints)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && entry.file_name() != newest.as_str() {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// A session that began its last save and never finished it. The world stays
@@ -286,6 +308,30 @@ impl MapStore {
             Ok(())
         })?;
         Ok(())
+    }
+
+    /// Retire every writer of a scope that no last save waits for, and return
+    /// the branches with the retired generations. For a host that owns the
+    /// store alone, before it opens its first world: whatever is claimed then
+    /// was left by a host that was killed.
+    pub fn retire_writers(&self, scope: &str) -> Result<Vec<(MapId, String, u64)>> {
+        Ok(self.store.write(|tx| {
+            let mut left = Vec::new();
+            tx.visit(WRITERS, |key: Branch, row| {
+                if key.0 == scope {
+                    left.push((key, row.version));
+                }
+                Ok(())
+            })?;
+            let mut retired = Vec::new();
+            for (key, generation) in left {
+                if tx.get(CLOSING, &key)?.is_none() {
+                    tx.delete(WRITERS, &key, Some(generation))?;
+                    retired.push((key.1, key.2, generation));
+                }
+            }
+            Ok(retired)
+        })?)
     }
 
     /// Claim one writer atomically. Concurrent claimants receive a conflict.

@@ -25,6 +25,8 @@ struct Fake {
     cancelled: Mutex<Vec<OperationId>>,
     file: Mutex<Vec<u8>>,
     lost: Mutex<Option<LostSession>>,
+    open: Mutex<Option<u64>>,
+    stopping: AtomicBool,
 }
 
 impl BuildHost for Fake {
@@ -83,6 +85,14 @@ impl BuildHost for Fake {
             displays: 0,
             undone: false,
         }])
+    }
+
+    fn open_generation(&self, _: &str, _: &ProjectRef) -> Result<Option<u64>, ApiError> {
+        Ok(*self.open.lock().unwrap())
+    }
+
+    fn waits(&self, _: OperationId) -> bool {
+        !self.stopping.load(SeqCst)
     }
 
     fn run(&self, _: &Principal, run: OperationId) -> Result<RunState, ApiError> {
@@ -336,6 +346,94 @@ async fn undo_redo_history_and_cancel_reach_the_host() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
+}
+
+#[tokio::test]
+async fn an_edit_that_a_stopping_host_dropped_gets_no_record() {
+    let f = Fixture::new();
+    let user = f.user();
+    let call = f.plan(&user, "build.edit", &fill()).await.unwrap();
+    f.fake.stopping.store(true, SeqCst);
+    let error = f
+        .registry
+        .dispatch(&user, "build.edit", call)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert!(f.started().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_index_of_edits_follows_the_last_revision_or_the_open_world() {
+    use atoll_store::edits::{EditKind, EditRow, EditState, EditSwitch};
+    let f = Fixture::new();
+    let maps = MapStore::new(f.store.clone());
+    let first = maps.stage_new(atoll_world::Generator::Void).unwrap();
+    let map = f
+        .store
+        .write(|tx| Ok(maps.create(tx, SCOPE, "Castle", None, &first)?.id))
+        .unwrap();
+    let branch = (SCOPE.to_owned(), map.to_string(), "main".to_owned());
+    let row = |generation, published, switched| EditRow {
+        id: OperationId::generate(),
+        actor: "mason".into(),
+        at: atoll_types::Timestamp::now(),
+        generation,
+        published,
+        switched,
+        kind: EditKind::Edit,
+        state: if switched.is_some() {
+            EditState::Undone
+        } else {
+            EditState::Done
+        },
+        plan: json!({"blocks": 3}),
+        total: 0,
+        batches: Vec::new(),
+        skipped: None,
+        bytes: 0,
+    };
+    // Both happened in the world of generation 2, which was never saved.
+    let undone = EditSwitch {
+        generation: 2,
+        before: EditState::Done,
+    };
+    f.store
+        .write(|tx| {
+            edits::start(tx, &branch, first.id(), &row(1, true, Some(undone)))?;
+            edits::start(tx, &branch, first.id(), &row(2, false, None))
+        })
+        .unwrap();
+    let read = async || {
+        let ctx = f.ctx(SCOPE, &["maps.read", "audit.read"]);
+        let call = Call {
+            input: json!({"map": map}),
+            mode: Mode::Apply,
+            plan_id: None,
+        };
+        let rows = f
+            .registry
+            .dispatch(&ctx, "build.edits", call)
+            .await
+            .unwrap();
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["number"].clone(),
+                    row["undone"].clone(),
+                    row["saved"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let entry = |number, undone, saved| (json!(number), json!(undone), json!(saved));
+    *f.fake.open.lock().unwrap() = Some(2);
+    assert_eq!(read().await, [entry(1, true, true), entry(2, false, false)]);
+    // The host was killed: the undo and the second edit did not happen.
+    *f.fake.open.lock().unwrap() = None;
+    assert_eq!(read().await, [entry(1, false, true)]);
 }
 
 #[tokio::test]
