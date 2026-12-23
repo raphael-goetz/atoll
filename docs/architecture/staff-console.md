@@ -72,7 +72,8 @@ The code alone links nothing. The game names the staff account and asks for
 `/link confirm`, within the same five minutes. So nobody is linked without
 reading whose account it is. The player can end the link at any time with
 `/link remove`, which also ends a running observation. Staff with
-`players.links` can use `player.unlink`.
+`players.links` can use `player.unlink`. Players link a Discord account with
+`/link discord`, which is [a separate link](moderation-integrations.md#linking-a-minecraft-player-to-discord).
 
 ### Who carries out the steps
 

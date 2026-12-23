@@ -122,15 +122,18 @@ recovery time.
 
 ## Upgrade
 
-### Before the upgrade: Discord integrations need their own account
+### Before the upgrade: Discord links are dropped
 
-The roles `supporter` and `moderator` no longer hold `discord.link`, and
-neither do tokens that such accounts issued. Signed-in sessions, the owner's
-included, can no longer confirm a link. If your Discord integration used one of
-these, every confirmation is refused after the upgrade. Create an account for
-the integration, assign it the role `integration.discord` without a scope and
-issue a new token from it, as described in
-[who may confirm a link](../architecture/moderation-integrations.md#who-may-confirm-a-link).
+Links between a Minecraft player and a Discord account that an earlier version
+stored never proved who owns the Discord account. The first start of this
+version deletes them and their open codes. Players link again with
+`/link discord` after you [set up Discord](discord.md).
+
+The operations `discord.link.request`, `discord.link.confirm` and
+`discord.link.remove` and the grant `discord.link` no longer exist. The role
+`integration.discord` holds no Discord grant any more; remove it from accounts
+and revoke tokens that were issued only for it. Webhooks to Discord keep
+working and need no change.
 
 ### Before the upgrade: webhook addresses are no longer shown
 
@@ -182,7 +185,14 @@ Every store migration declares how to go back:
 | `rollback` | The old version could read the changed data, but it refuses a store that records a migration it does not know. Until that is fixed, go back as for `requires_restore`. |
 | `requires_restore` | Restore the backup taken in step 2 with the old version, then start it. |
 
-This version contains no store migration, so neither case applies to it.
+This version contains one store migration:
+
+| Migration | Declaration | Effect |
+| --- | --- | --- |
+| `discord.drop-unverified-links` | `rollback` | Deletes the [unverified Discord links](#before-the-upgrade-discord-links-are-dropped). |
+
+The previous version refuses the store after it ran, so going back needs the
+backup from step 2.
 
 Persistent worlds follow the same rule: a rollout that changes a world
 irreversibly needs the checkpoint recorded before the upgrade to go back.
