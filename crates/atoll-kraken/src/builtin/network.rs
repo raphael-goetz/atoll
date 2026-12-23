@@ -17,10 +17,13 @@ use crate::Dependency;
 pub const NETWORK_SETTINGS: &str = "atoll.network_settings";
 
 impl BindingCatalog {
-    /// Allow routes to an existing group in this network. Register the trusted
-    /// directory before installing the schema or staging a consumer snapshot.
+    /// Restrict routes to registered groups of this network. Without any
+    /// registration a route may name every group ID, and the router refuses a
+    /// group that does not exist. Register the trusted directory before
+    /// installing the schema or staging a consumer snapshot.
     pub fn register_group(&mut self, group: GroupId) -> Result<(), Problem> {
-        if self.groups.len() >= 4096 || !self.groups.insert(group) {
+        let groups = self.groups.get_or_insert_default();
+        if groups.len() >= 4096 || !groups.insert(group) {
             return Err(Problem::new(
                 "/groups",
                 "register at most 4096 distinct destination groups",
@@ -155,14 +158,15 @@ fn check_window(start: Timestamp, end: Timestamp, path: &str) -> Result<(), Prob
 }
 
 impl NetworkSettings {
-    /// Check every destination and schedule against the trusted group catalog.
+    /// Check every destination and schedule against the trusted group catalog,
+    /// if there is one.
     /// The release graph resolves the returned localized message reference.
-    pub fn validate(&self, groups: &BTreeSet<GroupId>) -> Result<Vec<Dependency>, Problem> {
+    pub fn validate(&self, groups: Option<&BTreeSet<GroupId>>) -> Result<Vec<Dependency>, Problem> {
         check_names(&self.routes, "/routes")?;
         check_names(&self.events, "/events")?;
         check_names(&self.flags, "/flags")?;
         for (route, group) in &self.routes {
-            if !groups.contains(group) {
+            if groups.is_some_and(|known| !known.contains(group)) {
                 return Err(Problem::new(
                     format!("/routes/{route}"),
                     "select a registered group in this network",

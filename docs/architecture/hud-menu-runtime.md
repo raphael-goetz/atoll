@@ -93,14 +93,20 @@ implementation.
 | A click that opens another menu | Works. |
 | A click that tells the running game something | Works while the player is in a match whose build is the one the release names. |
 | Show the player's name, players on this server, the time | Works. An open page updates by itself, at most once a second. |
-| Show players in the whole network or in a group, the server's or group's name, maintenance | Does not work. A server is not told these values. A page that uses one does not open. |
-| Send a player to another server with a click | Does not work. A server has no way to ask the proxy for it. |
-| Run an Atoll operation with a click | Does not work. A server has no way to ask the control plane for it. |
-| Give a kit or a reward with a click | Does not work. Kits and rewards cannot be set up on a host yet. |
-| Use a menu from a published release on a managed server | Does not work yet, see [Not done yet](#not-done-yet). |
+| Show players in the whole network or in a group, the server's or group's name | Works. The numbers are about two to four seconds old. A dash means that the value is not known. |
+| Show the player's place in a queue | Shows a dash until players can queue from a server. Today they wait in the proxy, before they reach a server with a menu. |
+| Show whether maintenance is planned for now | Works, from the network settings in the same release. |
+| Show the player's rank | Shows a dash until ranks have a source. Atoll has no ranks for players. |
+| Send a player to another group with a click | Works with `atoll up`; a proxy in its own process does not move players yet. |
+| Run an Atoll operation with a click | Works after an operator approved the operation, see [Operations](#operations). |
+| Give a kit with a click | Works. The kit's items are in the same release. A waiting time starts again with the server and does not follow the player to another server. |
+| Give a reward with a click | Refused until a stored grant exists that can be written only once, see [Not done yet](#not-done-yet). |
+| Show a menu to a player who declined the resource pack | Works. Icons show as the plain item with their name. |
+| Use a menu from a published release on a managed server | Works. The lobby follows the `dev` environment: it restarts with each release published there. Other groups follow an environment once an operator sets it. |
 
-A click whose action does not work or is not allowed changes nothing for the
-player. The server log says why.
+A click whose action does not work or is not allowed changes nothing. For
+transfers, operations and kits the player reads a short reason in the chat.
+The server log has the details.
 
 ### Engine windows
 
@@ -132,7 +138,11 @@ renders one page in the viewer's locale through the menu's fallback policy.
 pinned view, item icons (material and model) from the release's item registry
 and a page `background` glyph from its font registry. The title starts with
 the background bitmap shifted eight pixels left, then the cursor returns for
-the localized title. Each clickable slot uses its index as the action ID. The
+the localized title. A viewer who does not have the release's pack gets each
+icon's plain material with its label, and no background (CT-022). The proxy
+tells the server for each connection which pack the client confirmed. The page
+is drawn again when that changes. A server without a proxy that delivers packs
+cannot know, and assumes that every player has the pack. Each clickable slot uses its index as the action ID. The
 runtime ignores events for older pages. View revisions increase over all
 windows of a server, so a late close event never matches a newer window.
 
@@ -162,7 +172,10 @@ actions log at most one line per player in 10 seconds, with the number left out.
 | --- | --- |
 | `open_menu` | Opens the other menu's first page, unless the viewer closed the window meanwhile |
 | `emit_event` | Sends the event as a signal to the game of the viewer's match |
-| `transfer`, `run_operation`, `give_kit`, `give_reward` | Refused with a log line that names the action |
+| `transfer` | Moves the player to the group that the route names in the release's network settings |
+| `run_operation` | Runs an operation that an operator approved, see [Operations](#operations) |
+| `give_kit` | Puts all stacks of the kit into the inventory, or none |
+| `give_reward` | Refused with a log line that names the action |
 
 A game event needs a running match with the viewer in it. That match must run
 the exact component of the release's game entry, and the entry must declare the
@@ -170,21 +183,123 @@ event. The game receives `signal(name, payload)`. The payload is the player's
 handle in that match as a decimal number, the same `PlayerId` that
 `player_joined` reported.
 
-Two engine permission nodes are checked at every click and item use. Both are
-granted by default and can be denied per player.
+Engine permission nodes are checked at every click and item use. All are
+granted by default. No operation can deny one to a player yet: that waits for
+ranks that can set nodes. Until then every player who can open a menu can use
+all of its actions.
 
 | Node | Covers |
 | --- | --- |
 | `atoll:menu.open` | Opening a menu with an item or the `open_menu` action. `menu.open` from an operator is not affected. |
 | `atoll:menu.emit` | The `emit_event` action |
+| `atoll:menu.transfer` | The `transfer` action |
+| `atoll:menu.operation` | The `run_operation` action |
+| `atoll:menu.kit` | The `give_kit` action |
 
-Writing a menu with `open_menu` or `emit_event` needs only `cms.write`, which
-the built-in developer and admin roles have. The other actions need grants no
-built-in role has, so a fresh installation refuses them when the menu is saved.
+Writing a menu with any action except `give_reward` needs only `cms.write`,
+which the built-in developer and admin roles have. `give_reward` needs a grant
+no built-in role has, so a fresh installation refuses it when the menu is
+saved.
+
+A kit entry goes to the slot the kit names, or to the first free slot if that
+one is taken. Equipment is worn if the place is empty. With `cooldown_seconds`
+the same player waits that long before the next one. The server keeps the
+waiting time in memory, so it starts again after a restart and is separate on
+each server. It is one hour at most and only a brake against repeated clicks.
+`give_reward` is the planned way to give something once.
+
+### Clicks for the control plane
+
+A server has no connection to the control plane. For `transfer` and
+`run_operation` it writes one small file that names the player, the menu, the
+page and the slot. The node that runs the server hands it over with
+`node.live` (`crates/atoll-node/src/live.rs`) and deletes it after the answer.
+The control plane does not take the action from the server: it reads it from
+the immutable release that the server's assignment names
+(`crates/atoll-auth/src/players/menus.rs`).
+
+- Each click has a number that is used once per server process. A repeated
+  number is the same click and never runs twice.
+- The clicks of one player run one after the other.
+- A click counts for ten seconds. It does nothing if the player is no longer
+  on that server, the server runs another release, or the control plane
+  started after the click.
+- Clicks and their results are in memory only, for one minute after their end.
+  A control plane that restarts loses them. A click that was being carried out
+  is not repeated, and the player reads that it did not work.
+- If the control plane did not answer in the last 15 seconds, the server
+  refuses the click at once.
+
+For `transfer` the proxy that holds the connection asks for its moves and uses
+the same path as every other move to a group. A full or missing destination
+leaves the player where they are. The control plane refuses a move to a group
+of another environment than the clicked server, and to the kinds `build`,
+`dev`, `proxy` and `limbo` and canaries. `survival` is allowed. A group with a
+waiting room is refused with its own text, because players enter that queue
+only when they join. Saving a network settings entry and planning its release
+name the kind and environment of the group behind each route. The clicks are shared inside one process, so
+this works where the proxy and the control plane run together, as in
+`atoll up`. A proxy that runs as its own process gets no moves from menus yet.
+
+### Operations
+
+Naming an operation in a menu gives no right to run it. Somebody approves it
+for the network. That needs `network.write`, the operation's own grant and a
+human confirmation. The built-in roles developer and admin have
+`network.write`, so they can approve when they also hold the operation's
+grant.
+
+**An approval opens the operation to every player who can open the menu.** It
+cannot be limited to some players until ranks can set permission nodes.
+
+```json
+{
+  "operation": "group.scale",
+  "action": {
+    "capability": "network.scale",
+    "fixed": {"group_id": "grp_01J00000000000000000000001"},
+    "bind": {"network_id": "network"},
+    "parameters": {"replicas": {"kind": "integer", "min": 1, "max": 3}},
+    "player_wait_seconds": 5,
+    "runs_per_minute": 30
+  }
+}
+```
+
+`menu.actions.approve` stores this. `fixed` holds values nobody can change.
+`bind` takes a value from the click: `player`, `network`, `group`, `instance`,
+`generation` or `release`. `parameters` are the values the menu entry chooses,
+within limits. `player_wait_seconds` (1 to 3600, normally 5) is the time one
+player waits between two runs, and `runs_per_minute` (1 to 600, normally 30)
+counts the runs of all players of the network. For operations with the grant
+`instance.console` it is normally 10. Both are kept in memory and
+start again with the control plane. `menu.actions.list` shows all approvals and
+`menu.actions.revoke` removes one from the next click on. An approval stays
+until it is revoked and holds for every menu of the network.
+
+- The operation runs as the principal `menu-actions:<network ID>` in the scope
+  of the network, with the one grant that the approval names and no other.
+- Only operations with the grants `network.scale` and `instance.console` can be
+  approved, and never `instance.console.send`. Some of the operations with
+  `network.scale` change a policy or a match, for example `group.scaling.set`
+  and `arena.match.game`. Operations with any other grant are excluded.
+- The approval is refused if the operation does not exist, has another grant,
+  is destructive or always needs a confirmation. A misspelled name is answered
+  with the nearest ones.
+- A click first runs the operation as a dry run, which stores nothing. If that
+  asks for a confirmation, for example in a production environment, the click
+  is refused. The player's waiting time starts before the dry run, so a click
+  that fails there counts as well. The limit for all players counts only what
+  passes it. A plan that is not carried out is removed at once.
+- Each network has its own turn: its operations run one after the other, and a
+  slow one does not delay another network. One operation may take three
+  seconds. After that the click fails.
+- The audit row of each run has the actor `menu-actions:<network ID>` and, under
+  `metadata.request`, the network, the approval, the menu, page and slot, the
+  slot's action, the server and the release. It says `player` and not which
+  one: audit rows stay when a player's data is erased.
 
 ### Bound text
-
-Text can use the viewer bindings a server knows itself.
 
 | Binding | Value |
 | --- | --- |
@@ -192,6 +307,25 @@ Text can use the viewer bindings a server knows itself.
 | `spectator` | Whether the viewer is in spectator mode |
 | `server_online` | Players on this server, the viewer included |
 | `time` | UTC wall clock as `HH:MM` |
+| `online` | Players on the whole network |
+| `group_online` | Players on all servers of this server's group |
+| `group` | Name of the group |
+| `server` | Name of the group and the server's number in it, such as `lobby-1` |
+| `queue_position` | A dash until players can queue from a server |
+| `maintenance` | Whether the maintenance window of the release's network settings is open |
+| `rank` | A dash until ranks have a source |
+
+The node asks the control plane for the values from outside the server every
+two seconds, and more often while a click is under way. It writes them to a
+file that the server reads once a second. A value that is missing or older
+than 15 seconds shows as a dash (–), whatever its type. It never keeps a page
+from opening.
+
+One such exchange reads the node's instances and the deployment state. The
+control plane also reads all live sessions of the store and the queue book,
+once a second per network at most: the nodes of a network share the result. An
+idle network with ten nodes therefore costs five exchanges and one reading of
+the sessions a second.
 
 The values are read when a page opens or is turned, and once a second while it
 stays open. The window is updated only when a shown text changed, so a viewer
@@ -201,11 +335,6 @@ click that ran an action makes every earlier state invalid, so repeating it
 does nothing. A changed title reopens the window, because the client cannot retitle
 one, and moves the mouse pointer to the middle. Prefer changing values in
 labels.
-
-A page that uses another binding of the catalog (`online`, `group_online`,
-`server`, `group`, `rank`, `queue_position`, `maintenance`) does not open. The
-instance log names the field. The launch data of a server holds an instance ID,
-limits and the release, but no name, no group and no network state.
 
 ### Paging
 
@@ -230,24 +359,31 @@ schemas with the default viewer bindings and action catalog on a running host,
 so menu drafts can be created there (item icons also need
 `kraken.schema.install_packs`). In Studio it is **Install menu and NPC
 schemas** in the content explorer of Kraken CMS. Repeating it changes nothing. A differing
-registered version is a conflict.
+registered version is a conflict. The two schemas are at version 2. A host
+with version 1 gets version 2 next to it, and its entries stay valid. To use
+the new actions in one of them, move it with the `version` field of
+`kraken.draft.patch`, see [Upgrades](../guide/upgrades.md#after-the-upgrade-add-the-second-menu-schema).
+
+`kraken.schema.install_gameplay` does the same for `atoll.game`, `atoll.map`,
+`atoll.kit`, `atoll.reward` and `atoll.network_settings`. In Studio it is
+**Install game, kit and network schemas**. A menu with `emit_event`,
+`transfer` or `give_kit` needs it.
 
 ### Not done yet
 
-- Bindings from outside this server (network and group counts, names, rank,
-  queue position, maintenance).
+- Player ranks. The `rank` binding has no source.
+- The `give_reward` action. Atoll stores match results and statistics per
+  player, but no reward that a player owns. What is missing is a stored grant
+  per player and claim that can be written only once, and its delivery.
+- Transfers from a menu when the proxy runs in another process than the
+  control plane.
+- Custom items a player already holds keep their model without the pack. Only
+  menus fall back to the plain material. Items are not handed out without the
+  pack.
 - Paging controls cannot be styled or placed by the author.
-- Dispatch of operation, transfer, kit and reward actions.
-- `atoll.game` entries have no install operation, so a menu with `emit_event`
-  can only be created on a host whose Rust code registers all built-in schemas.
 - A live release update does not refresh open menus (step 50 hot reload).
-- Hosts that installed `atoll.menu` version 1 before `opened_by` and the new
-  default grants existed keep the old schema. Installing again is a conflict.
-- Managed servers declare no resource packs to the content SDK, so a release
-  with items is not staged on them yet. Every menu has at least one icon, and
-  every icon is an item, so this holds for every menu. The client runtime
-  rejects the release with "declare the required packs for visual content".
-- Fallback item representations for viewers without the pack (CT-022).
+- Allowing an action to some players only. It needs ranks that set permission
+  nodes.
 
 ## Known limits
 

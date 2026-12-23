@@ -132,14 +132,18 @@ authored payload cannot supply a capability or register an operation.
 | --- | --- | --- |
 | `open_menu` | `menu` content ID | `cms.write` |
 | `emit_event` | `game` content ID and declared `event` | `cms.write` |
-| `give_kit` | `kit` content ID | `kits.give` |
+| `give_kit` | `kit` content ID | `cms.write` |
 | `give_reward` | `reward` content ID | `rewards.give` |
-| `transfer` | `network` settings content ID and logical `route` | `routes.transfer` |
-| `run_operation` | `operation` registry name and `parameters` object | Individually registered, none by default |
+| `transfer` | `network` settings content ID and logical `route` | `cms.write` |
+| `run_operation` | `operation` registry name and `parameters` object | `cms.write` until the first registration, then individually registered |
 
 The built-in developer and admin roles hold `cms.write`. No built-in role holds
-`kits.give`, `rewards.give` or `routes.transfer`, because no server carries out
-those actions yet. A fresh installation refuses them when a menu is saved.
+`rewards.give`, because no server carries out that action yet. A fresh
+installation refuses it when a menu is saved.
+
+By default a menu may name every operation. That grants nothing: the control
+plane runs only [operations an operator approved](../architecture/hud-menu-runtime.md#operations),
+and checks the parameters against that approval at the click.
 
 For each destination kind, the capability applies to all correctly typed
 destinations in the pinned graph until the first explicit registration for
@@ -150,7 +154,7 @@ of that kind are allowed, each with its own capability. Register up to 256
 distinct targets per kind. Game events and routes must also exist in the
 selected game and network settings revisions.
 
-Only expose approved [registered operations](../adr/0005-operation-registry.md)
+To limit authors further, register the operations they may name. Only expose approved [registered operations](../adr/0005-operation-registry.md)
 with their actual capabilities and compatible parameter domains. For example,
 `register_operation("system.info", "system.read", Default::default())`
 permits `{"kind":"run_operation","operation":"system.info","parameters":{}}`.

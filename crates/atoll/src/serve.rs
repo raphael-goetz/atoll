@@ -155,6 +155,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
         result = serve => result.map_err(failed)?,
         () = autoscale(store.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Scaling worker stopped")),
         () = rollouts(&registry, auth.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Rollout worker stopped")),
+        () = atoll_auth::players::menus::run_clicks(&registry, auth.clone()) => return Err(ApiError::new(ErrorCode::Unavailable, "Menu click worker stopped")),
         result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result?,
     }
     Ok(Value::Null)
