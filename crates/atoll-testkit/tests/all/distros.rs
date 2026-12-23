@@ -69,3 +69,31 @@ async fn live_radius_changes_stationary_players_and_declines_mixed_revisions()
     timeout(wait, engine.shutdown()).await??;
     Ok(())
 }
+
+// Tests that expect no mob rely on this event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_reports_a_mob_that_enters_its_view() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: directory.path().into(),
+        port: 0,
+        online_mode: false,
+        ..Distro::Dev.settings()
+    })
+    .await?;
+    let mut bot = Bot::connect(engine.local_addr(), BotOptions::default()).await?;
+    let wait = Duration::from_secs(20);
+    bot.wait_for(|event| matches!(event, BotEvent::ChunkBatchFinished), wait)
+        .await?;
+    let [x, y, z] = bot.position();
+    let summon = format!("summon minecraft:slime {} {y} {z}", x + 2.0);
+    engine.run_console_command(&summon).await?;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::OtherSpawned { kind: "slime", .. }),
+        wait,
+    )
+    .await?;
+    bot.disconnect().await?;
+    timeout(wait, engine.shutdown()).await??;
+    Ok(())
+}

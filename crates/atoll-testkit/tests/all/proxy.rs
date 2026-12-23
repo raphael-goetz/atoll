@@ -4,6 +4,8 @@
 mod lobby_burst;
 #[path = "proxy/matchmaking.rs"]
 mod matchmaking;
+#[path = "proxy/observe.rs"]
+mod observe;
 #[path = "proxy/pack_benchmark.rs"]
 mod pack_benchmark;
 #[path = "proxy/packs.rs"]
@@ -934,6 +936,7 @@ async fn managed_match_confirms_in_its_own_world_and_fences_old_reset_counters()
     let server = Engine::start_managed(config, gate).await?;
     let template = MatchTemplate {
         map: "empty".into(),
+        map_id: None,
         revision: 1,
         snapshot: None,
     };

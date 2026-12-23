@@ -613,3 +613,101 @@ async fn api_delegation_cannot_use_staff_drafts_and_validation_keeps_the_reviewe
     assert_eq!(live.content[&leaf.id].reference(), leaf.reference());
     assert_eq!(json!(live.digest), before["digest"]);
 }
+
+// A fresh installation: built-in schemas, and an author with only the grants
+// of the developer role.
+#[tokio::test]
+async fn authors_can_bind_dispatched_menu_actions_but_not_undispatched_ones() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    for op in ["schema.install_packs", "schema.install_interactions"] {
+        staff.change(&format!("kraken.{op}"), json!({})).await;
+    }
+    let account = AccountId::generate();
+    let author = f.client_with_grants(account, PrincipalKind::Staff, ["content.read", "cms.write"]);
+    let reader = f.client_with_grants(account, PrincipalKind::Staff, ["content.read"]);
+    let draft = author
+        .change(
+            "kraken.draft.create",
+            json!({"environment": "dev", "name": "Shop"}),
+        )
+        .await;
+    let id = &draft["draft_id"];
+    let add = |key: &str, expected: u64, schema: &str, payload: Value| {
+        json!({"draft_id": id, "expected": expected, "key": key, "schema": schema,
+            "version": 1, "payload": payload})
+    };
+    let icon = author
+        .change(
+            "kraken.draft.add",
+            add(
+                "hub:ticket",
+                0,
+                builtin::ITEM,
+                json!({
+                    "display_name": [{"text": "Ticket"}], "material": "minecraft:paper",
+                    "model": {"path": "hub:ticket.json", "hash": "1".repeat(64)}
+                }),
+            ),
+        )
+        .await["entry_id"]
+        .clone();
+    let menu = |action: Value| {
+        json!({
+            "locales": {"network_default": "en", "required": []},
+            "opened_by": [icon],
+            "pages": [{
+                "title": {"translations": {}, "packaged": "Shop"}, "rows": 1,
+                "slots": [{"index": 0, "item": icon, "action": action,
+                    "label": {"translations": {}, "packaged": "Ticket"}}]
+            }]
+        })
+    };
+    let target = author
+        .change(
+            "kraken.draft.add",
+            add("hub:games", 1, builtin::MENU, menu(Value::Null)),
+        )
+        .await["entry_id"]
+        .clone();
+    let open = menu(json!({"kind": "open_menu", "menu": target}));
+    author
+        .change("kraken.draft.add", add("hub:shop", 2, builtin::MENU, open))
+        .await;
+    let check = json!({"draft_id": id, "expected": 3});
+    author
+        .inspect("kraken.draft.validate", check.clone())
+        .await
+        .unwrap();
+    // Validating never lends a reader the author's authority.
+    let denied = reader.inspect("kraken.draft.validate", check).await;
+    assert_eq!(
+        denied.unwrap_err().details["path"],
+        "/pages/0/slots/0/action/menu"
+    );
+
+    for (action, path) in [
+        (json!({"kind": "give_kit", "kit": target}), "kit"),
+        (json!({"kind": "give_reward", "reward": target}), "reward"),
+        (
+            json!({"kind": "transfer", "network": target, "route": "duel"}),
+            "route",
+        ),
+    ] {
+        let call = Call {
+            mode: Mode::Plan,
+            input: add("hub:refused", 3, builtin::MENU, menu(action)),
+            plan_id: None,
+        };
+        let error = author
+            .ops
+            .dispatch(&author.ctx.fresh(), "kraken.draft.add", call)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.details["path"],
+            format!("/pages/0/slots/0/action/{path}")
+        );
+    }
+    author.submit(id, 3).await;
+}

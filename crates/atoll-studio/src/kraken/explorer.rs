@@ -372,6 +372,11 @@ pub(super) fn Explorer() -> Element {
             "Install presentation schemas",
         ),
         ("schema.install_packs", "Pack", "Install pack schemas"),
+        (
+            "schema.install_interactions",
+            "Menu and NPC",
+            "Install menu and NPC schemas",
+        ),
     ] {
         if cms.can(name) {
             actions.push(

@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use atoll_moderation::observe::{self, Observation};
 use atoll_store::{ReadTransaction, Snapshot, Table, WriteTransaction, WriteTx};
 use atoll_types::{
     AccountId, ApiError, NetworkId, PlayerId, Timestamp,
@@ -12,6 +13,7 @@ use atoll_types::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::console::{STAFF_CODES, withdraw_offer};
 pub(crate) use super::links::verify_request;
 use super::{
     EXTERNAL, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES, PROFILES, REFERENCES,
@@ -76,7 +78,9 @@ pub struct PrivacyRegistry {
 impl Default for PrivacyRegistry {
     fn default() -> Self {
         Self {
-            sources: vec![profiles(), sessions(), links(), pending()],
+            // Observations are keyed by the player reference, which the
+            // profile source removes. They have to go first.
+            sources: vec![observations(), profiles(), sessions(), links(), pending()],
         }
     }
 }
@@ -109,6 +113,7 @@ impl PrivacyRegistry {
         }
         if PLAYER_TABLES
             .iter()
+            .chain(&[observe::TABLE, STAFF_CODES.name])
             .chain(additional)
             .any(|table| !covered.contains(table))
         {
@@ -239,7 +244,22 @@ fn expired(
                 .count(),
         )
     })?;
+    for (network, staff, observation) in observe::all(tx)? {
+        if forgettable(&observation, cutoff)
+            && let Some(row) = tx.get(REFERENCES, &(network, staff))?
+        {
+            count += 1;
+            subjects.insert(Subject {
+                network,
+                player: row.value,
+            });
+        }
+    }
     Ok((count, subjects))
+}
+
+fn forgettable(observation: &Observation, cutoff: Timestamp) -> bool {
+    observation.closed() && observation.since <= cutoff
 }
 
 pub(crate) fn preview(
@@ -290,6 +310,54 @@ fn erase_index<K: Serialize>(
         tx.delete(table, &key, Some(row.version))?;
     }
     Ok(())
+}
+
+// The staff character's own state before its last observation. The row also
+// names the observed player, which never leaves in an export.
+fn observations() -> PrivacySource {
+    fn own(
+        tx: &impl ReadTransaction,
+        subject: Subject,
+    ) -> Result<Option<(PlayerRef, Observation)>, ApiError> {
+        let Some(row) = tx.get(PROFILES, &subject)? else {
+            return Ok(None);
+        };
+        let staff = row.value.reference;
+        Ok(observe::load(tx, subject.network, staff)?.map(|found| (staff, found)))
+    }
+    PrivacySource {
+        table: observe::TABLE,
+        related: &[],
+        discover: |tx, subject| Ok(own(tx, subject)?.is_some()),
+        export: |tx, subject, cutoff, _| {
+            Ok(own(tx, subject)?
+                .filter(|(_, found)| cutoff.is_none_or(|at| !forgettable(found, at)))
+                .map(|(_, found)| json!(found)))
+        },
+        redact: |_, row| {
+            Ok(json!({
+                "mode": row["mode"],
+                "started_at": row["started"],
+                "world": row["snapshot"]["world"],
+                "position": row["snapshot"]["position"],
+                "game_mode": row["snapshot"]["game_mode"],
+            }))
+        },
+        erase: |tx, subject| {
+            if let Some((staff, _)) = own(tx, subject)? {
+                observe::erase(tx, subject.network, staff)?;
+            }
+            Ok(())
+        },
+        retain: |tx, subject, cutoff, _| {
+            if let Some((staff, found)) = own(tx, subject)?
+                && forgettable(&found, cutoff)
+            {
+                observe::erase(tx, subject.network, staff)?;
+            }
+            Ok(())
+        },
+    }
 }
 
 fn profiles() -> PrivacySource {
@@ -391,7 +459,12 @@ fn sessions() -> PrivacySource {
 fn links() -> PrivacySource {
     PrivacySource {
         table: LINKS.name,
-        related: &[EXTERNAL.name, STAFF_LINKS.name, LINKED_SESSIONS.name],
+        related: &[
+            EXTERNAL.name,
+            STAFF_LINKS.name,
+            LINKED_SESSIONS.name,
+            STAFF_CODES.name,
+        ],
         discover: |tx, subject| {
             Ok(tx.get(LINKS, &subject)?.is_some() || tx.get(LINKED_SESSIONS, &subject)?.is_some())
         },
@@ -428,6 +501,8 @@ fn links() -> PrivacySource {
             ))
         },
         erase: |tx, subject| {
+            // An offer lives for five minutes at most and holds only the ID.
+            withdraw_offer(tx, subject)?;
             tx.delete(LINKED_SESSIONS, &subject, None)?;
             if let Some(row) = tx.get(LINKS, &subject)? {
                 for link in row.value {
@@ -522,7 +597,15 @@ mod tests {
                 .is_err()
         );
         assert!(registry.register(profiles()).is_err());
-        registry.sources[0].related = &[REFERENCES.name];
+        let profiles = registry
+            .sources
+            .iter_mut()
+            .find(|source| source.table == PROFILES.name)
+            .unwrap();
+        profiles.related = &[REFERENCES.name];
+        assert!(registry.check_coverage(&[]).is_err());
+        let mut registry = PrivacyRegistry::default();
+        registry.sources.retain(|s| s.table != observe::TABLE);
         assert!(registry.check_coverage(&[]).is_err());
     }
 
@@ -582,6 +665,17 @@ mod tests {
             verifier: [42; 32],
             staff: None,
         };
+        // Finished at once: it has no snapshot to go back to.
+        let (mut observation, _) = Observation::start(
+            observe::Mode::Spectate,
+            PlayerRef::generate(),
+            InstanceId::generate(),
+            live.session().epoch,
+            InstanceId::generate(),
+            now,
+        );
+        observation.step(observe::Signal::Stop, now);
+        assert!(observation.closed());
         let reference = store
             .write(|tx| {
                 upsert(tx, other, profile("First"), now)?;
@@ -589,7 +683,9 @@ mod tests {
                 tx.put(LINKS, &subject, &vec![link.clone()], Some(0))?;
                 tx.put(EXTERNAL, &external_key, &subject.player, Some(0))?;
                 tx.put(PENDING, &subject, &pending, Some(0))?;
-                Ok(tx.get(PROFILES, &subject)?.unwrap().value.reference)
+                let reference = tx.get(PROFILES, &subject)?.unwrap().value.reference;
+                observe::save(tx, subject.network, reference, &observation)?;
+                Ok(reference)
             })
             .unwrap();
 
@@ -613,7 +709,8 @@ mod tests {
                 assert_eq!(filtered[SESSIONS.name].as_array().unwrap().len(), 1);
                 assert!(!json!(filtered).to_string().contains("First"));
                 assert!(!filtered.contains_key(PENDING.name));
-                assert_eq!(preview(tx, cutoff, pending.expires_at)?, 4);
+                assert_eq!(preview(tx, cutoff, pending.expires_at)?, 5);
+                assert_eq!(data[observe::TABLE]["mode"], "spectate");
                 assert_eq!(data[LINKS.name][0]["account"]["subject"], "verified");
                 assert_eq!(
                     data[PENDING.name],
@@ -628,6 +725,7 @@ mod tests {
                     link.generation.to_string(),
                     live.session().epoch.to_string(),
                     pending.account.subject.clone(),
+                    observation.player.to_string(),
                 ] {
                     assert!(!encoded.contains(&hidden));
                 }
@@ -642,7 +740,8 @@ mod tests {
 
         store
             .write(|tx| {
-                assert_eq!(retain(tx, cutoff, pending.expires_at)?, 4);
+                assert_eq!(retain(tx, cutoff, pending.expires_at)?, 5);
+                assert!(observe::load(tx, subject.network, reference)?.is_none());
                 assert_eq!(preview(tx, cutoff, pending.expires_at)?, 0);
                 let profile = tx.get(PROFILES, &subject)?.unwrap().value;
                 assert_eq!(profile.history.names.len(), 1);
@@ -659,6 +758,7 @@ mod tests {
                 assert!(tx.get(PENDING, &subject)?.is_none());
                 // Exercise erasure with a pending confirmation still present.
                 tx.put(PENDING, &subject, &pending, Some(0))?;
+                observe::save(tx, subject.network, reference, &observation)?;
                 registry.erase(tx, subject)?;
                 registry.erase(tx, subject)?;
                 Ok(())
@@ -669,6 +769,7 @@ mod tests {
             .read(|tx| {
                 assert!(registry.discover(tx, subject)?.is_empty());
                 assert!(registry.export(tx, subject, now)?.is_empty());
+                assert!(observe::load(tx, subject.network, reference)?.is_none());
                 assert!(tx.get(REFERENCES, &(subject.network, reference))?.is_none());
                 assert!(tx.get(NAMES, &(subject.network, "next".into()))?.is_none());
                 assert!(tx.get(EXTERNAL, &external_key)?.is_none());

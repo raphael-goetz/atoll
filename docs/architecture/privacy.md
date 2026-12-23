@@ -105,6 +105,29 @@ same transaction updates leadership and the deadline index. The retention
 sweep applies the [invitation and reconnect deadlines](../../crates/atoll-social/README.md).
 Social outbox events contain no player references.
 
+## Game results
+
+The `game_results` source owns `control.game_results`, the rounds games
+played on arenas. The [result store](../../crates/atoll-control/src/results.rs)
+has the callbacks. An export lists the player's rounds with game, time, place,
+score and statistics, without other players. Erasure removes the player's
+place and statistics from every round of the network, and the round's winner
+and summary, because games write those texts and can name the player. The rest
+of the round stays. Its key stays too, so a repeated report restores nothing.
+
+Known gaps:
+
+- Places and statistics carry the player's ID, but the winner is only a text.
+  A round that names a player as its winner and gives them no place or
+  statistic is therefore found by the player's current and retained names. A
+  win under a name that retention has already pruned is missing from an export
+  and keeps that name after an erasure. A reused name also matches the other
+  player's win: an export lists that round, and an erasure clears its winner
+  and summary. Sealing the winner's ID with the result would close this.
+- A round that is still on a node at the time of the erasure arrives later with
+  the player in it.
+- Results have no retention period: they stay until erased.
+
 ## Sanctions and enforcement
 
 The [sanctions owner](../../crates/atoll-moderation/src/decisions/privacy.rs)
@@ -246,7 +269,7 @@ free text and archive bodies out of logs, diagnostics and metric labels.
 The built-in inventory covers player tables and indexes, accounts and
 passwords, interactive and delegated credentials, audit rows, sanctions and
 their enforcement replicas, social relationships, parties, presence and
-deadlines, Kraken drafts,
+deadlines, game round results, Kraken drafts,
 briefs, release and mutation history, rollout attribution, privacy files
 and expiry metadata, and operation
 plans, receipts and jobs. Declare each new table in the owning domain,

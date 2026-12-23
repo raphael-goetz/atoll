@@ -188,7 +188,13 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
         let mut groups = Vec::new();
         if let Some(index) = tx.get(NETWORKS, &())? {
             for &network in index.value.keys() {
-                let s = Snapshot::load(tx, network)?;
+                let s = match Snapshot::load(tx, network) {
+                    Ok(s) => s,
+                    Err(error) => {
+                        tracing::error!(%network, code = ?error.code, "deployment state unreadable, its groups do not scale");
+                        continue;
+                    }
+                };
                 for group in s.desired.groups.values() {
                     let id = group.id;
                     if group.canary.is_some()

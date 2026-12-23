@@ -2,64 +2,15 @@
 //! the router alive through registration to verify the explorer refetch.
 #![cfg(test)]
 
-use std::{any::Any, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
-use dioxus::dioxus_core::{
-    AttributeValue, DynamicNode, ElementId, Event, NoOpMutations, VNode, VirtualDom,
-};
+use dioxus::dioxus_core::{NoOpMutations, VirtualDom};
 use dioxus_history::{History, MemoryHistory};
-use dioxus_html::{
-    PlatformEventData, SerializedFormData, SerializedHtmlEventConverter, SerializedMouseData,
-    set_event_converter,
-};
+use dioxus_html::{SerializedHtmlEventConverter, set_event_converter};
 use tokio::time::timeout;
 
 use super::*;
-use crate::App;
-
-// Find mounted elements by their public control IDs. Render order and
-// the numeric IDs assigned during a particular render are incidental.
-fn control(dom: &VirtualDom, node: &VNode, id: &str) -> Option<ElementId> {
-    for (index, attrs) in node.dynamic_attrs.iter().enumerate() {
-        if attrs
-            .iter()
-            .any(|a| a.name == "id" && matches!(&a.value, AttributeValue::Text(v) if v == id))
-        {
-            return node.mounted_dynamic_attribute(index, dom);
-        }
-    }
-    node.dynamic_nodes
-        .iter()
-        .enumerate()
-        .find_map(|(i, child)| match child {
-            DynamicNode::Component(c) => {
-                control(dom, c.mounted_scope(i, node, dom)?.try_root_node()?, id)
-            }
-            DynamicNode::Fragment(children) => {
-                children.iter().find_map(|row| control(dom, row, id))
-            }
-            _ => None,
-        })
-}
-
-fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
-    let target = control(dom, dom.base_scope().root_node(), id)
-        .unwrap_or_else(|| panic!("missing designer control {id}"));
-    let (name, data): (&str, Box<dyn Any>) = match value {
-        Some(value) => (
-            if id.ends_with("-type") {
-                "change"
-            } else {
-                "input"
-            },
-            Box::new(SerializedFormData::new(value.into(), vec![])),
-        ),
-        None => ("click", Box::<SerializedMouseData>::default()),
-    };
-    let event = Event::new(Rc::new(PlatformEventData::new(data)) as Rc<dyn Any>, true);
-    dom.runtime().handle_event(name, event, target);
-    dom.render_immediate(&mut NoOpMutations);
-}
+use crate::{App, route_tests::interact};
 
 async fn wait_for(dom: &mut VirtualDom, expected: &[&str]) {
     timeout(Duration::from_secs(8), async {

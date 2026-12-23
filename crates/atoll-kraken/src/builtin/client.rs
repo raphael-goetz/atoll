@@ -3,8 +3,8 @@ use atoll_types::{ApiError, ContentId, ErrorCode};
 use super::{
     BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, GAME, Game, HUD, ITEM, KIT, Kit,
     MAP, MENU, MESSAGE, MOTD, Map, Menu, Message, Motd, NETWORK_SETTINGS, NPC, NetworkSettings,
-    Npc, Problem, REWARD, Rendered, Reward, SERVER_LIST, SIDEBAR, ServerList, Sidebar,
-    SidebarPreview, TAB_LIST, TabList, VERSION, Values,
+    Npc, Problem, REWARD, Rendered, Reward, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, ServerList,
+    Sidebar, SidebarPreview, TAB_LIST, TabList, VERSION, Values,
 };
 use crate::{
     Result,
@@ -13,6 +13,16 @@ use crate::{
 };
 
 impl Compiler {
+    /// The compiler of a game server on a managed network: the built-in
+    /// families it reads, with packs delivered by the proxy. The node, the
+    /// server and the server's grant all start from this one profile.
+    pub fn server(catalog: &BindingCatalog) -> Result<Self> {
+        let mut compiler = Self::default();
+        compiler.register_builtins(catalog)?;
+        compiler.external_packs();
+        Ok(compiler)
+    }
+
     /// Stage policy and presentation changes live, gameplay at the next match,
     /// and pack-dependent content after pack acceptance. Install the
     /// bindings this consumer actually provides. Staging and offline recovery
@@ -58,6 +68,8 @@ impl Compiler {
         self.register::<atoll_content::Block>(BLOCK, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Font>(FONT, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Hud>(HUD, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::Sound>(SOUND, VERSION, Boundary::PackReady)?;
+        self.register::<atoll_content::SoundEmitter>(SOUND_EMITTER, VERSION, Boundary::PackReady)?;
         self.gameplay_schemas = schemas
             .into_iter()
             .filter(|schema| super::validation::supported(&schema.id))

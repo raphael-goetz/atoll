@@ -15,7 +15,7 @@ use atoll_ops::{
 };
 use atoll_store::{Storage, Store, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, CaseId, NetworkId, Timestamp, TokenId, players::PlayerRef,
+    AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp, TokenId, players::PlayerRef,
     sanctions::Search,
 };
 use serde_json::{Value, json};
@@ -57,6 +57,7 @@ impl Fixture {
             AccountId::generate().to_string(),
             [
                 "assistant.manage",
+                "assistant.private",
                 "assistant.use",
                 "moderation.read",
                 "moderation.assist",
@@ -121,6 +122,20 @@ impl Fixture {
             .dispatch(&self.ctx.fresh(), name, call)
             .await
             .unwrap()
+    }
+
+    async fn warnings(&self, name: &str, input: Value) -> String {
+        let call = Call {
+            input,
+            mode: Mode::Plan,
+            plan_id: None,
+        };
+        let plan = self
+            .ops
+            .dispatch(&self.ctx.fresh(), name, call)
+            .await
+            .unwrap();
+        plan["impact"]["warnings"].to_string()
     }
 
     async fn provider(&self, fake: &FakeProvider, token_budget: u64) {
@@ -298,4 +313,156 @@ async fn remote_providers_need_explicit_approval_for_moderation_material() {
     let status = f.read("moderation.assist.status", json!({})).await;
     assert_eq!(status["off_reason"], "remote_not_approved");
     assert!(!f.ops.mcp_allowed("moderation.assist.triage"));
+}
+
+#[tokio::test]
+async fn a_new_provider_address_withdraws_the_approval_for_remote_evidence() {
+    let f = Fixture::new();
+    let remote = |endpoint: &str| {
+        json!({"provider":{"kind":"remote","endpoint":endpoint,"model":"m"},
+            "api_key":"sk-SYNTHETIC-not-a-key","limits":{"max_completion_tokens":256,
+            "max_prompt_bytes":32768,"token_budget":1000,"cost_budget_micros":1000,
+            "max_rounds":3,"max_repairs":1}})
+    };
+    let approve = json!({"enabled": true, "allow_remote_evidence": true});
+    let reason = async || f.read("moderation.assist.status", json!({})).await["off_reason"].clone();
+    f.change(
+        "assistant.configure",
+        remote("https://a.models.example.test/v1"),
+    )
+    .await;
+    f.change("moderation.assist.configure", approve.clone())
+        .await;
+    assert_eq!(reason().await, Value::Null);
+
+    // The same address keeps the approval, and the preview names the sharing.
+    let same = remote("https://a.models.example.test/v2");
+    let warnings = f.warnings("assistant.configure", same.clone()).await;
+    assert!(warnings.contains("AI moderation assist uses the same provider"));
+    assert!(!warnings.contains("withdrawn"), "{warnings}");
+    f.change("assistant.configure", same).await;
+    assert_eq!(reason().await, Value::Null);
+
+    // Another host does not, and the preview says so.
+    let other = remote("https://b.models.example.test/v1");
+    let warnings = f.warnings("assistant.configure", other.clone()).await;
+    assert!(warnings.contains("approval to send moderation evidence"));
+    assert!(warnings.contains("withdrawn"), "{warnings}");
+    f.change("assistant.configure", other.clone()).await;
+    assert_eq!(reason().await, "remote_not_approved");
+
+    // Turning the provider off and on again is no way around it.
+    f.change("moderation.assist.configure", approve).await;
+    let off = json!({"provider": null});
+    let warnings = f.warnings("assistant.configure", off.clone()).await;
+    assert!(warnings.contains("it stops as well") && warnings.contains("withdrawn"));
+    f.change("assistant.configure", off).await;
+    f.change("assistant.configure", other).await;
+    assert_eq!(reason().await, "remote_not_approved");
+}
+
+#[tokio::test]
+async fn an_approval_planned_for_one_provider_is_stale_for_another() {
+    let f = Fixture::new();
+    let remote = |endpoint: &str| {
+        json!({"provider":{"kind":"remote","endpoint":endpoint,"model":"m"},
+            "api_key":"sk-SYNTHETIC-not-a-key"})
+    };
+    let call = |mode, plan_id| Call {
+        input: json!({"enabled": true, "allow_remote_evidence": true}),
+        mode,
+        plan_id,
+    };
+    let name = "moderation.assist.configure";
+    f.change(
+        "assistant.configure",
+        remote("https://a.models.example.test/v1"),
+    )
+    .await;
+    let plan = f
+        .ops
+        .dispatch(&f.ctx.fresh(), name, call(Mode::Plan, None))
+        .await
+        .unwrap();
+    let warnings = plan["impact"]["warnings"].to_string();
+    assert!(warnings.contains("a.models.example.test"), "{warnings}");
+
+    f.change(
+        "assistant.configure",
+        remote("https://b.models.example.test/v1"),
+    )
+    .await;
+    let plan_id = Some(serde_json::from_value(plan["plan_id"].clone()).unwrap());
+    let stale = f
+        .ops
+        .dispatch(&f.ctx.fresh(), name, call(Mode::Apply, plan_id))
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code, ErrorCode::Conflict, "{stale:?}");
+    // Nothing was approved: turned on without approval, evidence stays here.
+    f.change(name, json!({"enabled": true})).await;
+    let status = f.read("moderation.assist.status", json!({})).await;
+    assert_eq!(status["off_reason"], "remote_not_approved");
+}
+
+#[tokio::test]
+async fn a_private_provider_from_before_the_grant_waits_for_the_owner() {
+    use atoll_store::{ReadTransaction, Table, WriteTransaction};
+    const SAVED: Table<str, Value> = Table::new("assistant.settings", 1);
+    let f = Fixture::new();
+    let fake = FakeProvider::start([Reply::Answer(r#"{"ok":true}"#.into())])
+        .await
+        .unwrap();
+    f.provider(&fake, 100_000).await;
+    f.change("moderation.assist.configure", json!({"enabled": true}))
+        .await;
+    // As an earlier version stored it: without the mark of the grant.
+    let network = f.network.to_string();
+    f.store
+        .write(|tx| {
+            let mut row = tx.get(SAVED, network.as_str())?.unwrap();
+            let marked = row.value.as_object_mut().unwrap().remove("private_target");
+            assert_eq!(marked, Some(json!(true)));
+            tx.put(SAVED, network.as_str(), &row.value, Some(row.version))?;
+            Ok(())
+        })
+        .unwrap();
+
+    let test = f.read("assistant.test", json!({})).await;
+    assert_eq!(test["outcome"], "not_usable");
+    let message = test["message"].as_str().unwrap();
+    assert!(message.contains("must save it again"), "{message}");
+    let triaged = f.triage().await;
+    assert_eq!(triaged["status"]["off_reason"], "provider_needs_owner");
+    assert_eq!(triaged["status"]["paused_at"], Value::Null, "not paused");
+    assert!(fake.requests().is_empty());
+
+    // Saving it again is all it takes.
+    f.provider(&fake, 100_000).await;
+    let status = f.read("moderation.assist.status", json!({})).await;
+    assert_eq!(status["active"], true, "{status}");
+    let test = f.read("assistant.test", json!({})).await;
+    assert_eq!(test["outcome"], "ok");
+}
+
+#[tokio::test]
+async fn an_approval_given_for_a_local_provider_ends_when_it_becomes_remote() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([]).await.unwrap();
+    f.provider(&fake, 100_000).await;
+    f.change(
+        "moderation.assist.configure",
+        json!({"enabled": true, "allow_remote_evidence": true}),
+    )
+    .await;
+    // The same address, now as a remote provider.
+    let remote = json!({"provider":{"kind":"remote","endpoint":fake.endpoint(),"model":"m"},
+        "api_key":"sk-SYNTHETIC-not-a-key","limits":{"max_completion_tokens":256,
+        "max_prompt_bytes":32768,"token_budget":1000,"cost_budget_micros":1000,
+        "max_rounds":3,"max_repairs":1}});
+    let warnings = f.warnings("assistant.configure", remote.clone()).await;
+    assert!(warnings.contains("withdrawn"), "{warnings}");
+    f.change("assistant.configure", remote).await;
+    let status = f.read("moderation.assist.status", json!({})).await;
+    assert_eq!(status["off_reason"], "remote_not_approved");
 }

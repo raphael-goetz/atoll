@@ -26,7 +26,9 @@ does not change protocol negotiation.
    compiler has no reliable per-file completion estimate.
 4. Review the private build separately before selecting **Publish ZIPs**.
    Anyone with a download URL can cache a published ZIP. Publication leaves
-   the environment head and player offers unchanged. Published packs expose
+   the environment head unchanged and moves no server. If a server group
+   already uses the release, the plan says so: players who join it from then
+   on are offered the pack. Published packs expose
    their ordered URLs and checksums. Viewing a delivery creates no player
    session or game traffic.
 5. Under **Session applications**, refresh to read the proxy's recent

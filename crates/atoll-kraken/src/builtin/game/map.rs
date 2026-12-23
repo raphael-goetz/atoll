@@ -371,7 +371,11 @@ fn registry_models(bytes: &[u8]) -> crate::Result<BTreeSet<AssetHash>> {
             continue;
         }
         match &entry.definition {
-            Definition::Item(item) => add(&item.model),
+            Definition::Item(item) => {
+                if let Some(model) = &item.model {
+                    add(model);
+                }
+            }
             Definition::Furniture(furniture) => add(&furniture.model),
             Definition::Rig(rig) => add(&rig.model),
             Definition::Block(block) => {

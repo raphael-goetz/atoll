@@ -24,6 +24,8 @@ mod item;
 mod locale;
 mod network;
 mod player;
+#[cfg(not(target_arch = "wasm32"))]
+mod sound;
 mod status;
 pub mod validation;
 
@@ -63,8 +65,15 @@ pub const BLOCK: &str = "atoll.block";
 pub const FONT: &str = "atoll.font";
 /// HUD referencing fonts by permanent ID and glyphs by name.
 pub const HUD: &str = "atoll.hud";
+/// Sound event with weighted recordings.
+pub const SOUND: &str = "atoll.sound";
+/// Placed sound with an area and a schedule.
+pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
 /// Custom mob with stats, hitboxes, goals, drops and spawn rules.
 pub const MOB: &str = "atoll.mob";
+/// Schemas whose definitions become part of a Java pack. A release without
+/// any of them needs no pack.
+pub const PACK_SCHEMAS: [&str; 6] = [FONT, HUD, BLOCK, ITEM, SOUND, SOUND_EMITTER];
 /// Localized rich text with an entry-specific signature.
 pub const MESSAGE: &str = "atoll.message";
 /// Per-viewer sidebar.
@@ -216,6 +225,8 @@ impl BindingCatalog {
             font_schema(),
             hud_schema(),
             mob_schema(),
+            sound_schema(),
+            sound_emitter_schema(),
             definition::<Game>(GAME, "Game"),
             definition::<Map>(MAP, "Released map"),
             definition::<Kit>(KIT, "Kit"),
@@ -265,14 +276,68 @@ fn definition<T: schemars::JsonSchema>(id: &str, label: &str) -> Schema {
     schema
 }
 
-pub(crate) fn pack_schemas() -> [Schema; 5] {
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pack_schemas() -> [Schema; 7] {
     [
         item_schema(),
         block_schema(),
         font_schema(),
         hud_schema(),
         mob_schema(),
+        sound_schema(),
+        sound_emitter_schema(),
     ]
+}
+
+fn sound_schema() -> Schema {
+    definition::<atoll_content::Sound>(SOUND, "Sound")
+}
+
+fn sound_emitter_schema() -> Schema {
+    definition::<atoll_content::SoundEmitter>(SOUND_EMITTER, "Placed sound")
+}
+
+/// Does a stored built-in schema have the fields this build installs? A
+/// network may still hold an earlier definition under the same version. The
+/// bindings, actions and groups are left out, as a network may customise
+/// them, and so are descriptions, which change no field. Any other schema
+/// family counts as current.
+pub fn is_current(stored: &Schema) -> bool {
+    let mut installed = BindingCatalog::default().schemas();
+    let Some(installed) = installed.iter_mut().find(|s| s.id == stored.id) else {
+        return true;
+    };
+    let mut stored = stored.clone();
+    for schema in [&mut *installed, &mut stored] {
+        if let Some(body) = schema.json_schema.as_object_mut() {
+            for key in [BINDINGS, ACTIONS, GROUPS] {
+                body.remove(key);
+            }
+        }
+        strip_descriptions(&mut schema.json_schema);
+    }
+    *installed == stored
+}
+
+/// Remove the `description` annotation of a schema and everything below it.
+/// A field that is called `description` stays, and so does literal data.
+fn strip_descriptions(schema: &mut Json) {
+    match schema {
+        Json::Array(schemas) => schemas.iter_mut().for_each(strip_descriptions),
+        Json::Object(keywords) => {
+            keywords.remove("description");
+            for (keyword, value) in keywords {
+                match (keyword.as_str(), value) {
+                    ("properties" | "patternProperties" | "$defs", Json::Object(named)) => {
+                        named.values_mut().for_each(strip_descriptions);
+                    }
+                    ("default" | "const" | "enum" | "examples", _) => {}
+                    (_, value) => strip_descriptions(value),
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn mob_schema() -> Schema {
@@ -298,7 +363,8 @@ fn hud_schema() -> Schema {
 #[cfg(not(target_arch = "wasm32"))]
 impl<S: Storage> Kraken<S> {
     /// Install the complete set atomically. Safe to repeat on startup with
-    /// identical schemas. A conflicting schema or binding catalog is an error.
+    /// identical schemas. A saved version may differ in editor metadata only.
+    /// Any other difference is a conflict that names the schema.
     pub fn register_builtins(&self, catalog: &BindingCatalog) -> crate::Result<()> {
         self.install_schemas(&catalog.schemas(), true)
     }
@@ -422,6 +488,8 @@ pub(crate) fn validate(
             BLOCK => return block::dependencies(id, payload),
             FONT => return hud::font_dependencies(id, payload),
             HUD => return hud::hud_dependencies(id, payload),
+            SOUND => return sound::dependencies(id, payload),
+            SOUND_EMITTER => return sound::emitter_dependencies(id, payload),
             _ => {}
         }
     }

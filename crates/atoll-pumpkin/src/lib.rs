@@ -11,6 +11,7 @@ mod checkpoint;
 mod config;
 mod console;
 mod distro;
+mod edits;
 mod hud;
 mod instance;
 pub mod items;
@@ -19,6 +20,7 @@ mod lobby;
 mod menus;
 mod packs;
 mod settings;
+mod sounds;
 mod storage;
 #[cfg(all(test, feature = "full"))]
 mod survival_tests;
@@ -58,11 +60,20 @@ pub use chat::{ChatConfig, FORWARDED_REFUSAL};
 pub use checkpoint::SaveOutcome;
 pub use config::{EngineConfig, ExecutorBudget, ForwardingConfig, WorldKind};
 pub use distro::{Distro, compiled_capabilities};
+pub use edits::{
+    BlockWrite, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions, EditSkipped,
+    EditWriteError, block_of_state, canonical_entity, import_display, same_block, same_display,
+    state_from_name, turn_state,
+};
 pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
 pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};
-pub use menus::{MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus};
+pub use menus::{
+    EMIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, MenuViewer, Menus,
+    OPEN_PERMISSION,
+};
 pub use packs::PackGate;
 pub use settings::{RestartReason, SettingsReport};
+pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
 pub use tick::{CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics};
 pub use transport::{AdmissionGate, ManagedArrival};

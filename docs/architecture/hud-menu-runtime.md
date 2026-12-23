@@ -78,7 +78,29 @@ A player who rejoined gets a fresh scope. The whole line must fit the
 
 ## Menus
 
-Step 40 covers CT-035, CT-036 and GM-025 as far as listed below.
+Step 40 covers CT-035, CT-036 and GM-025 as far as listed below. The first
+table is for people who build a network. The sections after it describe the
+implementation.
+
+### What works and what does not
+
+| You want | State |
+| --- | --- |
+| Show a menu with icons, names and several pages | Works. Nobody can take or move the icons. |
+| Open a menu for a player from the console, the CLI or an AI tool | Works with `menu.open`. |
+| Open a menu when a player uses an item | Works. List the item in the menu's `opened_by`. |
+| Let only some players use the item | Works. Set the item's `permission` node. |
+| A click that opens another menu | Works. |
+| A click that tells the running game something | Works while the player is in a match whose build is the one the release names. |
+| Show the player's name, players on this server, the time | Works. An open page updates by itself, at most once a second. |
+| Show players in the whole network or in a group, the server's or group's name, maintenance | Does not work. A server is not told these values. A page that uses one does not open. |
+| Send a player to another server with a click | Does not work. A server has no way to ask the proxy for it. |
+| Run an Atoll operation with a click | Does not work. A server has no way to ask the control plane for it. |
+| Give a kit or a reward with a click | Does not work. Kits and rewards cannot be set up on a host yet. |
+| Use a menu from a published release on a managed server | Does not work yet, see [Not done yet](#not-done-yet). |
+
+A click whose action does not work or is not allowed changes nothing for the
+player. The server log says why.
 
 ### Engine windows
 
@@ -111,13 +133,58 @@ pinned view, item icons (material and model) from the release's item registry
 and a page `background` glyph from its font registry. The title starts with
 the background bitmap shifted eight pixels left, then the cursor returns for
 the localized title. Each clickable slot uses its index as the action ID. The
-runtime ignores events for older revisions. `open_menu` actions open the other
-menu's first page, unless the viewer closed the window meanwhile. Operation, game event, kit and reward actions are logged and
-not dispatched yet.
+runtime ignores events for older pages. View revisions increase over all
+windows of a server, so a late close event never matches a newer window.
 
-Text can use the viewer bindings a server knows itself. They are read whenever
-a page is rendered: on opening and on every page switch, not while a page
-stays open.
+### Opening with an item
+
+The runtime subscribes to the engine's item events. Identity, cooldown and the
+item's `permission` node are checked before the event is reported as allowed.
+Only an allowed use opens the menu, in the client's language. If two menus of a
+release list the same item, the one with the lower content ID opens and the
+server logs a warning.
+
+### Spectators
+
+Menus work in spectator mode, for example for eliminated players. All other
+windows stay read-only for spectators. The client uses no items in this mode,
+so open their menu with `menu.open`.
+
+### Actions
+
+Each allowed click is handled once, in the order of the player's clicks.
+Clicks and item uses that open a menu share an allowance per player: ten at
+once, then ten a second. More are ignored before they reach the queue that all
+players share, with at most one log line per player in 30 seconds. Rejected
+actions log at most one line per player in 10 seconds, with the number left out.
+
+| Action | Result |
+| --- | --- |
+| `open_menu` | Opens the other menu's first page, unless the viewer closed the window meanwhile |
+| `emit_event` | Sends the event as a signal to the game of the viewer's match |
+| `transfer`, `run_operation`, `give_kit`, `give_reward` | Refused with a log line that names the action |
+
+A game event needs a running match with the viewer in it. That match must run
+the exact component of the release's game entry, and the entry must declare the
+event. The game receives `signal(name, payload)`. The payload is the player's
+handle in that match as a decimal number, the same `PlayerId` that
+`player_joined` reported.
+
+Two engine permission nodes are checked at every click and item use. Both are
+granted by default and can be denied per player.
+
+| Node | Covers |
+| --- | --- |
+| `atoll:menu.open` | Opening a menu with an item or the `open_menu` action. `menu.open` from an operator is not affected. |
+| `atoll:menu.emit` | The `emit_event` action |
+
+Writing a menu with `open_menu` or `emit_event` needs only `cms.write`, which
+the built-in developer and admin roles have. The other actions need grants no
+built-in role has, so a fresh installation refuses them when the menu is saved.
+
+### Bound text
+
+Text can use the viewer bindings a server knows itself.
 
 | Binding | Value |
 | --- | --- |
@@ -126,18 +193,33 @@ stays open.
 | `server_online` | Players on this server, the viewer included |
 | `time` | UTC wall clock as `HH:MM` |
 
+The values are read when a page opens or is turned, and once a second while it
+stays open. The window is updated only when a shown text changed, so a viewer
+gets at most one such update a second. A click made just before an update still
+counts if the update left the actions of the page and its title unchanged. A
+click that ran an action makes every earlier state invalid, so repeating it
+does nothing. A changed title reopens the window, because the client cannot retitle
+one, and moves the mouse pointer to the middle. Prefer changing values in
+labels.
+
 A page that uses another binding of the catalog (`online`, `group_online`,
 `server`, `group`, `rank`, `queue_position`, `maintenance`) does not open. The
-instance log names the field.
+instance log names the field. The launch data of a server holds an instance ID,
+limits and the release, but no name, no group and no network state.
+
+### Paging
 
 A menu with several pages gets arrows to the neighbouring pages in the last
 row: previous at the left, next at the right, each in the free slot closest to
 its corner. Authored slots are never covered. A last row without room gets one
 more row below it, which a page background drawn for the authored row count does
 not cover. With all six rows full the arrow is left out and logged.
-The arrows are vanilla items, so they work without the pack. Their names use
-the client's own translation of "Next Page" and the page number, so they follow
-the client's language and not a locale given to `menu.open`.
+The arrows are vanilla items, so they work without the pack. Their names
+follow the menu's locale: the one given to `menu.open`, otherwise the client's.
+The server knows the names in 17 languages. For any other language the client
+shows its own translation.
+
+### Operator commands
 
 `menu.open` (menu, page, optional locale) and `menu.close`
 (`crates/atoll-ops/src/menu_live.rs`) queue reserved console lines
@@ -146,22 +228,25 @@ the client's language and not a locale given to `menu.open`.
 `kraken.schema.install_interactions` installs the `atoll.menu` and `atoll.npc`
 schemas with the default viewer bindings and action catalog on a running host,
 so menu drafts can be created there (item icons also need
-`kraken.schema.install_packs`). Repeating it changes nothing. A differing
+`kraken.schema.install_packs`). In Studio it is **Install menu and NPC
+schemas** in the content explorer of Kraken CMS. Repeating it changes nothing. A differing
 registered version is a conflict.
 
 ### Not done yet
 
 - Bindings from outside this server (network and group counts, names, rank,
-  queue position, maintenance) and refreshing bound text in an open page.
+  queue position, maintenance).
 - Paging controls cannot be styled or placed by the author.
-- Dispatch of operation, game event, kit and reward actions.
+- Dispatch of operation, transfer, kit and reward actions.
+- `atoll.game` entries have no install operation, so a menu with `emit_event`
+  can only be created on a host whose Rust code registers all built-in schemas.
 - A live release update does not refresh open menus (step 50 hot reload).
-- The default action catalog grants no action permissions, so menus created
-  after `kraken.schema.install_builtins` can only hold decorative slots until
-  the network's catalog is configured.
+- Hosts that installed `atoll.menu` version 1 before `opened_by` and the new
+  default grants existed keep the old schema. Installing again is a conflict.
 - Managed servers declare no resource packs to the content SDK, so a release
-  with items (and so with menus) is not staged on them yet. The managed menu
-  path has no end-to-end test for that reason.
+  with items is not staged on them yet. Every menu has at least one icon, and
+  every icon is an item, so this holds for every menu. The client runtime
+  rejects the release with "declare the required packs for visual content".
 - Fallback item representations for viewers without the pack (CT-022).
 
 ## Known limits

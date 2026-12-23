@@ -9,13 +9,14 @@ use atoll_pack::{
 };
 use atoll_store::{ReadTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, ReleaseId};
+pub(crate) use build::publish_followed;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
     Context, Impact, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry,
-    Risk, WriteServices, encode,
+    Risk, WriteServices, encode, kraken,
 };
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
@@ -71,7 +72,7 @@ impl Operation for Publish {
     type Output = HostedRelease;
     const NAME: &'static str = "pack.publish";
     const SUMMARY: &'static str = "Publish a verified release stack at immutable public URLs";
-    const DESCRIPTION: &'static str = "Only staged builds in this scope are eligible. Publishes all ZIPs together without changing the environment head or offering packs to players.";
+    const DESCRIPTION: &'static str = "Only staged builds in this scope are eligible. Publishes all ZIPs together and changes neither the environment head nor any server group. If a server already runs the release, players who join it are offered the pack from then on.";
     const CAPABILITY: &'static str = "content.publish";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
@@ -93,12 +94,24 @@ impl Mutation for Publish {
     ) -> Result<Preview, ApiError> {
         let (info, published) =
             PackHost::inspect(tx, &ctx.principal.scope, input.release, input.target)?;
+        let mut warnings = vec!["Anyone with a ZIP URL can download and cache it.".to_owned()];
+        // Outside a network scope there are no servers that could run it.
+        if !published && let Ok(network) = kraken::network(ctx) {
+            let used = atoll_control::used_releases(tx, network)?;
+            if let Some(groups) = used.get(&input.release) {
+                let groups: Vec<_> = groups.iter().map(String::as_str).collect();
+                warnings.push(format!(
+                    "Server groups already use this release: {}. Players who join their servers from now on are offered the pack",
+                    groups.join(", ")
+                ));
+            }
+        }
         Ok(Preview {
             observed: encode((info.manifest, published))?,
             impact: Impact {
                 changes: encode(&info)?,
                 resources: vec![info.release.to_string()],
-                warnings: vec!["Anyone with a ZIP URL can download and cache it.".into()],
+                warnings,
                 ..Impact::default()
             },
         })

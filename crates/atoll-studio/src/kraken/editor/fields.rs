@@ -541,7 +541,7 @@ fn ObjectFields(form: Form, node: Value, path: String, value: Value) -> Element 
                             }
                         } else {
                             div { class: "ui-row",
-                                Button { label: "Add {label}", size: ControlSize::Small,
+                                Button { id: format!("{}-add", field_id(&key)), label: "Add {label}", size: ControlSize::Small,
                                     on_press: {
                                         let initial = seed(&form.def.schema["json_schema"],schema);
                                         let key = key.clone();

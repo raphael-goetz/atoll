@@ -48,8 +48,7 @@ fn documented_pages_and_conversation_check_every_binding_and_reference() {
     let npc = schema(&catalog, NPC);
     let pages = example(GUIDE, 1);
     let guide = example(GUIDE, 2);
-    let check =
-        |permission: &str| matches!(permission, "routes.transfer" | "games.emit" | "menus.open");
+    let check = |permission: &str| matches!(permission, "routes.transfer" | "cms.write");
     let edges = local(&menu, &pages, &check).unwrap();
     assert_eq!(
         edges
@@ -135,7 +134,7 @@ fn rejects_invalid_skins_broken_dialogue_and_unauthorized_direct_actions() {
     let mut guide = example(GUIDE, 2);
     guide["on_click"] = json!({"kind":"give_reward","reward":"cnt_01J00000000000000000000004"});
     assert_eq!(
-        local(&schema, &guide, &|p| p == "menus.open").unwrap_err(),
+        local(&schema, &guide, &|p| p == "cms.write").unwrap_err(),
         "/on_click/reward"
     );
     guide["dialogue"][0]["choices"]
@@ -551,4 +550,19 @@ fn pages_render_in_the_viewer_locale_with_bound_values() {
     let second = menu.render_page(1, "en", &values).unwrap();
     assert_eq!((second.rows, second.slots[0].index), (2, 9));
     assert!(menu.render_page(2, "en", &values).is_err());
+}
+
+#[test]
+fn items_that_open_a_menu_are_distinct_typed_references() {
+    let schema = schema(&BindingCatalog::default(), MENU);
+    let item = json!("cnt_01J00000000000000000000042");
+    let mut menu = example(GUIDE, 1);
+    let without = local(&schema, &menu, &|_| true).unwrap();
+    menu["opened_by"] = json!([item]);
+    let edges = local(&schema, &menu, &|_| true).unwrap();
+    assert_eq!(edges.len(), without.len() + 1);
+    let edge = edges.iter().find(|e| e.path == "/opened_by/0").unwrap();
+    assert_eq!((edge.schema.as_str(), json!(edge.id)), (ITEM, item.clone()));
+    menu["opened_by"] = json!([item, item]);
+    assert!(local(&schema, &menu, &|_| true).is_err());
 }

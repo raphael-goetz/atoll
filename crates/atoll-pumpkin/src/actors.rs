@@ -10,9 +10,11 @@
 //! once per tick at the tick boundary and encodes the planned changes.
 
 mod driver;
+mod hitboxes;
 mod wire;
 
 use std::{
+    cell::OnceCell,
     collections::BTreeMap,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
@@ -25,15 +27,16 @@ use atoll_model::{
     AnimationClip,
     animation::{AnimationError, EventPayload, Parameter, TimedEvent},
     rig::{
-        Affine, Audience, DisplayChange, DisplayOptions, Easing, Motion, Relevance, Rig, RigError,
-        RigInstance, TickPlan, Tracking, Viewer, ViewerId, ViewerIndex, WorldId,
+        Affine, Audience, DisplayChange, DisplayOptions, Easing, HitboxShape, Hitboxes, Motion,
+        Relevance, Rig, RigError, RigInstance, TickPlan, Tracking, Viewer, ViewerId, ViewerIndex,
+        WorldId,
     },
 };
 use atoll_observe::{Counter, Gauge, MetricError, Registry};
 use atoll_types::{PlayerId, ReleaseId};
 use bytes::Bytes;
 use pumpkin_core::{
-    entity::{EntityBase, player::Player},
+    entity::player::Player,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler, server::server_tick_end::ServerTickEndEvent,
     },
@@ -45,8 +48,10 @@ use uuid::Uuid;
 
 use crate::RunningEngine;
 use driver::{Driver, Program, Request};
+use hitboxes::{Children, Click, Clicks, viewer_id};
 
-pub use atoll_model::rig::ActorId;
+pub use atoll_model::rig::{ActorId, Interaction};
+pub use hitboxes::{ActorHit, HitboxEvent, HitboxId, HitboxListener, MAX_CLICKS};
 
 /// Clip time advanced per server tick, independent of tick jitter.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -79,6 +84,13 @@ pub struct ActorSpec {
     pub display: DisplayOptions,
     /// Withhold the displays until a viewer has applied this release's packs.
     pub release: Option<ReleaseId>,
+    /// Clickable boxes, resolved with [`HitboxShape::resolve`]. They exist
+    /// for a viewer as long as the displays do, so a rig without a visible
+    /// bone cannot be clicked.
+    pub hitboxes: Vec<HitboxShape>,
+    /// Permission node a player needs to click the actor. `None` lets every
+    /// player in the audience click it.
+    pub permission: Option<String>,
 }
 
 impl ActorSpec {
@@ -96,6 +108,8 @@ impl ActorSpec {
             tracking: Tracking::default(),
             display: DisplayOptions::default(),
             release: None,
+            hitboxes: Vec::new(),
+            permission: None,
         }
     }
 }
@@ -161,6 +175,7 @@ impl Drop for Subscription {
     fn drop(&mut self) {
         if let Some(inner) = self.inner.upgrade() {
             lock(&inner.listeners).retain(|(id, _)| *id != self.id);
+            lock(&inner.hitbox_listeners).retain(|(id, _)| *id != self.id);
         }
     }
 }
@@ -188,10 +203,28 @@ pub struct ActorStats {
     pub bundles: u64,
     /// Marker crossings delivered to subscribers.
     pub events: u64,
+    /// Tick boundaries with at least one actor. An instance without actors
+    /// does no actor work at all.
+    pub ticks: u64,
+    /// Hitbox poses recorded, one per tick and actor with hitboxes and viewers.
+    pub hitbox_poses: u64,
+    /// Interaction entities sent, one per box and viewer.
+    pub hitbox_spawns: u64,
+    /// Interaction entities withdrawn, one per box and viewer.
+    pub hitbox_removals: u64,
+    /// Position and size packets for moved boxes, counted per viewer.
+    pub hitbox_updates: u64,
+    /// Accepted clicks.
+    pub hits: u64,
+    /// Clicks on a live hitbox ID that had no effect.
+    pub refused: u64,
+    /// Clicks that met no box within reach at their first boundary and were
+    /// kept for a second one. Each also counts as accepted or refused later.
+    pub kept: u64,
 }
 
 const GAUGES: usize = 3;
-const TOTALS: usize = 10;
+const TOTALS: usize = 18;
 
 #[derive(Clone, Copy)]
 enum Total {
@@ -205,6 +238,14 @@ enum Total {
     Packets,
     Bundles,
     Events,
+    Ticks,
+    HitboxPoses,
+    HitboxSpawns,
+    HitboxRemovals,
+    HitboxUpdates,
+    Hits,
+    Refused,
+    Kept,
 }
 
 /// Engine metrics in the tick registry, mirrored for [`Actors::stats`].
@@ -230,6 +271,14 @@ impl Metrics {
                 registry.counter("atoll_actor_packets_total")?,
                 registry.counter("atoll_actor_bundles_total")?,
                 registry.counter("atoll_actor_events_total")?,
+                registry.counter("atoll_actor_ticks_total")?,
+                registry.counter("atoll_actor_hitbox_poses_total")?,
+                registry.counter("atoll_actor_hitbox_spawns_total")?,
+                registry.counter("atoll_actor_hitbox_removals_total")?,
+                registry.counter("atoll_actor_hitbox_updates_total")?,
+                registry.counter("atoll_actor_hits_total")?,
+                registry.counter("atoll_actor_hits_refused_total")?,
+                registry.counter("atoll_actor_clicks_kept_total")?,
             ],
             values: Default::default(),
         })
@@ -265,6 +314,8 @@ struct Actor {
     release: Option<ReleaseId>,
     /// Entity ID and UUID per display node, shared by all viewers.
     entities: BTreeMap<usize, (i32, Uuid)>,
+    /// Interaction entities, absent for an actor without hitboxes.
+    children: Option<Children>,
     /// Displays currently paired across viewers.
     paired: u64,
     /// Only the last requested destination before the tick takes effect.
@@ -280,6 +331,9 @@ struct State {
     tick: u64,
     actors: BTreeMap<ActorId, Actor>,
     worlds: BTreeMap<Uuid, WorldId>,
+    /// Actor behind each interaction entity ID. An ID leaves with its actor.
+    targets: BTreeMap<i32, ActorId>,
+    clicks: Vec<Click>,
 }
 
 impl State {
@@ -293,8 +347,10 @@ struct Inner {
     server: OnceLock<Weak<Server>>,
     state: Mutex<State>,
     listeners: Mutex<Vec<(u64, Listener)>>,
+    hitbox_listeners: Mutex<Vec<(u64, HitboxListener)>>,
     next_listener: AtomicU64,
     installed: OnceLock<()>,
+    clicks_installed: OnceLock<()>,
     metrics: Metrics,
 }
 
@@ -328,8 +384,10 @@ impl Actors {
                 server: OnceLock::new(),
                 state: Mutex::default(),
                 listeners: Mutex::default(),
+                hitbox_listeners: Mutex::default(),
                 next_listener: AtomicU64::new(1),
                 installed: OnceLock::new(),
+                clicks_installed: OnceLock::new(),
                 metrics: Metrics::register(registry)?,
             }),
         })
@@ -380,16 +438,31 @@ impl Actors {
         }
         let count =
             i32::try_from(nodes.len()).map_err(|_| ActorError::Invalid("too many bones"))?;
+        let boxes = spec.hitboxes.len();
+        let clickable = boxes > 0;
+        let actor = ActorId(state.next + 1);
+        let world = state.world(world);
+        // Validate before reserving IDs, which are never handed back.
+        let checked = Hitboxes::new(actor, world, spec.rig.node_count(), spec.hitboxes)?;
+        let extra = i32::try_from(boxes).map_err(|_| ActorError::Invalid("too many hitboxes"))?;
         // Engine entities draw from the same counter, so IDs never collide.
-        let first = pumpkin_core::entity::Entity::reserve_ids(count);
+        let first = pumpkin_core::entity::Entity::reserve_ids(count + extra);
         let entities = nodes
             .iter()
             .zip(first..)
             .map(|(&node, id)| (node, (id, Uuid::new_v4())))
             .collect();
         state.next += 1;
-        let id = ActorId(state.next);
-        let world = state.world(world);
+        let id = actor;
+        let children = clickable.then(|| {
+            let ids: Vec<(i32, Uuid)> = (first + count..first + count + extra)
+                .map(|entity| (entity, Uuid::new_v4()))
+                .collect();
+            state
+                .targets
+                .extend(ids.iter().map(|&(entity, _)| (entity, id)));
+            Children::new(id, checked, ids, spec.permission)
+        });
         let mut instance = RigInstance::new(id, world, spec.rig, transform, spec.audience);
         instance.tracking = spec.tracking;
         instance.options = spec.display;
@@ -406,6 +479,7 @@ impl Actors {
                 chunk,
                 release: spec.release,
                 entities,
+                children,
                 paired: 0,
                 pending: None,
                 state: driver::REST.into(),
@@ -415,6 +489,9 @@ impl Actors {
         drop(state);
         self.inner.metrics.add(Total::Spawned, 1);
         self.install(&server);
+        if clickable {
+            self.install_clicks(&server);
+        }
         Ok(id)
     }
 
@@ -486,6 +563,32 @@ impl Actors {
         Ok(actor.entities.values().map(|(id, _)| *id).collect())
     }
 
+    /// Entity IDs of the actor's hitboxes in spec order, the same for every
+    /// viewer. Empty for an actor without hitboxes.
+    pub fn hitbox_entities(&self, actor: ActorId) -> Result<Vec<i32>, ActorError> {
+        let state = lock(&self.inner.state);
+        let actor = state.actors.get(&actor).ok_or(ActorError::UnknownActor)?;
+        Ok(actor.children.as_ref().map_or_else(Vec::new, |children| {
+            children.entities.iter().map(|&(id, _)| id).collect()
+        }))
+    }
+
+    /// Receive every later pairing, removal and accepted click of every
+    /// actor's hitboxes, once, at the tick boundary. Clicks come first.
+    ///
+    /// The listener runs on the tick, so the whole instance waits for it. It
+    /// must return at once and must not block, lock for long or do I/O. Hand
+    /// the event to a bounded queue with a non-blocking send, and decide what
+    /// to do when that queue is full.
+    pub fn subscribe_hitboxes(&self, listener: HitboxListener) -> Subscription {
+        let id = self.inner.next_listener.fetch_add(1, Relaxed);
+        lock(&self.inner.hitbox_listeners).push((id, listener));
+        Subscription {
+            id,
+            inner: Arc::downgrade(&self.inner),
+        }
+    }
+
     /// Receive every later marker crossing of every actor, once, in actor ID
     /// order and then travel order within each tick.
     pub fn subscribe(&self, listener: Listener) -> Subscription {
@@ -511,6 +614,14 @@ impl Actors {
             packets: metrics.get(Total::Packets),
             bundles: metrics.get(Total::Bundles),
             events: metrics.get(Total::Events),
+            ticks: metrics.get(Total::Ticks),
+            hitbox_poses: metrics.get(Total::HitboxPoses),
+            hitbox_spawns: metrics.get(Total::HitboxSpawns),
+            hitbox_removals: metrics.get(Total::HitboxRemovals),
+            hitbox_updates: metrics.get(Total::HitboxUpdates),
+            hits: metrics.get(Total::Hits),
+            refused: metrics.get(Total::Refused),
+            kept: metrics.get(Total::Kept),
         }
     }
 
@@ -519,6 +630,17 @@ impl Actors {
         self.inner.installed.get_or_init(|| {
             server.plugin_manager.register_blocking(
                 Arc::new(TickEnd(Arc::downgrade(&self.inner))),
+                EventPriority::Normal,
+                None,
+            );
+        });
+    }
+
+    // Clicks on unknown entities stay ignored until an actor has hitboxes.
+    fn install_clicks(&self, server: &Arc<Server>) {
+        self.inner.clicks_installed.get_or_init(|| {
+            server.plugin_manager.register_blocking(
+                Arc::new(Clicks(Arc::downgrade(&self.inner))),
                 EventPriority::Normal,
                 None,
             );
@@ -553,19 +675,37 @@ impl EventRwHandler<ServerTickEndEvent> for TickEnd {
 #[derive(Default)]
 struct Queue {
     removed: Vec<i32>,
+    hitboxes_removed: Vec<i32>,
     packets: Vec<Bytes>,
     spawns: u64,
     updates: u64,
+    hitbox_spawns: u64,
+    hitbox_updates: u64,
 }
 
 struct Session {
     player: Arc<Player>,
+    world: WorldId,
     base: Option<ReleaseId>,
+    clicker: OnceCell<([f64; 3], f64)>,
+}
+
+impl Session {
+    /// Eye position and reach attribute, read once per tick and only when an
+    /// actor with hitboxes is paired.
+    fn clicker(&self) -> ([f64; 3], f64) {
+        *self.clicker.get_or_init(|| {
+            let eye = self.player.eye_position();
+            let reach = self.player.entity_interaction_range();
+            ([eye.x, eye.y, eye.z], reach)
+        })
+    }
 }
 
 impl Inner {
     fn tick(&self, server: &Server) {
         let mut fired = Vec::new();
+        let mut touched = Vec::new();
         let mut queues: BTreeMap<ViewerId, Queue> = BTreeMap::new();
         let sessions = {
             let mut state = lock(&self.state);
@@ -574,7 +714,10 @@ impl Inner {
             }
             state.tick += 1;
             let tick = state.tick;
+            self.metrics.add(Total::Ticks, 1);
             let (index, sessions) = viewers(server, &mut state);
+            // Before the step: a click refers to what its viewer had.
+            self.judge(server, &mut state, &sessions, &mut touched);
             let step = Step {
                 tick,
                 index: &index,
@@ -582,13 +725,13 @@ impl Inner {
             };
             let mut finished = Vec::new();
             for (&id, actor) in &mut state.actors {
-                if actor.removing {
-                    let plan = actor.instance.clear();
-                    self.deliver(actor, &plan, &mut queues);
+                let result = if actor.removing {
                     finished.push(id);
-                    continue;
-                }
-                match step.run(actor) {
+                    Ok((actor.instance.clear(), Vec::new()))
+                } else {
+                    step.run(actor)
+                };
+                let bones = match result {
                     Ok((plan, events)) => {
                         self.deliver(actor, &plan, &mut queues);
                         fired.extend(events.into_iter().map(|event| ActorEvent {
@@ -600,16 +743,31 @@ impl Inner {
                             clip: event.clip,
                             payload: event.payload,
                         }));
+                        plan.hitboxes
                     }
                     Err(error) => {
                         tracing::warn!(actor = id.0, %error, "Actor step failed");
                         let plan = actor.instance.clear();
                         self.deliver(actor, &plan, &mut queues);
+                        None
                     }
+                };
+                if let Some(children) = &mut actor.children {
+                    children.step(
+                        &step,
+                        &actor.instance,
+                        bones.as_deref().unwrap_or_default(),
+                        &mut queues,
+                        &mut touched,
+                        &self.metrics,
+                    );
                 }
             }
             for id in finished {
-                state.actors.remove(&id);
+                let children = state.actors.remove(&id).and_then(|actor| actor.children);
+                for (entity, _) in children.into_iter().flat_map(|c| c.entities) {
+                    state.targets.remove(&entity);
+                }
             }
             let bones = state.actors.values().map(|a| a.entities.len() as u64).sum();
             let displays = state.actors.values().map(|a| a.paired).sum();
@@ -619,6 +777,17 @@ impl Inner {
             sessions
         };
         self.flush(queues, &sessions);
+        if !touched.is_empty() {
+            let listeners: Vec<HitboxListener> = lock(&self.hitbox_listeners)
+                .iter()
+                .map(|(_, listener)| Arc::clone(listener))
+                .collect();
+            for event in &touched {
+                for listener in &listeners {
+                    listener(event);
+                }
+            }
+        }
         if fired.is_empty() {
             return;
         }
@@ -698,9 +867,11 @@ impl Inner {
                 continue;
             };
             let mut all = Vec::with_capacity(queue.packets.len() + 1);
-            for ids in queue.removed.chunks(wire::MAX_BUNDLE) {
-                if let Some(removal) = wire::remove(ids) {
-                    all.push(removal);
+            for ids in [&queue.removed, &queue.hitboxes_removed] {
+                for ids in ids.chunks(wire::MAX_BUNDLE) {
+                    if let Some(removal) = wire::remove(ids) {
+                        all.push(removal);
+                    }
                 }
             }
             all.extend(queue.packets);
@@ -720,6 +891,10 @@ impl Inner {
             }
             self.metrics.add(Total::DisplaySpawns, queue.spawns);
             self.metrics.add(Total::Updates, queue.updates);
+            self.metrics.add(Total::HitboxSpawns, queue.hitbox_spawns);
+            self.metrics.add(Total::HitboxUpdates, queue.hitbox_updates);
+            self.metrics
+                .add(Total::HitboxRemovals, queue.hitboxes_removed.len() as u64);
             self.metrics
                 .add(Total::Removals, queue.removed.len() as u64);
         }
@@ -756,15 +931,21 @@ impl Step<'_> {
             input: actor.pending.take(),
         })?;
         actor.state.clone_from(&reply.state);
+        let exact = sample
+            && actor
+                .children
+                .as_ref()
+                .is_some_and(|children| children.boxes.follows_bones());
+        let relevance = if exact {
+            Relevance::Hitboxes
+        } else {
+            Relevance::Cosmetic
+        };
         let plan = actor
             .instance
-            .plan_for(
-                self.tick,
-                reply.motion(),
-                self.index,
-                Relevance::Cosmetic,
-                |viewer| sample && ready(viewer),
-            )
+            .plan_for(self.tick, reply.motion(), self.index, relevance, |viewer| {
+                sample && ready(viewer)
+            })
             .unwrap_or_else(|error| {
                 // The clock already advanced. Preserve its crossings and withdraw
                 // stale visuals until we can deliver another complete pose.
@@ -789,8 +970,7 @@ fn viewers(server: &Server, state: &mut State) -> (ViewerIndex, BTreeMap<ViewerI
             if java.is_closed() || java.connection_state.load() != ConnectionState::Play {
                 continue;
             }
-            let entity = player.get_entity().entity_id;
-            let id = ViewerId(u64::from(entity.cast_unsigned()));
+            let id = viewer_id(player);
             let position = player.position();
             let viewer = Viewer {
                 id,
@@ -810,7 +990,9 @@ fn viewers(server: &Server, state: &mut State) -> (ViewerIndex, BTreeMap<ViewerI
                     id,
                     Session {
                         player: Arc::clone(player),
+                        world: world_id,
                         base,
+                        clicker: OnceCell::new(),
                     },
                 );
             }

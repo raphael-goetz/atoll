@@ -350,11 +350,17 @@ impl Change<AssignRole> for Service {
         if target.value.assignments.contains(&grant) != input.remove {
             return Err(conflict("Assignment already in requested state"));
         }
-        Ok(preview(
+        let mut result = preview(
             input.account_id,
             target.version,
             json!({"assignment":grant, "capabilities":role.capabilities, "remove":input.remove}),
-        ))
+        );
+        if input.role == roles::DISCORD_INTEGRATION && !input.remove {
+            result.impact.warnings.push(
+                "integration.discord is for the account that issues the integration's token, not for staff.".into(),
+            );
+        }
+        Ok(result)
     }
 
     fn apply(

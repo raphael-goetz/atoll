@@ -5046,7 +5046,8 @@ impl World {
         let mut event = PlayerJoinEvent::new(player.clone(), msg_comp);
         event = server.plugin_manager.fire(server, event).await;
 
-        if !event.cancelled {
+        // Nobody is told about a staff observer (P075).
+        if !event.cancelled && !player.is_observing() {
             Self::broadcast_editioned_to(
                 &CSystemChatMessage::new(&event.join_message, false),
                 &Self::component_to_bedrock_text(
@@ -6234,6 +6235,20 @@ impl World {
         Some(entities)
     }
 
+    /// Makes the saved entities of a chunk live for a host that holds a ticket for it but has
+    /// no player there. Returns false if the entity chunk could not be loaded.
+    pub async fn load_held_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> bool {
+        // An unload that chose this chunk before the ticket was taken ends first. One that
+        // starts later sees the ticket.
+        drop(self.dimension_data_save_lock.lock().await);
+        let chunk = self.level.get_entity_chunk(pos).await;
+        self.activate_entity_chunk(&chunk);
+        // An unreadable chunk is never cached, so that nothing is saved over it.
+        self.level
+            .get_entity_chunk_sync(&pos)
+            .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
+    }
+
     /// Gets a `Player` by an entity id
     pub fn get_player_by_id(&self, id: i32) -> Option<Arc<Player>> {
         self.entity_index
@@ -6778,7 +6793,8 @@ impl World {
                 if let Some(server) = self.server.upgrade() {
                     event = server.plugin_manager.fire(&server, event).await;
 
-                    if !event.cancelled {
+                    // Nobody was told that a staff observer joined (P075).
+                    if !event.cancelled && !player.is_observing() {
                         for recipient in server
                             .audience_for(player)
                             .iter()
