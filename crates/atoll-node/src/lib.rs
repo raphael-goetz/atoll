@@ -10,6 +10,7 @@ mod artifacts;
 mod content;
 pub use arena_map::ArenaMap;
 mod inventory;
+mod live;
 mod local;
 mod monitor;
 mod outbox;
@@ -196,6 +197,7 @@ pub struct Agent {
     filling: Arc<tokio::sync::Mutex<()>>,
     /// Answers to relayed reads, sent with the next exchange.
     responses: Vec<Response>,
+    live: live::Clock,
     _lease: File,
 }
 
@@ -273,6 +275,7 @@ impl Agent {
             snapshot: None,
             last_sample: None,
             last_ready: HashMap::new(),
+            live: live::Clock::default(),
             orphans: HashMap::new(),
             local_forwarding,
             transfers: HashMap::new(),
@@ -325,7 +328,15 @@ impl Agent {
                 }
                 Err(error) => return Err(error),
             }
-            tokio::time::sleep(Duration::from_secs(delay)).await;
+            // A click must not wait for the next full pass.
+            let next = tokio::time::Instant::now() + Duration::from_secs(delay);
+            while delay == 1 && tokio::time::Instant::now() < next {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if self.clicks_waiting() {
+                    self.exchange_live().await;
+                }
+            }
+            tokio::time::sleep_until(next).await;
         }
     }
 
@@ -422,6 +433,7 @@ impl Agent {
         }
         // Failures are logged per instance and retried on the next tick.
         let _logged = self.results().await;
+        self.exchange_live().await;
         Ok(())
     }
 

@@ -1,10 +1,11 @@
 use atoll_types::{ApiError, ContentId, ErrorCode};
 
 use super::{
-    BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, GAME, Game, HUD, ITEM, KIT, Kit,
-    MAP, MENU, MESSAGE, MOTD, Map, Menu, Message, Motd, NETWORK_SETTINGS, NPC, NetworkSettings,
-    Npc, Problem, REWARD, Rendered, Reward, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, ServerList,
-    Sidebar, SidebarPreview, TAB_LIST, TabList, VERSION, Values,
+    BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, GAME, Game, HUD,
+    INTERACTION_VERSION, ITEM, KIT, Kit, MAP, MENU, MESSAGE, MOTD, Map, Menu, Message, Motd,
+    NETWORK_SETTINGS, NPC, NetworkSettings, Npc, Problem, REWARD, Rendered, Reward, SERVER_LIST,
+    SIDEBAR, SOUND, SOUND_EMITTER, ServerList, Sidebar, SidebarPreview, TAB_LIST, TabList, VERSION,
+    Values,
 };
 use crate::{
     Result,
@@ -62,8 +63,10 @@ impl Compiler {
         self.register::<Map>(MAP, VERSION, Boundary::NextMatch)?;
         self.register::<Kit>(KIT, VERSION, Boundary::NextMatch)?;
         self.register::<Reward>(REWARD, VERSION, Boundary::NextMatch)?;
-        self.register::<Menu>(MENU, VERSION, Boundary::Live)?;
-        self.register::<Npc>(NPC, VERSION, Boundary::Live)?;
+        for version in VERSION..=INTERACTION_VERSION {
+            self.register::<Menu>(MENU, version, Boundary::Live)?;
+            self.register::<Npc>(NPC, version, Boundary::Live)?;
+        }
         self.register::<atoll_content::Item>(ITEM, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Block>(BLOCK, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Font>(FONT, VERSION, Boundary::PackReady)?;

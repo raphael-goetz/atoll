@@ -53,6 +53,10 @@ pub enum Value {
     Int(i64),
     /// Boolean flag.
     Bool(bool),
+    /// A value of this type that is not known right now. Renders as a dash.
+    /// It has no serialized form, so authored samples cannot contain it.
+    #[serde(skip)]
+    Unknown(Kind),
 }
 
 impl Value {
@@ -62,6 +66,7 @@ impl Value {
             Self::Text(_) => Kind::Text,
             Self::Int(_) => Kind::Int,
             Self::Bool(_) => Kind::Bool,
+            Self::Unknown(kind) => *kind,
         }
     }
 }

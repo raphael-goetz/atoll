@@ -345,6 +345,14 @@ impl Book {
                 .any(|t| t.room.is_none() && t.waiting(now))
     }
 
+    /// The last ranking of everyone who still waits.
+    pub(crate) fn ranks(&self, now: Timestamp) -> BTreeMap<PlayerId, u32> {
+        self.entries
+            .iter()
+            .filter_map(|(player, ticket)| Some((*player, ticket.rank(now)?)))
+            .collect()
+    }
+
     pub(crate) fn poll(
         &mut self,
         policy: &QueuePolicy,

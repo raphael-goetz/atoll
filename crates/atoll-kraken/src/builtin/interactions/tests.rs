@@ -48,7 +48,7 @@ fn documented_pages_and_conversation_check_every_binding_and_reference() {
     let npc = schema(&catalog, NPC);
     let pages = example(GUIDE, 1);
     let guide = example(GUIDE, 2);
-    let check = |permission: &str| matches!(permission, "routes.transfer" | "cms.write");
+    let check = |permission: &str| permission == "cms.write";
     let edges = local(&menu, &pages, &check).unwrap();
     assert_eq!(
         edges
@@ -63,8 +63,8 @@ fn documented_pages_and_conversation_check_every_binding_and_reference() {
     assert_eq!(links[0].schema, MENU);
     assert_eq!(links[0].path, "/dialogue/0/choices/0/action/menu");
     assert_eq!(
-        local(&menu, &pages, &|p| p == "routes.transfer").unwrap_err(),
-        "/pages/1/slots/0/action/event"
+        local(&menu, &pages, &|_| false).unwrap_err(),
+        "/pages/0/slots/0/action/route"
     );
     assert_eq!(
         local(&npc, &guide, &|_| false).unwrap_err(),
@@ -84,8 +84,13 @@ fn rejects_bad_slots_unknown_actions_unapproved_operations_and_inline_clicks() {
         ),
         (
             "/pages/1/slots/0/action",
-            json!({"kind":"run_operation","operation":"system.info","parameters":{}}),
+            json!({"kind":"run_operation","operation":"raw command","parameters":{}}),
             "/pages/1/slots/0/action/operation",
+        ),
+        (
+            "/pages/1/slots/0/action",
+            json!({"kind":"run_operation","operation":"system.info","parameters":{"text":"say hi"}}),
+            "/pages/1/slots/0/action/parameters/text",
         ),
         (
             "/pages/1/slots/0/action",
@@ -375,7 +380,7 @@ fn reopened_catalog_guards_the_draft_then_publishes_the_authorized_interaction()
         json!({"kind":"run_operation","operation":"system.info","parameters":{}});
     let add: AddEntry = serde_json::from_value(json!({
         "draft_id": draft.id, "expected": draft.edit_version,
-        "key": "hub:desk", "schema": NPC, "version": 1, "payload": payload
+        "key": "hub:desk", "schema": NPC, "version": 2, "payload": payload
     }))?;
     let denied = store.read(|tx| Ok(add.preview(tx, &cms, actor).err().unwrap()))?;
     assert_eq!(
@@ -473,10 +478,10 @@ fn inherited_interactions_recheck_changed_action_targets_but_not_icons()
     menu["pages"].as_array_mut().unwrap().truncate(1);
     menu["pages"][0]["slots"][0]["item"] = json!(icon.id);
     menu["pages"][0]["slots"][0]["action"] = json!({"kind":"give_reward","reward":reward.id});
-    let menu = writer.create("hub:daily".parse()?, MENU, 1, menu)?;
+    let menu = writer.create("hub:daily".parse()?, MENU, 2, menu)?;
     let mut npc = example(GUIDE, 2);
     npc["dialogue"][0]["choices"][0]["action"]["menu"] = json!(menu.id);
-    let npc = author.create("hub:guide".parse()?, NPC, 1, npc)?;
+    let npc = author.create("hub:guide".parse()?, NPC, 2, npc)?;
     let account = AccountId::generate();
     let pin = |reference: RevisionRef| -> crate::Result<_> {
         let draft = cms.create_draft("dev", "Daily bonus", account)?;
@@ -512,7 +517,7 @@ fn inherited_interactions_recheck_changed_action_targets_but_not_icons()
 
     let mut updated = menu.payload.clone();
     updated["pages"][0]["slots"][0]["index"] = json!(5);
-    let menu = writer.update(menu.id, 1, 1, updated)?;
+    let menu = writer.update(menu.id, 1, 2, updated)?;
     let draft = pin(menu.reference())?;
     let denied = writer
         .submit_draft(draft.id, draft.edit_version)
