@@ -145,7 +145,7 @@ fn new_key() -> Option<OperationId> {
 
 /// Messages are single lines in the game. A line break becomes a space.
 pub(crate) fn single_line(text: &str) -> String {
-    text.split(char::is_control)
+    text.split(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -207,6 +207,22 @@ pub(crate) fn control(action: &str) -> Option<(&'static str, &'static str)> {
         "reopen" => ("Reopen", "support.reopen"),
         _ => return None,
     })
+}
+
+/// Why this account cannot answer now, and what helps.
+pub(crate) fn no_reply(thread: &Thread) -> String {
+    if thread.actions.iter().any(|action| action == "claim") {
+        return "Claim the conversation to answer it.".into();
+    }
+    match (thread.ticket.state, &thread.ticket.assignee) {
+        (State::Resolved | State::Closed, _) => "This conversation has ended. Reopen it first.".into(),
+        (State::Unassigned | State::Escalated, _) | (_, None) => {
+            "You cannot take this conversation. Someone with support.assign can give it to a supporter.".into()
+        }
+        (_, Some(owner)) => format!(
+            "{owner} owns this conversation, and only the owner answers. Someone with support.assign can give it to you."
+        ),
+    }
 }
 
 /// Input of an action on this conversation as it was read.
@@ -322,7 +338,7 @@ pub(crate) fn Tickets(
     if tickets.is_empty() {
         return rsx! {
             EmptyState { title: "No conversations here", kind: EmptyKind::NoMatches, compact: true,
-                guidance: "Players start one with /support in the game or on the web." }
+                guidance: "Players start one with /support in the game." }
         };
     }
     rsx! {
@@ -527,6 +543,7 @@ fn Conversation(id: String, changes: Signal<u64>) -> Element {
     };
     let more = lines.read().keys().next().is_some_and(|first| *first > 1);
     let can_reply = current.actions.iter().any(|a| a == "reply");
+    let blocked = (!can_reply).then(|| no_reply(&current));
     let confirm = run.clone();
     rsx! {
         section { class: "ui-stack studio-support-thread", aria_labelledby: TITLE,
@@ -541,7 +558,7 @@ fn Conversation(id: String, changes: Signal<u64>) -> Element {
             Composer { id: "support-reply", value: draft(), limit: 1024,
                 on_edit: move |text| draft.set(text), on_send: send, pending: sending(),
                 error: unsent(),
-                disabled_reason: (!can_reply).then(|| "Only the owner of an open conversation can answer. Claim it first.".to_owned()) }
+                disabled_reason: blocked }
             if notes {
                 Notes { id: id.clone(), changes }
             }
@@ -709,7 +726,7 @@ pub(crate) fn NotesPanel(
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -760,6 +777,25 @@ mod tests {
             assert!(!html.contains(part), "{part} in {html}");
         }
         assert!(html.contains("tabindex=\"-1\""));
+    }
+
+    #[test]
+    fn the_composer_says_what_really_helps() {
+        let mut thread = thread();
+        thread.actions = vec!["assign".into()];
+        let reason = no_reply(&thread);
+        assert!(
+            reason.contains("acc_01J000000000000000000STAFF"),
+            "{reason}"
+        );
+        assert!(reason.contains("support.assign") && !reason.contains("Claim"));
+        thread.ticket.state = State::Unassigned;
+        thread.ticket.assignee = None;
+        thread.actions = vec!["claim".into()];
+        assert!(no_reply(&thread).starts_with("Claim"));
+        thread.ticket.state = State::Closed;
+        thread.actions = vec!["reopen".into()];
+        assert!(no_reply(&thread).contains("Reopen"));
     }
 
     #[test]

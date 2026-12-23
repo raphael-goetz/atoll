@@ -936,13 +936,13 @@ async fn staff_claim_answer_note_and_close_a_support_conversation() {
     interact(&mut dom, &entry, None);
     settle(&mut dom, "the thread before the claim", |html| {
         html.contains("I lost my items")
-            && html.contains("Claim it first")
+            && html.contains("Claim the conversation")
             && html.contains("Players never see these notes.")
     })
     .await;
     interact(&mut dom, "support-claim", None);
     settle(&mut dom, "the claimed thread", |html| {
-        !html.contains("support-claim") && !html.contains("Claim it first")
+        !html.contains("support-claim") && !html.contains("Claim the conversation")
     })
     .await;
     interact(&mut dom, "support-reply", Some("Which\nworld?"));
