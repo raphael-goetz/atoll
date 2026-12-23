@@ -1,7 +1,8 @@
 // Shared body of the fixture game. The `mode` setting selects a behavior:
 // `lifecycle` (default) reports every callback through `host::log`, `spin`
 // loops forever on its first tick, `bomb` allocates until memory runs out,
-// `leak` ends its round with a timer that still runs and `trap` panics.
+// `leak` ends its round with a timer that still runs, `sleep` waits for a
+// minute and `trap` panics.
 
 use std::{
     cell::{Cell, RefCell},
@@ -96,6 +97,7 @@ impl RawGame for Fixture {
                 let _ = timers::schedule(10_000, 1);
                 let _ = host::finish_round(RoundOutcome::Finished);
             }
+            "sleep" => std::thread::sleep(std::time::Duration::from_secs(60)),
             "trap" => panic!("fixture trap on tick {tick}"),
             _ => host::log(&format!("tick {tick} build {VERSION}")),
         }
