@@ -1,0 +1,401 @@
+//! A round without a server: the bots walk through empty space, tick by tick,
+//! so equal input gives equal effects.
+
+use std::collections::BTreeMap;
+
+use atoll_game_host::{Effect, EndReason, GameHost, GameMatch, MatchError, MatchStatus};
+use atoll_ops::games::{Act, Moment, MomentKind, Part, Scenario, Step, clip};
+use uuid::Uuid;
+
+/// Longest simulated round.
+pub(super) const TICKS: u64 = 250_000;
+/// Blocks per tick, as fast as the bots on a server.
+pub(super) const PACE: f64 = 0.25;
+/// Most messages a bot remembers.
+const MESSAGES: usize = 20_000;
+
+/// The round could not be played to its end.
+#[derive(Debug)]
+pub(super) struct Fault {
+    pub(super) detail: String,
+    pub(super) limit: Option<String>,
+}
+
+impl Fault {
+    pub(super) fn ended(reason: &EndReason) -> Self {
+        let limited = matches!(
+            reason,
+            EndReason::FuelExhausted { .. } | EndReason::MemoryLimit { .. }
+        );
+        Self {
+            detail: reason.to_string(),
+            limit: limited.then(|| reason.to_string()),
+        }
+    }
+
+    pub(super) fn start(error: MatchError) -> Self {
+        match error {
+            MatchError::Ended(reason) => Self::ended(&reason),
+            other => Self {
+                detail: other.to_string(),
+                limit: None,
+            },
+        }
+    }
+}
+
+/// A round that ended by itself.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Round {
+    pub(super) winner: Option<String>,
+    pub(super) ticks: u64,
+    /// The step the bots were stuck at, if they did not get through.
+    pub(super) stuck: Option<usize>,
+    /// Timers that outlived the round.
+    pub(super) timers: usize,
+    /// Digest of every effect with its tick, and of the result.
+    pub(super) digest: blake3::Hash,
+}
+
+/// The messages one bot received.
+#[derive(Default)]
+pub(super) struct Ears {
+    messages: Vec<String>,
+    read: usize,
+}
+
+impl Ears {
+    pub(super) fn push(&mut self, text: &str) {
+        if self.messages.len() < MESSAGES {
+            self.messages.push(clip(text));
+        }
+    }
+
+    /// Whether any message so far had this text.
+    pub(super) fn told(&self, text: &str) -> bool {
+        self.messages.iter().any(|message| message.contains(text))
+    }
+
+    /// Read on up to a message with this text.
+    pub(super) fn hear(&mut self, text: &str) -> bool {
+        let found = self.messages[self.read..]
+            .iter()
+            .position(|message| message.contains(text));
+        self.read = found.map_or(self.messages.len(), |at| self.read + at + 1);
+        found.is_some()
+    }
+}
+
+struct Bot {
+    uuid: Uuid,
+    name: String,
+    at: [f64; 3],
+    ears: Ears,
+    chosen: bool,
+    /// Where it walks to.
+    goal: Option<[f64; 3]>,
+    /// It waits for a message.
+    listens: bool,
+}
+
+struct Script<'a> {
+    steps: &'a [Step],
+    settings: &'a BTreeMap<String, String>,
+    at: usize,
+    begun: bool,
+    left: u32,
+}
+
+impl Script<'_> {
+    /// Go on for one tick.
+    fn advance(&mut self, bots: &mut [Bot]) {
+        while let Some(step) = self.steps.get(self.at) {
+            if !self.begun {
+                self.begun = true;
+                for bot in &mut *bots {
+                    bot.chosen = step.told.as_ref().is_none_or(|text| bot.ears.told(text));
+                    if let Act::Walk { to } = &step.act {
+                        bot.goal = to.position(self.settings).filter(|_| bot.chosen);
+                    }
+                    bot.listens = bot.chosen && matches!(step.act, Act::Hear { .. });
+                }
+                if let Act::Wait { ticks } = step.act {
+                    self.left = ticks;
+                }
+            }
+            let mut walked = false;
+            let done = match &step.act {
+                Act::Walk { .. } => {
+                    walked = true;
+                    for bot in &mut *bots {
+                        bot.walk();
+                    }
+                    bots.iter().all(|bot| bot.goal.is_none())
+                }
+                Act::Hear { text } => {
+                    for bot in &mut *bots {
+                        if bot.listens && bot.ears.hear(text) {
+                            bot.listens = false;
+                        }
+                    }
+                    bots.iter().all(|bot| !bot.listens)
+                }
+                Act::Wait { .. } => {
+                    self.left = self.left.saturating_sub(1);
+                    self.left == 0
+                }
+            };
+            if done {
+                self.at += 1;
+                self.begun = false;
+            }
+            // Walking and waiting take the tick.
+            if !done || walked || matches!(step.act, Act::Wait { .. }) {
+                return;
+            }
+        }
+    }
+}
+
+impl Bot {
+    fn walk(&mut self) {
+        let Some(goal) = self.goal else { return };
+        let way: [f64; 3] = std::array::from_fn(|i| goal[i] - self.at[i]);
+        let distance = way[0].hypot(way[1]).hypot(way[2]);
+        if distance <= PACE {
+            self.at = goal;
+            self.goal = None;
+        } else {
+            for (at, way) in self.at.iter_mut().zip(way) {
+                *at += way * PACE / distance;
+            }
+        }
+    }
+}
+
+/// Entries of a timeline, with room for the end of a long round.
+pub(super) struct Timeline {
+    pub(super) part: Part,
+    pub(super) moments: Vec<Moment>,
+    pub(super) room: usize,
+}
+
+impl Timeline {
+    pub(super) fn new(part: Part, room: usize) -> Self {
+        Self {
+            part,
+            moments: Vec::new(),
+            room,
+        }
+    }
+
+    pub(super) fn note(&mut self, tick: u64, kind: MomentKind, text: impl Into<String>) {
+        let full = if kind == MomentKind::Transition {
+            self.room
+        } else {
+            self.room.saturating_sub(8)
+        };
+        if self.moments.len() < full {
+            self.moments.push(Moment {
+                part: self.part,
+                tick,
+                kind,
+                text: clip(text),
+            });
+        }
+    }
+}
+
+pub(super) fn name(index: usize) -> String {
+    format!("Bot{}", index + 1)
+}
+
+pub(super) fn offline_uuid(name: &str) -> Uuid {
+    uuid::Builder::from_md5_bytes(md5::compute(format!("OfflinePlayer:{name}")).0).into_uuid()
+}
+
+fn describe(bots: &[Bot], effect: &Effect) -> (MomentKind, String) {
+    let who = |uuid: &Uuid| {
+        bots.iter()
+            .find(|bot| bot.uuid == *uuid)
+            .map_or("somebody", |bot| bot.name.as_str())
+    };
+    match effect {
+        Effect::Broadcast { text } => (MomentKind::Message, format!("to all: {text}")),
+        Effect::Message { player, text } => {
+            (MomentKind::Message, format!("to {}: {text}", who(player)))
+        }
+        Effect::Teleport { player, to } => (
+            MomentKind::Teleport,
+            format!("{} to {} {} {}", who(player), to[0], to[1], to[2]),
+        ),
+        Effect::SetBlock { pos, state } => (
+            MomentKind::Block,
+            format!("state {state} at {} {} {}", pos[0], pos[1], pos[2]),
+        ),
+        Effect::Equip { player, kit, .. } => {
+            (MomentKind::Kit, format!("{} gets {kit}", who(player)))
+        }
+        Effect::Score {
+            objective,
+            player,
+            value,
+        } => (
+            MomentKind::Score,
+            format!("{objective} of {} is {value}", who(player)),
+        ),
+    }
+}
+
+/// Take in what the game did during the last callback.
+fn receive(
+    game: &mut GameMatch,
+    bots: &mut [Bot],
+    tick: u64,
+    digest: &mut blake3::Hasher,
+    timeline: &mut Timeline,
+) {
+    for effect in game.take_effects() {
+        digest.update(format!("{tick} {effect:?}\n").as_bytes());
+        let (kind, text) = describe(bots, &effect);
+        timeline.note(tick, kind, text);
+        match &effect {
+            Effect::Broadcast { text } => {
+                for bot in &mut *bots {
+                    bot.ears.push(text);
+                }
+            }
+            Effect::Message { player, text } => {
+                if let Some(bot) = bots.iter_mut().find(|bot| bot.uuid == *player) {
+                    bot.ears.push(text);
+                }
+            }
+            Effect::Teleport { player, to } => {
+                if let Some(bot) = bots.iter_mut().find(|bot| bot.uuid == *player) {
+                    bot.at = *to;
+                    bot.goal = None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Play one round of `game` with the bots of `scenario` doing `steps`.
+pub(super) fn play(
+    host: &GameHost,
+    game: &str,
+    seed: u64,
+    scenario: &Scenario,
+    steps: &[Step],
+    settings: &BTreeMap<String, String>,
+    timeline: &mut Timeline,
+) -> Result<Round, Fault> {
+    let mut game = host.create_match(1, seed, game).map_err(Fault::start)?;
+    let mut bots: Vec<Bot> = (0..usize::from(scenario.players))
+        .map(|index| {
+            let name = name(index);
+            Bot {
+                uuid: offline_uuid(&name),
+                name,
+                at: [0.5, 64.0, 0.5],
+                ears: Ears::default(),
+                chosen: false,
+                goal: None,
+                listens: false,
+            }
+        })
+        .collect();
+    let mut script = Script {
+        steps,
+        settings,
+        at: 0,
+        begun: false,
+        left: 0,
+    };
+    let mut digest = blake3::Hasher::new();
+    for bot in &bots {
+        game.player_joined(bot.uuid, &bot.name);
+        game.set_position(bot.uuid, bot.at);
+    }
+    game.tick();
+    receive(&mut game, &mut bots, 0, &mut digest, timeline);
+    timeline.note(0, MomentKind::Transition, "round started");
+    game.start_round();
+    let mut tick = 0;
+    loop {
+        receive(&mut game, &mut bots, tick, &mut digest, timeline);
+        if let MatchStatus::Ended(reason) = game.status() {
+            timeline.note(tick, MomentKind::Transition, reason.to_string());
+            return Err(Fault::ended(reason));
+        }
+        let step = script.at;
+        script.advance(&mut bots);
+        if script.at != step {
+            let text = format!("bots finished step {} of {}", script.at, steps.len());
+            timeline.note(tick, MomentKind::Transition, text);
+        }
+        if !game.round_active() {
+            break;
+        }
+        if tick >= TICKS {
+            return Err(Fault {
+                detail: "the round never ended".into(),
+                limit: Some(format!("ticks: {TICKS}")),
+            });
+        }
+        for bot in &bots {
+            game.set_position(bot.uuid, bot.at);
+        }
+        game.tick();
+        tick += 1;
+    }
+    let records = game.take_unsettled();
+    digest.update(format!("{records:?}").as_bytes());
+    let winner = records
+        .first()
+        .and_then(|record| record.result.as_ref())
+        .and_then(|result| result.winner.clone());
+    let text = match &winner {
+        Some(winner) => format!("round ended, {winner} won"),
+        None => "round ended without a winner".to_owned(),
+    };
+    timeline.note(tick, MomentKind::Transition, text);
+    let round = Round {
+        winner,
+        ticks: tick,
+        stuck: (script.at < steps.len()).then_some(script.at),
+        timers: game.pending_timers(),
+        digest: digest.finalize(),
+    };
+    game.close();
+    Ok(round)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_is_heard_once_and_in_order() {
+        let mut ears = Ears::default();
+        ears.push("team red");
+        ears.push("go");
+        assert!(ears.hear("go"));
+        assert!(!ears.hear("go"));
+        assert!(ears.told("team red"));
+        ears.push("go");
+        assert!(ears.hear("go"));
+    }
+
+    #[test]
+    fn a_long_round_keeps_room_for_its_end() {
+        let mut timeline = Timeline::new(Part::Objective, 10);
+        for tick in 0..50 {
+            timeline.note(tick, MomentKind::Message, "point");
+        }
+        timeline.note(50, MomentKind::Transition, "round ended");
+        assert_eq!(timeline.moments.len(), 3);
+        assert_eq!(timeline.moments[2].text, "round ended");
+    }
+}

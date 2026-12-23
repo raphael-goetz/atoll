@@ -23,7 +23,10 @@ use crate::{
 /// `atoll` is the single user-facing executable and also runs the game
 /// servers it supervises. `atoll-proxy` is the optional standalone proxy for
 /// split deployments.
-const BINARIES: [(&str, &[&str]); 2] = [("atoll", &["atoll/embed-studio"]), ("atoll-proxy", &[])];
+const BINARIES: [(&str, &[&str]); 2] = [
+    ("atoll", &["atoll/embed-studio", "atoll/embed-games"]),
+    ("atoll-proxy", &[]),
+];
 
 /// Archive members copied verbatim from the repository.
 const COPIED: [(&str, &str, bool); 9] = [
@@ -179,6 +182,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         .map(|(file, asset)| json!({"file": file, "asset": asset.id}))
         .collect();
 
+    let games = crate::games::build(root)?;
     let (command, built) = build(root, cross.then_some(target.as_str()), &source)?;
     let name = format!("atoll-{version}-{target}");
     let mut files = Files::default();
@@ -278,7 +282,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         },
         "binaries": binaries,
         "files": listed,
-        "embedded": {"studio": studio_assets, "notices": notices},
+        "embedded": {"studio": studio_assets, "games": games, "notices": notices},
         "inventory": inventory.assets(),
         "dependencies": dependencies,
         "licensing": if provisional { "provisional" } else { "final" },
@@ -540,7 +544,7 @@ fn checksum(file: &Path) -> Result<()> {
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

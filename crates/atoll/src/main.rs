@@ -5,6 +5,7 @@ mod bootstrap;
 #[cfg(test)]
 mod documented;
 mod friendly;
+mod games;
 mod mcp;
 mod node;
 mod remote;
@@ -29,6 +30,16 @@ async fn main() -> anyhow::Result<ExitCode> {
     // pipe as it does to the standalone atoll-server binary.
     if std::env::var_os("ATOLL_RUNTIME_LINK").is_some() {
         atoll_server::run().await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    // The game lab starts this executable again for every foreign component.
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|name| name == games::probe::COMMAND)
+        && let Some(dir) = args.next()
+    {
+        games::probe::run(std::path::Path::new(&dir)).await?;
         return Ok(ExitCode::SUCCESS);
     }
     let registry = atoll_auth::registry().context("building operation registry")?;

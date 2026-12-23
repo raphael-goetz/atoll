@@ -178,11 +178,12 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
             let auth = Authenticator::new(store.clone());
             let principal = auth.authenticate_mcp(&token, profile.audience, profile.scope)?;
             drop(token);
-            let ctx = auth.context(principal);
+            let games = crate::games::lab(&store)?;
+            let ctx = auth.context(principal).with_service(games.clone());
             let registry = Arc::new(registry);
             tokio::select! {
                 result = atoll_mcp::serve_stdio(registry.clone(), ctx) => result.map_err(failed),
-                result = registry.clone().run_jobs(store, move |owner| auth.job_context(owner)) => result,
+                result = registry.clone().run_jobs(store, move |owner| Ok(auth.job_context(owner)?.with_service(games.clone()))) => result,
             }
         }
         _ => Err(invalid(
