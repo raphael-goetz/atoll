@@ -2350,7 +2350,11 @@ async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Resu
     change(&staff, "menu.open", open).await?;
     let mut seen = page(&mut bot).await?;
     while seen.2 != "1 online" {
-        ensure!(seen.2 == "– online", "{seen:?}");
+        // The values can be from the moment before this player joined.
+        ensure!(
+            ["– online", "0 online"].contains(&seen.2.as_str()),
+            "{seen:?}"
+        );
         seen = page(&mut bot).await?;
     }
     // The open page follows a player who joins the network.

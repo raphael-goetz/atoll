@@ -5,8 +5,8 @@
 //! |---|---|---|
 //! | `node.live` | `node.assignments` | The node that runs the server |
 //! | `menu.actions.list` | `network.read` | Staff |
-//! | `menu.actions.approve` | `auth.admin` and the operation's own grant | Staff, confirmed |
-//! | `menu.actions.revoke` | `auth.admin` | Staff, confirmed |
+//! | `menu.actions.approve` | `network.write` and the operation's own grant | Staff, confirmed |
+//! | `menu.actions.revoke` | `network.write` | Staff, confirmed |
 //!
 //! A click names a slot. The action comes from the immutable release that the
 //! server's assignment pins, so a server cannot invent one. Clicks live in
@@ -714,7 +714,7 @@ impl Operation for ApproveAction {
     const NAME: &'static str = "menu.actions.approve";
     const SUMMARY: &'static str = "Let players start one operation with a menu click";
     const DESCRIPTION: &'static str = "The operation then runs with only its own grant for every player who may click a menu entry that names it, until it is revoked. The approving account must hold that grant. Operations that change accounts, content or policy, run console text or need a confirmation cannot be approved.";
-    const CAPABILITY: &'static str = "auth.admin";
+    const CAPABILITY: &'static str = "network.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
 }
@@ -752,6 +752,8 @@ impl Approve {
 }
 
 impl Mutation for ApproveAction {
+    const HUMAN_CONFIRMATION: bool = true;
+
     fn preview(
         &self,
         ctx: &Context,
@@ -790,12 +792,14 @@ impl Operation for RevokeAction {
     const SUMMARY: &'static str = "Stop players from starting an operation with a menu click";
     const DESCRIPTION: &'static str =
         "Takes effect with the next click. Returns whether the operation was approved.";
-    const CAPABILITY: &'static str = "auth.admin";
+    const CAPABILITY: &'static str = "network.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
 }
 
 impl Mutation for RevokeAction {
+    const HUMAN_CONFIRMATION: bool = true;
+
     fn preview(
         &self,
         ctx: &Context,
@@ -845,6 +849,8 @@ mod tests {
         registry: Registry,
         store: Store,
         owner: Context,
+        /// The owner on the whole installation, who alone reads the audit log.
+        admin: Context,
         network: NetworkId,
         _dir: tempfile::TempDir,
     }
@@ -867,6 +873,7 @@ mod tests {
                 registry: crate::registry().unwrap(),
                 store,
                 owner: staff(None),
+                admin: staff(None),
                 network: NetworkId::generate(),
                 auth: auth.clone(),
                 _dir: dir,
@@ -1147,7 +1154,7 @@ mod tests {
         };
         let page = host
             .registry
-            .dispatch(&host.owner.fresh(), "audit.query", call)
+            .dispatch(&host.admin.fresh(), "audit.query", call)
             .await
             .unwrap();
         let rows = page["items"].as_array().unwrap();
@@ -1188,8 +1195,8 @@ mod tests {
     async fn operations_that_change_authority_cannot_be_approved() {
         let host = Host::new().await;
         for (operation, capability) in [
-            ("role.assign", "auth.admin"),
-            ("menu.actions.approve", "auth.admin"),
+            ("moderation.staff.set", "moderation.staff"),
+            ("menu.actions.approve", "network.write"),
             ("node.register", "network.write"),
             ("kraken.release.publish", "content.publish"),
             ("instance.console.send", "instance.console"),

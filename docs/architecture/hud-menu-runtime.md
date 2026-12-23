@@ -235,7 +235,7 @@ this works where the proxy and the control plane run together, as in
 ### Operations
 
 Naming an operation in a menu gives no right to run it. An operator with
-`auth.admin` approves it for the network, with a human confirmation:
+`network.write` approves it for the network, with a human confirmation:
 
 ```json
 {
