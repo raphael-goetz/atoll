@@ -5,7 +5,7 @@ use std::{net::IpAddr, sync::Arc};
 
 use atoll_moderation::{edge::EdgeDecision, policy};
 use atoll_types::{
-    GroupId, InstanceId, PlayerId, Timestamp,
+    GroupId, InstanceId, OperationId, PlayerId, Timestamp,
     moderation::{Check, CheckContext, PolicyDecision, SanctionKind},
     players::{PlayerRef, SessionEpoch},
 };
@@ -15,7 +15,12 @@ use tokio::{
     task::spawn_blocking,
 };
 
-use super::{Edge, Request, replica::Shared};
+use super::{
+    Edge, Request,
+    authority::support::Shown,
+    replica::Shared,
+    support::{self, Answer},
+};
 use crate::{Backend, Profile, ProxyError, commands, control::Registration};
 
 pub(super) type Binding = (PlayerRef, SessionEpoch, InstanceId);
@@ -484,6 +489,47 @@ impl Gate {
             .await
             .ok();
         Some(reply.unwrap_or_else(|| "Appeal not accepted. Try again later.".into()))
+    }
+
+    /// Handle `/support` in the same place and for the same reason. Returns
+    /// the reply, and what to pass to [Self::support_shown] once it is sent.
+    pub(crate) async fn support(
+        &self,
+        packet: ClientPacket<'_>,
+        german: bool,
+    ) -> Option<(String, Option<Shown>)> {
+        let (ClientPacket::Command(command) | ClientPacket::ChatCommand(command)) = packet else {
+            return None;
+        };
+        let body = support::parse(command)?;
+        let unavailable = Some((support::unavailable(german).into(), None));
+        let (Some(route), Some(epoch)) = (self.0.as_ref(), self.epoch()) else {
+            return unavailable;
+        };
+        // A lost answer is asked for again under the same key, which never
+        // stores the message twice.
+        let key = OperationId::generate();
+        for _ in 0..2 {
+            let request = Request::Support {
+                player: route.player,
+                epoch,
+                key,
+                body: body.clone(),
+            };
+            if let Ok(answer) = route.shared.remote.request::<Answer>(request).await {
+                return Some((support::text(&answer, german), support::proof(&answer)));
+            }
+        }
+        unavailable
+    }
+
+    /// Report a conversation that was shown on request, without making the
+    /// session wait for it.
+    pub(crate) fn support_shown(&self, shown: Shown) {
+        if let Some(route) = &self.0 {
+            let remote = route.shared.remote.clone();
+            tokio::spawn(async move { support::acknowledge(&remote, shown).await });
+        }
     }
 
     /// File a report for this exact session with frozen evidence.

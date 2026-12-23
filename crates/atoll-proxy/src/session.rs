@@ -52,7 +52,7 @@ struct Play<'a> {
     chat: Option<crate::chat::Seat>,
     notices: social::Notices,
     warnings: Option<mpsc::Receiver<String>>,
-    messages: Option<mpsc::Receiver<String>>,
+    messages: Option<mpsc::Receiver<crate::control::Mail>>,
     proxy: &'a Proxy,
     id: Uuid,
     client: Client,
@@ -853,12 +853,12 @@ impl Play<'_> {
                         None => pending().await,
                     }
                 } => self.client.link.send(limbo::status(&message)?).await?,
-                Some(message) = async {
+                Some(mail) = async {
                     match &mut self.messages {
                         Some(inbox) => inbox.recv().await,
                         None => pending().await,
                     }
-                }, if mode == Relay::Playing => self.client.link.send(limbo::status(&message)?).await?,
+                }, if mode == Relay::Playing => self.mail(mail).await?,
                 () = revoked(&mut self.target.admission) => return Err(ProxyError::Denied),
                 outcome = &mut until => {
                     if mode == Relay::Loading {
@@ -942,6 +942,26 @@ impl Play<'_> {
         self.proxy.commands.as_ref()?.run(self.id, command).await
     }
 
+    fn german(&self) -> bool {
+        self.client.state.locale().starts_with("de_")
+    }
+
+    async fn mail(&mut self, mail: crate::control::Mail) -> Result<(), ProxyError> {
+        let Some(shown) = mail.shown else {
+            return self.client.link.send(limbo::status(&mail.text)?).await;
+        };
+        // The delivery gave up on this line and will offer it again.
+        if shown.is_closed() {
+            return Ok(());
+        }
+        let (label, action) = crate::sanctions::support::frame(self.german());
+        let text = format!("{label}{} ", mail.text);
+        let line = limbo::suggestion(&text, action, "/support ")?;
+        self.client.link.send(line).await?;
+        let _ = shown.send(());
+        Ok(())
+    }
+
     async fn handle_player(&mut self, packet: Vec<u8>, mode: &mut Relay) -> Result<(), ProxyError> {
         let preferences = self.client.state.chat_settings();
         let kind = self.client.state.observe(&packet, true)?;
@@ -973,6 +993,13 @@ impl Play<'_> {
         }
         if let Some(reply) = self.target.gate.appeal(kind).await {
             return self.client.link.send(limbo::status(&reply)?).await;
+        }
+        if let Some((reply, shown)) = self.target.gate.support(kind, self.german()).await {
+            self.client.link.send(limbo::status(&reply)?).await?;
+            if let Some(shown) = shown {
+                self.target.gate.support_shown(shown);
+            }
+            return Ok(());
         }
         if let Some(reason) = self
             .target

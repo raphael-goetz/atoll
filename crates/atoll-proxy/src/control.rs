@@ -180,6 +180,13 @@ impl Request {
     }
 }
 
+/// A system line for one session.
+pub(crate) struct Mail {
+    pub(crate) text: String,
+    /// Set for a staff reply. The session answers once it wrote the line.
+    pub(crate) shown: Option<oneshot::Sender<()>>,
+}
+
 struct Entry {
     fence: tokio::sync::watch::Sender<bool>,
     inbox: mpsc::Sender<Notification>,
@@ -187,7 +194,7 @@ struct Entry {
     identity: Option<(PlayerRef, SessionEpoch)>,
     name: String,
     send: mpsc::Sender<Request>,
-    mail: mpsc::Sender<String>,
+    mail: mpsc::Sender<Mail>,
     destination: Option<Arc<Claim>>,
     /// The destination's seat belongs to the hosted authority.
     hosted: bool,
@@ -298,7 +305,29 @@ impl SwitchHandle {
         self.sessions()
             .active
             .get(&player)
-            .is_some_and(|entry| entry.mail.try_send(text).is_ok())
+            .is_some_and(|entry| entry.mail.try_send(Mail { text, shown: None }).is_ok())
+    }
+
+    /// Show a staff reply in this exact session. The receiver resolves when
+    /// the line was written. Drop it to withdraw a line not shown yet.
+    pub(crate) fn answer(
+        &self,
+        player: PlayerId,
+        epoch: SessionEpoch,
+        text: String,
+    ) -> Option<oneshot::Receiver<()>> {
+        let sessions = self.sessions();
+        let entry = sessions.active.get(&player.0)?;
+        if !entry.confirmed || entry.identity.is_none_or(|(_, current)| current != epoch) {
+            return None;
+        }
+        let (shown, receipt) = oneshot::channel();
+        let mail = Mail {
+            text,
+            shown: Some(shown),
+        };
+        entry.mail.try_send(mail).ok()?;
+        Some(receipt)
     }
 
     /// Request a directed runtime move after authorization. Hidden and absent
@@ -596,7 +625,7 @@ impl SwitchHandle {
 pub(crate) struct Registration {
     pub(crate) stale: tokio::sync::watch::Receiver<bool>,
     pub(crate) notifications: Option<mpsc::Receiver<Notification>>,
-    pub(crate) messages: Option<mpsc::Receiver<String>>,
+    pub(crate) messages: Option<mpsc::Receiver<Mail>>,
     pub(crate) identity: Option<crate::sanctions::Identity>,
     standalone_epoch: SessionEpoch,
     owner: SwitchHandle,
@@ -791,7 +820,7 @@ mod tests {
         }
         assert!(!handle.tell(profile.id, "too many".into()));
         let messages = session.messages.as_mut().ok_or("no inbox")?;
-        assert_eq!(messages.recv().await.as_deref(), Some("0"));
+        assert_eq!(messages.recv().await.map(|m| m.text).as_deref(), Some("0"));
         assert!(handle.tell(profile.id, "next".into()));
         drop(session);
         assert!(!handle.tell(profile.id, "gone".into()));

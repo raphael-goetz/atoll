@@ -1231,7 +1231,8 @@ fn shown(found: Vec<(u64, Message)>) -> Vec<PlayerMessage> {
         .collect()
 }
 
-/// The player's own conversation with its newest `limit` messages.
+/// The player's own conversation with its newest `limit` messages, and every
+/// earlier one that has not reached them yet.
 pub fn mine(
     tx: &impl ReadTransaction,
     network: NetworkId,
@@ -1241,7 +1242,10 @@ pub fn mine(
     let Some(ticket) = current(tx, network, player)?.map(|row| row.value) else {
         return Ok(None);
     };
-    let after = ticket.last.saturating_sub(limit);
+    let after = ticket
+        .last
+        .saturating_sub(limit)
+        .min(ticket.player_delivered);
     Ok(Some(PlayerTicket {
         id: ticket.id,
         state: ticket.state.into(),

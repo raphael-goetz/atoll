@@ -681,7 +681,7 @@ impl Operation for Mine {
     type Output = Option<PlayerTicket>;
     const NAME: &'static str = "support.mine";
     const SUMMARY: &'static str = "Read your own support conversation";
-    const DESCRIPTION: &'static str = "Linked players only, including while banned. Returns the state and the newest 50 messages and marks them as read. Never shows staff identities or notes.";
+    const DESCRIPTION: &'static str = "Linked players only, including while banned. Returns the state, the newest 50 messages and any earlier one you have not received yet, and marks them as read. Never shows staff identities or notes.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = "social.read";
     const IDEMPOTENT: bool = true;
