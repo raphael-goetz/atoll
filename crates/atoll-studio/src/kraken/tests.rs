@@ -403,7 +403,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     open(
         &base,
         &View::Explorer.route(Some(n), "dev").to_string(),
-        &["Install built-in types", "Install menu and NPC schemas"],
+        &["Install built-in types"],
     )
     .await;
     let installed = change(&staff, "kraken.schema.install_packs", json!({})).await;

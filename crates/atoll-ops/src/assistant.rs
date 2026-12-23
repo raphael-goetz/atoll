@@ -1152,10 +1152,10 @@ fn draftable(
     let stored = cms.schema(schema, version)?;
     let message = match (stored, kind) {
         (None, DraftKind::Menu) => {
-            "The content schema for menus is not installed. A staff reviewer chooses Install menu and NPC schemas in the content explorer of Kraken CMS, or runs the operation kraken.schema.install_interactions"
+            "The content schema for menus is not installed. A staff reviewer chooses Install built-in types in the content explorer of Kraken CMS, or runs the operation kraken.schema.install_builtins"
         }
         (None, _) => {
-            "The content schema for this kind is not installed. Open Kraken CMS and choose Install pack schemas"
+            "The content schema for this kind is not installed. A staff reviewer chooses Install built-in types in the content explorer of Kraken CMS, or runs the operation kraken.schema.install_builtins"
         }
         (Some(stored), _) if !builtin::is_current(&stored) => {
             "This network has an older content schema for this kind, which cannot store what Tern drafts. Atoll cannot upgrade an installed schema yet, so drafts of this kind are not available here"

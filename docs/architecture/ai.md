@@ -489,9 +489,8 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
 2. Install the content schemas. `kraken.schema.install_packs` installs
    `atoll.item` and `atoll.mob` with the block, font and HUD schemas.
    `kraken.schema.install_interactions` installs `atoll.menu` and
-   `atoll.npc` with the default action catalog. Both are buttons in the
-   content explorer of Kraken CMS: **Install pack schemas** and **Install
-   menu and NPC schemas**.
+   `atoll.npc` with the default action catalog. **Install built-in types** in
+   the content explorer of Kraken CMS installs both sets and all other types.
 3. Open **Tern settings** under Network, choose the provider, enter the base
    address and model (and for a remote provider the key and a cost budget
    above zero), save, review the effects and apply, then press **Test connection**.

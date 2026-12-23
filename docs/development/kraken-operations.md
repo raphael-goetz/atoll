@@ -33,7 +33,7 @@ publication credentials in a trusted staff session.
 
 | Operations under `kraken.` | Additional grant | Effect |
 | --- | --- | --- |
-| `schema.install_builtins` | `cms.review` and staff | Install all built-in types atomically. Safe to repeat. An installed type that differs from this build stays as it is, and the answer names it under `differing`. `schema.install_packs` and `schema.install_interactions` install a part of the same set. |
+| `schema.install_builtins` | `cms.review` and staff | Install all built-in types atomically. Safe to repeat. An installed type that differs from this build stays as it is, and the answer names it under `differing`. `schema.install_packs`, `schema.install_interactions` and `schema.install_gameplay` install a part of the same set. |
 | `schema.register` | `cms.review` and staff | Register one immutable custom version after rechecking every live entry in the family. |
 | `schema.list`, `schema.get`, `schema.describe` | None | List versions, fetch a schema or inspect its editor hints, bindings and references. |
 | `schema.check` | None | Validate a proposed schema and page through field diagnostics for its live authoring heads. |

@@ -332,7 +332,7 @@ pub(super) fn Explorer() -> Element {
             receipt.set(Some(Ok(format!("Registered {schema} · Version {version}"))));
         }
     });
-    let mut install = move |name: &'static str, family: &'static str| {
+    let mut install = move |name: &'static str| {
         if installing().is_some() {
             return;
         }
@@ -348,7 +348,8 @@ pub(super) fn Explorer() -> Element {
                         .flatten()
                         .filter_map(|id| id.as_str())
                         .collect();
-                    let mut text = format!("{family} schemas are installed across this network.");
+                    let mut text =
+                        "The built-in types are installed across this network.".to_owned();
                     if !differing.is_empty() {
                         text += &format!(
                             " These differ from this build and stay as they are: {}.",
@@ -376,33 +377,17 @@ pub(super) fn Explorer() -> Element {
         })
         .icon(Glyph::Retry),
     ];
-    for (name, family, label) in [
-        (
-            "schema.install_builtins",
-            "Built-in",
-            "Install built-in types",
-        ),
-        ("schema.install_packs", "Pack", "Install pack schemas"),
-        (
-            "schema.install_interactions",
-            "Menu and NPC",
-            "Install menu and NPC schemas",
-        ),
-        (
-            "schema.install_gameplay",
-            "Game and network",
-            "Install game, kit and network schemas",
-        ),
-    ] {
-        if cms.can(name) {
-            actions.push(
-                ToolbarAction::new(label, ToolbarPriority::Tertiary, move || {
-                    install(name, family)
-                })
-                .disabled(!cms.connected() || installing().is_some())
-                .pending((installing() == Some(name)).then(|| "Installing".to_owned())),
-            );
-        }
+    let name = "schema.install_builtins";
+    if cms.can(name) {
+        actions.push(
+            ToolbarAction::new(
+                "Install built-in types",
+                ToolbarPriority::Tertiary,
+                move || install(name),
+            )
+            .disabled(!cms.connected() || installing().is_some())
+            .pending((installing() == Some(name)).then(|| "Installing".to_owned())),
+        );
     }
     let value = list.read();
     rsx! {
