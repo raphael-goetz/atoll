@@ -7,7 +7,7 @@ use atoll_ops::{
     auth::{AssignRole, Change, CreateAccount, DisableAccount, ListAccounts, ListRoles, Query},
 };
 use atoll_store::{ReadTransaction, Record, Storage, Table, WriteTransaction, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Timestamp};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, OperationId, Timestamp};
 use serde_json::{Value, json};
 
 use crate::{
@@ -196,6 +196,22 @@ impl atoll_ops::moderation_staff::StaffAccounts for crate::Authenticator {
     fn names(&self, account: AccountId) -> Result<Option<Vec<String>>, ApiError> {
         let row = self.store.read(|tx| tx.get(ACCOUNTS, &account))?;
         Ok(row.map(|row| vec![row.value.handle, row.value.display_name]))
+    }
+
+    fn moderates(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError> {
+        Ok(self.store.read(|tx| {
+            let Some(row) = tx.get(ACCOUNTS, &account)? else {
+                return Ok(false);
+            };
+            if row.value.state != AccountState::Active {
+                return Ok(false);
+            }
+            let scope = Scope::Network(network);
+            let grants = roles::grants(tx, &row.value.assignments, Some(&scope))?;
+            Ok(["moderation.read", "moderation.sanction"]
+                .iter()
+                .all(|grant| grants.contains(*grant)))
+        })?)
     }
 }
 

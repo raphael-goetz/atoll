@@ -38,10 +38,13 @@ fn insert(
     }
     parent.mut_subcommand(name, |child| {
         if rest.is_empty() {
-            super::with_modes(child.about(summary).args(args))
-                .subcommand_required(false)
-                .args_conflicts_with_subcommands(true)
-                .subcommand_negates_reqs(true)
+            crate::remote::options(
+                super::with_modes(child.about(summary).args(args)),
+                &crate::remote::OPTIONS,
+            )
+            .subcommand_required(false)
+            .args_conflicts_with_subcommands(true)
+            .subcommand_negates_reqs(true)
         } else {
             insert(child, rest, summary, args)
         }

@@ -279,7 +279,7 @@ impl Command for Review {
     ) -> Result<ReleasePlan<Candidate>, ApiError> {
         let p = &ctx.principal;
         if p.kind() != PrincipalKind::Staff {
-            return Err(ApiError::new(ErrorCode::Forbidden, "Staff review required"));
+            return Err(ApiError::new(ErrorCode::Forbidden, "Staff review required").with_guidance("Only a staff session can record a map review. Ask a staff member with the review capability."));
         }
         maps(ctx)?
             .review(tx, &p.scope, &p.id, input.key, input.decision)

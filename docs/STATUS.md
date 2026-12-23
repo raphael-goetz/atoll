@@ -37,9 +37,10 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   [What is still missing](#not-usable-yet-on-a-real-installation) is listed below.
 - **Distro profiles and more local servers (23 to 27, 54)**. A node applies the distro profile that a
   template names. In the bundled lobby two bot players stood for four and a half minutes, saw no mob and
-  took no damage. `atoll up --game-ports` and `node.ports.set` widen the ports for game servers: with a
-  wider range a second lobby started, and a release replaced both lobbies in thirty seconds. A third
-  lobby was refused with "Placement blocked" on the capacity of the bundled node.
+  took no damage. `atoll up --game-ports` and `node.ports.set` widen the ports for game servers. After
+  `node.ports.set` on a running network a second lobby started, and a release replaced both lobbies in
+  thirty seconds. A third lobby was refused with "Placement blocked" on the capacity of the bundled
+  node. The `--game-ports` flag was not tried on a running network.
 - **Item behaviors (36)**. Use, hit, eating and equipping of a custom item obey its permission and
   cooldown, also on a right click on an entity and when the item places a block. An accepted use
   performs the ordinary use of the item it is built on. The

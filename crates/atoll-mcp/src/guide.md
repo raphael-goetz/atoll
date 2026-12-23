@@ -5,6 +5,15 @@ name with underscores, for example `group_scale` for `group.scale`. Tool
 metadata lists the operation, risk, required capability and version. You only
 see tools that your credential and its scope allow.
 
+## Arguments
+
+Pass the operation's fields at the top level, next to `mode`:
+`{"mode":"plan","group_id":"grp_...","replicas":2}`. Never nest them in
+`input`, unless the tool's schema has `input` as its required argument. That
+is the case only when the operation's own fields would collide with `mode`,
+`plan_id`, `approval_token` or `cursor`, or are not a plain object. An error
+about the shape shows the expected arguments.
+
 ## Reads
 
 Read tools return structured JSON and a short summary. Lists are paged: pass

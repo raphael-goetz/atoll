@@ -5,9 +5,12 @@
 
 use std::sync::Arc;
 
-use atoll_moderation::decisions::{self, Actor, Managers, RoleLimits, StaffDirectory};
+use atoll_moderation::{
+    cases,
+    decisions::{self, Actor, Managers, RoleLimits, StaffDirectory},
+};
 use atoll_store::{ReadTransaction, Storage, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -30,6 +33,11 @@ pub trait StaffAccounts: Send + Sync + 'static {
     /// from text. `None` for an unknown account, such as an erased one. Never
     /// show the result.
     fn names(&self, account: AccountId) -> Result<Option<Vec<String>>, ApiError>;
+
+    /// Whether this account is active and holds both `moderation.read` and
+    /// `moderation.sanction` in the network. Handling a case needs the first,
+    /// deciding it or its appeal the second.
+    fn moderates(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError>;
 }
 
 /// The requester of a sanction or appeal decision with their live
@@ -124,7 +132,8 @@ impl ReadOperation for List {
 struct SetInput {
     /// Staff account whose entry to create or replace.
     account_id: AccountId,
-    /// New limits. The rank must be below yours and nothing may exceed your own limits.
+    /// New limits. The rank must be below yours and nothing may exceed your own limits,
+    /// except address_ranges, which you may grant without holding it.
     limits: RoleLimits,
     /// Directory revision you last read. Omit to accept the current one.
     #[serde(default)]
@@ -154,7 +163,7 @@ impl Operation for Set {
     type Output = Changed;
     const NAME: &'static str = "moderation.staff.set";
     const SUMMARY: &'static str = "Create or replace a moderation staff directory entry";
-    const DESCRIPTION: &'static str = "Set the rank, maximum timed duration, scopes, kinds and address-range permission of one staff account in this network. Staff with moderation.sanction and no entry use the role default limits. Nobody changes their own entry or grants more than they hold.";
+    const DESCRIPTION: &'static str = "Set the rank, maximum timed duration, scopes, kinds and address-range permission of one staff account in this network. Staff with moderation.sanction and no entry use the role default limits. Nobody changes their own entry or grants more than they hold, with one exception: nobody has address ranges by default, managers included, and a manager can grant them to someone else without holding them.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = MANAGE;
     const IDEMPOTENT: bool = true;
@@ -165,7 +174,7 @@ impl Operation for Remove {
     type Output = Changed;
     const NAME: &'static str = "moderation.staff.remove";
     const SUMMARY: &'static str = "Remove a moderation staff directory entry";
-    const DESCRIPTION: &'static str = "The account keeps the role default limits while a role grants it moderation.sanction; remove the role with role.assign and remove: true to withdraw moderation entirely. Character bindings of the entry are removed too.";
+    const DESCRIPTION: &'static str = "The account keeps the role default limits while a role grants it moderation.sanction; remove the role with role.assign and remove: true to withdraw moderation entirely. Character bindings of the entry are removed too, and the cases the account has claimed go back to the open cases.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = MANAGE;
     const IDEMPOTENT: bool = true;
@@ -213,6 +222,7 @@ impl Mutation for Set {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let (_, directory) = check(ctx, tx, input.account_id, Some(&input.limits))?;
+        decisions::check_scopes(&input.limits.scopes)?;
         if let Ok(accounts) = ctx.service::<Arc<dyn StaffAccounts>>()
             && !accounts.known(input.account_id)?
         {
@@ -291,6 +301,7 @@ impl Mutation for Remove {
                 warnings: vec![
                     "The account keeps the role default limits while it holds moderation.sanction."
                         .into(),
+                    "Cases this account has claimed go back to the open cases.".into(),
                 ],
                 ..Impact::default()
             },
@@ -305,6 +316,13 @@ impl Mutation for Remove {
     ) -> Result<Changed, ApiError> {
         let (network, actor) = actor(ctx, ctx.principal.authorize(MANAGE, Some(tx)).is_ok())?;
         let revision = decisions::remove_staff(tx, network, actor, input.account_id)?;
+        cases::release_claims(
+            tx,
+            network,
+            actor.account,
+            input.account_id,
+            Timestamp::now(),
+        )?;
         Ok(Changed {
             account_id: input.account_id,
             revision,

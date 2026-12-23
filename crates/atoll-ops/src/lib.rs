@@ -18,6 +18,7 @@ mod cases;
 pub mod chat;
 mod context;
 pub mod control;
+mod decode;
 pub mod discord;
 pub mod follow;
 mod hooks;
@@ -322,7 +323,7 @@ impl Registry {
         }
         let operation = Arc::new(operation);
         let handler: Handler = Box::new(move |descriptor, ctx, call| {
-            let input = decode(&descriptor.input_schema, &call.input)?;
+            let input = decode::decode(&descriptor.input_schema, &call.input)?;
             Ok(run(operation.clone(), ctx, call, input))
         });
         self.tools.insert(tool, name);
@@ -436,7 +437,9 @@ impl Registry {
                 .entries
                 .get(name)
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown operation"))?;
-            ctx.principal.authorize(entry.descriptor.capability, None)?;
+            ctx.principal
+                .authorize(entry.descriptor.capability, None)
+                .map_err(|error| scope_advice(error, &ctx.principal, &entry.descriptor))?;
             ctx.check_deadline()?;
             resolve(&entry.descriptor, &mut call.input)?;
             let mut request = ctx.clone();
@@ -510,42 +513,25 @@ fn valid_name(name: &str) -> bool {
         })
 }
 
-fn decode<T: DeserializeOwned>(schema: &Value, input: &Value) -> Result<T, ApiError> {
-    let invalid = |path: String| {
-        let mut error = ApiError::new(
-            ErrorCode::InvalidInput,
-            "Check input against the operation schema",
-        );
-        error.details = json!({ "path": path });
+/// Some grants only exist without a selected scope, others only inside a
+/// network. Say so, instead of leaving the caller to look for a missing role.
+fn scope_advice(error: ApiError, principal: &Principal, op: &Descriptor) -> ApiError {
+    if error.code != ErrorCode::Forbidden || principal.kind() != PrincipalKind::Staff {
+        return error;
+    }
+    let grant = |prefixes: &[&str]| prefixes.iter().any(|p| op.capability.starts_with(p));
+    // Content history reads the audit trail of one network, so leaving the
+    // scope would not help there.
+    if principal.scope != "local" && grant(&["auth.", "audit."]) && !op.name.starts_with("kraken.")
+    {
+        error.with_guidance(
+            "This operation covers the whole installation and is refused while a scope is selected. Repeat it without X-Atoll-Scope (CLI: without --scope). Your role also needs its capability.",
+        )
+    } else if !principal.scope.starts_with("network:") && grant(&["players.", "privacy."]) {
+        error.with_guidance(context::NETWORK_ADVICE)
+    } else {
         error
-    };
-    // Serde accepts positional arrays for structs, even when the advertised
-    // schema is an object. Enforce the wire shape before deserializing.
-    if schema["type"] == "object" && !input.is_object() {
-        return Err(invalid(".".into()));
     }
-    serde_path_to_error::deserialize(input).map_err(|e| invalid(field_path(schema, e.path())))
-}
-
-// Unknown keys and free-form map entries are caller data. Only echo paths
-// made of published property names and array offsets.
-fn field_path(root: &Value, path: &serde_path_to_error::Path) -> String {
-    use serde_path_to_error::Segment;
-
-    let mut schema = root;
-    for segment in path {
-        if let Some(reference) = schema["$ref"].as_str().and_then(|s| s.strip_prefix('#')) {
-            schema = root.pointer(reference).unwrap_or(&Value::Null);
-        }
-        schema = match segment {
-            Segment::Map { key } if schema["properties"].get(key).is_some() => {
-                &schema["properties"][key]
-            }
-            Segment::Seq { .. } => &schema["items"],
-            _ => return ".".into(),
-        };
-    }
-    path.to_string()
 }
 
 fn encode(value: impl Serialize) -> Response {

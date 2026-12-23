@@ -15,7 +15,7 @@ their own storage handlers. The public operation contracts live in
 | `privacy.erase` | Same ownership rules with `privacy.erase` and destructive-plan approval | Planned job returning a `job_id` |
 | `job.get` | Requester with `jobs.read` and the original operation grant | Progress and terminal status |
 | `privacy.download` | Original requester with current export authority in the same scope | Base64 ZIP and exclusive `expires_at` |
-| `privacy.retention.preview` | Global staff with `audit.retention` | Policy, eligible counts and review queue |
+| `privacy.retention.preview` | Global staff with `audit.retention`, without a selected scope | Policy, eligible counts and review queue |
 | `privacy.retention.change` | Global staff with `audit.retention` and human confirmation | Configure, renew or release |
 | `audit.query` | Global staff with `audit.read` | Filtered page of events |
 | `audit.export` | Global staff with `audit.export` | Machine-readable page with the same filters and continuation rules |
@@ -168,6 +168,15 @@ quotas. Preserved chat snapshots of a resolved case follow the `evidence`
 period and the rest of the case the `audit` period, both counted from
 resolution. Open cases are deferred with an `active_case` exception. See
 [case retention](cases.md#retention-and-erasure).
+
+## Chat history
+
+The `chat` source ([owner](../../crates/atoll-chat/src/privacy.rs)) covers the
+evidence buffers, which exist only in the memory of each listener. It has no
+section in an export: messages are kept for the capture window only, at most
+24 hours. An erasure commits the opaque player reference to `chat.erasures`,
+and the buffers drop that player, see
+[chat evidence](chat.md). The row goes after 25 hours.
 
 ## Appeals
 

@@ -101,6 +101,9 @@ impl StaffAccounts for People {
     fn names(&self, account: AccountId) -> Result<Option<Vec<String>>, ApiError> {
         Ok(self.of(account))
     }
+    fn moderates(&self, _: NetworkId, _: AccountId) -> Result<bool, ApiError> {
+        Ok(true)
+    }
 }
 
 struct Fixture {

@@ -33,6 +33,14 @@ explains why and how to set the integration up.
    `subject`, the subject's current revision (`sanction.list`), kind, scope
    and times. Staff confirm the plan before it applies.
 
+## When a moderator leaves
+
+Remove their role (`role.assign` with `remove: true`). Another moderator can
+then claim their cases with `moderation.case.claim` and decide the appeals.
+To move a case while its moderator is still on the team, an account with
+`moderation.staff` runs `moderation.case.reassign {id, expected_revision,
+assignee}`; without `assignee` the case goes back to the open cases.
+
 ## Reverse a decision
 
 Whoever took part in a decision cannot revoke or reduce it. A second
@@ -48,16 +56,35 @@ staff directory, in Studio on the Support page or with operations:
   without one.
 - `moderation.staff.set {account_id, limits: {rank, max_duration_secs,
   scopes, address_ranges, kinds}}` creates or replaces an entry. Ranks run
-  from 1 to 999. Higher ranks can sanction lower-ranked bound staff
-  characters.
+  from 1 to 999. Ranks do not protect a moderator's own player yet, see
+  [Known limit](#known-limit).
 - `moderation.staff.remove {account_id}` returns the account to the role
   default. To end moderation entirely, remove the role: repeat
   `role.assign` with `remove: true`.
 
-Nobody changes their own entry or grants more than they hold.
+Nobody changes their own entry or grants more than they hold. The one
+exception is `address_ranges`: nobody has it by default, managers included,
+and a manager can grant it to someone else without holding it. A network with
+a single manager therefore needs a second one to give that manager the right.
 
 ## Appeals
 
-A sanctioned player files an appeal in game (`/appeal`) or from a linked
-player session. A moderator who did not take part in the sanction claims the
+A sanctioned player files an appeal in game with `/appeal`. The operations
+also accept one from a linked player session on the web, but no route creates
+such a session yet, so nobody can use that way and a banned player cannot
+appeal. A moderator who did not take part in the sanction claims the
 appeal's case and runs `moderation.appeal.decide`.
+
+## Known limit
+
+Atoll does not know which player belongs to which moderator. Nothing records
+that link today, so these two protections do not work yet:
+
+- A moderator can lift or shorten a sanction on their own player, and can
+  decide the appeal of their own player. Atoll only refuses whoever took part
+  in the original sanction.
+- A moderator can sanction the player of another moderator, whatever the
+  ranks are.
+
+Until then, agree in the team that nobody handles their own player, and check
+the audit log. It names who issued, lifted and decided.

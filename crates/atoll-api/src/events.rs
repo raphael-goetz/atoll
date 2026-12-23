@@ -48,7 +48,13 @@ impl Ticket {
         let allowed = tokio::task::spawn_blocking(move || principal.allows(capability))
             .await
             .map_err(|_| internal())?;
-        if allowed { Ok(()) } else { Err(denied()) }
+        if allowed {
+            Ok(())
+        } else {
+            Err(denied(
+                "The session, its role or its scope no longer allows this subscription. Sign in again or ask for the operation's capability.",
+            ))
+        }
     }
 
     async fn delivery(&self, api: &Api, event: Event) -> Result<Option<EventEnvelope>, ApiError> {
@@ -120,7 +126,7 @@ pub(super) async fn ticket(
             (op.supports_plan && op.name != "job.cancel")
                 || [JobEvent::SUBSCRIPTION, DIRECTORY, chat::STREAM].contains(&op.name)
         })
-        .ok_or_else(|| Failure::new(trace, denied()))?;
+        .ok_or_else(|| Failure::new(trace, denied("Subscribe to an operation that changes state, to job.get for the progress of jobs, to player.directory for the players online, or to chat.stream for the public chat.")))?;
     let grant = Ticket {
         principal: ctx.principal,
         subscription,
@@ -275,7 +281,9 @@ async fn chat_stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Resu
         .ok_or_else(|| ApiError::new(atoll_types::ErrorCode::Unavailable, "Chat unavailable"))?;
     let network = history.network();
     if ticket.principal.scope != format!("network:{network}") {
-        return Err(denied());
+        return Err(denied(
+            "This host streams the chat of another network. Select the network it runs.",
+        ));
     }
     let mut after = ticket.subscription.after;
     let mut announced = after;

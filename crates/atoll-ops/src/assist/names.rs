@@ -68,13 +68,15 @@ impl Names {
         let handlers = case
             .timeline
             .iter()
-            .filter_map(|event| match event.kind {
+            .flat_map(|event| match event.kind {
                 EventKind::Claimed { by }
                 | EventKind::Commented { by, .. }
                 | EventKind::Resolved { by, .. }
-                | EventKind::AppealDecided { by, .. } => Some(by),
-                _ => None,
+                | EventKind::AppealDecided { by, .. } => [Some(by), None, None],
+                EventKind::Reassigned { by, from, to } => [Some(by), from, to],
+                _ => [None; 3],
             })
+            .flatten()
             .chain(case.assignee)
             .map(Reporter::Staff);
         let (mut people, mut names) = (Vec::new(), Vec::new());

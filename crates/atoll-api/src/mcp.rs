@@ -78,14 +78,16 @@ impl Api {
 pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) -> Response {
     let trace = OperationId::generate();
     let result = async {
-        let listener = api.mcp.as_ref().ok_or_else(access::denied)?;
+        let listener = api.mcp.as_ref().ok_or_else(|| access::denied("MCP is off on this host. Start it with atoll up or atoll api serve --mcp."))?;
         if !listener.tls
             && !request
                 .extensions()
                 .get::<ConnectInfo<SocketAddr>>()
                 .is_some_and(|peer| peer.0.ip().is_loopback())
         {
-            return Err(access::denied());
+            return Err(access::denied(
+                "Remote MCP needs TLS. Connect from this machine, or start the host with --tls-cert and --tls-key.",
+            ));
         }
         // Native clients may omit Origin. Any supplied Origin must match exactly.
         access::origin(&api, request.headers(), false)?;
@@ -93,11 +95,17 @@ pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) ->
             || request.headers().contains_key("x-atoll-confirm-plan")
             || request.headers().contains_key("x-atoll-approval-token")
         {
-            return Err(access::denied());
+            return Err(access::denied(
+                "MCP takes an agent credential in Authorization. Remove the session cookie and the confirmation headers; pass approval_token as a tool argument.",
+            ));
         }
         let scope: Scope = access::header(request.headers(), "x-atoll-scope")?
             .and_then(|value| serde_json::from_str(value).ok())
-            .ok_or_else(access::denied)?;
+            .ok_or_else(|| {
+                access::denied(
+                    "Send the exact JSON scope of the agent credential in X-Atoll-Scope, for example {\"network\":\"<network ID>\"}.",
+                )
+            })?;
         let (_, secret) = access::header(request.headers(), AUTHORIZATION.as_str())?
             .and_then(|header| header.split_once(' '))
             .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
