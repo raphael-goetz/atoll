@@ -1862,7 +1862,10 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_for_its_drop() -
         while !gone || dropped.is_none() {
             match bot.events().recv().await? {
                 BotEvent::EntitiesRemoved(ids) => gone |= boxes.iter().all(|id| ids.contains(id)),
-                BotEvent::OtherSpawned { entity_id, kind } if kind == "item" => {
+                BotEvent::OtherSpawned {
+                    entity_id,
+                    kind: "item",
+                } => {
                     dropped = Some(entity_id);
                 }
                 BotEvent::Disconnect { reason } => anyhow::bail!("disconnected: {reason}"),
