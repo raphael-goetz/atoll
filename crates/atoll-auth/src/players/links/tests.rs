@@ -23,7 +23,7 @@ impl Provider {
 
 impl ExternalVerifier for Provider {
     fn verify(&self, _: NetworkId, provider: &str, proof: &str) -> Result<String, ApiError> {
-        if provider == "discord" && self.0.lock().unwrap().take().as_deref() == Some(proof) {
+        if provider == "example" && self.0.lock().unwrap().take().as_deref() == Some(proof) {
             Ok("synthetic-external".into())
         } else {
             Err(denied())
@@ -94,7 +94,7 @@ impl Fixture {
             .await
             .unwrap();
         let external = auth
-            .verify_external(network, "discord", &provider.assertion())
+            .verify_external(network, "example", &provider.assertion())
             .unwrap();
         Self {
             auth,
@@ -111,14 +111,14 @@ impl Fixture {
     }
 
     fn provider(&self) -> Value {
-        json!({"reference":self.reference,"provider":"discord"})
+        json!({"reference":self.reference,"provider":"example"})
     }
 
     fn verify(&self) -> VerifiedExternal {
         self.auth
             .verify_external(
                 self.game.subject().network,
-                "discord",
+                "example",
                 &self.provider.assertion(),
             )
             .unwrap()
@@ -477,7 +477,7 @@ async fn proofs_are_required_and_a_refusal_consumes_the_challenge() {
     let f = Fixture::new().await;
     assert!(
         f.auth
-            .verify_external(f.game.subject().network, "discord", "")
+            .verify_external(f.game.subject().network, "example", "")
             .is_err()
     );
     assert_eq!(

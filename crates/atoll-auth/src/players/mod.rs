@@ -32,11 +32,15 @@
 //!    Exchange it via [Authenticator::linked_session] and recheck the handle with
 //!    [Authenticator::linked_context] for each request.
 //!
+//! Discord does not use this exchange. Its two proofs are a code from the game
+//! and a signed interaction, see [discord].
+//!
 //! Declare new persistent player data in the table inventory below and register
 //! its handlers with [privacy::PrivacyRegistry]. The host privacy job owns
 //! requester verification, retention cutoffs and the surrounding audited write.
 
 pub mod console;
+pub mod discord;
 pub mod game;
 mod links;
 mod operations;
@@ -64,7 +68,8 @@ pub(super) fn register(
     registry: &mut atoll_ops::Registry,
 ) -> Result<(), atoll_ops::RegistrationError> {
     operations::register(registry)?;
-    console::register(registry)
+    console::register(registry)?;
+    discord::register(registry)
 }
 pub use sessions::{PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session};
 
@@ -104,6 +109,7 @@ player_tables! {
     STAFF_LINKS: AccountId => (Subject, LinkId) = "accounts";
     LINKED_SESSIONS: Subject => Vec<links::Grant> = "linked_sessions";
     PENDING: Subject => Pending = "pending";
+    DISCORD_CODES: Subject => discord::Code = "discord_codes";
 }
 
 fn missing() -> ApiError {

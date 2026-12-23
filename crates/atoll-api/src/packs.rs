@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    hash::Hash,
     io,
     net::{IpAddr, SocketAddr},
     ops::Range,
@@ -53,11 +54,7 @@ pub fn router(host: PackHost, limits: PackLimits) -> Router {
         slots: Arc::new(Semaphore::new(
             limits.concurrent.min(Semaphore::MAX_PERMITS),
         )),
-        clients: Mutex::new(Clients {
-            buckets: HashMap::new(),
-            sweep: Instant::now(),
-            capacity: f64::from(limits.requests_per_minute),
-        }),
+        clients: Mutex::new(Clients::new(limits.requests_per_minute)),
     };
     Router::new()
         .route("/packs", get(download))
@@ -69,11 +66,12 @@ pub fn router(host: PackHost, limits: PackLimits) -> Router {
 struct Downloads {
     host: PackHost,
     slots: Arc<Semaphore>,
-    clients: Mutex<Clients>,
+    clients: Mutex<Clients<Option<IpAddr>>>,
 }
 
-struct Clients {
-    buckets: HashMap<Option<IpAddr>, Bucket>,
+/// Token buckets of the public routes, one per key.
+pub(crate) struct Clients<K> {
+    buckets: HashMap<K, Bucket>,
     sweep: Instant,
     capacity: f64,
 }
@@ -83,8 +81,17 @@ struct Bucket {
     tokens: f64,
 }
 
-impl Clients {
-    fn admit(&mut self, peer: Option<IpAddr>, now: Instant) -> bool {
+impl<K: Eq + Hash> Clients<K> {
+    /// Capacity and refill per minute of each bucket.
+    pub(crate) fn new(per_minute: u32) -> Self {
+        Self {
+            buckets: HashMap::new(),
+            sweep: Instant::now(),
+            capacity: f64::from(per_minute),
+        }
+    }
+
+    pub(crate) fn admit(&mut self, peer: K, now: Instant) -> bool {
         // A public endpoint must cap the table even under address churn.
         const MAX_CLIENTS: usize = 16_384;
         if now >= self.sweep {
@@ -278,11 +285,7 @@ mod tests {
     #[test]
     fn client_budget_refills_gradually_and_expires_idle_peers() {
         let start = Instant::now();
-        let mut clients = Clients {
-            buckets: HashMap::new(),
-            sweep: start,
-            capacity: 2.0,
-        };
+        let mut clients = Clients::new(2);
         assert!(clients.admit(None, start));
         assert!(clients.admit(None, start));
         assert!(!clients.admit(None, start + Duration::from_secs(15)));

@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use super::console::{STAFF_CODES, withdraw_offer};
 pub(crate) use super::links::verify_request;
 use super::{
-    EXTERNAL, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES, PROFILES, REFERENCES,
-    SESSIONS, STAFF_LINKS, Subject,
+    DISCORD_CODES, EXTERNAL, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES, PROFILES,
+    REFERENCES, SESSIONS, STAFF_LINKS, Subject,
 };
 use crate::{conflict, invalid};
 
@@ -80,7 +80,14 @@ impl Default for PrivacyRegistry {
         Self {
             // Observations are keyed by the player reference, which the
             // profile source removes. They have to go first.
-            sources: vec![observations(), profiles(), sessions(), links(), pending()],
+            sources: vec![
+                observations(),
+                profiles(),
+                sessions(),
+                links(),
+                pending(),
+                discord_codes(),
+            ],
         }
     }
 }
@@ -233,6 +240,9 @@ fn expired(
         record(subject, prune_sessions(&mut row.value, cutoff))
     })?;
     tx.visit(PENDING, |subject, row| {
+        record(subject, usize::from(row.value.expires_at <= now))
+    })?;
+    tx.visit(DISCORD_CODES, |subject, row| {
         record(subject, usize::from(row.value.expires_at <= now))
     })?;
     tx.visit(LINKED_SESSIONS, |subject, row| {
@@ -527,6 +537,35 @@ fn links() -> PrivacySource {
                 } else if before != row.value.len() {
                     tx.put(LINKED_SESSIONS, &subject, &row.value, Some(row.version))?;
                 }
+            }
+            Ok(())
+        },
+    }
+}
+
+// Open codes for a Discord link. The code itself is not stored.
+fn discord_codes() -> PrivacySource {
+    PrivacySource {
+        table: DISCORD_CODES.name,
+        related: &[],
+        discover: |tx, subject| Ok(tx.get(DISCORD_CODES, &subject)?.is_some()),
+        export: |tx, subject, _, now| {
+            Ok(tx
+                .get(DISCORD_CODES, &subject)?
+                .filter(|row| row.value.expires_at > now)
+                .map(|row| json!({ "expires_at": row.value.expires_at })))
+        },
+        redact: |_, data| Ok(data),
+        erase: |tx, subject| {
+            tx.delete(DISCORD_CODES, &subject, None)?;
+            Ok(())
+        },
+        retain: |tx, subject, _, now| {
+            if tx
+                .get(DISCORD_CODES, &subject)?
+                .is_some_and(|row| row.value.expires_at <= now)
+            {
+                tx.delete(DISCORD_CODES, &subject, None)?;
             }
             Ok(())
         },
