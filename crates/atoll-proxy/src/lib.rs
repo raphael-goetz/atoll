@@ -430,10 +430,14 @@ impl Proxy {
                 let (identity, original) = edge
                     .login(&profile, ip, transfer, cookie, &self.seats)
                     .await?;
-                if let Some(original) = original {
-                    host = original;
-                }
                 registration.identity = Some(identity);
+                if let Some(original) = original {
+                    // The player only changed proxies, which is no new visit.
+                    host = original;
+                } else {
+                    let member = registration.member()?;
+                    sanctions::support::remind(edge, self.switches(), member.player, member.epoch);
+                }
             }
             let member = registration.member()?;
             self.seats.settled(member.player).await?;

@@ -53,6 +53,7 @@ struct Play<'a> {
     notices: social::Notices,
     warnings: Option<mpsc::Receiver<String>>,
     messages: Option<mpsc::Receiver<crate::control::Mail>>,
+    support: crate::sanctions::support::Desk,
     proxy: &'a Proxy,
     id: Uuid,
     client: Client,
@@ -122,6 +123,7 @@ impl<'a> Session<'a> {
                 notices: social::Notices::new(registration.notifications.take()),
                 warnings: None,
                 messages: registration.messages.take(),
+                support: crate::sanctions::support::Desk::default(),
                 proxy,
                 id: profile.id,
                 client,
@@ -947,17 +949,35 @@ impl Play<'_> {
     }
 
     async fn mail(&mut self, mail: crate::control::Mail) -> Result<(), ProxyError> {
-        let Some(shown) = mail.shown else {
-            return self.client.link.send(limbo::status(&mail.text)?).await;
+        use crate::{control::Mail, sanctions::support};
+        let german = self.german();
+        let (ticket, message, shown) = match mail {
+            Mail::Text(text) => return self.client.link.send(limbo::status(&text)?).await,
+            Mail::Unread => {
+                let line = limbo::status(support::unread(german))?;
+                return self.client.link.send(line).await;
+            }
+            Mail::Reply {
+                ticket,
+                message,
+                shown,
+            } => (ticket, message, shown),
         };
         // The delivery gave up on this line and will offer it again.
         if shown.is_closed() {
             return Ok(());
         }
-        let (label, action) = crate::sanctions::support::frame(self.german());
-        let text = format!("{label}{} ", mail.text);
-        let line = limbo::suggestion(&text, action, "/support ")?;
-        self.client.link.send(line).await?;
+        // `/support` can have shown it while it was on its way here.
+        let seen = self
+            .support
+            .shown
+            .is_some_and(|last| last.ticket == ticket && last.seq >= message.seq);
+        if !seen {
+            let (label, action) = support::frame(german);
+            let text = format!("{label}{} ", message.body);
+            let line = limbo::suggestion(&text, action, "/support ")?;
+            self.client.link.send(line).await?;
+        }
         let _ = shown.send(());
         Ok(())
     }
@@ -994,9 +1014,16 @@ impl Play<'_> {
         if let Some(reply) = self.target.gate.appeal(kind).await {
             return self.client.link.send(limbo::status(&reply)?).await;
         }
-        if let Some((reply, shown)) = self.target.gate.support(kind, self.german()).await {
+        let german = self.german();
+        if let Some((reply, shown)) = self
+            .target
+            .gate
+            .support(kind, german, &mut self.support)
+            .await
+        {
             self.client.link.send(limbo::status(&reply)?).await?;
             if let Some(shown) = shown {
+                self.support.shown = Some(shown);
                 self.target.gate.support_shown(shown);
             }
             return Ok(());

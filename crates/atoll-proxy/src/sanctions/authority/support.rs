@@ -22,7 +22,8 @@ use tokio::{
 
 use super::{Host, UNAVAILABLE, owner, status};
 
-/// Messages shown by `/support` without text. Undelivered ones come on top.
+/// Messages shown by `/support` without text, unless unread ones lie further
+/// back.
 const RECENT: u64 = 5;
 /// Replies handed out for one player at a time.
 const BATCH: usize = 5;
@@ -34,6 +35,8 @@ pub(crate) enum Answer {
     Sent(Start),
     Status(PlayerRef, Option<PlayerTicket>),
     Refused(ErrorCode),
+    /// Too many messages without a staff reply.
+    Unanswered,
 }
 
 /// Replies that wait for a player on the asking proxy, in order.
@@ -148,8 +151,28 @@ impl Host {
             {
                 Ok(Answer::Refused(error.code))
             }
+            // The only conflict a player's message can meet.
+            Err(atoll_store::Error::Rejected(error)) if error.code == ErrorCode::Conflict => {
+                Ok(Answer::Unanswered)
+            }
             Err(_) => Err(UNAVAILABLE),
         }
+    }
+
+    /// Whether this session's player may have missed a staff reply.
+    pub(super) fn support_unread(
+        &self,
+        proxy: InstanceId,
+        player: PlayerId,
+        epoch: SessionEpoch,
+    ) -> Result<bool, StatusCode> {
+        let subject = {
+            let sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
+            self.reference(owner(sessions.get(&player), proxy, epoch)?)?
+        };
+        self.store
+            .read(|tx| Ok(support::unread(tx, self.network, subject)?))
+            .map_err(|_| UNAVAILABLE)
     }
 
     pub(super) fn support_queue(&self, proxy: InstanceId) -> Result<Vec<Queued>, StatusCode> {

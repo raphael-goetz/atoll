@@ -158,6 +158,10 @@ pub(super) enum Request {
     /// Wait a moment for staff replies to the players of this proxy.
     SupportQueue,
     SupportShown(support::Shown),
+    SupportUnread {
+        player: PlayerId,
+        epoch: SessionEpoch,
+    },
     Report {
         player: PlayerId,
         epoch: SessionEpoch,
@@ -629,6 +633,9 @@ impl Host {
             } => encode(self.support(proxy, player, epoch, key, body)?)?,
             Request::SupportQueue => encode(self.support_queue(proxy)?)?,
             Request::SupportShown(shown) => encode(self.support_shown(shown)?)?,
+            Request::SupportUnread { player, epoch } => {
+                encode(self.support_unread(proxy, player, epoch)?)?
+            }
             Request::Report {
                 player,
                 epoch,

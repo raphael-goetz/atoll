@@ -3,10 +3,13 @@
 //! the session wrote it to the connection and the control plane stored that.
 //! If this process stops in between, the player sees the line once more.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    time::{Duration, Instant},
+};
 
 use atoll_moderation::support::{PlayerState, PlayerTicket, Start};
-use atoll_types::{ErrorCode, PlayerId};
+use atoll_types::{ErrorCode, PlayerId, players::SessionEpoch};
 use tokio::{
     task::JoinSet,
     time::{sleep, timeout},
@@ -14,13 +17,17 @@ use tokio::{
 
 pub(super) use super::authority::support::{Answer, parse};
 use super::authority::support::{Queued, Shown};
-use super::{Remote, Request};
+use super::{Edge, Remote, Request};
 use crate::{Proxy, SwitchHandle};
 
 /// Pause after a failed exchange.
 const RETRY: Duration = Duration::from_secs(1);
 /// How long a session may take to show a line, for example while it loads.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Most `/support` commands of one session in [MINUTE].
+const COMMANDS: usize = 10;
+const MINUTE: Duration = Duration::from_secs(60);
 
 pub(crate) async fn serve(proxy: &Proxy) {
     // Without the control plane there are no conversations.
@@ -61,7 +68,9 @@ pub(crate) async fn serve(proxy: &Proxy) {
 // In order, and never past a line that was not shown.
 async fn deliver(remote: Remote, switches: SwitchHandle, queued: Queued) -> PlayerId {
     for message in queued.messages {
-        let Some(shown) = switches.answer(queued.player, queued.epoch, message.body) else {
+        let seq = message.seq;
+        let Some(shown) = switches.answer(queued.player, queued.epoch, queued.ticket, message)
+        else {
             break;
         };
         if !matches!(timeout(PATIENCE, shown).await, Ok(Ok(()))) {
@@ -70,7 +79,7 @@ async fn deliver(remote: Remote, switches: SwitchHandle, queued: Queued) -> Play
         let shown = Shown {
             reader: queued.reader,
             ticket: queued.ticket,
-            seq: message.seq,
+            seq,
             read: false,
         };
         if !acknowledge(&remote, shown).await {
@@ -78,6 +87,39 @@ async fn deliver(remote: Remote, switches: SwitchHandle, queued: Queued) -> Play
         }
     }
     queued.player
+}
+
+/// Point a player who logged in to a reply that counts as delivered although
+/// nothing shows that they saw it.
+pub(crate) fn remind(edge: &Edge, switches: SwitchHandle, player: PlayerId, epoch: SessionEpoch) {
+    let remote = edge.shared.remote.clone();
+    let request = Request::SupportUnread { player, epoch };
+    tokio::spawn(async move {
+        if matches!(remote.request::<bool>(request).await, Ok(true)) {
+            switches.unread(player);
+        }
+    });
+}
+
+/// What one session remembers about `/support`.
+#[derive(Default)]
+pub(crate) struct Desk {
+    recent: VecDeque<Instant>,
+    /// The last page the player asked for.
+    pub(crate) shown: Option<Shown>,
+}
+
+impl Desk {
+    /// Whether the player may use the command now, with or without text. A
+    /// refused one never reaches the control plane.
+    pub(super) fn allow(&mut self, now: Instant) -> bool {
+        self.recent.retain(|at| now.duration_since(*at) < MINUTE);
+        let allowed = self.recent.len() < COMMANDS;
+        if allowed {
+            self.recent.push_back(now);
+        }
+        allowed
+    }
 }
 
 /// Report shown lines. False if the control plane could not be reached.
@@ -101,6 +143,14 @@ pub(crate) fn frame(german: bool) -> (&'static str, &'static str) {
         ("[Support] ", "[Antworten]")
     } else {
         ("[Support] ", "[Reply]")
+    }
+}
+
+pub(crate) fn unread(german: bool) -> &'static str {
+    if german {
+        "[Support] Das Team hat dir geantwortet. Schreibe /support, um es zu lesen."
+    } else {
+        "[Support] Staff answered you. Write /support to read it."
     }
 }
 
@@ -130,6 +180,13 @@ pub(super) fn text(answer: &Answer, german: bool) -> String {
         }
         (Answer::Sent(Start::Reopened), true) => {
             "Deine Nachricht ist beim Team. Deine Unterhaltung ist wieder offen.".into()
+        }
+        (Answer::Unanswered, false) => {
+            "Not sent. You wrote 30 messages without an answer. Wait until the staff reply.".into()
+        }
+        (Answer::Unanswered, true) => {
+            "Nicht gesendet. Du hast 30 Nachrichten ohne Antwort geschrieben. Warte, bis das Team antwortet."
+                .into()
         }
         (Answer::Refused(ErrorCode::RateLimited), false) => {
             "Not sent. You are writing too fast. Wait a moment.".into()
@@ -177,6 +234,13 @@ fn history(ticket: &PlayerTicket, german: bool) -> String {
         let from = if message.staff { staff } else { you };
         lines.push(format!("{from}: {}", message.body));
     }
+    if ticket.more {
+        lines.push(if german {
+            "Es gibt mehr. Schreibe noch einmal /support.".into()
+        } else {
+            "There is more. Write /support again.".into()
+        });
+    }
     lines.join("\n")
 }
 
@@ -201,6 +265,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_session_is_limited_with_and_without_text() {
+        let mut desk = Desk::default();
+        let start = Instant::now();
+        for _ in 0..COMMANDS {
+            assert!(desk.allow(start));
+        }
+        assert!(!desk.allow(start + Duration::from_secs(59)));
+        assert!(desk.allow(start + MINUTE));
+    }
+
+    #[test]
+    fn the_longest_page_is_one_valid_line() {
+        let messages = (1..=20)
+            .map(|seq| PlayerMessage {
+                seq,
+                at: Timestamp::now(),
+                staff: true,
+                body: "😀".repeat(300),
+            })
+            .collect();
+        let ticket = PlayerTicket {
+            id: TicketId::generate(),
+            state: PlayerState::WaitingForYou,
+            more: true,
+            messages,
+        };
+        let text = history(&ticket, true);
+        assert!(text.ends_with("Schreibe noch einmal /support."));
+        // The game counts such a character as six bytes.
+        assert!(text.len() * 3 / 2 < 65_535);
+        let packet = atoll_wire::limbo::status(&text).unwrap();
+        assert!(matches!(
+            atoll_wire::decode_play(&packet).unwrap(),
+            atoll_wire::PlayPacket::SystemMessage(shown) if shown == text
+        ));
+    }
+
+    #[test]
     fn history_names_both_sides_in_both_languages() {
         let message = |seq, staff, body: &str| PlayerMessage {
             seq,
@@ -211,6 +313,7 @@ mod tests {
         let ticket = PlayerTicket {
             id: TicketId::generate(),
             state: PlayerState::WaitingForYou,
+            more: false,
             messages: vec![message(4, false, "Help"), message(5, true, "Where?")],
         };
         let answer = Answer::Status(PlayerRef::generate(), Some(ticket));

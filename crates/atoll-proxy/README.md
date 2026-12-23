@@ -330,6 +330,7 @@ creates yet, so they cannot appeal. See
 ### Support in game
 
 `/support` runs in the same place, so it also works while muted or confined.
+A session can use it ten times a minute. More never leaves the proxy.
 The [authority](src/sanctions/authority/support.rs) stores the message before
 the player is told that it was sent. The
 [delivery worker](src/sanctions/support.rs) asks for the queued replies of the

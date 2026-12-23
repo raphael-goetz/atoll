@@ -180,11 +180,17 @@ impl Request {
     }
 }
 
-/// A system line for one session.
-pub(crate) struct Mail {
-    pub(crate) text: String,
-    /// Set for a staff reply. The session answers once it wrote the line.
-    pub(crate) shown: Option<oneshot::Sender<()>>,
+/// A system line for one session. The session picks the language.
+pub(crate) enum Mail {
+    Text(String),
+    /// A staff reply. The session answers once it wrote the line.
+    Reply {
+        ticket: atoll_types::TicketId,
+        message: atoll_moderation::support::PlayerMessage,
+        shown: oneshot::Sender<()>,
+    },
+    /// The player may have missed a staff reply.
+    Unread,
 }
 
 struct Entry {
@@ -305,7 +311,7 @@ impl SwitchHandle {
         self.sessions()
             .active
             .get(&player)
-            .is_some_and(|entry| entry.mail.try_send(Mail { text, shown: None }).is_ok())
+            .is_some_and(|entry| entry.mail.try_send(Mail::Text(text)).is_ok())
     }
 
     /// Show a staff reply in this exact session. The receiver resolves when
@@ -314,7 +320,8 @@ impl SwitchHandle {
         &self,
         player: PlayerId,
         epoch: SessionEpoch,
-        text: String,
+        ticket: atoll_types::TicketId,
+        message: atoll_moderation::support::PlayerMessage,
     ) -> Option<oneshot::Receiver<()>> {
         let sessions = self.sessions();
         let entry = sessions.active.get(&player.0)?;
@@ -322,12 +329,21 @@ impl SwitchHandle {
             return None;
         }
         let (shown, receipt) = oneshot::channel();
-        let mail = Mail {
-            text,
-            shown: Some(shown),
+        let mail = Mail::Reply {
+            ticket,
+            message,
+            shown,
         };
         entry.mail.try_send(mail).ok()?;
         Some(receipt)
+    }
+
+    /// Point a player who just logged in to a reply they may have missed.
+    pub(crate) fn unread(&self, player: PlayerId) {
+        if let Some(entry) = self.sessions().active.get(&player.0) {
+            // A full inbox drops the hint. The next login repeats it.
+            let _ = entry.mail.try_send(Mail::Unread);
+        }
     }
 
     /// Request a directed runtime move after authorization. Hidden and absent
@@ -820,7 +836,7 @@ mod tests {
         }
         assert!(!handle.tell(profile.id, "too many".into()));
         let messages = session.messages.as_mut().ok_or("no inbox")?;
-        assert_eq!(messages.recv().await.map(|m| m.text).as_deref(), Some("0"));
+        assert!(matches!(messages.recv().await, Some(Mail::Text(text)) if text == "0"));
         assert!(handle.tell(profile.id, "next".into()));
         drop(session);
         assert!(!handle.tell(profile.id, "gone".into()));

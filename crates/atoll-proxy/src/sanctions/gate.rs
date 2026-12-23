@@ -19,7 +19,7 @@ use super::{
     Edge, Request,
     authority::support::Shown,
     replica::Shared,
-    support::{self, Answer},
+    support::{self, Answer, Desk},
 };
 use crate::{Backend, Profile, ProxyError, commands, control::Registration};
 
@@ -497,11 +497,16 @@ impl Gate {
         &self,
         packet: ClientPacket<'_>,
         german: bool,
+        desk: &mut Desk,
     ) -> Option<(String, Option<Shown>)> {
         let (ClientPacket::Command(command) | ClientPacket::ChatCommand(command)) = packet else {
             return None;
         };
         let body = support::parse(command)?;
+        if !desk.allow(std::time::Instant::now()) {
+            let answer = Answer::Refused(atoll_types::ErrorCode::RateLimited);
+            return Some((support::text(&answer, german), None));
+        }
         let unavailable = Some((support::unavailable(german).into(), None));
         let (Some(route), Some(epoch)) = (self.0.as_ref(), self.epoch()) else {
             return unavailable;
