@@ -65,11 +65,16 @@ pub(super) fn dependencies(
         .collect()
 }
 
-// The pack needs the look and the boxes. The item, permission and action stay
-// with the authored entry, which the server reads.
+// The pack needs the look and the boxes, and a map that pins the pack's registry
+// the item. The permission and action stay with the authored entry, which the
+// server reads.
 fn shape(bytes: &[u8]) -> serde_json::Result<Definition> {
-    serde_json::from_slice::<super::Furniture>(bytes)
-        .map(|piece| Definition::Furniture(piece.shape))
+    serde_json::from_slice::<super::Furniture>(bytes).map(|piece| {
+        Definition::Furniture(atoll_content::Furniture {
+            item: Some(piece.item),
+            ..piece.shape
+        })
+    })
 }
 
 impl<S: Storage> Kraken<S> {

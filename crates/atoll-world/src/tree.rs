@@ -12,7 +12,8 @@ use atoll_store::{BlobId, Storage};
 use tempfile::TempDir;
 
 use crate::{
-    Dependencies, Manifest, MapMetadata, MapStore, Prepared, RegionIndex, Result, WorldError,
+    Dependencies, Manifest, MapMetadata, MapStore, Placement, Prepared, RegionIndex, Result,
+    WorldError,
     archive::{self, MAX_BYTES, MAX_FILES, safe_path},
     chunk::{self, ChunkKind, MAX_NBT_BYTES},
     invalid, metadata, region,
@@ -303,7 +304,7 @@ impl MapStore {
     /// Import a quiescent, private Anvil tree. Do not pass an active server
     /// directory or a directory that another process can modify during intake.
     pub fn stage_directory(&self, root: &Path) -> Result<Prepared> {
-        self.stage_tree(root, None, None)
+        self.stage_tree(root, None, None, None)
     }
 
     // An overlay masks entire region files, never individual missing slots.
@@ -313,6 +314,7 @@ impl MapStore {
         root: &Path,
         parent: Option<BlobId>,
         base: Option<&Manifest>,
+        placements: Option<BTreeMap<String, Placement>>,
     ) -> Result<Prepared> {
         let mut tree = Tree::default();
         tree.walk(root, "", None)?;
@@ -405,6 +407,9 @@ impl MapStore {
         };
         for dim in dimensions.keys() {
             metadata.dimensions.entry(dim.clone()).or_default();
+        }
+        if let Some(placements) = placements {
+            metadata.placements = placements;
         }
         self.finish(Manifest {
             version: 1,

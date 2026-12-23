@@ -2,58 +2,22 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use anyhow::{Context, Result};
-use atoll_content::Key;
+use anyhow::{Context, Result, anyhow};
 use atoll_kraken::{builtin::Furniture, client::View};
-use atoll_model::{RigNode, RuntimeDisplay, RuntimeRig};
+use atoll_node::ArenaMap;
 use atoll_ops::actors::REGISTRY_ARTIFACT;
+use atoll_pack::compiler::release_furniture;
 use atoll_pumpkin::{
     EngineError, RunningEngine,
-    furniture::{FurnitureContent, FurnitureDefinition, FurnitureUse},
+    furniture::{FurnitureContent, FurnitureDefinition, FurnitureRecord, FurnitureUse},
 };
 use atoll_types::{ContentId, ReleaseId};
-use serde::Deserialize;
 use tokio::sync::mpsc;
 use tracing::warn;
+use uuid::Uuid;
 
 /// Uses that wait for the menu runtime. More are dropped.
 const MAX_USES: usize = 256;
-
-// Only these fields of the compiler's private registry are needed.
-#[derive(Deserialize)]
-struct Registry {
-    allocations: Selectors,
-    rigs: BTreeMap<ContentId, RuntimeRig>,
-}
-
-#[derive(Deserialize)]
-struct Selectors {
-    item_models: BTreeMap<ContentId, Key>,
-}
-
-impl Registry {
-    /// The displays of a kind. A Blockbench model has a compiled graph, a Java
-    /// model is one display. Its geometry spans a block around the display, so
-    /// the display stands half a block above the piece's origin.
-    fn rig(&mut self, id: ContentId) -> Option<RuntimeRig> {
-        self.rigs.remove(&id).or_else(|| {
-            let item_model = self.allocations.item_models.get(&id)?.clone();
-            Some(RuntimeRig {
-                nodes: vec![RigNode {
-                    id: "model".into(),
-                    parent: None,
-                    pivot: [0., 8., 0.],
-                    rotation: [0.; 3],
-                    display: Some(RuntimeDisplay {
-                        item_model,
-                        scale: 1.,
-                        compensation: 1.,
-                    }),
-                }],
-            })
-        })
-    }
-}
 
 /// Let players place the release's furniture in the overworld and repair what
 /// the last stop interrupted. Returns the uses of placed pieces. `staged` is
@@ -61,24 +25,27 @@ impl Registry {
 /// artifact.
 ///
 /// A server that runs a release always installs this, because its world may
-/// hold pieces of a kind that the release no longer has.
+/// hold pieces of a kind that the release no longer has. The matches of an
+/// arena show the pieces of their `map` instead.
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
     staged: Option<&[u8]>,
+    map: Option<&ArenaMap>,
 ) -> Result<Option<mpsc::Receiver<FurnitureUse>>> {
     let Some((view, release)) = active else {
         return Ok(None);
     };
-    let mut registry = view
+    let mut models = view
         .artifact(REGISTRY_ARTIFACT)
         .or(staged)
-        .map(serde_json::from_slice::<Registry>)
+        .map(release_furniture)
         .transpose()
-        .context("invalid furniture registry")?;
+        .map_err(|error| anyhow!("invalid furniture registry: {}", error.message))?
+        .unwrap_or_default();
     let mut kinds = BTreeMap::new();
     for (id, piece) in view.iter::<Furniture>() {
-        let Some(rig) = registry.as_mut().and_then(|registry| registry.rig(id)) else {
+        let Some(model) = models.remove(&id) else {
             warn!(furniture = %id, "furniture has no model in the pack and cannot be placed");
             continue;
         };
@@ -90,24 +57,62 @@ pub(crate) fn install(
                 revision: revision.revision,
                 permission: piece.permission.clone(),
                 shape: piece.shape.clone(),
-                rig,
+                rig: model.rig,
+                java: model.java,
             },
         );
     }
-    let content = FurnitureContent {
+    let mut content = FurnitureContent {
         release: Some(*release),
         kinds,
+        map: Vec::new(),
     };
+    if let Some(map) = map {
+        content.map = pieces(&content.kinds, map);
+        engine.show_map_furniture(content);
+        return Ok(None);
+    }
     let (send, uses) = mpsc::channel(MAX_USES);
     let listener = Arc::new(move |used: &FurnitureUse| {
         let _ = send.try_send(*used);
     });
     match engine.install_furniture(content, listener) {
         Ok(()) => Ok(Some(uses)),
-        // A published snapshot is static. Its placements are part of the map.
+        // Nothing is placed in a static world, such as a lobby.
         Err(EngineError::InvalidConfig("furniture needs writable terrain")) => Ok(None),
         Err(error) => Err(error).context("installing furniture"),
     }
+}
+
+/// The pieces of an assigned map. A map pins the release that its arena runs,
+/// so each model is the one that was placed. Everything else is left out.
+fn pieces(
+    kinds: &BTreeMap<ContentId, FurnitureDefinition>,
+    map: &ArenaMap,
+) -> Vec<FurnitureRecord> {
+    let mut pieces = Vec::new();
+    for (name, placement) in &map.placements {
+        let piece = kinds
+            .get(&placement.asset)
+            .filter(|kind| {
+                placement.position.dimension == "minecraft:overworld"
+                    && kind.shape.model.hash.to_string() == placement.revision.to_string()
+            })
+            .and_then(|kind| {
+                kind.from_map(
+                    // Shown pieces need no name of their own.
+                    Uuid::new_v4(),
+                    placement.asset,
+                    placement.position.xyz,
+                    placement.transform,
+                )
+            });
+        match piece {
+            Some(piece) => pieces.push(piece),
+            None => warn!(name, "a model placed in the map cannot be shown"),
+        }
+    }
+    pieces
 }
 
 #[cfg(test)]
@@ -231,7 +236,7 @@ mod tests {
             release_registries(&pinned.registry).map_err(|d| anyhow::anyhow!("{}", d.message))?;
         engine.install_items(Arc::new(items), "en").await?;
         let (active, staged) = (Some(&pinned.active), Some(&*pinned.registry));
-        let uses = install(&engine, active, staged)?;
+        let uses = install(&engine, active, staged, None)?;
         crate::menus::install(&engine, active, staged, None, Network::default(), uses)?;
         Ok(engine)
     }

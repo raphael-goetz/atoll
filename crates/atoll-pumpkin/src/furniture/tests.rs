@@ -63,10 +63,11 @@ fn content() -> Result<FurnitureContent> {
         permission: None,
         shape,
         rig,
+        java: true,
     };
     Ok(FurnitureContent {
-        release: None,
         kinds: BTreeMap::from([(id(2)?, kind)]),
+        ..FurnitureContent::default()
     })
 }
 
@@ -589,6 +590,135 @@ async fn a_seat_takes_one_player_after_the_other_and_nobody_is_left_behind() -> 
     assert_eq!(world.engine.placed_furniture().len(), 1);
     assert_eq!(vehicles(&world.engine.server.worlds.load()[0]), 0);
     world.engine.shutdown().await?;
+    Ok(())
+}
+
+/// A piece comes back from a map as it was placed (MP-026).
+#[test]
+fn a_map_gives_back_every_direction_and_height() -> Result {
+    let content = content()?;
+    let (definition, mut kind) = content.kinds.into_iter().next().ok_or("no kind")?;
+    kind.shape.display.translation = [0.25, 0.5, 0.];
+    kind.shape.display.rotation = [0., 30., 10.];
+    for turn in [0., 90., 180., 270.] {
+        let placed = FurnitureRecord {
+            id: Uuid::new_v4(),
+            definition,
+            revision: kind.revision,
+            model: kind.shape.model.hash.clone(),
+            item: kind.item,
+            owner: Uuid::nil(),
+            cell: [-4, 64, 7],
+            height: 63.5,
+            turn,
+            cells: absolute(&kind, [-4, 64, 7], turn),
+            stage: FurnitureStage::Ready,
+        };
+        let transform = kind.transform(turn);
+        let back = kind.from_map(placed.id, definition, placed.origin(), transform);
+        assert_eq!(back, Some(placed));
+    }
+    // The model stands half a block above its floor and is turned around it.
+    kind.shape.display = Default::default();
+    let quarter = kind.transform(90.);
+    let expected = [[0., 0., 1., 0.], [0., 1., 0., 0.5], [-1., 0., 0., 0.]];
+    for (row, expected) in quarter.iter().flatten().zip(expected.iter().flatten()) {
+        assert!((row - expected).abs() < 1e-6, "{quarter:?}");
+    }
+    // Neither a tilted model nor one between two blocks can be a piece.
+    let mut tilted = quarter;
+    tilted[1][1] = 0.5;
+    let at = [0.5, 64., 0.5];
+    assert_eq!(kind.from_map(Uuid::nil(), definition, at, tilted), None);
+    assert_eq!(
+        kind.from_map(Uuid::nil(), definition, [0.7, 64., 0.5], quarter),
+        None
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_new_world_gets_the_pieces_of_its_map_once() -> Result {
+    let dir = tempfile::tempdir()?;
+    let start = async |content: FurnitureContent| -> Result<RunningEngine> {
+        let engine = Engine::start(EngineConfig {
+            data_dir: dir.path().into(),
+            online_mode: false,
+            port: 0,
+            world: WorldKind::Flat,
+            ..Distro::Survival.settings()
+        })
+        .await?;
+        engine.install_furniture(content, Arc::new(|_| {}))?;
+        Ok(engine)
+    };
+    let mut from_map = content()?;
+    let (&definition, kind) = from_map.kinds.iter().next().ok_or("no kind")?;
+    let piece = kind
+        .from_map(
+            Uuid::new_v4(),
+            definition,
+            [4.5, 11., 8.5],
+            kind.transform(90.),
+        )
+        .ok_or("no piece")?;
+    from_map.map = vec![piece.clone()];
+    let engine = start(from_map.clone()).await?;
+    assert_eq!(engine.placed_furniture(), [piece]);
+    assert_eq!(engine.actors().list().len(), 1);
+    engine.checkpoint().await?;
+    engine.shutdown().await?;
+    // From now on the world's own records count.
+    from_map.map.clear();
+    let engine = start(from_map).await?;
+    assert_eq!(engine.placed_furniture().len(), 1);
+    engine.shutdown().await?;
+    Ok(())
+}
+
+/// Every match on a map shows the map's pieces, and a closed one leaves none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn each_match_shows_the_pieces_of_its_map() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: dir.path().into(),
+        online_mode: false,
+        port: 0,
+        ..Distro::Arena.settings()
+    })
+    .await?;
+    let mut from_map = content()?;
+    let (&definition, kind) = from_map.kinds.iter().next().ok_or("no kind")?;
+    let piece = kind.from_map(
+        Uuid::new_v4(),
+        definition,
+        [4.5, 11., 8.5],
+        kind.transform(0.),
+    );
+    from_map.map = vec![piece.ok_or("no piece")?];
+    engine.show_map_furniture(from_map);
+    let template = crate::MatchTemplate {
+        map: "duel".into(),
+        map_id: None,
+        revision: 1,
+        snapshot: None,
+    };
+    let shown = async |count: usize| -> Result {
+        let actors = engine.actors();
+        until(&engine, "pieces of every match", &[], move |_| {
+            actors.list().len() == count
+        })
+        .await
+    };
+    let first = engine.create_match(template.clone()).await?.id;
+    shown(1).await?;
+    engine.create_match(template).await?;
+    shown(2).await?;
+    engine.reset_match(first).await?;
+    shown(2).await?;
+    engine.close_match(first).await?;
+    shown(1).await?;
+    engine.shutdown().await?;
     Ok(())
 }
 

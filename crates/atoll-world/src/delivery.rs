@@ -2,12 +2,15 @@
 //! The pinned revision authenticates each object through its region indexes.
 //! No editor history, credentials, content packages or local paths cross hosts.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+};
 
 use atoll_store::{BlobId, Storage, Store};
 use atoll_types::InstanceId;
 
-use crate::{MapStore, Result, WorldError, chunk::ChunkKind, invalid, tree};
+use crate::{MapStore, Placement, Result, WorldError, chunk::ChunkKind, invalid, tree};
 
 /// Maximum decoded bytes in a managed arena delivery, counting shared
 /// payloads each time they will be written to the private world tree.
@@ -80,12 +83,13 @@ impl MapStore {
 
     /// Rebuild the private tree from content-addressed bytes under a trusted
     /// launch directory. Only the exact deployment graph is accepted. Return
-    /// the spawn blocks the engine must load before acknowledging the pin.
+    /// the spawn blocks the engine must load before acknowledging the pin, and
+    /// the models placed in the map.
     pub fn restore_arena(
         revision: BlobId,
         objects: Vec<Vec<u8>>,
         destination: &Path,
-    ) -> Result<Vec<[i32; 3]>> {
+    ) -> Result<(Vec<[i32; 3]>, BTreeMap<String, Placement>)> {
         if destination.try_exists()?
             || destination.is_symlink()
             || objects.len() > ARENA_MAP_OBJECTS
@@ -118,6 +122,6 @@ impl MapStore {
             spawns.push(spawn.position.xyz.map(|value| value.floor() as i32));
         }
         maps.write_snapshot(&maps.manifest(revision)?, destination)?;
-        Ok(spawns)
+        Ok((spawns, metadata.placements))
     }
 }

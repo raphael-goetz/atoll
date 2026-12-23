@@ -5,6 +5,7 @@
 pub mod apply;
 mod bulk;
 pub mod edit;
+mod furniture;
 mod host;
 pub mod journal;
 mod network;

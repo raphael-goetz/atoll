@@ -133,6 +133,11 @@ impl Default for FurnitureDisplay {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Furniture {
+    /// Item that places it. Publication fills this in from the entry around
+    /// the shape, so authored shapes leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub item: Option<ContentId>,
     /// Source model.
     pub model: AssetRef,
     /// Model placement relative to the furnishing's origin.
@@ -153,6 +158,9 @@ pub struct Furniture {
 
 impl Furniture {
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        if let Some(item) = self.item {
+            cx.reference("/item", item, Kind::Item);
+        }
         cx.asset("/model", &self.model);
         cx.position("/display/translation", &self.display.translation);
         for (axis, angle) in self.display.rotation.iter().enumerate() {

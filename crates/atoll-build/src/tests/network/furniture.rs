@@ -1,0 +1,167 @@
+//! Furniture that a builder places belongs to the map (MP-017, MP-026).
+
+use atoll_content::{ContentId, ContentSet};
+use atoll_pack::compiler::{CompileOptions, Target, compile};
+use atoll_pumpkin::furniture::FurnitureRecord;
+use atoll_testkit::InteractionChange;
+use atoll_world::{Dependencies, MapMetadata, Placement, Position};
+use serde_json::json;
+
+use super::*;
+use crate::RunningEngine;
+
+const MODEL: &[u8] = br#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{}}]}"#;
+
+fn content(n: usize) -> Result<ContentId> {
+    Ok(format!("cnt_{n:026}").parse()?)
+}
+
+/// A flat map that pins a registry with a stool and the item that places it.
+/// It holds one model that is no piece, because it is tilted.
+fn map(fixture: &Fixture) -> Result<(MapId, Placement)> {
+    let blobs = fixture.store.blobs();
+    let model = blobs.put(MODEL)?;
+    let set: ContentSet = serde_json::from_value(json!({
+        "assets": {"demo:stool.json": model},
+        "entries": [
+            {"id": content(1)?, "key": "demo:stool_item", "schema_version": 1, "definition": {
+                "kind": "item", "data": {"material": "minecraft:paper",
+                    "display_name": [{"text": "Stool"}]}}},
+            {"id": content(2)?, "key": "demo:stool", "schema_version": 1, "definition": {
+                "kind": "furniture", "data": {"item": content(1)?, "rotation": "cardinal",
+                    "model": {"path": "demo:stool.json", "hash": model},
+                    "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [0.5, 1, 0.5]}]}}}
+        ]
+    }))?;
+    let pack = compile(&set, blobs, CompileOptions::new(Target::Java26_4_1))
+        .map_err(|error| format!("{error:?}"))?;
+    let registry = Some(blobs.put(&pack.registry)?);
+
+    let maps = MapStore::new(fixture.store.clone());
+    let tilted = Placement {
+        position: Position {
+            dimension: "minecraft:overworld".into(),
+            xyz: [100.2, 70., 100.],
+        },
+        asset: content(2)?,
+        revision: model,
+        item: content(1)?,
+        transform: [[1., 0., 0., 0.], [0., 0., -1., 0.], [0., 1., 0., 0.]],
+    };
+    let mut metadata = MapMetadata::default();
+    metadata.placements.insert("sign".into(), tilted.clone());
+    let initial = maps.stage_new(Generator::Flat)?;
+    let initial = maps.stage_dependencies(
+        initial.id(),
+        Dependencies {
+            registry,
+            ..Dependencies::default()
+        },
+    )?;
+    let initial = maps.stage_metadata(initial.id(), &metadata)?;
+    let map = fixture
+        .store
+        .write(|tx| Ok(maps.create(tx, "local", "Harbor", None, &initial)?.id))?;
+    Ok((map, tilted))
+}
+
+fn placements(
+    fixture: &Fixture,
+    map: MapId,
+) -> Result<std::collections::BTreeMap<String, Placement>> {
+    let maps = MapStore::new(fixture.store.clone());
+    let head = maps.get("local", map)?.branches["main"];
+    Ok(maps.metadata(head)?.placements)
+}
+
+async fn pieces(engine: &RunningEngine, count: usize) -> Result<Vec<FurnitureRecord>> {
+    let done = timeout(WAIT, async {
+        loop {
+            let pieces = engine.placed_furniture();
+            if pieces.len() == count {
+                return pieces;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    });
+    Ok(done.await?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn furniture_is_saved_into_the_map_and_comes_back_with_it() -> Result {
+    let fixture = Fixture::new()?;
+    let (map, tilted) = map(&fixture)?;
+    let stage = Stage::on(fixture).await?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Harbor", "You are in Harbor.")
+        .await?;
+    stage
+        .say(builder, "item demo:chair", "no item with that key")
+        .await?;
+    stage
+        .say(builder, "item demo:stool_item", "Use it on a block")
+        .await?;
+    let mut bot = stage.crowd.bot(builder);
+    let [x, y, z] = bot.position().map(|n| n.floor() as i32);
+    let cell = [x + 2, y, z];
+    bot.use_item_on([x + 2, y - 1, z], 1).await?;
+    let edit = stage.project(map)?.edit(writer()).await?;
+    let placed = pieces(&edit.engine, 1).await?.remove(0);
+    assert_eq!((placed.cell, placed.owner), (cell, builder));
+    drop(edit);
+    // A save waits for a placement that is in progress.
+    stage.say(builder, "save", "Saved.").await?;
+
+    let saved = placements(&stage.fixture, map)?;
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved["sign"], tilted, "a model that is no piece stays");
+    let piece = &saved[&placed.id.to_string()];
+    assert_eq!((piece.asset, piece.item), (content(2)?, content(1)?));
+    assert_eq!(piece.position.xyz, placed.origin());
+    assert_eq!(piece.revision, tilted.revision);
+
+    // Another host makes the world from the map alone.
+    let stage = Stage::on(stage.kill().await).await?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Harbor", "You are in Harbor.")
+        .await?;
+    let mut bot = stage.crowd.bot(builder);
+    let edit = stage.project(map)?.edit(writer()).await?;
+    let back = pieces(&edit.engine, 1).await?.remove(0);
+    assert_eq!(
+        (back.id, back.cell, back.turn, &back.model),
+        (placed.id, placed.cell, placed.turn, &placed.model)
+    );
+    let barrier = state_from_name("minecraft:barrier").ok_or("unknown state")?;
+    assert_eq!(edit.engine.loaded_block_state(cell), Some(barrier));
+
+    // Whoever may build here removes it, and the next save has none.
+    let event = bot
+        .wait_for(
+            |e| matches!(e, BotEvent::Interaction(InteractionChange::Sized(..))),
+            WAIT,
+        )
+        .await?;
+    let BotEvent::Interaction(InteractionChange::Sized(shown, ..)) = event else {
+        unreachable!()
+    };
+    let eye = bot.position();
+    let to = |axis: usize| f64::from(cell[axis]) + 0.5 - eye[axis];
+    let (dx, dy, dz) = (to(0), to(1) - 1.62, to(2));
+    let yaw = (-dx).atan2(dz).to_degrees();
+    let pitch = -dy.atan2(dx.hypot(dz)).to_degrees();
+    bot.look(yaw as f32, pitch as f32).await?;
+    bot.attack(shown).await?;
+    pieces(&edit.engine, 0).await?;
+    assert_eq!(edit.engine.loaded_block_state(cell), Some(0));
+    drop(edit);
+    stage.say(builder, "save", "Saved.").await?;
+    let left = placements(&stage.fixture, map)?;
+    assert_eq!(
+        left.into_iter().collect::<Vec<_>>(),
+        [("sign".into(), tilted)]
+    );
+    stage.close().await
+}

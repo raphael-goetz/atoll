@@ -63,6 +63,7 @@ fn drafts_report_the_field_that_a_server_could_not_place() -> TestResult {
         assert_eq!(error.details["path"], path);
     };
     refused("/permission", |p| p["permission"] = json!("bench"));
+    refused("/shape/item", |p| p["shape"]["item"] = p["item"].clone());
     refused("/shape/display/scale", |p| {
         p["shape"]["display"] = json!({"scale": 2})
     });
@@ -139,7 +140,8 @@ fn the_pack_gets_the_shape_and_the_item_but_not_what_a_click_opens() -> TestResu
     })?;
     assert_eq!(entries.len(), 2, "{entries:?}");
     assert!(entries.iter().any(|entry| {
-        entry.id == row.id && matches!(&entry.definition, Definition::Furniture(_))
+        entry.id == row.id
+            && matches!(&entry.definition, Definition::Furniture(shape) if shape.item == Some(item.id))
     }));
 
     // Two kinds of furniture cannot share the item that places them.

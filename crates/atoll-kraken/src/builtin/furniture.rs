@@ -38,6 +38,12 @@ impl Furniture {
         actions: &ActionCatalog,
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<Vec<Dependency>, Problem> {
+        if self.shape.item.is_some() {
+            return Err(Problem::new(
+                "/shape/item",
+                "name the item beside the shape, not in it",
+            ));
+        }
         if let Some(problem) = self
             .shape
             .analyze()

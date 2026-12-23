@@ -1,12 +1,14 @@
 //! Fenced build leases and the step 22 checkpoint handoff.
 
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use atoll_store::{BlobId, ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{MapId, MapStore, ProtectedRegion, Result, WorldError, catalog, invalid, tree};
+use crate::{
+    MapId, MapStore, Placement, ProtectedRegion, Result, WorldError, catalog, invalid, tree,
+};
 
 type Branch = (String, MapId, String);
 // Table revisions stay unique even when an owner closes and reopens a branch.
@@ -374,20 +376,22 @@ impl MapStore {
         root: &Path,
         digest: BlobId,
     ) -> Result<BlobId> {
-        self.publish_save(workspace, expected, root, digest, true)
+        self.publish_save(workspace, expected, root, digest, true, None)
     }
 
     /// Record a complete writable world, such as a generator's first save or
     /// an explicitly converted private copy. Never accept a partial overlay.
     /// As for [Self::checkpoint], no bulk edit may finish after the save.
+    /// `placements` replaces the placed models of the map, if it is given.
     pub fn checkpoint_writable(
         &self,
         workspace: &Workspace,
         expected: BlobId,
         root: &Path,
         digest: BlobId,
+        placements: Option<BTreeMap<String, Placement>>,
     ) -> Result<BlobId> {
-        self.publish_save(workspace, expected, root, digest, false)
+        self.publish_save(workspace, expected, root, digest, false, placements)
     }
 
     fn publish_save(
@@ -397,6 +401,7 @@ impl MapStore {
         root: &Path,
         digest: BlobId,
         overlay: bool,
+        placements: Option<BTreeMap<String, Placement>>,
     ) -> Result<BlobId> {
         let (scope, map, branch) = &workspace.key;
         let check = |tx: &atoll_store::Snapshot| {
@@ -446,7 +451,7 @@ impl MapStore {
         } else {
             None
         };
-        let next = self.stage_tree(&path, Some(expected), base.as_ref())?;
+        let next = self.stage_tree(&path, Some(expected), base.as_ref(), placements)?;
         verify()?;
         if current(&control)? != saved {
             return Err(WorldError::Conflict);

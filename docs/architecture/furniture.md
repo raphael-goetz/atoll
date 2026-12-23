@@ -70,6 +70,28 @@ A click counts only if it passes the checks for
 and returns to where they stood before. So does a player whose seat is
 removed or turned.
 
+## Maps
+
+A map keeps its furniture in `placements` of its
+[metadata](map-metadata.md): the piece's ID, the entry, the model file, the
+item and the transform. The entry and the item come from the content registry
+that the map's dependencies pin, so a later release changes nothing in it.
+
+- **Build worlds.** `/build item <key>` gives a builder the item, and placing,
+  turning and removing work as above. A build world makes its records from the
+  placements when it opens, and
+  [each save](../../crates/atoll-build/src/furniture.rs) writes them back
+  together with the terrain. A placed model that is no possible piece, such as
+  a tilted one, stays in the map unchanged. The build world does not show it.
+- **Matches.** Every match on a published map shows the map's pieces. They are
+  scenery: solid, because the terrain holds their barriers, but nobody can
+  use, turn or remove them.
+- **Studio.** The [map preview](map-tiles.md) draws the same placements.
+
+An owner is not part of a map. In a build world everybody who may build can
+change a piece. A map without a registry, or with one that has no furniture,
+opens and saves as before.
+
 ## Limits
 
 - A piece fills at most 64 blocks, and at most 64 filled blocks and clickable
@@ -81,8 +103,13 @@ removed or turned.
 - One hit removes a piece. Entries cannot ask for more.
 - Pieces keep the size of their model. The release check refuses another
   display scale.
-- Only the overworld of a server with writable terrain has furniture. Maps do
-  not carry it: build worlds, published maps and matches have none.
+- Players place furniture only in the overworld of a server with writable
+  terrain. Matches show the pieces of their map, but have no seats and no
+  actions. The lobby has none.
+- In a build world, `/build undo` does not take back a placed piece, and
+  copied areas do not contain any. Bulk edits leave the cells of a piece alone.
+- Build worlds do not send the resource pack. A builder who joins from a server
+  that runs the content sees the models.
 - If a new release no longer has an entry, its pieces keep their cells, stay
   invisible and cannot be removed until an entry with that ID is back.
   The server logs how many there are.

@@ -26,6 +26,7 @@ use crate::{
     Access, Edit, Error, Physics, Result, Visit,
     bulk::{Bulk, Pause},
     edit::Limits,
+    furniture::Furniture,
     journal,
 };
 
@@ -132,6 +133,7 @@ struct Loaded {
     engine: Arc<RunningEngine>,
     roster: Arc<Roster>,
     bulk: Arc<Bulk>,
+    furniture: Option<Arc<Furniture>>,
     idle: Option<Instant>,
     /// Revision that the last save of this session made, or its base.
     head: BlobId,
@@ -422,10 +424,11 @@ impl Project {
             let maps = MapStore::new(project.config.store.clone());
             let (workspace, head) = (session.workspace.clone(), session.head);
             let world = session.world();
+            let furniture = session.furniture.clone();
             session.head = spawn_blocking(move || {
-                let revision = outcome
-                    .map_err(Error::from)
-                    .and_then(|saved| publish(&maps, &workspace, head, &world, saved));
+                let revision = outcome.map_err(Error::from).and_then(|saved| {
+                    publish(&maps, &workspace, head, &world, saved, furniture.as_deref())
+                });
                 // Also after a failure, or each one would leave a whole copy.
                 tidy_checkpoints(&world);
                 revision
@@ -575,7 +578,7 @@ impl Config {
         let config = self.clone();
         let generation = workspace.generation();
         let base = workspace.base();
-        let (directory, settings) = spawn_blocking(move || {
+        let (directory, settings, furniture) = spawn_blocking(move || {
             let maps = MapStore::new(config.store.clone());
             fs::create_dir_all(&config.root)?;
             let directory = tempfile::Builder::new()
@@ -609,7 +612,8 @@ impl Config {
                     settings.storage.convert = true;
                 }
             }
-            Ok::<_, Error>((directory, settings))
+            let furniture = Furniture::load(&config.store, base)?.map(Arc::new);
+            Ok::<_, Error>((directory, settings, furniture))
         })
         .await??;
         let roster = Arc::new(Roster::default());
@@ -625,6 +629,12 @@ impl Config {
         if let Err(error) = engine.load_build_spawn().await {
             engine.shutdown().await?;
             return Err(error.into());
+        }
+        if let Some(furniture) = &furniture
+            && let Err(error) = furniture.install(&engine).await
+        {
+            engine.shutdown().await?;
+            return Err(error);
         }
         if let Some(listener) = &self.hosting.wand
             && let Err(error) = engine.on_wand(listener.clone())
@@ -672,6 +682,7 @@ impl Config {
             engine,
             roster,
             bulk,
+            furniture,
             idle: None,
             head: base,
             saved: Instant::now(),
@@ -695,6 +706,7 @@ fn publish(
     head: BlobId,
     world: &Path,
     saved: SaveOutcome,
+    furniture: Option<&Furniture>,
 ) -> Result<BlobId> {
     let SaveOutcome::Saved { generation, digest } = saved else {
         return Err(Error::Recovery);
@@ -708,7 +720,11 @@ fn publish(
         return Err(Error::Recovery);
     }
     let receipt = digest.parse().map_err(|_| Error::Recovery)?;
-    Ok(maps.checkpoint_writable(workspace, head, world, receipt)?)
+    let checkpoint = world.join(".atoll/checkpoints").join(&digest);
+    let placements = furniture
+        .map(|furniture| furniture.placements(&checkpoint))
+        .transpose()?;
+    Ok(maps.checkpoint_writable(workspace, head, world, receipt, placements)?)
 }
 
 impl Loaded {
@@ -738,7 +754,14 @@ impl Loaded {
         // Keep the private checkpoint and lease on failure. Only an explicit
         // recovery may retire this generation or remove its files.
         spawn_blocking(move || {
-            let revision = publish(&maps, &self.workspace, self.head, &world, saved);
+            let revision = publish(
+                &maps,
+                &self.workspace,
+                self.head,
+                &world,
+                saved,
+                self.furniture.as_deref(),
+            );
             if revision.is_err() {
                 tidy_checkpoints(&world);
             }

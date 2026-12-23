@@ -16,6 +16,7 @@
 //! with the records once it is loaded. That changes nothing the second time.
 
 mod events;
+mod maps;
 mod seats;
 mod store;
 #[cfg(all(test, feature = "full"))]
@@ -32,10 +33,7 @@ use std::{
 };
 
 use atoll_content::{AssetHash, ContentId, MAX_FURNITURE_CELLS, MAX_HITBOXES};
-use atoll_model::{
-    RigNode, RuntimeRig,
-    rig::{HitboxShape, Rig},
-};
+use atoll_model::{RigNode, RuntimeRig, rig::HitboxShape};
 use atoll_types::{PlayerId, ReleaseId};
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
@@ -51,11 +49,13 @@ use uuid::Uuid;
 
 use crate::{
     EngineError, RunningEngine,
-    actors::{ActorId, ActorSpec, Actors, HitboxEvent, Interaction, Subscription},
+    actors::{ActorId, Actors, HitboxEvent, Interaction, Subscription},
     blocks,
     items::{Accepted, ItemRuntime},
 };
 use seats::Seat;
+
+pub use maps::saved_furniture;
 
 /// Absolute block position.
 type Cell = [i32; 3];
@@ -85,6 +85,8 @@ pub struct FurnitureDefinition {
     pub shape: atoll_content::Furniture,
     /// Displays of the compiled model.
     pub rig: RuntimeRig,
+    /// Whether it is a Java model, whose display is in its middle.
+    pub java: bool,
 }
 
 /// Everything a server can place.
@@ -94,6 +96,9 @@ pub struct FurnitureContent {
     pub release: Option<ReleaseId>,
     /// Kinds by permanent ID.
     pub kinds: BTreeMap<ContentId, FurnitureDefinition>,
+    /// Pieces of the map that the world was made from. They count only while
+    /// the world has no records of its own.
+    pub map: Vec<FurnitureRecord>,
 }
 
 /// One placed piece.
@@ -418,19 +423,13 @@ impl FurnitureRuntime {
     /// does not have keeps its cells and shows nothing.
     fn show(&self, record: &FurnitureRecord) {
         self.hide(record.id);
+        let Some(mut spec) = self.content.actor(record) else {
+            return;
+        };
         let Some(kind) = self.content.kinds.get(&record.definition) else {
             return;
         };
-        let rig = match Rig::new(stand(&kind.rig, &kind.shape, record.turn)) {
-            Ok(rig) => rig,
-            Err(error) => {
-                tracing::warn!(%error, definition = %record.definition, "furniture has no usable model");
-                return;
-            }
-        };
         let origin = record.origin();
-        let mut spec = ActorSpec::new(Arc::new(rig), Vec::new(), origin);
-        spec.release = self.content.release;
         spec.hitboxes = kind
             .shape
             .interaction_boxes
@@ -1174,7 +1173,13 @@ impl RunningEngine {
             .ok_or(EngineError::InvalidConfig("engine stopped"))?
             .root
             .join(RECORDS);
-        let saved = store::load(&path)?;
+        let mut saved = store::load(&path)?;
+        if !path.try_exists()? {
+            saved.pieces = std::mem::take(&mut content.map)
+                .into_iter()
+                .map(|piece| (piece.id, piece))
+                .collect();
+        }
         let by_item = content
             .kinds
             .iter()

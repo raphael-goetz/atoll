@@ -266,7 +266,8 @@ async fn serve(
     let mut engine = items::install(engine, prepared, Some(report)).await?;
     staff.serve(&engine);
     // Before custom blocks, so furniture sees the use of its item first.
-    let furniture = crate::furniture::install(&engine, pinned.as_ref(), staged.as_deref())?;
+    let furniture =
+        crate::furniture::install(&engine, pinned.as_ref(), staged.as_deref(), map.as_ref())?;
     crate::blocks::install(&engine, pinned.as_ref(), staged.as_deref())?;
     actors.hud = crate::hud::install(&engine, pinned.as_ref(), staged.as_deref())?;
     actors.menu = crate::menus::install(

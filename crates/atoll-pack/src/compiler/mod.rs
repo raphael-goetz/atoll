@@ -60,8 +60,8 @@ use serde_json::Value;
 
 pub use allocation::Allocations;
 pub use archive::{
-    Artifact, CompiledPack, LayerManifest, PackLayer, PackManifest, release_hud_registry,
-    release_registries, release_sound_registry,
+    Artifact, CompiledPack, FurnitureModel, LayerManifest, PackLayer, PackManifest,
+    release_furniture, release_hud_registry, release_registries, release_sound_registry,
 };
 pub use carriers::carrier_state;
 pub use layers::{LayerAssets, OptionalLayer, ShaderProfile, VanillaFallback};

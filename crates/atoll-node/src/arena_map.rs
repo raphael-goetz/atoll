@@ -2,13 +2,14 @@
 //! the authenticated runtime link and verifies all objects before restoring.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Read},
     path::Path,
 };
 
 use atoll_store::BlobId;
-use atoll_world::{ARENA_MAP_BYTES, ARENA_MAP_OBJECTS, MapId, MapStore};
+use atoll_world::{ARENA_MAP_BYTES, ARENA_MAP_OBJECTS, MapId, MapStore, Placement};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 const DELIVERY: &str = "arena-map.json";
@@ -43,6 +44,8 @@ pub struct ArenaMap {
     pub revision: BlobId,
     /// Published entry points, in block coordinates.
     pub spawns: Vec<[i32; 3]>,
+    /// Models placed in the map, by their permanent name.
+    pub placements: BTreeMap<String, Placement>,
 }
 
 impl ArenaMap {
@@ -72,13 +75,15 @@ impl ArenaMap {
             .map(|value| STANDARD.decode(value).map_err(|_| invalid()))
             .collect::<io::Result<Vec<_>>>()?;
         let directory = tempfile::tempdir_in(root)?;
-        let spawns = MapStore::restore_arena(revision, bytes, &directory.path().join("world"))
-            .map_err(|_| invalid())?;
+        let (spawns, placements) =
+            MapStore::restore_arena(revision, bytes, &directory.path().join("world"))
+                .map_err(|_| invalid())?;
         Ok(Self {
             directory,
             id,
             revision,
             spawns,
+            placements,
         })
     }
 
