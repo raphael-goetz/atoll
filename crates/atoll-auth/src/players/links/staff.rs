@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use atoll_ops::{
     Authority, Principal, PrincipalKind,
+    build::MAPS_AUDIT,
     control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
 use atoll_store::{ReadTransaction, Storage, Store, WriteTx};
@@ -21,7 +22,10 @@ fn excluded(grant: &str) -> bool {
     ["players.", "privacy.", "auth.", "audit."]
         .iter()
         .any(|prefix| grant.starts_with(prefix))
-        || matches!(grant, NODE_ASSIGNMENTS | NODE_REPORT | "discord.link")
+        || matches!(
+            grant,
+            NODE_ASSIGNMENTS | NODE_REPORT | MAPS_AUDIT | "discord.link"
+        )
 }
 
 struct Linked {

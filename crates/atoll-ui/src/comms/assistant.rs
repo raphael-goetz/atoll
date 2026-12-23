@@ -20,7 +20,7 @@ pub const ASSISTANT_MODES: [(&str, &str); 3] =
 /// A kind in this list must be able to end in a staged, valid draft with what
 /// a staff member can do in the product. A menu may first need its schema or
 /// a released item; the host then says so before the model is called. Mobs
-/// are not offered: nothing creates the rigged model entry they need.
+/// are not offered until a drafted mob was seen on a running network.
 pub const ASSISTANT_KINDS: &[(&str, &str)] = &[("item", "Item"), ("menu", "Menu")];
 
 /// A validated content proposal, shown before it is staged.
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn only_kinds_that_can_finish_are_offered() {
-        // No operation or editor creates the rigged model entry of a mob.
+        // A mob needs a rigged model entry, which has no editor yet.
         assert_eq!(ASSISTANT_KINDS, [("item", "Item"), ("menu", "Menu")]);
     }
 

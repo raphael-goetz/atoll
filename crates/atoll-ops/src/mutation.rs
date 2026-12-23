@@ -100,6 +100,10 @@ pub trait Mutation: Operation {
     const DOMAIN_EVENT_ONLY: bool = false;
     /// Restrict review summaries to the requester even for staff reviewers.
     const PRIVATE_REVIEW: bool = Self::PRIVATE_EVENTS;
+    /// Fields of `impact.changes` that a server reports all the time. A plan
+    /// shows them, and its fingerprint leaves them out, so it stays valid when
+    /// they change. Never name a field here that the change depends on.
+    const REPORTED: &'static [&'static str] = &[];
 
     /// Canonical wire action for the request fingerprint. Override to encode
     /// typed defaults or aliases together. Object keys are sorted centrally.
@@ -466,12 +470,18 @@ pub(crate) fn inspect<O: Mutation>(
     Ok(preview)
 }
 
-fn plan_digest(
+fn plan_digest<O: Mutation>(
     request: &str,
     preview: &Preview,
     expires_at: Timestamp,
 ) -> Result<String, ApiError> {
-    digest((request, &preview.observed, &preview.impact, expires_at))
+    let mut impact = std::borrow::Cow::Borrowed(&preview.impact);
+    if !O::REPORTED.is_empty()
+        && let Some(changes) = impact.to_mut().changes.as_object_mut()
+    {
+        changes.retain(|name, _| !O::REPORTED.contains(&name.as_str()));
+    }
+    digest((request, &preview.observed, &*impact, expires_at))
 }
 
 fn conflict() -> ApiError {
@@ -523,7 +533,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Invalid plan lifetime"))?;
     let plan = Plan {
         plan_id: PlanId::generate(),
-        digest: plan_digest(&request, &preview, expires_at)?,
+        digest: plan_digest::<O>(&request, &preview, expires_at)?,
         expires_at,
         impact: preview.impact,
     };
@@ -607,7 +617,7 @@ impl WriteServices {
                 }
                 check_token(ctx, pending.approval.as_deref(), plan_id, &request)?;
                 let preview = inspect(op, ctx, &input, tx)?;
-                if pending.digest != plan_digest(&request, &preview, pending.expires_at)?
+                if pending.digest != plan_digest::<O>(&request, &preview, pending.expires_at)?
                     || pending.expires_at <= Timestamp::now()
                 {
                     return Err(conflict().into());
