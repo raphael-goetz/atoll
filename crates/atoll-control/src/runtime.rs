@@ -163,7 +163,8 @@ pub struct MatchReport {
     pub players: u32,
 }
 
-/// Most kinds of mobs one report may list. Keeps the report within a link frame.
+/// Most kinds of mobs one report may list. The link leaves them out of a
+/// report that would exceed its frame with them.
 pub const MAX_MOB_KINDS: usize = 128;
 
 /// Custom mobs of one kind on one server.
@@ -209,7 +210,8 @@ pub struct RuntimeReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arena: Option<ArenaReport>,
     /// Custom mobs by permanent identity. Missing means unknown: the release
-    /// has none, or more than 128 kinds are present.
+    /// has none, more than 128 kinds are present, or the report has no room
+    /// for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mobs: Option<BTreeMap<ContentId, MobTally>>,
 }
