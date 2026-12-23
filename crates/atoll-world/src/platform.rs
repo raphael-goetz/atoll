@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeMap, io::Write};
 
+use atoll_store::Storage as _;
 use flate2::{Compression, GzBuilder};
 use xxhash_rust::xxh64::xxh64;
 
