@@ -203,6 +203,28 @@ fn stage(ctx: &Context, input: &ScaffoldInput, known: Option<&Record>) -> Result
     })
 }
 
+/// The template with its own values: its world in `store`, and the settings
+/// and the suite that belong to it. For a project on an author's disk.
+pub fn starter(store: &atoll_store::Store, template: Template) -> Result<BuildManifest, ApiError> {
+    let values = template
+        .resolve(&Values::default())
+        .map_err(|issues| refuse(&issues))?;
+    let platform = template.world(&values);
+    let world = MapStore::new(store.clone()).stage_platform(&platform)?;
+    let generated = generate(&Source {
+        template,
+        key: template.name(),
+        name: template.name(),
+        values: &values,
+        seed: first_seed(),
+        component: BlobId::digest(&[]),
+        world: world.id(),
+        metadata: &platform.metadata,
+        pushed: None,
+    })?;
+    Ok(generated.manifest)
+}
+
 fn staged(
     ctx: &Context,
     input: &ScaffoldInput,

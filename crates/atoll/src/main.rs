@@ -259,6 +259,7 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         .subcommand(backup::command())
         .subcommand(backup::restore_command())
         .subcommand(remote::options(ops, &remote::OPTIONS))
+        .subcommand(games::project::command())
         .subcommand(mcp::agent_command())
         .subcommand(mcp::command());
     for descriptor in registry.descriptors(&ctx.principal) {
@@ -309,6 +310,9 @@ async fn execute(
     }
     if let Some(args) = matches.subcommand_matches("restore") {
         return backup::restore(args);
+    }
+    if let Some(result) = games::project::run(matches).await {
+        return result;
     }
     let (name, args, input) = if let Some(ops) = matches.subcommand_matches("ops") {
         let Some((command, args)) = ops.subcommand() else {

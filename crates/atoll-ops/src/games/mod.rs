@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 pub use definition::{BuildManifest, Candidate, ManifestEntry};
 pub(crate) use definition::{gate, note_publication};
+pub use operations::starter;
 pub use scenario::{
     Act, Check, Expect, Finding, GuestManifest, Moment, MomentKind, Part, Place, SUITE_VERSION,
     Scenario, Step, TEXT, TIMELINE, clip,

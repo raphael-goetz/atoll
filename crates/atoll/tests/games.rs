@@ -219,3 +219,77 @@ fn a_component_check_starts_one_match() {
     let bad = probe(text.path(), &manifest("messages"));
     assert_eq!(bad["startup"]["passed"], false, "{bad}");
 }
+
+fn game(args: &[&str], dir: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_atoll"))
+        .args(["--json", "game"])
+        .args(args)
+        .arg(dir)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_project_plays_its_suite_locally_and_a_broken_objective_fails_it() {
+    let guests = guests();
+    let root = tempfile::tempdir().unwrap();
+    for (name, component, breaks) in [
+        ("capture", &guests.capture, "target"),
+        ("ring", &guests.ring, "ring"),
+        ("parkour", &guests.parkour, "finish"),
+    ] {
+        let dir = root.path().join(name);
+        let made = game(&["new", "--template", name], &dir);
+        assert!(made.status.success(), "{made:?}");
+        let release = dir.join("target/wasm32-wasip2/release");
+        fs::create_dir_all(&release).unwrap();
+        fs::copy(component, release.join("game.wasm")).unwrap();
+        let checked = game(&["check"], &dir);
+        assert!(checked.status.success(), "{name}: {checked:?}");
+        let found: Value = serde_json::from_slice(&checked.stdout).unwrap();
+        assert_eq!(found["playability"]["passed"], true, "{name}: {found}");
+
+        // An objective out of reach: more points than time, or an area
+        // where nobody can lose or arrive.
+        let path = dir.join("game.json");
+        let mut project: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        project["settings"][breaks] = json!(match breaks {
+            "target" => "100000",
+            "ring" => "-200 0 -200 200 200 200",
+            _ => "900 64 900 902 70 902",
+        });
+        if breaks == "finish" {
+            // The bots keep walking to where the finish was.
+            project["settings"]["old"] = json!("26 64 0 28 70 2");
+            let steps = project["scenario"]["steps"].as_array_mut().unwrap();
+            for step in steps {
+                if step["act"]["to"]["setting"] == "finish" {
+                    step["act"]["to"]["setting"] = json!("old");
+                }
+            }
+        }
+        fs::write(&path, project.to_string()).unwrap();
+        let checked = game(&["check"], &dir);
+        assert!(!checked.status.success(), "{name}: {checked:?}");
+    }
+}
+
+#[test]
+#[ignore = "downloads wit-bindgen for the new project"]
+fn a_new_project_compiles_and_passes_its_own_tests() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("capture");
+    assert!(
+        game(&["new", "--template", "capture"], &dir)
+            .status
+            .success()
+    );
+    let tested = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .arg("test")
+        .current_dir(&dir)
+        .env("ATOLL", env!("CARGO_BIN_EXE_atoll"))
+        .env("CARGO_TARGET_DIR", dir.join("target"))
+        .output()
+        .unwrap();
+    assert!(tested.status.success(), "{tested:?}");
+}

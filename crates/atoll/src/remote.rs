@@ -452,6 +452,21 @@ impl Remote {
         })
     }
 
+    /// Upload a component and pin it as the development build of a game.
+    pub(super) async fn push_game(
+        self,
+        component: &std::path::Path,
+        mut input: Value,
+    ) -> Result<Value, ApiError> {
+        let receipt = self
+            .send_file("asset", component, Some("game.wasm"))
+            .await?;
+        input["upload"] = receipt["upload"].clone();
+        // The host starts the component once for the plan and once to apply it.
+        let patient = self.client.clone().with_timeout(FINISH_TIMEOUT);
+        self.change_with(&patient, "game.build.push", &input).await
+    }
+
     /// Upload a world ZIP, stage it and import it as a new map.
     pub(super) async fn import_world(
         self,

@@ -3,6 +3,7 @@
 //! and a deadline, and can only answer with a bounded report.
 
 pub(crate) mod probe;
+pub(crate) mod project;
 mod simulation;
 
 use std::{
