@@ -265,14 +265,18 @@ releases the alias. Aliases expire on restart. The receipt confirms queueing.
 Check the instance log for a rejected request.
 
 Provision the [verified Kraken cache](#managed-launch) with the default
-compatibility profile. In the release's `BuildOutput.artifacts`, bind
-`registry` to the private registry bytes of the published Java pack and each
-rig's namespaced model path to its original `.bbmodel` bytes. Grant the
-server both artifact names with `Grant::allow_artifact`. The
-[live test](src/actors/tests.rs) shows how to compile and provision a rig.
-The loader checks the release, registry digest, target, active rig definition
-and model digest before spawning. Only sessions with the matching usable
+compatibility profile. The rigs, clips and bone names come from the private
+registry of the published Java pack, which the node stages next to the
+release. The [live test](src/actors/tests.rs) shows how to compile and
+provision a rig. The loader checks the release and the registry digest before
+spawning. Only sessions with the matching usable
 base pack see the [actor's displays](../../docs/architecture/actor-runtime.md).
+
+### Released mobs
+
+The [mob loader](src/mobs.rs) installs the mobs of the release before play and
+accepts `mob.spawn` and `mob.clear` through the same queue. See
+[custom mobs](../../docs/architecture/mobs.md).
 
 ### Sanctions on managed sessions
 

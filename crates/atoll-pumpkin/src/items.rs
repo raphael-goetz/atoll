@@ -780,6 +780,27 @@ impl ItemRuntime {
             .clone()
     }
 
+    /// Engine stacks for `count` of an item, split at its stack limit. Empty
+    /// without an installed release or for an item it does not have.
+    pub(crate) fn stacks(&self, id: ContentId, count: u16) -> Vec<ItemStack> {
+        let Some(installed) = self.current() else {
+            return Vec::new();
+        };
+        let limit = installed
+            .templates
+            .get(&id)
+            .map_or(1, ItemStack::get_max_stack_size)
+            .max(1);
+        let mut left = count;
+        let mut stacks = Vec::new();
+        while left > 0 {
+            let part = left.min(u16::from(limit)) as u8;
+            left -= u16::from(part);
+            stacks.extend(installed.stack(id, part));
+        }
+        stacks
+    }
+
     fn emit(&self, event: &ItemEvent) {
         let listeners = self
             .listeners

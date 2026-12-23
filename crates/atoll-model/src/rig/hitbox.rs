@@ -159,6 +159,17 @@ pub struct Hit {
     pub hitbox: usize,
     /// Blocks from the eye to the surface. Zero from inside.
     pub distance: f64,
+    /// The view that met the box.
+    pub sight: Sight,
+}
+
+impl Hit {
+    /// The eye and the point where its ray enters the box, in world blocks.
+    pub fn ray(&self) -> [[f64; 3]; 2] {
+        let Sight { eye, direction } = self.sight;
+        let point = std::array::from_fn(|i| eye[i] + direction[i] * self.distance);
+        [eye, point]
+    }
 }
 
 /// Why a click had no effect.
@@ -294,7 +305,11 @@ impl Hitboxes {
                     .enumerate()
                     .filter_map(|(hitbox, (shape, frame))| {
                         let distance = enter(shape, frame, sight)?;
-                        Some(Hit { hitbox, distance })
+                        Some(Hit {
+                            hitbox,
+                            distance,
+                            sight: *sight,
+                        })
                     })
                     .min_by(|a, b| a.distance.total_cmp(&b.distance));
                 let Some(hit) = nearest else {

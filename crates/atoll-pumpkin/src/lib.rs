@@ -18,6 +18,7 @@ pub mod items;
 mod lighting;
 mod lobby;
 mod menus;
+pub mod mobs;
 mod packs;
 mod settings;
 mod sounds;
@@ -260,6 +261,8 @@ impl Engine {
         let active_storage = Arc::downgrade(&storage);
         let blocks = Arc::new(blocks::Slot::default());
         let saved_blocks = Arc::clone(&blocks);
+        let mobs = Arc::new(mobs::Slot::default());
+        let saved_mobs = Arc::clone(&mobs);
         let next_local_client = Arc::new(AtomicU64::new(u64::MAX));
         let local_clients = Arc::clone(&next_local_client);
         let task = tokio::spawn(async move {
@@ -290,6 +293,7 @@ impl Engine {
                 .map_err(|error| EngineError::Shutdown(Box::new(error)))?;
             transport::verify_disconnects(&pumpkin.server, &local_clients)?;
             saved_blocks.save()?;
+            saved_mobs.close()?;
             tokio::task::spawn_blocking(move || {
                 Arc::try_unwrap(storage)
                     .map_err(|_| {
@@ -308,6 +312,7 @@ impl Engine {
             ticks,
             storage: active_storage,
             blocks,
+            mobs,
             arena,
             items,
             outcome: None,
@@ -353,6 +358,7 @@ pub struct RunningEngine {
     ticks: tick::Ticks,
     storage: Weak<storage::Storage>,
     blocks: Arc<blocks::Slot>,
+    mobs: Arc<mobs::Slot>,
     arena: Option<Arc<arena::Arena>>,
     items: Arc<items::ItemRuntime>,
     outcome: Option<SaveOutcome>,
@@ -405,6 +411,7 @@ impl RunningEngine {
         }
         let server = Arc::clone(&self.server);
         let blocks = Arc::clone(&self.blocks);
+        let mobs = Arc::clone(&self.mobs);
         let receipt = self.commands().try_enqueue(move |_| {
             let Some(writer) = &storage.writer else {
                 return Ok(SaveOutcome::Discarded);
@@ -414,6 +421,7 @@ impl RunningEngine {
                 .runtime
                 .block_on(server.checkpoint(|| {
                     blocks.save().map_err(|e| e.to_string())?;
+                    mobs.save().map_err(|e| e.to_string())?;
                     storage.publish().map_err(|e| e.to_string())
                 }))
                 .map_err(EngineError::Checkpoint)

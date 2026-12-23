@@ -89,6 +89,10 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
     /// Typed receipt.
     type Output: Clone + Serialize + JsonSchema + Send + Sync + 'static;
 
+    /// Fields of `impact.changes` that a server reports all the time. A plan
+    /// shows them and stays valid when they change.
+    const REPORTED: &'static [&'static str] = &[];
+
     /// Compute effects only. The caller must commit the rechecked decision
     /// inside the same transaction as its audit record and receipt.
     fn preview(

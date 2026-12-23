@@ -13,6 +13,7 @@ mod item_behaviors;
 mod items;
 mod lobby_floor;
 mod menus;
+mod mobs;
 mod proxy;
 mod reservations;
 mod sounds;

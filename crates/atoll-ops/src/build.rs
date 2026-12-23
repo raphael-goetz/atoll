@@ -233,6 +233,11 @@ pub struct HistoryEntry {
     pub undone: bool,
 }
 
+/// Grant to see who built what in the projects of a network. Audit grants
+/// cannot be held for a network. Like them, this one is only for staff who
+/// have signed in: no token and no linked character carries it.
+pub const MAPS_AUDIT: &str = "maps.audit";
+
 /// A session whose last save failed.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct LostSession {

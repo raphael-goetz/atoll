@@ -151,7 +151,7 @@ impl RuntimeLink {
             console: VecDeque::new(),
             arena: None,
         };
-        link.exchange(&registration).await?;
+        link.exchange(encode(&registration)?).await?;
         Ok(Some(link))
     }
 
@@ -183,8 +183,10 @@ impl RuntimeLink {
 
     /// Send one sample and receive the current instruction. A timeout or any
     /// transport error invalidates this stream. Do not retry on a new socket.
+    /// Leaves the mobs out when the sample would not fit into a frame with them.
     pub async fn report(&mut self, report: &RuntimeReport) -> io::Result<()> {
-        self.exchange(report).await
+        let bytes = report_bytes(report)?;
+        self.exchange(bytes).await
     }
 
     /// Operator console lines received since the last call, oldest first.
@@ -199,8 +201,7 @@ impl RuntimeLink {
         self.arena.take()
     }
 
-    async fn exchange(&mut self, value: &impl Serialize) -> io::Result<()> {
-        let mut bytes = serde_json::to_vec(value).map_err(|_| refused())?;
+    async fn exchange(&mut self, mut bytes: Vec<u8>) -> io::Result<()> {
         if bytes.len() >= MAX_FRAME {
             return Err(refused());
         }
@@ -462,6 +463,23 @@ impl MonitorLink {
     }
 }
 
+fn encode(value: &impl Serialize) -> io::Result<Vec<u8>> {
+    serde_json::to_vec(value).map_err(|_| refused())
+}
+
+// A failed report ends the server. The mobs are only a display, so a server
+// with many kinds reports without them instead.
+fn report_bytes(report: &RuntimeReport) -> io::Result<Vec<u8>> {
+    let bytes = encode(report)?;
+    if bytes.len() < MAX_FRAME || report.mobs.is_none() {
+        return Ok(bytes);
+    }
+    encode(&RuntimeReport {
+        mobs: None,
+        ..report.clone()
+    })
+}
+
 fn can_follow(old: RuntimePhase, next: RuntimePhase) -> bool {
     use RuntimePhase::*;
     match old {
@@ -636,6 +654,61 @@ mod tests {
         assert!(!link.fresh(Instant::now()));
         assert!(!can_follow(RuntimePhase::Draining, RuntimePhase::Ready));
         assert!(!can_follow(RuntimePhase::Stopped, RuntimePhase::Serving));
+        Ok(())
+    }
+
+    #[test]
+    fn a_report_leaves_mobs_out_when_they_do_not_fit_into_the_frame() -> io::Result<()> {
+        use atoll_control::{ArenaReport, MAX_ARENA_MATCHES, MAX_MOB_KINDS, MatchReport, MobTally};
+
+        let mobs = |kinds: usize| {
+            let tally = MobTally {
+                live: 512,
+                saved: 512,
+            };
+            Some(
+                (0..kinds)
+                    .map(|_| (atoll_types::ContentId::generate(), tally))
+                    .collect(),
+            )
+        };
+        let sent = |report: &RuntimeReport| -> io::Result<RuntimeReport> {
+            let bytes = report_bytes(report)?;
+            assert!(bytes.len() < MAX_FRAME, "{} bytes", bytes.len());
+            serde_json::from_slice(&bytes).map_err(|_| refused())
+        };
+        let mut report = RuntimeReport {
+            phase: RuntimePhase::Serving,
+            capabilities: (0..24).map(|n| format!("capability-{n:02}")).collect(),
+            release: Some(atoll_types::ReleaseId::generate()),
+            mobs: mobs(64),
+            ..Default::default()
+        };
+        assert_eq!(sent(&report)?, report);
+
+        // The most matches a report may list, each with long numbers, and the
+        // most kinds of mobs.
+        report.arena = Some(ArenaReport {
+            capacity: MAX_ARENA_MATCHES,
+            matches: (1..=MAX_ARENA_MATCHES.into())
+                .map(|id| MatchReport {
+                    id,
+                    map: "a".repeat(64),
+                    revision: u32::MAX.into(),
+                    state: "resetting".into(),
+                    resets: u32::MAX.into(),
+                    players: 1000,
+                })
+                .collect(),
+            last_command: None,
+        });
+        report.mobs = mobs(MAX_MOB_KINDS);
+        assert!(encode(&report)?.len() >= MAX_FRAME);
+        let expected = RuntimeReport {
+            mobs: None,
+            ..report.clone()
+        };
+        assert_eq!(sent(&report)?, expected);
         Ok(())
     }
 

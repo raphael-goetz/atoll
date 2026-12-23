@@ -482,9 +482,9 @@ pub struct RequestView {
     /// Its state. A committed job left an annotation or a failure.
     pub state: jobs::State,
     /// Why a failed job was refused: `forbidden` when a grant or an approval
-    /// was withdrawn, `unauthorized` when the requester's session or account
-    /// ended, `conflict` when triage was turned off or paused or the provider
-    /// was replaced.
+    /// was withdrawn, `unauthorized` when the requester's account was disabled
+    /// or removed or their token ended, `conflict` when triage was turned off
+    /// or paused or the provider was replaced.
     pub refused: Option<ErrorCode>,
     /// Staff member who asked.
     pub requested_by: String,

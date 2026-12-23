@@ -71,13 +71,15 @@ compiler refuses a build whose hitbox names a bone the rig lacks or has twice.
   sends the view it clicked with after the click, so a click that met no box
   within reach is judged once more at the next boundary with the view of that
   tick. Any other result is final. The box a hit names can therefore come from
-  the view one tick earlier. Damage that differs per box has to allow for that
-  (step 46). At most eight clicks per player wait at a time.
+  the view one tick earlier, see [mobs](mobs.md#hits-and-damage). At most eight clicks per player wait at a time.
 - **Result:** `Actors::subscribe_hitboxes` receives one event per accepted
   click, for the box the ray meets first. A player causes at most one attack
-  and one use per actor and tick. There is no attack charge and no
-  invulnerability time. Attack events carry no damage amount. The
-  cooldown, health, death and drops belong to step 46.
+  and one use per actor and tick. Attack events carry no damage amount. Attack
+  charge, hurt cooldown, health, death and drops belong to
+  [custom mobs](mobs.md).
+- **Moving:** `Actors::place` moves and turns an actor from the next tick on.
+  From then on each display update carries the anchor in a position packet, with
+  the same interpolation time as the pose, so both arrive together.
 
 ## Animation
 
@@ -133,19 +135,19 @@ duplicate number, missing clip or incompatible release.
 
 The [server](../../crates/atoll-server/src/actors.rs) consumes the reserved
 `atoll:actor` lines before the game command dispatcher. It checks the assigned
-release and the digest of the private `registry` artifact in the verified
-Kraken view. That registry supplies both the baked graph and the active rig's
-model reference. The server verifies the model artifact at its namespaced
-path against the reference before importing the clips. Grant the server
-both artifacts when [provisioning its cache](../../crates/atoll-server/README.md).
+release and the digest of the private registry, which the node stages next to
+the release or the view holds as its `registry` artifact. That registry has
+the baked graph, the clips and the bone names, so the server never reads the
+`.bbmodel` file.
 The proxy must offer the matching base pack for clients to see these actors.
 
 ## Limits
 
-- Actors live in the instance's default world and do not move after spawning.
+- Actors live in the instance's default world.
 - Hits do not check for blocks or other actors between the player and the box.
 - A rig without a visible bone never pairs, so its hitboxes cannot be clicked.
-- `actor.spawn` places rigs only. Released mobs get hitboxes with step 46.
+- `actor.spawn` places rigs only, without hitboxes. `mob.spawn` places
+  [mobs](mobs.md).
 - Party audiences are rejected until the engine has party membership.
 - Actors use the engine's client-loaded and chunk readiness checks. A viewer
   that loses readiness for a tick receives a fresh pose on return.

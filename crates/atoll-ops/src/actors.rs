@@ -106,6 +106,74 @@ trait Action: Serialize + serde::de::DeserializeOwned + JsonSchema + Send + 'sta
     ) -> Result<Command, ApiError>;
 }
 
+/// Definitions that a running instance can place in its world.
+#[derive(Clone, Copy)]
+pub(crate) enum Family {
+    Rig,
+    Mob,
+}
+
+/// Refuse a place outside the world border, in blocks.
+pub(crate) fn check_position([x, y, z]: [f64; 3]) -> Result<(), ApiError> {
+    if x.abs() <= 3.0e7 && z.abs() <= 3.0e7 && y.abs() <= 2.0e7 {
+        return Ok(());
+    }
+    Err(ApiError::new(ErrorCode::InvalidInput, "Invalid position"))
+}
+
+/// Digest of the private registry of a published Java pack that has this
+/// definition with a baked rig.
+pub(crate) fn released(
+    tx: &impl ReadTransaction,
+    store: &Store,
+    scope: Boundary,
+    release: ReleaseId,
+    id: ContentId,
+    family: Family,
+) -> Result<BlobId, ApiError> {
+    let scope = match scope {
+        Boundary::Installation => "local".to_owned(),
+        Boundary::Network(id) => format!("network:{id}"),
+        Boundary::Group(id) => format!("group:{id}"),
+        Boundary::Node(..) => {
+            return Err(ApiError::new(ErrorCode::Forbidden, "Operator required"));
+        }
+    };
+    let target = Target::Java26_4_1;
+    let (info, published) = PackHost::inspect(tx, &scope, release, target)?;
+    let missing = || {
+        let message = match family {
+            Family::Rig => "Released actor rig not found",
+            Family::Mob => "Released mob not found",
+        };
+        ApiError::new(ErrorCode::NotFound, message)
+    };
+    if !published {
+        return Err(missing());
+    }
+    let unavailable = || ApiError::new(ErrorCode::Unavailable, "Invalid actor registry");
+    let bytes = store
+        .blobs()
+        .clone()
+        .with_verify_on_read(true)
+        .get(info.registry)
+        .map_err(|_| unavailable())?;
+    let registry: Registry = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+    if registry.target != target.profile() {
+        return Err(unavailable());
+    }
+    let definition = registry.content.entry(id).map(|entry| &entry.definition);
+    let rig = match (family, definition) {
+        (Family::Rig, Some(Definition::Rig(_))) => id,
+        (Family::Mob, Some(Definition::Mob(mob))) => mob.model,
+        _ => return Err(missing()),
+    };
+    if !registry.rigs.contains_key(&rig) {
+        return Err(missing());
+    }
+    Ok(info.registry)
+}
+
 impl Action for Spawn {
     fn command(
         &self,
@@ -114,51 +182,13 @@ impl Action for Spawn {
         store: &Store,
         scope: Boundary,
     ) -> Result<Command, ApiError> {
-        let [x, y, z] = self.position;
-        if !(x.abs() <= 3.0e7 && z.abs() <= 3.0e7 && y.abs() <= 2.0e7) {
-            return Err(ApiError::new(
-                ErrorCode::InvalidInput,
-                "Invalid actor position",
-            ));
-        }
-        let scope = match scope {
-            Boundary::Installation => "local".to_owned(),
-            Boundary::Network(id) => format!("network:{id}"),
-            Boundary::Group(id) => format!("group:{id}"),
-            Boundary::Node(..) => {
-                return Err(ApiError::new(ErrorCode::Forbidden, "Operator required"));
-            }
-        };
-        let target = Target::Java26_4_1;
-        let (info, published) = PackHost::inspect(tx, &scope, self.release, target)?;
-        let missing = || ApiError::new(ErrorCode::NotFound, "Released actor rig not found");
-        if !published {
-            return Err(missing());
-        }
-        let unavailable = || ApiError::new(ErrorCode::Unavailable, "Invalid actor registry");
-        let bytes = store
-            .blobs()
-            .clone()
-            .with_verify_on_read(true)
-            .get(info.registry)
-            .map_err(|_| unavailable())?;
-        let registry: Registry = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-        if registry.target != target.profile() {
-            return Err(unavailable());
-        }
-        if !registry.rigs.contains_key(&self.rig)
-            || !registry
-                .content
-                .entry(self.rig)
-                .is_some_and(|entry| matches!(entry.definition, Definition::Rig(_)))
-        {
-            return Err(missing());
-        }
+        check_position(self.position)?;
+        let registry = released(tx, store, scope, self.release, self.rig, Family::Rig)?;
         Ok(Command::Spawn(
             actor,
             self.release,
             self.rig,
-            info.registry,
+            registry,
             self.position,
         ))
     }
