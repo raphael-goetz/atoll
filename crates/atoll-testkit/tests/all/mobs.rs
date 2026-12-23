@@ -56,7 +56,11 @@ fn kind(n: usize, stats: &Value, goals: &Value, rules: &Value) -> Result<MobKind
     )?)
 }
 
-async fn start(dir: &std::path::Path, mob: MobKind) -> Result<(RunningEngine, Mobs)> {
+async fn start(
+    dir: &std::path::Path,
+    profile: Distro,
+    kinds: Vec<MobKind>,
+) -> Result<(RunningEngine, Mobs)> {
     // Mobs do not depend on the engine's own AI, which this profile lacks.
     let engine = Engine::start(EngineConfig {
         data_dir: dir.into(),
