@@ -8,7 +8,7 @@ use atoll_store::{BlobId, Storage};
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::json;
 
-use super::{BLOCK, FONT, HUD, ITEM};
+use super::{BLOCK, FONT, HUD, ITEM, MOB, RIG};
 use crate::{Dependency, Kraken, Result, RevisionMetadata, schema::field_error};
 
 pub(super) const SOUND: &str = "atoll.sound";
@@ -22,7 +22,7 @@ fn key(row: &RevisionMetadata) -> Result<Key> {
 
 // Content keys also forbid segments made up entirely of dots.
 pub(crate) fn check_key(row: &RevisionMetadata) -> Result<()> {
-    if matches!(row.schema.as_str(), ITEM | BLOCK | FONT | HUD) {
+    if matches!(row.schema.as_str(), ITEM | BLOCK | FONT | HUD | RIG | MOB) {
         key(row)?;
     }
     Ok(())
@@ -47,6 +47,7 @@ pub(super) fn dependencies(
                 Kind::Item => ITEM,
                 Kind::Font => FONT,
                 Kind::Sound => SOUND,
+                Kind::Rig => RIG,
                 _ => {
                     return Err(field_error(
                         id,
@@ -116,6 +117,8 @@ impl<S: Storage> Kraken<S> {
                 BLOCK => serde_json::from_slice(&bytes).map(Definition::Block),
                 FONT => serde_json::from_slice(&bytes).map(Definition::Font),
                 HUD => serde_json::from_slice(&bytes).map(Definition::Hud),
+                RIG => serde_json::from_slice(&bytes).map(Definition::Rig),
+                MOB => serde_json::from_slice(&bytes).map(Definition::Mob),
                 SOUND => serde_json::from_slice(&bytes).map(Definition::Sound),
                 _ => return Err(field_error(id, "/schema", "unsupported content dependency")),
             }

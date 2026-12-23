@@ -412,14 +412,11 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
   stored, and every item, menu or other entry it names must exist, so a
   mistake is repaired in the turn. Studio links a staged menu to the entry
   editor.
-- **Mobs cannot be drafted on a real installation yet**, so Studio does not
-  offer the kind. A mob names a rigged model entry (`atoll.rig`), and no
-  operation, schema installer or editor creates one: **Kraken → Models**
-  only stores the `.bbmodel` file in the asset library, and a release
-  compiles neither rigs nor mobs. Roadmap step 46 (custom mobs) owns the
-  definitions and step 73 (model and mob editor) the editor. The API accepts
-  `mob` and refuses it before the model is called while the network has no
-  such entry.
+- **Studio does not offer mobs yet.** A mob names a rigged model entry
+  (`atoll.rig`), which staff add with `kraken.draft.add` from a `.bbmodel` in
+  the asset library ([guide](../guide/publish-content.md#publish-a-custom-mob)).
+  Step 73 (model and mob editor) brings the editor. The API accepts `mob` and
+  refuses it before the model is called while the network has no such entry.
 - **Operate** plans one mutation the model proposes. Applying it ends the
   exchange; Studio continues to staging only after a Draft turn. The operation must be
   visible to the user and allowed on agent surfaces, so credential

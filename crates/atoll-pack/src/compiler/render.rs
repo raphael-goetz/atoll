@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::{
     AssetSource, Diagnostic, DiagnosticCode, Files, Overlay, Target, TargetProfile,
     allocation::Plan,
+    archive::RigMotion,
     canonical_json, carriers,
     fonts::{Bitmap, vanilla_font},
     layers, overlay,
@@ -29,6 +30,8 @@ pub(super) struct Renderer<'a> {
     pub(super) rigs: BTreeMap<ContentId, RuntimeRig>,
     /// Authored bone names of each rig, repeats included.
     pub(super) bones: BTreeMap<ContentId, Vec<String>>,
+    /// Clips and named bones of each animated rig, for the servers.
+    pub(super) motions: BTreeMap<ContentId, RigMotion>,
     pub(super) glyph_advances: GlyphAdvances,
     pub(super) font_textures: BTreeMap<String, Bitmap>,
     pub(super) warnings: Vec<Diagnostic>,
@@ -74,6 +77,7 @@ impl<'a> Renderer<'a> {
             plan,
             rigs: BTreeMap::new(),
             bones: BTreeMap::new(),
+            motions: BTreeMap::new(),
             glyph_advances: BTreeMap::new(),
             font_textures: BTreeMap::new(),
             warnings: Vec::new(),

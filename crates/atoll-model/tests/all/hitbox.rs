@@ -200,6 +200,7 @@ fn authored_bone_names_resolve_or_are_refused() {
             min: [0.; 3],
             max: [1.; 3],
             bone: name.map(str::to_owned),
+            damage: 1.,
         };
         HitboxShape::resolve(&source, &rig, &bones).map(|shape| shape.node)
     };

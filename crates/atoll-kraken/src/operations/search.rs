@@ -427,7 +427,7 @@ fn install_catalog(
     tx: &impl ReadTransaction,
     cms: &Kraken,
     actor: Actor,
-    schemas: Vec<Schema>,
+    mut schemas: Vec<Schema>,
 ) -> Result<Prepared<Installed>> {
     actor.require_staff()?;
     let n = cms.network;
@@ -435,6 +435,10 @@ fn install_catalog(
     for def in &schemas {
         def.check()?;
         match tx.get(storage::SCHEMAS, &(n, def.id.clone(), def.version))? {
+            // Versions are immutable, and every mob of an earlier build is
+            // valid here too. Keep that definition, so that the network
+            // still gets the schemas it lacks.
+            Some(_) if def.id == builtin::MOB => (),
             Some(saved) if saved.value != *def => {
                 return Err(release::conflict(
                     "built-in schema or binding catalog differs",
@@ -444,6 +448,7 @@ fn install_catalog(
             None => added.push(def.id.clone()),
         }
     }
+    schemas.retain(|def| def.id != builtin::MOB || added.contains(&def.id));
     let mut impact = impact(n, json!({"add":added, "version":builtin::VERSION}));
     impact.recovery =
         vec!["Installed versions are immutable. Use a new version for corrections.".into()];

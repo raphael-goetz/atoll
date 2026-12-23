@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use atoll_content::{AssetHash, AssetRef, ContentId, Key, Severity};
+use atoll_content::{AssetHash, AssetRef, ContentId, Definition, Key, Severity};
 use atoll_model::{
     BakeError, BakedDisplay, Bone, ImportError, Model, RigNode, RuntimeDisplay, RuntimeRig,
     Texture, TextureSource, bake, import_bbmodel,
@@ -14,7 +14,7 @@ use serde_json::json;
 
 use super::{
     Diagnostic, DiagnosticCode,
-    archive::packaging,
+    archive::{RigMotion, packaging},
     escape,
     render::{Renderer, file},
 };
@@ -323,6 +323,29 @@ impl Renderer<'_> {
         let bones = model.bones.iter().filter(|bone| bone.uuid.is_some());
         self.bones
             .insert(owner, bones.map(|bone| bone.name.clone()).collect());
+        if self
+            .content
+            .entry(owner)
+            .is_some_and(|entry| matches!(entry.definition, Definition::Rig(_)))
+        {
+            // A repeated name refers to no bone. The compiler refuses a mob
+            // that uses one.
+            let mut bones = BTreeMap::new();
+            for bone in &model.bones {
+                if let Some(uuid) = &bone.uuid {
+                    bones
+                        .entry(bone.name.clone())
+                        .and_modify(|known| *known = None)
+                        .or_insert_with(|| Some(uuid.clone()));
+                }
+            }
+            let bones = bones
+                .into_iter()
+                .filter_map(|(name, uuid)| Some((name, uuid?)))
+                .collect();
+            let clips = model.animations;
+            self.motions.insert(owner, RigMotion { bones, clips });
+        }
         self.rigs.insert(owner, RuntimeRig { nodes });
         Ok(())
     }
