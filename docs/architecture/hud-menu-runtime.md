@@ -271,7 +271,8 @@ cannot be limited to some players until ranks can set permission nodes.
 `generation` or `release`. `parameters` are the values the menu entry chooses,
 within limits. `player_wait_seconds` (1 to 3600, normally 5) is the time one
 player waits between two runs, and `runs_per_minute` (1 to 600, normally 30)
-counts the runs of all players of the network. Both are kept in memory and
+counts the runs of all players of the network. For operations with the grant
+`instance.console` it is normally 10. Both are kept in memory and
 start again with the control plane. `menu.actions.list` shows all approvals and
 `menu.actions.revoke` removes one from the next click on. An approval stays
 until it is revoked and holds for every menu of the network.

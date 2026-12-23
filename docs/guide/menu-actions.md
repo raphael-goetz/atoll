@@ -54,6 +54,12 @@ waits between two runs (normally 5), and `runs_per_minute` is how often all
 players together may run it (normally 30). `menu.actions.list` shows what is
 approved, `menu.actions.revoke` takes it back at once.
 
+For operations with the grant `instance.console`, such as `menu.open`,
+`runs_per_minute` is normally 10. A server accepts 30 console commands a
+minute from everybody together, so staff keep two thirds of them. You can set
+another number. Each approval counts on its own: three such approvals on one
+server can use up the whole allowance.
+
 Every run is in the audit log under the actor `menu-actions:<network ID>`,
 with the menu slot, its action and the release. It does not say which player
 clicked, because audit rows stay when a player's data is erased.

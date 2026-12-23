@@ -56,7 +56,9 @@ const APPROVED: Table<(NetworkId, String), ApprovedAction> =
 pub const ACTOR: &str = "menu-actions";
 /// Grants an operator may lend to menu clicks. Everything that changes
 /// accounts, content, policy or money needs a member of staff.
-const LENDABLE: [&str; 2] = ["instance.console", "network.scale"];
+const LENDABLE: [&str; 2] = [CONSOLE, "network.scale"];
+/// Operations with this grant share the console allowance of a server.
+const CONSOLE: &str = "instance.console";
 /// How long an ended click keeps its answer.
 const ANSWERED: Duration = Duration::from_secs(60);
 /// Longest time for one move.
@@ -153,7 +155,7 @@ impl Clicks {
         runs.recent.retain(|at| at.elapsed() < MINUTE);
         if runs.players.contains_key(&player) {
             Some(ClickOutcome::TooSoon)
-        } else if runs.recent.len() >= limits.runs_per_minute as usize {
+        } else if runs.recent.len() >= limits.runs() as usize {
             Some(ClickOutcome::Busy)
         } else {
             None
@@ -838,18 +840,29 @@ pub struct ApprovedAction {
     #[serde(default = "player_wait_seconds")]
     #[schemars(range(min = 1, max = 3600))]
     player_wait_seconds: u32,
-    /// Runs by all players of the network together within one minute.
-    #[serde(default = "runs_per_minute")]
+    /// Runs by all players of the network together within one minute. Without
+    /// a value 30, and 10 for an operation with the grant `instance.console`.
+    /// Those share the 30 console commands a minute of a server with staff.
+    #[serde(default)]
     #[schemars(range(min = 1, max = 600))]
-    runs_per_minute: u32,
+    runs_per_minute: Option<u32>,
+}
+
+impl ApprovedAction {
+    fn runs(&self) -> u32 {
+        let default = if self.capability == CONSOLE { 10 } else { 30 };
+        self.runs_per_minute.unwrap_or(default)
+    }
+
+    /// Staff see and store the limit that holds, chosen or not.
+    fn settled(mut self) -> Self {
+        self.runs_per_minute = Some(self.runs());
+        self
+    }
 }
 
 fn player_wait_seconds() -> u32 {
     5
-}
-
-fn runs_per_minute() -> u32 {
-    30
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -923,7 +936,7 @@ impl Operation for ApproveAction {
     type Output = Entry;
     const NAME: &'static str = MENU_ACTIONS_APPROVE;
     const SUMMARY: &'static str = "Let players start one operation with a menu click";
-    const DESCRIPTION: &'static str = "The operation then runs with only its own grant for every player who can open a menu with an entry that names it, until it is revoked. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute.";
+    const DESCRIPTION: &'static str = "The operation then runs with only its own grant for every player who can open a menu with an entry that names it, until it is revoked. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute. Without a value that is 30, and 10 for an operation with the grant instance.console, which leaves most of a server's console allowance to staff.";
     const CAPABILITY: &'static str = "network.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
@@ -955,7 +968,7 @@ impl Approve {
             ));
         }
         if !(1..=MAX_WAIT_SECONDS).contains(&action.player_wait_seconds)
-            || !(1..=MAX_RUNS).contains(&action.runs_per_minute)
+            || !(1..=MAX_RUNS).contains(&action.runs())
         {
             return Err(invalid(
                 "Choose 1 to 3600 seconds per player and 1 to 600 runs a minute",
@@ -1046,17 +1059,18 @@ impl Mutation for ApproveAction {
         Ok(crate::preview(
             &input.operation,
             json!(before),
-            json!({"approve": input.operation, "action": input.action}),
+            json!({"approve": input.operation, "action": input.action.clone().settled()}),
         ))
     }
 
     fn apply(&self, ctx: &Context, input: Approve, tx: &mut WriteTx) -> Result<Entry, ApiError> {
         let key = (network(ctx)?, input.operation.clone());
         input.check(ctx)?;
-        tx.put(APPROVED, &key, &input.action, None)?;
+        let action = input.action.settled();
+        tx.put(APPROVED, &key, &action, None)?;
         Ok(Entry {
             operation: input.operation,
-            action: input.action,
+            action,
         })
     }
 }
@@ -1694,6 +1708,17 @@ mod tests {
             .unwrap();
         assert_eq!(listed[0]["action"]["player_wait_seconds"], 5);
         assert_eq!(listed[0]["action"]["runs_per_minute"], 30);
+
+        // Console commands share a server's allowance with staff.
+        for (chosen, expected) in [(None, 10), (Some(25), 25)] {
+            let mut input = json!({"operation":"menu.open",
+                "action":{"capability":CONSOLE}});
+            if let Some(runs) = chosen {
+                input["action"]["runs_per_minute"] = json!(runs);
+            }
+            let entry = host.change("menu.actions.approve", input).await.unwrap();
+            assert_eq!(entry["action"]["runs_per_minute"], expected);
+        }
         for (wait, runs) in [(0, 30), (3601, 30), (5, 0), (5, 601)] {
             let refused = host
                 .change("menu.actions.approve", approval(group, wait, runs))
