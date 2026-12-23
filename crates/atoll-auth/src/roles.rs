@@ -47,7 +47,12 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("viewer", &[]);
     add(
         "supporter",
-        &["support.read", "support.respond", "players.read"],
+        &[
+            "support.read",
+            "support.respond",
+            "support.notes",
+            "players.read",
+        ],
     );
     add(
         "moderator",
@@ -60,6 +65,10 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "players.read",
             "players.sessions",
             "moderation.assist",
+            "support.read",
+            "support.respond",
+            "support.assign",
+            "support.notes",
         ],
     );
     // Custom role names cannot contain dots. Adding a duty must never turn
@@ -136,6 +145,10 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "secrets.manage",
             "moderation.assist.manage",
             "moderation.staff",
+            "support.read",
+            "support.respond",
+            "support.assign",
+            "support.notes",
         ],
     );
 
@@ -271,7 +284,13 @@ mod tests {
         assert!(has("moderator", "moderation.sanction"));
         assert!(!has("supporter", "moderation.sanction"));
         assert!(has("supporter", "support.respond"));
-        assert!(!has("moderator", "support.respond"));
+        // Moderators take over what supporters cannot solve.
+        for grant in ["support.respond", "support.notes"] {
+            assert!(has("supporter", grant) && has("moderator", grant));
+        }
+        for role in ["supporter", "moderator", "admin", "owner"] {
+            assert_eq!(has(role, "support.assign"), role != "supporter");
+        }
         assert!(!has("moderator", "moderation.appeal"));
         assert!(!has("moderator", "moderation.permanent"));
         assert!(has("admin", "auth.admin"));

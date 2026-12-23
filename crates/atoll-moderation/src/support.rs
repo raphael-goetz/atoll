@@ -22,7 +22,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use atoll_store::{ReadTransaction, Record, Table, WriteTransaction};
+use atoll_store::{ReadTransaction, Record, Storage, Table, WriteTransaction};
 use atoll_types::{
     AccountId, ApiError, ErrorCode, NetworkId, OperationId, TicketId, Timestamp, players::PlayerRef,
 };
@@ -565,7 +565,8 @@ fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::new(ErrorCode::Conflict, message)
 }
 
-fn text(value: &str, max: usize) -> Result<String, ApiError> {
+/// Trimmed plain text of 1 to `max` characters, without line breaks.
+pub fn text(value: &str, max: usize) -> Result<String, ApiError> {
     let value = value.trim();
     if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
         return Err(ApiError::new(
@@ -1056,6 +1057,17 @@ pub fn reply(
     Ok(receipt(seq))
 }
 
+/// Check a note without storing it.
+pub fn inspect_note(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    id: TicketId,
+    body: &str,
+) -> Result<(), ApiError> {
+    text(body, MAX_NOTE)?;
+    load(tx, (network, id)).map(|_| ())
+}
+
 /// Add a private note in any state. The same key again changes nothing.
 pub fn note(
     tx: &mut impl WriteTransaction,
@@ -1235,6 +1247,28 @@ pub fn mine(
         state: ticket.state.into(),
         messages: shown(range(tx, (network, ticket.id), after, ticket.last)?),
     }))
+}
+
+/// Read the conversation for its player and record that they read it.
+pub fn open(
+    store: &impl Storage,
+    network: NetworkId,
+    player: PlayerRef,
+    limit: u64,
+) -> Result<Option<PlayerTicket>, ApiError> {
+    let (ticket, news) = store.read(|tx| {
+        let found = current(tx, network, player)?.map(|row| row.value);
+        let news = found.is_some_and(|ticket| ticket.player_read < ticket.last);
+        Ok((mine(tx, network, player, limit)?, news))
+    })?;
+    if let Some(ticket) = &ticket
+        && let Some(newest) = ticket.messages.last()
+        && news
+    {
+        let (id, seq) = (ticket.id, newest.seq);
+        store.write(|tx| Ok(acknowledge(tx, network, player, id, seq, true)?))?;
+    }
+    Ok(ticket)
 }
 
 /// Players with a staff message that has not reached them.

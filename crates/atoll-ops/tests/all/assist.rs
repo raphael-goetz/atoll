@@ -106,6 +106,9 @@ impl StaffAccounts for People {
     fn moderates(&self, _: NetworkId, _: AccountId) -> Result<bool, ApiError> {
         Ok(true)
     }
+    fn supports(&self, _: NetworkId, _: AccountId) -> Result<bool, ApiError> {
+        Ok(true)
+    }
 }
 
 struct Fixture {
