@@ -281,7 +281,9 @@ async fn chat_stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Resu
         .ok_or_else(|| ApiError::new(atoll_types::ErrorCode::Unavailable, "Chat unavailable"))?;
     let network = history.network();
     if ticket.principal.scope != format!("network:{network}") {
-        return Err(denied());
+        return Err(denied(
+            "This host streams the chat of another network. Select the network it runs.",
+        ));
     }
     let mut after = ticket.subscription.after;
     let mut announced = after;
