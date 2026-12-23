@@ -314,7 +314,9 @@ inside are told, and the next one has everything.
 
 The last save starts with a note in the store that names the session and its
 folder. Closing the session removes the note. If the save fails, or the process
-dies during it, the note stays and
+dies during it, the note stays. A world that does not close within 30 seconds
+when `atoll up` stops, for example because its engine stopped with players
+inside, gets the same note. Then
 
 - the project answers `unavailable` and is not taken over by a later start,
 - `atoll up` names the project and the folder of its world when it stops, and

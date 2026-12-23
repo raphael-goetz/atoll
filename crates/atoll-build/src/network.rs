@@ -424,7 +424,8 @@ impl BuildNetwork {
     /// # Errors
     ///
     /// The projects whose last save failed since this host started and that
-    /// nobody has given up, and those that are still open.
+    /// nobody has given up, and those that could not be closed in time. All of
+    /// them stay closed until [`MapStore::abandon_session`].
     pub async fn close(&self) -> Result<(), Vec<UnsavedProject>> {
         self.cancel_all();
         for _ in 0..60 {
@@ -437,6 +438,20 @@ impl BuildNetwork {
                 break;
             }
             sleep(Duration::from_millis(500)).await;
+        }
+        for (key, project) in self.known() {
+            let (map, branch) = (key.project.map, &key.project.branch);
+            match project.give_up().await {
+                Ok(None) => {}
+                Ok(Some(folder)) => {
+                    tracing::error!(%map, branch, folder, "a build world could not be closed in time");
+                    self.lost(&key);
+                }
+                Err(error) => {
+                    tracing::error!(%map, branch, %error, "a build world could not be given up");
+                    self.lost(&key);
+                }
+            }
         }
         let unsaved = self.unsaved().await;
         if unsaved.is_empty() {

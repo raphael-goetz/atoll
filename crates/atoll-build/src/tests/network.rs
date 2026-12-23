@@ -593,6 +593,31 @@ async fn a_failed_last_save_is_reported_and_waits_for_an_operator() -> Result {
     stage.close().await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_world_that_does_not_close_in_time_is_not_taken_over() -> Result {
+    let stage = Stage::new().await?;
+    let map = stage.fixture.create("Castle", Generator::Void)?;
+    let project = ProjectRef {
+        map,
+        branch: "main".into(),
+    };
+    // Whoever holds the engine keeps the world from closing.
+    let held = stage
+        .host
+        .project(&writer(), &project)?
+        .edit(writer())
+        .await?;
+    let folder = stage.session()?;
+    let lost = stage.host.close().await.unwrap_err();
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].folder, folder);
+    drop(held);
+    let stage = Stage::on(stage.kill().await).await?;
+    let builder = stage.crowd.join("Creator", writer());
+    stage.say(builder, "open Castle", "build.abandon").await?;
+    stage.close().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_save_keeps_the_world_open_and_survives_a_kill() -> Result {
     let stage = Stage::new().await?;

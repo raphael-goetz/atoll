@@ -382,6 +382,22 @@ impl Project {
         .await?
     }
 
+    /// Let go of a world that could not be closed in time, for example because
+    /// its engine stopped with players inside. Like a failed last save, it
+    /// waits for an operator. Returns the name of its folder.
+    pub(crate) async fn give_up(&self) -> Result<Option<String>> {
+        let mut state = self.state.lock().await;
+        let State::Live(session) = &*state else {
+            return Ok(None);
+        };
+        let maps = MapStore::new(self.config.store.clone());
+        let (workspace, folder) = (session.workspace.clone(), session.folder());
+        let name = folder.clone();
+        spawn_blocking(move || maps.begin_close(&workspace, &name)).await??;
+        *state = State::Failed;
+        Ok(Some(folder))
+    }
+
     /// Wait for a running save and return the session whose last save failed.
     pub(crate) async fn unsaved(&self) -> Result<Option<UnsavedSession>> {
         let state = self.state.lock().await;
