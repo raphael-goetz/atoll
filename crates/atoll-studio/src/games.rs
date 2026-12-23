@@ -356,7 +356,7 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
             });
         },
     );
-    let confirm = move |_| {
+    let confirm = move |()| {
         let Some(Review {
             operation,
             input,
@@ -397,7 +397,7 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
             }
         });
     };
-    let save = move |_| {
+    let save = move |()| {
         let built = form.read().input();
         match built {
             Ok(input) => plan.call((SCAFFOLD, "Write these entries", input)),

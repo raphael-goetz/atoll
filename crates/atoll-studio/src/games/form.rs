@@ -234,7 +234,7 @@ impl Form {
                 parts
                     .iter()
                     .flat_map(|part| {
-                        (0..3).map(|axis| {
+                        [0, 1, 2].map(|axis| {
                             let end = if *part == "at" { "" } else { part };
                             self.field(
                                 format!("/values/markers/{name}/{part}/{axis}"),
