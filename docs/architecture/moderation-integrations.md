@@ -43,8 +43,9 @@ A destination chooses its body with `format`:
 Discord destinations keep the signature headers, retries with backoff, the
 24-hour age limit, dead letters and pause-after-three-failures of every other
 destination. When a rate-limit answer (429) names a delay in
-`Retry-After`, the next attempt waits at least that long, up to the five
-minutes that are also the longest backoff.
+`Retry-After`, the next attempt of that delivery waits at least that long, up to
+the five minutes that are also the longest backoff. Other deliveries to the same
+destination are not held back.
 
 A Discord webhook URL contains its token. As with every destination, whatever
 its format, the address is sealed and shown only as scheme and host; see
@@ -81,12 +82,17 @@ is in [`players/discord.rs`](../../crates/atoll-auth/src/players/discord.rs).
 What is not proved: that both accounts belong to one person. Somebody who types
 another player's code links their own Discord account to that player. The code's
 message therefore tells the player to show it to nobody, and the player can see
-and remove the link in the game.
+and remove the link in the game. In the other direction, somebody can be talked
+into typing a stranger's code. The answer names the linked character, so they can
+[ask staff to remove the link](../guide/discord.md#what-is-not-proved); Discord
+has no command for it.
 
 Whoever controls the Discord application, or can change the saved key, can
 assert any Discord account. `discord.configure` therefore needs a signed-in
-staff session and the grant `discord.manage`. An installed verifier for other
-providers cannot assert a Discord account.
+staff session that holds the grant `discord.manage`, to plan and to apply. The
+grant cannot be delegated: API tokens, agents and characters that act for a staff
+account never have it. An installed verifier for other providers cannot assert a
+Discord account.
 
 ### The endpoint
 
@@ -100,32 +106,44 @@ nothing without a valid signature and runs nothing but the `/link` command.
 | Discord's test of the address | The expected answer to a ping |
 | Unknown, used, expired or foreign code | One message for all of them |
 | The Discord account already has a link in this network | Says so, before the code is looked at |
-| Linked | A confirmation |
+| Linked | A confirmation with the name of the character |
+| Over the limit of the Discord account | Says so at once, before the code is looked at |
 
-Only the person who typed the command sees the message. Answers to a command
+Only the person who typed the command sees the message. Answers about a code
 leave 250 milliseconds after the request arrived, or at the next multiple of
 that, so the time does not tell a used code from one that never existed.
 
 | Limit | Value |
 | --- | --- |
 | Body | 32 KiB, received within 3 seconds |
-| Requests per source address | 600 a minute, before the signature is checked |
-| Signed requests per network | 240 a minute |
+| Requests per source | 600 a minute, before the signature is checked. A source is an IPv4 address or the /64 of an IPv6 address. |
 | Commands per Discord account and network | 10 a minute |
+| Signed requests per network | 240 a minute. Commands over the limit of their account do not count. |
 
 Atoll never trusts forwarding headers. Behind a reverse proxy all requests share
-the proxy's address and so one budget; set a limit per client there.
+the proxy's address and so one budget, which unsigned requests can use up. Set a
+[limit per client at the proxy](../guide/discord.md#before-you-start). At most
+16,384 sources are counted at a time; while the table is full, new sources share
+one budget.
 
 ### What is stored
 
 | Stored | Not stored |
 | --- | --- |
 | The application's public key | A bot token, a client secret or any other Discord credential |
-| A keyed digest of an open code, with its player and expiry | The code |
+| A digest of an open code, with its player and expiry | The code |
 | The Discord account ID of a link, with its time | Discord names, avatars, servers, or the interaction itself |
 
-Audit rows and outbox facts name the operations `player.link.discord` and
-`player.unlink.discord` without the account ID. Export contains the link and
+The digest has no secret key. It hides the code from a casual reader of the
+store; a code is also useless after ten minutes or one use.
+
+`player.resolve` shows the full Discord account ID of a link to staff with
+`players.identity` (the role `duty.identity`, and the owner). In the game, the
+player sees its last four digits.
+
+Audit rows and outbox facts name the operations `player.link.discord` and, for
+the player's own command, `player.unlink.discord`. Removal by staff is recorded
+as `player.unlink`. None of them holds the account ID. Export contains the link and
 the expiry of an open code, erasure removes both, and retention deletes expired
 codes.
 

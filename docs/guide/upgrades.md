@@ -135,8 +135,14 @@ restoring the backup taken before the update.
 The operations `discord.link.request`, `discord.link.confirm` and
 `discord.link.remove` and the grant `discord.link` no longer exist. The role
 `integration.discord` holds no Discord grant any more; remove it from accounts
-and revoke tokens that were issued only for it. Webhooks to Discord keep
-working and need no change.
+and revoke tokens that were issued only for it. A custom role that names
+`discord.link` keeps its other grants and can be assigned and removed as before.
+Webhooks to Discord keep working and need no change.
+
+If you build your own host program with an external verifier that uses the
+provider name `discord`, its links stay as they are, but it can no longer add new
+ones: only the signed command does. Remove such links with `player.unlink` if you
+do not trust them.
 
 ### Before the upgrade: webhook addresses are no longer shown
 

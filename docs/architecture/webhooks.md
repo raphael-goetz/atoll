@@ -249,8 +249,8 @@ class. A missing status means the worker recorded no HTTP response.
 
 Any 2xx status succeeds. Other outcomes retry after five seconds, doubling
 each time, with up to 25 percent added jitter and a five-minute cap. If a 429
-answer names seconds in `Retry-After`, the worker waits at least that long, up
-to the same cap. The budget is eight attempts or 24 hours from occurrence, whichever comes first.
+answer names seconds in `Retry-After`, that delivery waits at least that long, up
+to the same cap; other deliveries to the destination go on. The budget is eight attempts or 24 hours from occurrence, whichever comes first.
 Exhaustion records a persistent failure and emits `webhook.delivery.failed`
 in the audit log and outbox. Three consecutive exhausted deliveries pause
 the destination and emit `webhook.destination.paused`. A paused destination
