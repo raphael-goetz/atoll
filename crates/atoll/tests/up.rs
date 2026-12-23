@@ -1682,15 +1682,20 @@ async fn an_idle_player_is_safe_and_an_uploaded_item_reaches_the_lobby() -> Resu
 }
 
 // CT-046 on a real network: a model from the asset library becomes a rig and a
-// mob, both reach the lobby with the release, and an operator spawns the mob.
-// The player sees it, hits two boxes of it and sees it die.
+// mob, both reach the servers with the release, and an operator spawns the mob.
+// The player sees it, hits two boxes of it, and sees it die and drop its item.
+// The bundled lobby has no floor, so the fight is on a flat server next to it.
 #[tokio::test]
-async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -> Result<()> {
+async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_for_its_drop() -> Result<()> {
     use atoll_testkit::InteractionChange;
+    use atoll_wire::{items::ItemPacket, sounds::SoundPacket};
 
     let data = tempfile::tempdir()?;
     let password = bootstrap(data.path(), true).await?;
-    let (network, ready) = Network::start(data.path(), true).await?;
+    // Room for a second server next to the lobby and its replacement.
+    let range = free_ports(21_900..22_000)?;
+    let (network, ready) =
+        Network::start_with_args(data.path(), true, &["--game-ports", &range]).await?;
     let scope = Scope::Network(ready.network_id);
     let staff = ready.studio(&password).await?.with_scope(scope);
     change(&staff, "kraken.schema.install_packs", json!({})).await?;
@@ -1732,7 +1737,7 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -
     let mob = json!({
         "model": rig["entry_id"],
         "drops": [{"item": fang["entry_id"], "min": 2, "max": 2, "chance": 1}],
-        "spawn_rules": [{"biome": "minecraft:plains", "min_light": 0, "max_light": 15,
+        "spawn_rules": [{"biome": "minecraft:desert", "min_light": 0, "max_light": 15,
                          "weight": 1}],
         "stats": {"max_health": 3, "movement_speed": 0, "attack_damage": 0},
         "hitboxes": [
@@ -1749,9 +1754,48 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -
     let review = json!({"draft_id": draft, "expected": 3});
     let submitted = change(&staff, "kraken.review.request", review).await?;
     let release = release_submission(&staff, &draft, &submitted).await?;
-    ready.serving_release(&staff, &release).await?;
+    let lobby = ready.serving_release(&staff, &release).await?;
 
-    let mut bot = Bot::connect(ready.public, collector("Hunter")).await?;
+    // The lobby never spawns mobs by itself, and its log tells an operator.
+    let target = json!({
+        "network_id": ready.network_id, "group_id": ready.group_id, "instance_id": lobby["id"]
+    });
+    timeout(WAIT, async {
+        loop {
+            let page = staff.read::<Value>("instance.logs", &target).await?.output;
+            let lines = page["lines"].as_array().cloned().unwrap_or_default();
+            if let Some(line) = lines
+                .iter()
+                .filter_map(|line| line["text"].as_str())
+                .find(|text| text.contains("natural spawning is off"))
+            {
+                println!("the log says: {line}");
+                return anyhow::Ok(());
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("waiting for the refused spawn rule in the log")??;
+
+    let ready = flat_server(&staff, ready, &release).await?;
+    let entry = json!({
+        "network_id": ready.network_id, "expected_revision": 0,
+        "policy": {"rules": [{"name": "ground", "group": ready.group_id}]},
+    });
+    change(&staff, "routing.policy.publish", entry).await?;
+    timeout(WAIT, async {
+        while status(data.path()).await?.routing_revision != 1 {
+            sleep(Duration::from_millis(100)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("waiting for the route to the flat server")??;
+
+    let mut options = collector("Hunter");
+    options.observe_sounds = true;
+    let mut bot = Bot::connect(ready.public, options).await?;
     ready.occupied(&staff).await?;
     let row = ready
         .until(&staff, "the player in the status", |row, _| {
@@ -1796,37 +1840,53 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -
         .await?;
     // Two points for the head and one for the body, each with a full charge.
     // The mob has three.
-    for pitch in [0., 30.] {
-        bot.look(0., pitch).await?;
-        sleep(Duration::from_secs(1)).await;
-        bot.attack(boxes[0]).await?;
-    }
-    let (mut gone, mut dropped) = (false, false);
-    let mut moved = None;
-    while !gone || !dropped {
-        let event = bot
-            .wait_for(
-                |event| {
-                    matches!(
-                        event,
-                        BotEvent::EntitiesRemoved(..)
-                            | BotEvent::Interaction(InteractionChange::Moved(..))
-                            | BotEvent::OtherSpawned { kind: "item", .. }
-                    )
-                },
-                WAIT,
-            )
-            .await
-            .with_context(|| format!("waiting for the death {gone} and the drop {dropped}"))?;
-        match event {
-            BotEvent::Interaction(InteractionChange::Moved(_, at)) => moved = Some(at),
-            BotEvent::EntitiesRemoved(ids) => gone |= boxes.iter().all(|id| ids.contains(id)),
-            // The bundled lobby has no floor where a player could stand to
-            // pick the item up.
-            _ => dropped = true,
+    bot.look(0., 0.).await?;
+    sleep(Duration::from_secs(1)).await;
+    bot.attack(boxes[0]).await?;
+    // The server also tries a view that arrives right after the click, so turn
+    // only when the first hit is heard.
+    bot.wait_for(
+        |event| {
+            matches!(event, BotEvent::Heard(SoundPacket::Play { name, .. })
+                if name == "minecraft:entity.generic.hurt")
+        },
+        WAIT,
+    )
+    .await
+    .context("waiting for the first hit")?;
+    bot.look(0., 30.).await?;
+    sleep(Duration::from_secs(1)).await;
+    bot.attack(boxes[0]).await?;
+    let (mut gone, mut dropped) = (false, None);
+    timeout(WAIT, async {
+        while !gone || dropped.is_none() {
+            match bot.events().recv().await? {
+                BotEvent::EntitiesRemoved(ids) => gone |= boxes.iter().all(|id| ids.contains(id)),
+                BotEvent::OtherSpawned { entity_id, kind } if kind == "item" => {
+                    dropped = Some(entity_id);
+                }
+                BotEvent::Disconnect { reason } => anyhow::bail!("disconnected: {reason}"),
+                _ => {}
+            }
         }
-    }
-    println!("two hits on two boxes killed the mob, and an item appeared, last move {moved:?}");
+        anyhow::Ok(())
+    })
+    .await
+    .with_context(|| format!("waiting for the death {gone} and the drop {dropped:?}"))??;
+    println!("two hits on two boxes killed the mob, and the item entity {dropped:?} appeared");
+    // It lies where the mob stood, and it is the drop of this mob.
+    bot.move_to(x, y, z + 2.).await?;
+    bot.wait_for(
+        |event| {
+            matches!(event, BotEvent::Item(ItemPacket::Slot { window: 0, stack: Some(stack), .. })
+                if stack.material == "minecraft:bone" && stack.count == 2
+                    && stack.component("minecraft:custom_data").is_some())
+        },
+        WAIT,
+    )
+    .await
+    .context("waiting for the drop in the inventory")?;
+    println!("the player picked up two fangs");
 
     // A second one goes without a fight.
     let _receipt = change(&staff, "mob.spawn", spawn).await?;
@@ -1858,30 +1918,56 @@ async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_in_the_lobby() -
     )
     .await
     .context("waiting for the removal")?;
-
-    // The lobby never spawns mobs by itself, and its log tells an operator.
-    let target = json!({
-        "network_id": ready.network_id, "group_id": ready.group_id, "instance_id": row["id"]
-    });
-    timeout(WAIT, async {
-        loop {
-            let page = staff.read::<Value>("instance.logs", &target).await?.output;
-            let lines = page["lines"].as_array().cloned().unwrap_or_default();
-            if let Some(line) = lines
-                .iter()
-                .filter_map(|line| line["text"].as_str())
-                .find(|text| text.contains("natural spawning is off"))
-            {
-                println!("the log says: {line}");
-                return anyhow::Ok(());
-            }
-            sleep(Duration::from_millis(250)).await;
-        }
-    })
-    .await
-    .context("waiting for the refused spawn rule in the log")??;
     bot.disconnect().await?;
     network.shutdown().await
+}
+
+/// A free block of five ports in this range, as `--game-ports` takes it. Stay
+/// below the ephemeral ports of Linux and macOS, or a listener of another test
+/// could take a port of this block at any time.
+fn free_ports(range: std::ops::Range<u16>) -> Result<String> {
+    let first = range
+        .step_by(5)
+        .find(|first| {
+            (*first..first + 5)
+                .all(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
+        })
+        .context("no free block of ports")?;
+    Ok(format!("{first}-{}", first + 4))
+}
+
+/// Start a group of one flat development server with this release. It runs the
+/// lobby's bundled runtime under another distro.
+async fn flat_server(staff: &Client, ready: Ready, release: &str) -> Result<Ready> {
+    let network = json!(ready.network_id);
+    let id = json!({"network_id": network});
+    let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
+    let revisions = templates[0]["revisions"].as_object();
+    let mut manifest = revisions
+        .and_then(|all| all.values().find(|m| m["content_release"] == release))
+        .context("no lobby revision with the release")?
+        .clone();
+    manifest["distro"] = json!("dev");
+    manifest["world"] = json!("writable");
+    let input = json!({"network_id": network, "name": "field"});
+    let template = replanned(staff, "template.create", input).await?;
+    let input = json!({"network_id": network, "template_id": template["id"], "manifest": manifest});
+    replanned(staff, "template.publish", input).await?;
+    let input = json!({
+        "network_id": network, "name": "field", "environment": "dev", "kind": "dev",
+        "template_id": template["id"], "revision": 1, "policy": {"fixed": {"replicas": 1}},
+    });
+    let group = replanned(staff, "group.create", input).await?;
+    let server = Ready {
+        group_id: serde_json::from_value(group["id"].clone())?,
+        ..ready
+    };
+    server
+        .until(staff, "the flat server", |row, _| {
+            row["phase"] == "ready" && row["runtime"]["release"] == release
+        })
+        .await?;
+    Ok(server)
 }
 
 fn item_model(name: &str) -> String {
@@ -2253,17 +2339,7 @@ async fn a_restart_in_the_middle_of_a_content_rollout_recovers_and_finishes_it()
 async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let password = bootstrap(dir.path(), true).await?;
-    // Stay below the ephemeral ports of Linux and macOS, or a listener of
-    // another test could take a port of this block at any time.
-    let first = (21_100_u16..21_200)
-        .step_by(5)
-        .find(|first| {
-            (*first..first + 5)
-                .all(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
-        })
-        .context("no free block of ports")?;
-    let last = first + 4;
-    let range = format!("{first}-{last}");
+    let range = free_ports(21_100..21_200)?;
     let (network, ready) =
         Network::start_with_args(dir.path(), true, &["--game-ports", &range]).await?;
     let staff = ready
@@ -2274,7 +2350,8 @@ async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() 
     let nodes = staff.read::<Vec<Value>>("node.list", &id).await?.output;
     // The two ports of the first start stay, because the lobby holds one.
     let ports = nodes[0]["ports"].as_array().context("no ports")?;
-    let added = json!({"first": first, "last": last});
+    let (first, last) = range.split_once('-').context("no range")?;
+    let added = json!({"first": first.parse::<u16>()?, "last": last.parse::<u16>()?});
     ensure!(ports.len() == 3 && ports.contains(&added), "{ports:?}");
 
     change(&staff, "kraken.schema.install_builtins", json!({})).await?;
