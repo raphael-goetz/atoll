@@ -96916,7 +96916,7 @@
     },
     "/v1/operations/moderation.assist.configure": {
       "post": {
-        "description": "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence, which is withdrawn when the address of the provider changes. Turning it on clears an automatic pause after a spent budget or a provider failure.",
+        "description": "Off by default. Uses the provider, key and budgets set with assistant.configure. A remote provider also needs allow_remote_evidence, which is withdrawn when the address or kind of the provider changes. Turning it on clears an automatic pause after a spent budget or a provider failure.",
         "operationId": "moderation.assist.configure",
         "parameters": [
           {

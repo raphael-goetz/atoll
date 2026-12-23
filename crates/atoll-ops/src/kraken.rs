@@ -19,7 +19,7 @@ use crate::{
 };
 
 pub(super) const READ: &str = "content.read";
-const EDIT: &str = "cms.write";
+pub(super) const EDIT: &str = "cms.write";
 const REVIEW: &str = "cms.review";
 const PUBLISH: &str = "content.publish";
 const AUDIT: &str = "audit.read";

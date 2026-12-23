@@ -265,6 +265,7 @@ fn definition<T: schemars::JsonSchema>(id: &str, label: &str) -> Schema {
     schema
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn pack_schemas() -> [Schema; 5] {
     [
         item_schema(),
@@ -278,7 +279,8 @@ pub(crate) fn pack_schemas() -> [Schema; 5] {
 /// Does a stored built-in schema have the fields this build installs? A
 /// network may still hold an earlier definition under the same version. The
 /// bindings, actions and groups are left out, as a network may customise
-/// them. Any other schema family counts as current.
+/// them, and so are descriptions, which change no field. Any other schema
+/// family counts as current.
 pub fn is_current(stored: &Schema) -> bool {
     let mut installed = BindingCatalog::default().schemas();
     let Some(installed) = installed.iter_mut().find(|s| s.id == stored.id) else {
@@ -291,8 +293,30 @@ pub fn is_current(stored: &Schema) -> bool {
                 body.remove(key);
             }
         }
+        strip_descriptions(&mut schema.json_schema);
     }
     *installed == stored
+}
+
+/// Remove the `description` annotation of a schema and everything below it.
+/// A field that is called `description` stays, and so does literal data.
+fn strip_descriptions(schema: &mut Json) {
+    match schema {
+        Json::Array(schemas) => schemas.iter_mut().for_each(strip_descriptions),
+        Json::Object(keywords) => {
+            keywords.remove("description");
+            for (keyword, value) in keywords {
+                match (keyword.as_str(), value) {
+                    ("properties" | "patternProperties" | "$defs", Json::Object(named)) => {
+                        named.values_mut().for_each(strip_descriptions);
+                    }
+                    ("default" | "const" | "enum" | "examples", _) => {}
+                    (_, value) => strip_descriptions(value),
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn mob_schema() -> Schema {
