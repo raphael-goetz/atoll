@@ -399,12 +399,9 @@ pub(crate) fn DiscordForm(
                     }
                 }
                 TextField { id: "integrations-discord-key", label: "Application public key", value: typed(),
-                    autocomplete: "off".to_string(), disabled: busy,
+                    autocomplete: "off".to_string(), disabled: busy, error: invalid().map(str::to_owned),
                     hint: "Discord Developer Portal, your application, General Information. Atoll needs no bot token.".to_string(),
                     on_edit: move |value| typed.set(value) }
-                if let Some(message) = invalid() {
-                    p { class: "ui-caption", role: "alert", "{message}" }
-                }
                 div { class: "ui-row",
                     Button { id: "integrations-discord-save", label: "Review key", disabled: busy,
                         on_press: move |_| match key_input(&typed.peek()) {
