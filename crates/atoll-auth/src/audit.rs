@@ -5,7 +5,7 @@ use atoll_ops::{
     audit::{AuditQuery, AuditRow},
 };
 use atoll_store::{ReadTransaction, Table, WriteTransaction, WriteTx};
-use atoll_types::{AccountId, ApiError, Cursor, ErrorCode, Page, players::PlayerRef};
+use atoll_types::{AccountId, ApiError, Cursor, ErrorCode, NetworkId, Page, players::PlayerRef};
 
 const HEAD: Table<(), u64> = Table::new("auth.audit_head", 1);
 pub(crate) const ROWS: Table<u64, AuditRow> = Table::new("auth.audit_rows", 1);
@@ -21,7 +21,12 @@ const SCAN_BUDGET: u64 = 512;
 pub(crate) fn append(tx: &mut WriteTx, mut row: AuditRow) -> Result<(), ApiError> {
     // Apply the same rule to committed player requests, rejected calls and
     // reads. A network-scoped player reference must remain erasable.
-    if row.kind == PrincipalKind::Local && row.actor.parse::<AccountId>().is_err() {
+    // The actor of a menu click names a network, not a person, so it stays.
+    let menu = row.actor.split_once(':');
+    let menu = menu.is_some_and(|(name, network)| {
+        name == crate::players::menus::ACTOR && network.parse::<NetworkId>().is_ok()
+    });
+    if row.kind == PrincipalKind::Local && !menu && row.actor.parse::<AccountId>().is_err() {
         row.delegation = None;
         row.actor = if row.actor.starts_with(PlayerRef::PREFIX) {
             "player".into()

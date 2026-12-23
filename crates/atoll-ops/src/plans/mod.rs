@@ -112,6 +112,26 @@ fn purge(tx: &mut WriteTx, id: PlanId) -> Result<(), ApiError> {
     batch::expire(tx, id)
 }
 
+/// Forget a plan that its owner will not apply, so it no longer counts against
+/// the limit of pending plans. An applied or unknown plan changes nothing.
+pub fn discard_plan(ctx: &Context, id: PlanId) -> Result<(), ApiError> {
+    Ok(ctx.service::<WriteServices>()?.store.write(|tx| {
+        let Some(review) = tx.get(REVIEWS, &id)?.map(|row| row.value) else {
+            return Ok(());
+        };
+        if review.owner != owner(&ctx.principal)? {
+            return Err(missing().into());
+        }
+        purge(tx, id)?;
+        let subject = ctx.principal.id.as_str();
+        if let Some(mut index) = tx.get(INDEX, subject)? {
+            index.value.retain(|(plan, _)| *plan != id);
+            tx.put(INDEX, subject, &index.value, Some(index.version))?;
+        }
+        Ok(())
+    })?)
+}
+
 pub(crate) struct Expired {
     plans: std::collections::BTreeSet<PlanId>,
     actors: Vec<String>,

@@ -10,12 +10,13 @@ use std::collections::BTreeMap;
 
 use atoll_store::ReadTransaction;
 use atoll_types::{
-    ApiError, ContentId, GroupId, InstanceId, NetworkId, NodeId, PlayerId, ReleaseId, Timestamp,
+    ApiError, ContentId, ErrorCode, GroupId, InstanceId, NetworkId, NodeId, PlayerId, ReleaseId,
+    Timestamp,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Boundary, Intent, repository::Snapshot};
+use crate::{Boundary, GroupKind, Intent, repository::Snapshot};
 
 /// Directory below a server's data directory with one file per click.
 pub const CLICKS_DIR: &str = "clicks";
@@ -62,8 +63,14 @@ pub enum ClickOutcome {
     Full,
     /// The destination does not exist, does not run or refuses the player.
     Unavailable,
+    /// The destination has a queue, which a click does not bypass.
+    Queued,
     /// No operator approved this operation with these parameters.
     NotApproved,
+    /// The same player ran this operation a moment ago.
+    TooSoon,
+    /// The players of the network ran this operation too often.
+    Busy,
     /// The operation was refused or failed. The audit log has the reason.
     Failed,
     /// Too old, or the player or the release was gone. Nothing happened.
@@ -181,6 +188,74 @@ pub fn live_instances(
         });
     }
     Ok((running, groups))
+}
+
+/// What an author has to know about the group behind a route.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RouteTarget {
+    /// Name of the group.
+    pub name: String,
+    /// Its role.
+    pub kind: GroupKind,
+    /// Its environment. A menu moves players within one environment only.
+    pub environment: String,
+}
+
+/// Every group of the network. Empty for a network without deployments.
+pub fn route_targets(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<BTreeMap<GroupId, RouteTarget>, ApiError> {
+    let state = match Snapshot::load(tx, network) {
+        Ok(state) => state,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(error),
+    };
+    let groups = state.desired.groups.iter();
+    Ok(groups
+        .map(|(id, group)| {
+            let target = RouteTarget {
+                name: group.name.clone(),
+                kind: group.kind,
+                environment: group.environment.clone(),
+            };
+            (*id, target)
+        })
+        .collect())
+}
+
+/// Whether a menu may send players to a group of this kind. Building and
+/// development servers are for staff, and nobody plays on a proxy or in limbo.
+pub fn takes_menu_transfers(kind: GroupKind) -> bool {
+    match kind {
+        GroupKind::Lobby | GroupKind::Game | GroupKind::Arena | GroupKind::Survival => true,
+        GroupKind::Proxy | GroupKind::Limbo | GroupKind::Build | GroupKind::Dev => false,
+    }
+}
+
+/// Why a click on a server of `from` moves nobody to `to`, whatever the
+/// routing policy says. The routing rules are checked after this.
+pub fn refused_transfer(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    from: GroupId,
+    to: GroupId,
+) -> Result<Option<ClickOutcome>, ApiError> {
+    let groups = route_targets(tx, network)?;
+    let allowed = match (groups.get(&from), groups.get(&to)) {
+        (Some(from), Some(to)) => {
+            takes_menu_transfers(to.kind) && from.environment == to.environment
+        }
+        _ => false,
+    };
+    if !allowed {
+        return Ok(Some(ClickOutcome::Unavailable));
+    }
+    let rooms = crate::queues::settings(tx, network)?.policy.rooms;
+    Ok(rooms
+        .iter()
+        .any(|room| room.group == to)
+        .then_some(ClickOutcome::Queued))
 }
 
 /// The place of every waiting player in the network's queues.

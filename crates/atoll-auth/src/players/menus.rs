@@ -14,8 +14,8 @@
 //! this process started is refused, so a restart cannot run one twice.
 
 use std::{
-    collections::BTreeMap,
-    sync::{Mutex, MutexGuard, PoisonError},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -28,17 +28,18 @@ use atoll_kraken::{
     builtin::{Action, MENU, Menu, NETWORK_SETTINGS, NetworkSettings, Parameter, Values},
 };
 use atoll_ops::{
-    Call, Context, Mode, Mutation, Operation, Plan, Preview, Principal, PrincipalKind,
-    ReadOperation, RegistrationError, Registry, Risk,
+    Call, Changes, Context, Impact, Mode, Mutation, Operation, Plan, PlanId, Preview, Principal,
+    PrincipalKind, ReadOperation, RegistrationError, Registry, Risk,
     audit::AuditRequest,
-    control::{NODE_ASSIGNMENTS, NODE_LIVE},
+    control::{MENU_ACTIONS_APPROVE, NODE_ASSIGNMENTS, NODE_LIVE},
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, ErrorCode, GroupId, InstanceId, NetworkId, ReleaseId, Timestamp,
+    ApiError, ErrorCode, GroupId, InstanceId, NetworkId, PlayerId, ReleaseId, Timestamp,
     players::{PlayerRef, SessionEpoch},
     social::MoveOutcome,
 };
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -50,16 +51,27 @@ use crate::{Authenticator, Service, forbidden, invalid};
 /// Operations that players may start with a click, by network and name.
 const APPROVED: Table<(NetworkId, String), ApprovedAction> =
     Table::new("control.menu_operations", 1);
-/// Subject of every operation that a click runs.
+/// Start of the subject of every operation that a click runs. The network's ID
+/// follows after a colon, so no network uses up what another may have pending.
 pub const ACTOR: &str = "menu-actions";
 /// Grants an operator may lend to menu clicks. Everything that changes
 /// accounts, content, policy or money needs a member of staff.
 const LENDABLE: [&str; 2] = ["instance.console", "network.scale"];
 /// How long an ended click keeps its answer.
 const ANSWERED: Duration = Duration::from_secs(60);
-/// Longest time for one move or operation.
+/// Longest time for one move.
 const RUNNING: Duration = Duration::from_secs(20);
+/// Longest time for one operation. Each network runs one after the other, so
+/// this stays well below the lifetime of the clicks that wait behind it.
+const OPERATING: Duration = Duration::from_secs(3);
+/// The span for which an approval's limit for all players counts.
+const MINUTE: Duration = Duration::from_secs(60);
+/// Longest waiting time per player. The times live in memory only.
+const MAX_WAIT_SECONDS: u32 = 3600;
+const MAX_RUNS: u32 = 600;
 const MAX_APPROVED: usize = 64;
+/// How long the nodes of a network share one reading of its players.
+const SHARED: Duration = Duration::from_secs(1);
 
 type Key = (InstanceId, u64, u64);
 
@@ -86,9 +98,26 @@ struct Row {
     since: Instant,
 }
 
+/// When one approved operation ran.
+#[derive(Default)]
+struct Runs {
+    recent: VecDeque<Instant>,
+    players: BTreeMap<PlayerId, Instant>,
+}
+
+/// The players of one network, read once for all of its nodes.
+struct Players {
+    read: Instant,
+    /// Everyone online and their server.
+    online: Vec<(PlayerId, InstanceId)>,
+    queue: BTreeMap<PlayerId, u32>,
+}
+
 /// The clicks in progress of every network of this process.
 pub struct Clicks {
+    players: Mutex<BTreeMap<NetworkId, Arc<Players>>>,
     started: Timestamp,
+    runs: Mutex<BTreeMap<(NetworkId, String), Runs>>,
     rows: Mutex<BTreeMap<Key, Row>>,
     changed: watch::Sender<()>,
 }
@@ -96,7 +125,9 @@ pub struct Clicks {
 impl Default for Clicks {
     fn default() -> Self {
         Self {
+            players: Mutex::default(),
             started: Timestamp::now(),
+            runs: Mutex::default(),
             rows: Mutex::default(),
             changed: watch::Sender::new(()),
         }
@@ -106,6 +137,36 @@ impl Default for Clicks {
 impl Clicks {
     fn lock(&self) -> MutexGuard<'_, BTreeMap<Key, Row>> {
         self.rows.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the approval's limits allow this player another run now.
+    fn limited(
+        &self,
+        key: &(NetworkId, String),
+        player: PlayerId,
+        limits: &ApprovedAction,
+    ) -> Option<ClickOutcome> {
+        let mut all = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let runs = all.get_mut(key)?;
+        let wait = Duration::from_secs(limits.player_wait_seconds.into());
+        runs.players.retain(|_, at| at.elapsed() < wait);
+        runs.recent.retain(|at| at.elapsed() < MINUTE);
+        if runs.players.contains_key(&player) {
+            Some(ClickOutcome::TooSoon)
+        } else if runs.recent.len() >= limits.runs_per_minute as usize {
+            Some(ClickOutcome::Busy)
+        } else {
+            None
+        }
+    }
+
+    /// Count a run before it starts, however it ends.
+    fn count(&self, key: (NetworkId, String), player: PlayerId) {
+        let now = Instant::now();
+        let mut all = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let runs = all.entry(key).or_default();
+        runs.recent.push_back(now);
+        runs.players.insert(player, now);
     }
 
     fn known(&self, key: Key) -> bool {
@@ -163,28 +224,29 @@ impl Clicks {
         true
     }
 
-    /// The next click of each player, once the earlier ones have ended.
+    /// The next click of each player, once the earlier ones have ended. The
+    /// click that waits longest comes first.
     fn next(&self) -> Vec<(Key, NetworkId, ReleaseId, GroupId, MenuClick, Task)> {
         self.sweep();
         let rows = self.lock();
-        let mut seen = std::collections::BTreeSet::new();
-        rows.iter()
+        let mut seen = BTreeSet::new();
+        let mut next: Vec<_> = rows
+            .iter()
             .filter(|(_, row)| !matches!(row.state, State::Ended(_)))
             // Keys sort by server and sequence, so the first is the oldest.
             .filter(|(key, row)| seen.insert((key.0, row.click.player)))
             .filter(|(_, row)| row.state == State::Waiting)
             .filter_map(|(key, row)| {
                 let task = row.task.clone()?;
+                let click = row.click.clone();
                 Some((
-                    *key,
-                    row.network,
-                    row.release,
-                    row.group,
-                    row.click.clone(),
-                    task,
+                    row.since,
+                    (*key, row.network, row.release, row.group, click, task),
                 ))
             })
-            .collect()
+            .collect();
+        next.sort_by_key(|(since, _)| *since);
+        next.into_iter().map(|(_, click)| click).collect()
     }
 
     fn answers(&self, instance: InstanceId, generation: u64) -> Vec<ClickAnswer> {
@@ -298,19 +360,17 @@ impl Authenticator {
     fn live(&self, scope: Boundary, input: &LiveExchange) -> Result<Vec<LiveValues>, ApiError> {
         let now = Timestamp::now();
         let network = input.network_id;
-        let (running, groups, mut queue, live) = self.store.read(|tx| {
-            let (running, groups) =
-                atoll_control::live_instances(tx, scope, network, input.node_id)?;
-            let mut live = Vec::new();
-            tx.visit(LIVE, |subject: Subject, row| {
-                if subject.network == network {
-                    live.push((subject.player, row.value.destination.backend));
-                }
-                Ok(())
-            })?;
-            let queue = atoll_control::queue_ranks(tx, network, now)?;
-            Ok((running, groups, queue, live))
+        // This checks the node before anything else is read.
+        let (running, groups) = self.store.read(|tx| {
+            Ok(atoll_control::live_instances(
+                tx,
+                scope,
+                network,
+                input.node_id,
+            )?)
         })?;
+        let players = self.network_players(network, now)?;
+        let live = &players.online;
         let cms = Kraken::new(self.store.clone(), network);
         for click in &input.clicks {
             let key = (click.instance_id, click.generation, click.sequence);
@@ -364,7 +424,7 @@ impl Authenticator {
                 queue: live
                     .iter()
                     .filter(|(_, at)| *at == server.id)
-                    .filter_map(|(player, _)| queue.remove_entry(player))
+                    .filter_map(|(player, _)| players.queue.get(player).map(|n| (*player, *n)))
                     .collect(),
                 answers: self.clicks.answers(server.id, server.generation),
                 instance_id: server.id,
@@ -373,6 +433,42 @@ impl Authenticator {
                 group: server.group,
             })
             .collect())
+    }
+
+    /// Reading them visits every session of the store, so the nodes of one
+    /// network share the result for a second.
+    fn network_players(
+        &self,
+        network: NetworkId,
+        now: Timestamp,
+    ) -> Result<Arc<Players>, ApiError> {
+        let mut shared = self
+            .clicks
+            .players
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        shared.retain(|_, players| players.read.elapsed() < SHARED);
+        if let Some(players) = shared.get(&network) {
+            return Ok(players.clone());
+        }
+        let read = Instant::now();
+        let (online, queue) = self.store.read(|tx| {
+            let mut online = Vec::new();
+            tx.visit(LIVE, |subject: Subject, row| {
+                if subject.network == network {
+                    online.push((subject.player, row.value.destination.backend));
+                }
+                Ok(())
+            })?;
+            Ok((online, atoll_control::queue_ranks(tx, network, now)?))
+        })?;
+        let players = Arc::new(Players {
+            read,
+            online,
+            queue,
+        });
+        shared.insert(network, players.clone());
+        Ok(players)
     }
 
     /// Wait up to two seconds for a click that may need work.
@@ -405,6 +501,16 @@ impl Authenticator {
             }
             if target == group {
                 self.clicks.end(key, ClickOutcome::AlreadyThere);
+                continue;
+            }
+            // Routing trusts a request that names a group. A menu's author is
+            // not trusted to name every one.
+            let refused = self
+                .store
+                .read(|tx| Ok(atoll_control::refused_transfer(tx, network, group, target)?))?;
+            if let Some(outcome) = refused {
+                tracing::info!(menu = %click.menu, group = %target, ?outcome, "menu transfer refused");
+                self.clicks.end(key, outcome);
             } else if self.clicks.take(key) {
                 moves.push(MenuMove {
                     instance: key.0,
@@ -457,19 +563,21 @@ impl Authenticator {
     }
 }
 
-/// Run approved operations for clicks until the host stops. One at a time, so
-/// the order of the clicks is kept.
+/// Run approved operations for clicks until the host stops. Every network has
+/// its own turn: one operation at a time, in the order of the clicks. A slow
+/// one delays only its own network, and that for at most three seconds.
 pub async fn run_clicks(registry: &Registry, auth: Authenticator) {
+    let mut busy = BTreeSet::new();
+    let mut running = FuturesUnordered::new();
     loop {
-        let mut worked = false;
         for (key, network, release, group, click, task) in auth.clicks.next() {
             let Task::Run { operation, values } = task else {
                 continue;
             };
-            if !auth.clicks.take(key) {
+            if busy.contains(&network) || !auth.clicks.take(key) {
                 continue;
             }
-            worked = true;
+            busy.insert(network);
             let job = Job {
                 network,
                 release,
@@ -477,22 +585,26 @@ pub async fn run_clicks(registry: &Registry, auth: Authenticator) {
                 click,
                 operation,
                 values,
+                until: Instant::now() + OPERATING,
+                pending: Mutex::default(),
             };
-            let run = tokio::time::timeout(RUNNING, job.run(registry, &auth));
-            let outcome = match run.await {
-                Ok(Ok(outcome)) => outcome,
-                Ok(Err(error)) => {
-                    tracing::warn!(code = ?error.code, operation = %job.operation, menu = %job.click.menu, "operation of a menu click failed");
-                    ClickOutcome::Failed
-                }
-                Err(_) => ClickOutcome::Failed,
-            };
-            auth.clicks.end(key, outcome);
+            let auth = &auth;
+            running.push(async move {
+                let outcome = job.finish(registry, auth).await;
+                auth.clicks.end(key, outcome);
+                network
+            });
         }
-        if !worked {
+        let more = async {
             // A waiting move keeps the list filled, so do not spin on it.
             tokio::time::sleep(Duration::from_millis(50)).await;
             auth.wait_for_clicks().await;
+        };
+        tokio::select! {
+            Some(network) = running.next() => {
+                busy.remove(&network);
+            }
+            () = more => {}
         }
     }
 }
@@ -504,9 +616,53 @@ struct Job {
     click: MenuClick,
     operation: String,
     values: Values,
+    /// Nothing is written after this moment.
+    until: Instant,
+    /// The plan that is stored and not applied yet.
+    pending: Mutex<Option<PlanId>>,
 }
 
 impl Job {
+    /// Run the operation and leave no unused plan behind.
+    async fn finish(&self, registry: &Registry, auth: &Authenticator) -> ClickOutcome {
+        let run = tokio::time::timeout_at(self.until.into(), self.run(registry, auth));
+        let outcome = match run.await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(error)) => {
+                tracing::warn!(code = ?error.code, operation = %self.operation, menu = %self.click.menu, "operation of a menu click failed");
+                ClickOutcome::Failed
+            }
+            Err(_) => {
+                tracing::warn!(operation = %self.operation, menu = %self.click.menu, "operation of a menu click took too long");
+                ClickOutcome::Failed
+            }
+        };
+        self.forget(auth).await;
+        outcome
+    }
+
+    /// Unused plans count against the network's limit until they expire.
+    async fn forget(&self, auth: &Authenticator) {
+        let plan = self.stored().take();
+        let Some(plan) = plan else { return };
+        let ctx = self.context(auth, None);
+        let discard = move || atoll_ops::discard_plan(&ctx, plan);
+        if !matches!(tokio::task::spawn_blocking(discard).await, Ok(Ok(()))) {
+            tracing::warn!(operation = %self.operation, "unused plan of a menu click not removed");
+        }
+    }
+
+    fn stored(&self) -> MutexGuard<'_, Option<PlanId>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn context(&self, auth: &Authenticator, grant: Option<&str>) -> Context {
+        let actor = format!("{ACTOR}:{}", self.network);
+        let mut principal = Principal::new(actor, grant.map(str::to_owned));
+        principal.scope = format!("network:{}", self.network);
+        auth.context(principal)
+    }
+
     async fn run(
         &self,
         registry: &Registry,
@@ -540,11 +696,13 @@ impl Job {
         {
             return Ok(ClickOutcome::NotApproved);
         }
-        let mut principal = Principal::new(ACTOR, [approved.capability.clone()]);
-        principal.scope = format!("network:{network}");
-        let base = auth.context(principal);
+        let limit = (network, self.operation.clone());
+        if let Some(refused) = auth.clicks.limited(&limit, self.click.player, &approved) {
+            return Ok(refused);
+        }
+        let base = self.context(auth, Some(&approved.capability));
         let context = || {
-            base.fresh().with_audit_request(AuditRequest {
+            let mut ctx = base.fresh().with_audit_request(AuditRequest {
                 surface: "menu".into(),
                 tool: "menu.click".into(),
                 mode: Mode::Apply,
@@ -553,30 +711,54 @@ impl Job {
                     "page": self.click.page, "slot": self.click.slot,
                     "instance": self.click.instance_id,
                 }),
-            })
+            });
+            ctx.deadline = self.until;
+            ctx
         };
+        let decode = |_| ApiError::new(ErrorCode::Internal, "Invalid menu plan");
+        let mut call = Call {
+            input: self.input(&approved),
+            mode: Mode::DryRun,
+            plan_id: None,
+        };
+        // A dry run stores nothing, so a click that is refused here costs
+        // neither a plan nor a place in the console queue.
+        let impact = registry
+            .dispatch(&context(), &self.operation, call.clone())
+            .await?;
+        let impact: Impact = serde_json::from_value(impact).map_err(decode)?;
+        if !impact.approvals.is_empty() {
+            // Somebody has to confirm this. A click is no confirmation.
+            return Ok(ClickOutcome::NotApproved);
+        }
+        auth.clicks.count(limit, self.click.player);
         let mut attempts = 0;
         loop {
-            let mut call = Call {
-                input: self.input(&approved),
-                mode: Mode::Plan,
-                plan_id: None,
-            };
+            call.mode = Mode::Plan;
+            call.plan_id = None;
             let plan = registry
                 .dispatch(&context(), &self.operation, call.clone())
                 .await?;
-            let plan: Plan = serde_json::from_value(plan)
-                .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid menu plan"))?;
+            let plan: Plan = serde_json::from_value(plan).map_err(decode)?;
+            *self.stored() = Some(plan.plan_id);
             if !plan.impact.approvals.is_empty() {
-                // Somebody has to confirm this. A click is no confirmation.
                 return Ok(ClickOutcome::NotApproved);
             }
             call.mode = Mode::Apply;
             call.plan_id = Some(plan.plan_id);
-            match registry.dispatch(&context(), &self.operation, call).await {
-                Ok(_) => return Ok(ClickOutcome::Done),
+            match registry
+                .dispatch(&context(), &self.operation, call.clone())
+                .await
+            {
+                Ok(_) => {
+                    self.stored().take();
+                    return Ok(ClickOutcome::Done);
+                }
                 // Another change came first, so nothing was applied.
-                Err(error) if error.code == ErrorCode::Conflict && attempts < 2 => attempts += 1,
+                Err(error) if error.code == ErrorCode::Conflict && attempts < 2 => {
+                    self.forget(auth).await;
+                    attempts += 1;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -640,6 +822,22 @@ pub struct ApprovedAction {
     /// Fields the menu entry chooses, each within these limits.
     #[serde(default)]
     parameters: BTreeMap<String, Parameter>,
+    /// Seconds before the same player can run this operation again.
+    #[serde(default = "player_wait_seconds")]
+    #[schemars(range(min = 1, max = 3600))]
+    player_wait_seconds: u32,
+    /// Runs by all players of the network together within one minute.
+    #[serde(default = "runs_per_minute")]
+    #[schemars(range(min = 1, max = 600))]
+    runs_per_minute: u32,
+}
+
+fn player_wait_seconds() -> u32 {
+    5
+}
+
+fn runs_per_minute() -> u32 {
+    30
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -692,7 +890,7 @@ impl Operation for ListActions {
     type Output = Vec<Entry>;
     const NAME: &'static str = "menu.actions.list";
     const SUMMARY: &'static str = "List the operations that players may start with a menu click";
-    const DESCRIPTION: &'static str = "Shows each approved operation with its fixed values, the values taken from the click and the limits of the values a menu entry chooses.";
+    const DESCRIPTION: &'static str = "Shows each approved operation with its fixed values, the values taken from the click, the limits of the values a menu entry chooses, the waiting time per player and the runs per minute for the whole network.";
     const CAPABILITY: &'static str = "network.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -711,9 +909,9 @@ impl ReadOperation for ListActions {
 impl Operation for ApproveAction {
     type Input = Approve;
     type Output = Entry;
-    const NAME: &'static str = "menu.actions.approve";
+    const NAME: &'static str = MENU_ACTIONS_APPROVE;
     const SUMMARY: &'static str = "Let players start one operation with a menu click";
-    const DESCRIPTION: &'static str = "The operation then runs with only its own grant for every player who may click a menu entry that names it, until it is revoked. The approving account must hold that grant. Operations that change accounts, content or policy, run console text or need a confirmation cannot be approved.";
+    const DESCRIPTION: &'static str = "The operation then runs with only its own grant for every player who can open a menu with an entry that names it, until it is revoked. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute.";
     const CAPABILITY: &'static str = "network.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
@@ -744,11 +942,77 @@ impl Approve {
                 "Give each field one source, with at most 32 fields and 16 parameters",
             ));
         }
+        if !(1..=MAX_WAIT_SECONDS).contains(&action.player_wait_seconds)
+            || !(1..=MAX_RUNS).contains(&action.runs_per_minute)
+        {
+            return Err(invalid(
+                "Choose 1 to 3600 seconds per player and 1 to 600 runs a minute",
+            ));
+        }
+        self.check_registered(ctx)?;
         if serde_json::to_vec(&action.fixed).map_or(true, |bytes| bytes.len() > 8192) {
             return Err(invalid("Fix at most 8 KiB of values"));
         }
         Ok(())
     }
+}
+
+impl Approve {
+    /// Refuse an approval that no click could ever use.
+    fn check_registered(&self, ctx: &Context) -> Result<(), ApiError> {
+        let changes = &ctx.service::<Changes>()?.0;
+        let Some(change) = changes.get(self.operation.as_str()) else {
+            let mut near: Vec<_> = changes
+                .iter()
+                .filter(|(name, change)| {
+                    lendable(name, change.capability)
+                        && change.risk == Risk::Write
+                        && !change.confirmed
+                        && ctx.principal.allows(change.capability)
+                })
+                .map(|(name, _)| (distance(name, &self.operation), *name))
+                .collect();
+            near.sort_unstable();
+            let names: Vec<_> = near.into_iter().take(3).map(|(_, name)| name).collect();
+            let mut error = ApiError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "No operation has this name. The nearest are {}",
+                    names.join(", ")
+                ),
+            );
+            error.details = json!({"path": "operation", "nearest": names});
+            return Err(error);
+        };
+        if change.capability != self.action.capability {
+            let mut error = ApiError::new(
+                ErrorCode::InvalidInput,
+                format!("This operation has the grant {}", change.capability),
+            );
+            error.details = json!({"path": "action.capability"});
+            return Err(error);
+        }
+        if change.risk != Risk::Write || change.confirmed {
+            return Err(invalid(
+                "This operation needs a confirmation by staff, which a click cannot give",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Edits that turn one name into the other. Both are at most 128 bytes long.
+fn distance(a: &str, b: &str) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.bytes().enumerate() {
+        let mut corner = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.bytes().enumerate() {
+            let change = corner + usize::from(x != y);
+            corner = row[j + 1];
+            row[j + 1] = change.min(corner + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
 }
 
 impl Mutation for ApproveAction {
@@ -834,10 +1098,12 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 
 #[cfg(test)]
 mod tests {
-    use atoll_control::ClickOutcome::{AlreadyThere, Done, Expired, NotApproved, Unavailable};
+    use atoll_control::ClickOutcome::{
+        AlreadyThere, Busy, Done, Expired, NotApproved, TooSoon, Unavailable,
+    };
     use atoll_ops::audit::Outcome;
     use atoll_types::{
-        ContentId, OperationId, PlayerId,
+        ContentId, OperationId,
         players::{Destination, Profile},
     };
 
@@ -852,7 +1118,15 @@ mod tests {
         /// The owner on the whole installation, who alone reads the audit log.
         admin: Context,
         network: NetworkId,
-        _dir: tempfile::TempDir,
+        /// Group of the server where players click.
+        home: GroupId,
+        node: atoll_types::NodeId,
+        /// The node's credential.
+        token: String,
+        login: String,
+        /// Content of the servers that are created from now on.
+        release: Option<ReleaseId>,
+        dir: Arc<tempfile::TempDir>,
     }
 
     impl Host {
@@ -863,9 +1137,24 @@ mod tests {
             let password = OperationId::generate().to_string();
             auth.bootstrap("owner", "Owner", &password).unwrap();
             let session = auth.login("owner", &password, "test").unwrap();
+            Self::create(auth, store, session.token, dir.into()).await
+        }
+
+        /// A second network of the same installation.
+        async fn second(&self) -> Self {
+            let (auth, store) = (self.auth.clone(), self.store.clone());
+            Self::create(auth, store, self.login.clone(), self.dir.clone()).await
+        }
+
+        async fn create(
+            auth: Authenticator,
+            store: Store,
+            login: String,
+            dir: Arc<tempfile::TempDir>,
+        ) -> Self {
             let staff = |scope| {
                 let principal = auth
-                    .authenticate(&session.token, PrincipalKind::Staff, scope)
+                    .authenticate(&login, PrincipalKind::Staff, scope)
                     .unwrap();
                 auth.context(principal)
             };
@@ -875,27 +1164,44 @@ mod tests {
                 owner: staff(None),
                 admin: staff(None),
                 network: NetworkId::generate(),
+                home: GroupId::generate(),
+                node: atoll_types::NodeId::generate(),
+                token: String::new(),
+                login: login.clone(),
+                release: None,
                 auth: auth.clone(),
-                _dir: dir,
+                dir,
             };
             let network = host
                 .change(
                     "network.create",
-                    json!({"name":"test","budget":{"cpu_millis":1000,"memory_mib":1024}}),
+                    json!({"name":host.node.to_string().to_lowercase(),"budget":{"cpu_millis":1000,"memory_mib":1024}}),
                 )
                 .await
                 .unwrap();
             host.network = serde_json::from_value(network["id"].clone()).unwrap();
             host.owner = staff(Some(Scope::Network(host.network)));
-            host.change(
-                "node.register",
-                json!({"network_id":host.network,"name":"local",
-                    "credential_id":atoll_types::TokenId::generate(),
-                    "capacity":{"cpu_millis":1000,"memory_mib":1024},
-                    "ports":[{"first":27000,"last":27001}]}),
-            )
-            .await
-            .unwrap();
+            let mut key = [0; 32];
+            getrandom::fill(&mut key).unwrap();
+            host.home = host.group("hub").await;
+            // An installation has one bundled node. The second network does
+            // without a node that can sign in.
+            let (credential, token) = auth
+                .bind_local_node(host.network, &key)
+                .unwrap_or_else(|_| (atoll_types::TokenId::generate(), String::new()));
+            let node = host
+                .change(
+                    "node.register",
+                    json!({"network_id":host.network,"name":"local",
+                        "credential_id":credential,
+                        "environment":"hub",
+                        "capacity":{"cpu_millis":1000,"memory_mib":1024},
+                        "ports":[{"first":27000,"last":27001}]}),
+                )
+                .await
+                .unwrap();
+            host.node = serde_json::from_value(node["id"].clone()).unwrap();
+            host.token = token;
             host
         }
 
@@ -919,21 +1225,25 @@ mod tests {
             self.registry.dispatch(&ctx, name, call).await
         }
 
-        /// A group without servers in an environment of this name.
+        /// A lobby group without servers in an environment of this name.
         async fn group(&self, environment: &str) -> GroupId {
+            self.group_of(environment, environment, "lobby").await
+        }
+
+        /// A group without servers.
+        async fn group_of(&self, name: &str, environment: &str, kind: &str) -> GroupId {
             let network = self.network;
             let size = json!({"cpu_millis":1000,"memory_mib":1024});
-            self.change(
-                "environment.create",
-                json!({"network_id":network,"name":environment}),
-            )
-            .await
-            .unwrap();
+            if name == environment {
+                let input = json!({"network_id":network,"name":environment});
+                self.change("environment.create", input).await.unwrap();
+            }
+            let world = match kind {
+                "build" | "survival" => "writable",
+                _ => "read_only",
+            };
             let template = self
-                .change(
-                    "template.create",
-                    json!({"network_id":network,"name":environment}),
-                )
+                .change("template.create", json!({"network_id":network,"name":name}))
                 .await
                 .unwrap();
             let blob = |bytes: &[u8]| self.store.blobs().put(bytes).unwrap();
@@ -941,7 +1251,8 @@ mod tests {
                 "template.publish",
                 json!({"network_id":network,"template_id":template["id"],"manifest":{
                     "runtime_digest":blob(b"runtime"),"configuration":blob(b"config"),
-                    "protocol":779,"distro":"lobby","capacity":{"players":20},
+                    "protocol":779,"distro":kind,"world":world,
+                    "content_release":self.release,"capacity":{"players":20},
                     "resources":{"steady":size,"startup":size}}}),
             )
             .await
@@ -949,8 +1260,8 @@ mod tests {
             let group = self
                 .change(
                     "group.create",
-                    json!({"network_id":network,"name":environment,"environment":environment,
-                        "kind":"lobby","template_id":template["id"],"revision":1,
+                    json!({"network_id":network,"name":name,"environment":environment,
+                        "kind":kind,"template_id":template["id"],"revision":1,
                         "policy":{"fixed":{"replicas":0}}}),
                 )
                 .await
@@ -999,7 +1310,7 @@ mod tests {
                 Row {
                     network: self.network,
                     release: ReleaseId::generate(),
-                    group: GROUP.parse().unwrap(),
+                    group: self.home,
                     click,
                     task: Some(task),
                     state: State::Waiting,
@@ -1038,7 +1349,24 @@ mod tests {
     }
 
     const PROXY: &str = "ins_01J00000000000000000000001";
-    const GROUP: &str = "grp_01J00000000000000000000001";
+
+    fn scale(replicas: i64) -> Task {
+        Task::Run {
+            operation: "group.scale".into(),
+            values: Values::from([(
+                "replicas".into(),
+                atoll_kraken::builtin::Value::Int(replicas),
+            )]),
+        }
+    }
+
+    fn approval(group: GroupId, player_wait_seconds: u32, runs_per_minute: u32) -> Value {
+        json!({"operation":"group.scale","action":{
+            "capability":"network.scale","fixed":{"group_id":group},
+            "bind":{"network_id":"network"},
+            "player_wait_seconds":player_wait_seconds,"runs_per_minute":runs_per_minute,
+            "parameters":{"replicas":{"kind":"integer","min":0,"max":1}}}})
+    }
 
     #[tokio::test]
     async fn each_move_is_handed_out_once_in_click_order_for_the_session_on_that_server() {
@@ -1046,9 +1374,9 @@ mod tests {
         let (here, elsewhere) = (InstanceId::generate(), InstanceId::generate());
         let (player, session) = host.login(1, here);
         let (gone, _) = host.login(2, elsewhere);
-        let target = GroupId::generate();
+        let target = host.group_of("arcade", "hub", "lobby").await;
         let first = host.add(here, 1, player, Task::Move(target));
-        let second = host.add(here, 2, player, Task::Move(GROUP.parse().unwrap()));
+        let second = host.add(here, 2, player, Task::Move(host.home));
         let stale = host.add(here, 3, gone, Task::Move(target));
 
         let moves = host.moves();
@@ -1105,22 +1433,11 @@ mod tests {
     #[tokio::test]
     async fn only_an_approved_operation_runs_with_bound_values_and_leaves_an_audit_row() {
         let host = Host::new().await;
-        let (dev, live) = (host.group("staging").await, host.group("production").await);
+        let dev = host.group_of("arcade", "hub", "lobby").await;
+        let live = host.group("production").await;
         let server = InstanceId::generate();
-        let (player, _) = host.login(1, server);
-        let scale = |replicas| Task::Run {
-            operation: "group.scale".into(),
-            values: Values::from([(
-                "replicas".into(),
-                atoll_kraken::builtin::Value::Int(replicas),
-            )]),
-        };
-        let approve = |group: GroupId| {
-            json!({"operation":"group.scale","action":{
-                "capability":"network.scale","fixed":{"group_id":group},
-                "bind":{"network_id":"network"},
-                "parameters":{"replicas":{"kind":"integer","min":0,"max":1}}}})
-        };
+        let ((player, _), (other, _)) = (host.login(1, server), host.login(2, server));
+        let approve = |group| approval(group, 5, 30);
         let replicas = async |group| {
             let call = Call {
                 input: json!({"network_id":host.network,"group_id":group}),
@@ -1149,7 +1466,7 @@ mod tests {
 
         // The audit row names the player, the menu entry and the release.
         let call = Call {
-            input: json!({"operation":"group.scale","actor":ACTOR}),
+            input: json!({"operation":"group.scale","actor":format!("{ACTOR}:{}", host.network)}),
             ..Call::default()
         };
         let page = host
@@ -1171,7 +1488,7 @@ mod tests {
         host.change("menu.actions.approve", approve(live))
             .await
             .unwrap();
-        let key = host.add(server, 4, player, scale(1));
+        let key = host.add(server, 4, other, scale(1));
         assert_eq!(host.run(key).await, NotApproved);
         assert_eq!(replicas(live).await, json!(0));
 
@@ -1226,5 +1543,449 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(listed, json!([]));
+    }
+
+    impl Host {
+        fn job(&self, player: PlayerId, server: InstanceId, task: Task) -> Job {
+            let Task::Run { operation, values } = task else {
+                panic!("not an operation");
+            };
+            Job {
+                network: self.network,
+                release: ReleaseId::generate(),
+                group: self.home,
+                click: MenuClick {
+                    instance_id: server,
+                    generation: 1,
+                    sequence: 1,
+                    player,
+                    menu: ContentId::generate(),
+                    page: 0,
+                    slot: 4,
+                    at: Timestamp::now(),
+                },
+                operation,
+                values,
+                until: Instant::now() + Duration::from_secs(20),
+                pending: Mutex::default(),
+            }
+        }
+
+        async fn approve(&self, input: Value) {
+            self.change("menu.actions.approve", input).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_clicks_leave_no_plan_that_blocks_an_approved_operation() {
+        let host = Host::new().await;
+        let arcade = host.group_of("arcade", "hub", "lobby").await;
+        let live = host.group("production").await;
+        let server = InstanceId::generate();
+        let (player, _) = host.login(1, server);
+        host.approve(approval(live, 1, 600)).await;
+        for _ in 0..260 {
+            let job = host.job(player, server, scale(1));
+            let outcome = job.finish(&host.registry, &host.auth).await;
+            assert_eq!(outcome, NotApproved);
+        }
+        // Neither this network nor another one of the installation notices.
+        host.approve(approval(arcade, 1, 600)).await;
+        let job = host.job(player, server, scale(1));
+        assert_eq!(job.finish(&host.registry, &host.auth).await, Done);
+        let second = host.second().await;
+        let group = second.group_of("arcade", "hub", "lobby").await;
+        second.approve(approval(group, 1, 600)).await;
+        let (player, _) = second.login(1, server);
+        let job = second.job(player, server, scale(1));
+        assert_eq!(job.finish(&second.registry, &second.auth).await, Done);
+    }
+
+    #[tokio::test]
+    async fn pending_plans_are_counted_per_network_and_an_unused_one_is_removed() {
+        let host = Host::new().await;
+        let second = host.second().await;
+        let server = InstanceId::generate();
+        let mut clicks = Vec::new();
+        for host in [&host, &second] {
+            let group = host.group_of("arcade", "hub", "lobby").await;
+            host.approve(approval(group, 1, 600)).await;
+            let (player, _) = host.login(1, server);
+            clicks.push((group, player));
+        }
+        let job = host.job(clicks[0].1, server, scale(1));
+        let mut last = None;
+        for _ in 0..256 {
+            let call = Call {
+                input: json!({"network_id":host.network,"group_id":clicks[0].0,"replicas":1}),
+                mode: Mode::Plan,
+                plan_id: None,
+            };
+            let ctx = job.context(&host.auth, Some("network.scale"));
+            let plan = host.registry.dispatch(&ctx, "group.scale", call).await;
+            let plan: Plan = serde_json::from_value(plan.unwrap()).unwrap();
+            last = Some(plan.plan_id);
+        }
+        assert_eq!(
+            job.finish(&host.registry, &host.auth).await,
+            ClickOutcome::Failed
+        );
+        let other = second.job(clicks[1].1, server, scale(1));
+        assert_eq!(other.finish(&second.registry, &second.auth).await, Done);
+
+        // A plan that was not applied makes room again.
+        *job.stored() = last;
+        job.forget(&host.auth).await;
+        let (player, _) = host.login(2, server);
+        let next = host.job(player, server, scale(1));
+        assert_eq!(next.finish(&host.registry, &host.auth).await, Done);
+    }
+
+    #[tokio::test]
+    async fn an_approval_limits_each_player_and_all_players_together() {
+        let host = Host::new().await;
+        let group = host.group_of("arcade", "hub", "lobby").await;
+        let server = InstanceId::generate();
+        let players: Vec<_> = (1..=3).map(|id| host.login(id, server).0).collect();
+        host.approve(approval(group, 3600, 2)).await;
+        let run = async |player: usize, replicas| {
+            let job = host.job(players[player], server, scale(replicas));
+            job.finish(&host.registry, &host.auth).await
+        };
+        assert_eq!(run(0, 1).await, Done);
+        assert_eq!(run(0, 0).await, TooSoon);
+        assert_eq!(run(1, 0).await, Done);
+        assert_eq!(run(2, 1).await, Busy);
+        assert_eq!(run(1, 1).await, TooSoon);
+
+        // Without a choice an approval has the safe limits, and staff see them.
+        let mut input = approval(group, 1, 1);
+        let action = input["action"].as_object_mut().unwrap();
+        action.remove("player_wait_seconds");
+        action.remove("runs_per_minute");
+        host.approve(input).await;
+        let call = Call {
+            input: json!({}),
+            ..Call::default()
+        };
+        let listed = host
+            .registry
+            .dispatch(&host.owner.fresh(), "menu.actions.list", call)
+            .await
+            .unwrap();
+        assert_eq!(listed[0]["action"]["player_wait_seconds"], 5);
+        assert_eq!(listed[0]["action"]["runs_per_minute"], 30);
+        for (wait, runs) in [(0, 30), (3601, 30), (5, 0), (5, 601)] {
+            let refused = host
+                .change("menu.actions.approve", approval(group, wait, runs))
+                .await;
+            assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidInput);
+        }
+    }
+
+    /// An operation that takes longer than a click may.
+    struct Slow;
+
+    impl Operation for Slow {
+        type Input = Map<String, Value>;
+        type Output = bool;
+        const NAME: &'static str = "test.slow";
+        const SUMMARY: &'static str = "Slow";
+        const DESCRIPTION: &'static str = "Slow";
+        const CAPABILITY: &'static str = "network.scale";
+        const RISK: Risk = Risk::Write;
+        const IDEMPOTENT: bool = true;
+    }
+
+    impl Mutation for Slow {
+        fn preview(
+            &self,
+            _: &Context,
+            _: &Self::Input,
+            _: &impl ReadTransaction,
+        ) -> Result<Preview, ApiError> {
+            std::thread::sleep(OPERATING + Duration::from_secs(1));
+            Ok(crate::preview("slow", json!(null), json!({})))
+        }
+
+        fn apply(&self, _: &Context, _: Self::Input, _: &mut WriteTx) -> Result<bool, ApiError> {
+            Ok(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_operation_ends_early_and_delays_no_other_network() {
+        let mut host = Host::new().await;
+        host.registry.register_mutation(Slow).unwrap();
+        let second = host.second().await;
+        let group = second.group_of("arcade", "hub", "lobby").await;
+        second.approve(approval(group, 1, 600)).await;
+        host.approve(json!({"operation":"test.slow","action":{"capability":"network.scale"}}))
+            .await;
+        let server = InstanceId::generate();
+        let slow = Task::Run {
+            operation: "test.slow".into(),
+            values: Values::new(),
+        };
+        let (first, _) = host.login(1, server);
+        let (other, _) = second.login(2, server);
+        let slow = host.add(server, 1, first, slow);
+        let quick = second.add(server, 2, other, scale(1));
+        let started = Instant::now();
+        // One worker for both networks. It is stopped with the second click.
+        let ended = async {
+            while !matches!(host.state(quick), State::Ended(_)) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(host.state(quick), State::Ended(Done));
+            assert_eq!(host.state(slow), State::Running);
+            while !matches!(host.state(slow), State::Ended(_)) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            () = ended => {}
+            () = run_clicks(&host.registry, host.auth.clone()) => unreachable!(),
+            () = tokio::time::sleep(Duration::from_secs(30)) => panic!("click never ended"),
+        }
+        assert_eq!(host.state(slow), State::Ended(ClickOutcome::Failed));
+        // The clicks behind it live for ten seconds.
+        assert!(started.elapsed() < Duration::from_millis(CLICK_LIFETIME_MS / 2));
+    }
+
+    #[tokio::test]
+    async fn a_menu_moves_nobody_to_staff_servers_other_environments_or_past_a_queue() {
+        let host = Host::new().await;
+        let server = InstanceId::generate();
+        let elsewhere = host.group("staging").await;
+        let build = host.group_of("build", "hub", "build").await;
+        let dev = host.group_of("dev", "hub", "dev").await;
+        let duel = host.group_of("duel", "hub", "game").await;
+        let survival = host.group_of("survival", "hub", "survival").await;
+        host.change(
+            "queue.settings.set",
+            json!({"network_id":host.network,"expected_revision":0,"policy":{"rooms":[
+                {"host":"duel.example","group":duel,"minimum":2,"shorten_at":2,"capacity":4,
+                    "countdown_seconds":10,"short_seconds":5}]}}),
+        )
+        .await
+        .unwrap();
+        for (id, group, expected) in [
+            (1, elsewhere, Unavailable),
+            (2, build, Unavailable),
+            (3, dev, Unavailable),
+            (4, GroupId::generate(), Unavailable),
+            (5, duel, ClickOutcome::Queued),
+        ] {
+            let (player, _) = host.login(id, server);
+            let key = host.add(server, id as u64, player, Task::Move(group));
+            assert!(host.moves().is_empty(), "{group}");
+            assert_eq!(host.state(key), State::Ended(expected), "{id}");
+        }
+        // A server selector may offer a survival world.
+        let (player, _) = host.login(6, server);
+        host.add(server, 6, player, Task::Move(survival));
+        let moves = host.moves();
+        assert_eq!(moves.len(), 1);
+        assert_eq!(moves[0].group, survival);
+    }
+
+    #[tokio::test]
+    async fn an_approval_that_no_click_could_use_is_refused_with_the_reason() {
+        let host = Host::new().await;
+        let refused = async |operation: &str, capability: &str| {
+            let input = json!({"operation":operation,"action":{"capability":capability}});
+            let error = host
+                .change("menu.actions.approve", input)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "{operation}");
+            error
+        };
+        let error = refused("group.scal", "network.scale").await;
+        assert_eq!(error.details["nearest"][0], "group.scale", "{error:?}");
+        // The name exists, but with another grant.
+        let error = refused("group.scale", "instance.console").await;
+        assert_eq!(error.details["path"], "action.capability");
+        // Everything that staff have to confirm.
+        for op in host.registry.all_descriptors() {
+            if LENDABLE.contains(&op.capability) && op.risk != Risk::Write {
+                refused(op.name, op.capability).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn saving_and_releasing_routes_names_the_kind_and_environment_of_each_group() {
+        let host = Host::new().await;
+        let arcade = host.group_of("arcade", "hub", "lobby").await;
+        let build = host.group_of("workshop", "hub", "build").await;
+        host.change("kraken.schema.install_gameplay", json!({}))
+            .await
+            .unwrap();
+        let draft = host
+            .change(
+                "kraken.draft.create",
+                json!({"environment":"dev","name":"Routes"}),
+            )
+            .await
+            .unwrap();
+        let plan = async |name: &str, input: Value| {
+            let call = Call {
+                input,
+                ..Call::default()
+            };
+            let impact = host
+                .registry
+                .dispatch(&host.owner.fresh(), name, call)
+                .await;
+            serde_json::from_value::<Impact>(impact.unwrap()).unwrap()
+        };
+        let input = json!({"draft_id":draft["draft_id"],"expected":0,"key":"hub:network",
+            "schema":NETWORK_SETTINGS,"version":1,"payload":{"routes":{
+                "arcade":arcade,"build":build,"gone":GroupId::generate()}}});
+        let saved = plan("kraken.draft.add", input.clone()).await;
+        host.change("kraken.draft.add", input).await.unwrap();
+        let review = json!({"draft_id":draft["draft_id"],"expected":1});
+        let released = plan("kraken.review.request", review).await;
+        for impact in [saved, released] {
+            let routes = &impact.changes["routes"];
+            assert_eq!(routes[0]["group"]["kind"], "lobby", "{routes}");
+            assert_eq!(routes[0]["group"]["environment"], "hub");
+            assert_eq!(routes[1]["group"]["kind"], "build");
+            let warned = |text: &str| impact.warnings.iter().any(|line| line.contains(text));
+            assert!(warned("workshop, a Build group"), "{:?}", impact.warnings);
+            assert!(warned("arcade, a Lobby group"));
+            assert!(warned("hub:network gone names a group that does not exist"));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_node_hands_over_clicks_of_its_current_servers() {
+        use atoll_kraken::{
+            DraftEdit,
+            builtin::{BindingCatalog, INTERACTION_VERSION, ITEM},
+        };
+
+        let mut host = Host::new().await;
+        let cms =
+            Kraken::new(host.store.clone(), host.network).with_binding_permissions(["cms.write"]);
+        cms.register_builtins(&BindingCatalog::default()).unwrap();
+        let gem = json!({"display_name":[{"text":"Gem"}],"material":"minecraft:emerald"});
+        let item = cms
+            .create("hub:gem".parse().unwrap(), ITEM, 1, gem)
+            .unwrap();
+        let text = json!({"translations":{},"packaged":"Gem"});
+        let menu = json!({"locales":{"network_default":"en","required":[]},
+            "pages":[{"title":text,"rows":1,"slots":[
+                {"index":0,"item":item.id,"label":text,"action":{"kind":"run_operation",
+                    "operation":"group.scale","parameters":{"replicas":1}}},
+                {"index":1,"item":item.id,"label":text,"action":null}]}]});
+        let menu = cms
+            .create("hub:menu".parse().unwrap(), MENU, INTERACTION_VERSION, menu)
+            .unwrap();
+        let author = atoll_types::AccountId::generate();
+        let draft = cms.create_draft("dev", "Menu", author).unwrap();
+        let pins = [&item, &menu].map(|row| DraftEdit::Pin(row.reference()));
+        let draft = cms.save_draft(draft.id, draft.edit_version, &pins).unwrap();
+        let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+        let release = cms.publish(draft.id, candidate.digest, author).unwrap();
+        host.release = Some(release.release);
+
+        let group = host.group_of("live", "hub", "lobby").await;
+        let input = json!({"network_id":host.network,"group_id":group,"replicas":1});
+        host.change("group.scale", input).await.unwrap();
+        let call = Call {
+            input: json!({"network_id":host.network}),
+            ..Call::default()
+        };
+        let servers = host
+            .registry
+            .dispatch(&host.owner.fresh(), "instance.list", call)
+            .await
+            .unwrap();
+        let server: InstanceId = serde_json::from_value(servers[0]["id"].clone()).unwrap();
+        let generation = servers[0]["generation"].as_u64().unwrap();
+        let (player, _) = host.login(1, server);
+
+        let principal = host
+            .auth
+            .authenticate(
+                &host.token,
+                PrincipalKind::Node,
+                Some(Scope::Network(host.network)),
+            )
+            .unwrap();
+        let node = host.auth.context(principal);
+        let click = |instance_id, generation, sequence, slot| MenuClick {
+            instance_id,
+            generation,
+            sequence,
+            player,
+            menu: menu.id,
+            page: 0,
+            slot,
+            at: Timestamp::now(),
+        };
+        let exchange = async |ctx: &Context, clicks: Vec<MenuClick>| {
+            let request = LiveExchange {
+                network_id: host.network,
+                node_id: host.node,
+                sent_at: Timestamp::now(),
+                clicks,
+            };
+            let call = Call {
+                input: json!(request),
+                ..Call::default()
+            };
+            let values = host
+                .registry
+                .dispatch(&ctx.fresh(), NODE_LIVE, call)
+                .await?;
+            Ok::<Vec<LiveValues>, ApiError>(serde_json::from_value(values).unwrap())
+        };
+
+        // Staff hold more grants than a node, but they are not the node.
+        let refused = exchange(&host.owner, vec![click(server, generation, 1, 0)]).await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+        let many = (0..65).map(|n| click(server, generation, n, 0)).collect();
+        let refused = exchange(&node, many).await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidInput);
+        assert!(host.auth.clicks.lock().is_empty());
+
+        // An unknown server and an old lifetime have no say.
+        let strange = vec![
+            click(InstanceId::generate(), generation, 2, 0),
+            click(server, generation + 1, 3, 0),
+        ];
+        let values = exchange(&node, strange).await.unwrap();
+        assert!(host.auth.clicks.lock().is_empty());
+        assert_eq!((values[0].online, values[0].group_online), (1, 1));
+
+        // A slot without an action, or without anything, ends as failed.
+        let clicks = vec![
+            click(server, generation, 4, 0),
+            click(server, generation, 5, 1),
+            click(server, generation, 6, 8),
+        ];
+        let values = exchange(&node, clicks).await.unwrap();
+        let failed = |sequence| ClickAnswer {
+            sequence,
+            outcome: ClickOutcome::Failed,
+        };
+        assert_eq!(values[0].answers, [failed(5), failed(6)]);
+        assert_eq!(host.state((server, generation, 4)), State::Waiting);
+
+        // The nodes of a network share one reading of its players for a
+        // moment. The next one has the new player.
+        host.login(2, server);
+        let fresh = async {
+            while exchange(&node, Vec::new()).await.unwrap()[0].online != 2 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), fresh)
+            .await
+            .unwrap();
     }
 }

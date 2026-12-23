@@ -53,7 +53,7 @@ use serde_json::{Value, json};
 
 pub use context::{Authority, Context, Principal, PrincipalKind};
 pub use mutation::{Applied, AuditEvent, AuditSink, Mutation, Preview, ReviewRules, WriteServices};
-pub use plans::ReviewerAuthority;
+pub use plans::{ReviewerAuthority, discard_plan};
 pub use previews::{RenderService, mark_render_roots};
 pub use system::{SystemInfoInput, SystemInfoOutput};
 
@@ -172,10 +172,28 @@ type HandlerFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
 type Handler =
     Box<dyn Fn(&Descriptor, Context, Call) -> Result<HandlerFuture, ApiError> + Send + Sync>;
 
+/// What decides who may start a registered change.
+#[derive(Clone, Copy, Debug)]
+pub struct Change {
+    /// Exact grant it requires.
+    pub capability: &'static str,
+    /// The strongest effect it can have.
+    pub risk: Risk,
+    /// Every plan needs a member of staff to confirm it.
+    pub confirmed: bool,
+}
+
+/// Every registered change by name. The registry hands it to the operation
+/// that approves changes for menu clicks.
+#[derive(Clone, Debug)]
+pub struct Changes(pub BTreeMap<&'static str, Change>);
+
 struct Entry {
     descriptor: Descriptor,
     handler: Handler,
     mcp_allowed: bool,
+    /// Every plan needs a member of staff to confirm it.
+    confirmed: bool,
     /// Longer time budget than the caller's default deadline, if any.
     budget: Option<std::time::Duration>,
 }
@@ -278,7 +296,11 @@ impl Registry {
                     .await
                     .map_err(|_| ApiError::new(ErrorCode::Internal, "Write worker stopped"))?
             })
-        })
+        })?;
+        if let Some(entry) = self.entries.get_mut(O::NAME) {
+            entry.confirmed = mutation::always_confirmed::<O>();
+        }
+        Ok(())
     }
 
     /// Extend the request deadline of an already registered operation whose
@@ -325,6 +347,7 @@ impl Registry {
                 descriptor,
                 handler,
                 mcp_allowed,
+                confirmed: false,
                 budget: None,
             },
         );
@@ -335,6 +358,23 @@ impl Registry {
     /// for discovery on any authenticated surface.
     pub fn all_descriptors(&self) -> impl Iterator<Item = &Descriptor> {
         self.entries.values().map(|e| &e.descriptor)
+    }
+
+    /// The facts about each change that decide who may start it.
+    fn changes(&self) -> Changes {
+        let changes = self.entries.values().filter(|e| e.descriptor.supports_plan);
+        Changes(
+            changes
+                .map(|e| {
+                    let fact = Change {
+                        capability: e.descriptor.capability,
+                        risk: e.descriptor.risk,
+                        confirmed: e.confirmed,
+                    };
+                    (e.descriptor.name, fact)
+                })
+                .collect(),
+        )
     }
 
     /// Look up the contract for dispatch or subscription authorization.
@@ -438,6 +478,9 @@ impl Registry {
             }
             if name == "system.info" {
                 request.operation_count = self.descriptors(&ctx.principal).count();
+            }
+            if name == control::MENU_ACTIONS_APPROVE {
+                request = request.with_service(self.changes());
             }
             let deadline = request.deadline;
             let handler = (entry.handler)(&entry.descriptor, request, call)?;

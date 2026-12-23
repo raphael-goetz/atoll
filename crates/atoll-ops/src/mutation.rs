@@ -438,6 +438,16 @@ fn fingerprint(data: impl Serialize, sensitive: bool) -> Result<String, ApiError
     Ok(hash.to_hex().to_string())
 }
 
+/// Whether every plan of this operation needs a member of staff to confirm it.
+pub(crate) fn always_confirmed<O: Mutation>() -> bool {
+    matches!(O::RISK, Risk::Destructive | Risk::Production)
+        || O::HUMAN_CONFIRMATION
+        || matches!(
+            O::CAPABILITY,
+            "moderation.sanction" | "moderation.permanent" | "support.respond" | "auth.admin"
+        )
+}
+
 pub(crate) fn inspect<O: Mutation>(
     op: &O,
     ctx: &Context,
@@ -447,12 +457,7 @@ pub(crate) fn inspect<O: Mutation>(
     let mut preview = op.preview(ctx, input, state)?;
     if matches!(O::RISK, Risk::Destructive | Risk::Production) {
         preview.impact.approvals.push("ops.production".into());
-    } else if O::HUMAN_CONFIRMATION
-        || matches!(
-            O::CAPABILITY,
-            "moderation.sanction" | "moderation.permanent" | "support.respond" | "auth.admin"
-        )
-    {
+    } else if always_confirmed::<O>() {
         preview.impact.approvals.push("Human confirmation".into());
     }
     Ok(preview)

@@ -178,6 +178,11 @@ fn text(outcome: ClickOutcome) -> &'static str {
         ClickOutcome::AlreadyThere => "You are already there.",
         ClickOutcome::Full => "There is no free place right now. Please try again later.",
         ClickOutcome::Unavailable => "This destination is not available right now.",
+        ClickOutcome::Queued => "This game has a queue. Join it through its own server address.",
+        ClickOutcome::TooSoon => "Please wait a moment before you do that again.",
+        ClickOutcome::Busy => {
+            "Too many players are doing this right now. Please try again in a minute."
+        }
         ClickOutcome::NotApproved => "This action is not enabled on this network.",
         ClickOutcome::Failed | ClickOutcome::Expired => {
             "That did not work. Please try again later."
