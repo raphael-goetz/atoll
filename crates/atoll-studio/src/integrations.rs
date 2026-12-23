@@ -121,8 +121,7 @@ fn state(webhook: &Webhook) -> (Status, &'static str) {
     match webhook.state.as_str() {
         "paused" => (Status::Blocked, "Paused after failures"),
         "disabled" => (Status::Offline, "Turned off"),
-        "active" if webhook.consecutive_failures > 0 => (Status::Degraded, "Last delivery failed"),
-        "active" => (Status::Healthy, "Delivering"),
+        "active" => (Status::Degraded, "Last delivery failed"),
         _ => (Status::Unknown, "Unknown"),
     }
 }
@@ -135,13 +134,21 @@ pub(crate) fn webhook_rows(webhooks: &[Webhook], network: Option<NetworkId>) -> 
     webhooks
         .iter()
         .map(|webhook| {
-            let (status, meaning) = state(webhook);
+            // The list does not say whether anything was ever delivered, so
+            // an active destination is not called healthy.
+            let (status, meaning) =
+                if webhook.state == "active" && webhook.consecutive_failures == 0 {
+                    (TableCell::Text("Active".into()), "Accepts events")
+                } else {
+                    let (status, meaning) = state(webhook);
+                    (TableCell::Status(status), meaning)
+                };
             TableRow {
                 id: webhook.id.clone(),
                 label: webhook.description.clone(),
                 href: operation(network, "webhook.get"),
                 cells: vec![
-                    TableCell::Status(status),
+                    status,
                     TableCell::Text(meaning.into()),
                     TableCell::Number(webhook.failed as f64, webhook.failed.to_string()),
                     TableCell::Text(webhook.last_failure_at.map_or("None".into(), clock)),
@@ -166,6 +173,12 @@ fn reason(delivery: &Delivery) -> String {
             status: Some(status),
             ..
         }) => format!("Answered {status}"),
+        // Atoll refused the address, could not find it or could not sign.
+        Some(Attempt {
+            error: Some(error), ..
+        }) if ["egress_denied", "dns", "signing_key"].contains(&error.as_str()) => {
+            format!("Not sent ({error})")
+        }
         Some(Attempt {
             error: Some(error), ..
         }) => format!("No answer ({error})"),
@@ -386,6 +399,11 @@ pub(crate) fn DiscordForm(
     });
     let mut invalid = use_signal(|| None::<&'static str>);
     let configured = saved.is_some();
+    // The field follows the saved key, also when linking is turned off.
+    use_effect(use_reactive((&saved,), move |(saved,)| {
+        typed.set(saved.unwrap_or_default());
+        invalid.set(None);
+    }));
     let address = endpoint(&application.interactions_path);
     let reachable = address.starts_with("https://");
     rsx! {
@@ -393,7 +411,7 @@ pub(crate) fn DiscordForm(
             div { class: "ui-stack",
                 p { class: "ui-caption",
                     if configured {
-                        "Linking is on. Players type /link discord in the game and enter the code in the /link command of your Discord application."
+                        "The key is saved. Players can link once Discord has the address below and your application has the command /link. The Discord page of the guide has both steps."
                     } else {
                         "Linking is off. Save the public key of the network's own Discord application to turn it on."
                     }
@@ -419,7 +437,7 @@ pub(crate) fn DiscordForm(
                 CodeBlock { code: address, filename: "Interactions Endpoint URL" }
                 p { class: "ui-caption",
                     if reachable {
-                        "Save the key first. Then enter this address in Discord as the Interactions Endpoint URL. Discord tests it at once, so it must be reachable from the internet."
+                        "Save the key before you enter this address in Discord as the Interactions Endpoint URL, because Discord tests it at once, so it must be reachable from the internet."
                     } else {
                         "Discord only accepts a public HTTPS address. Use the path of this address on the public address of your network."
                     }
@@ -432,6 +450,7 @@ pub(crate) fn DiscordForm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::route_tests::{interact, settle};
 
     fn deliveries() -> Deliveries {
         let webhooks = serde_json::from_value(json!([
@@ -460,7 +479,7 @@ mod tests {
         let rows = webhook_rows(&found.webhooks, None);
         assert_eq!(rows[0].cells[0], TableCell::Status(Status::Blocked));
         assert_eq!(rows[0].cells[2], TableCell::Number(2.0, "2".into()));
-        assert_eq!(rows[1].cells[0], TableCell::Status(Status::Healthy));
+        assert_eq!(rows[1].cells[0], TableCell::Text("Active".into()));
         assert_eq!(rows[1].cells[3], TableCell::Text("None".into()));
         let failures = failure_rows(&found, None);
         assert_eq!(failures[0].label, "Moderation channel");
@@ -468,6 +487,45 @@ mod tests {
             failures[0].cells[1],
             TableCell::Text("Rate limited (429), all attempts used".into())
         );
+        let mut delivery = found.failures[0].1.clone();
+        for (error, text) in [
+            (
+                "egress_denied",
+                "Not sent (egress_denied), all attempts used",
+            ),
+            ("signing_key", "Not sent (signing_key), all attempts used"),
+            ("timeout", "No answer (timeout), all attempts used"),
+        ] {
+            let attempt = json!({"status":null, "error":error});
+            delivery.attempts = vec![serde_json::from_value(attempt).unwrap()];
+            assert_eq!(reason(&delivery), text);
+        }
+    }
+
+    #[tokio::test]
+    async fn turning_linking_off_clears_the_key_field() {
+        #[component]
+        fn Saved() -> Element {
+            let mut key = use_signal(|| Some("ab".repeat(32)));
+            let application = Application {
+                public_key: key(),
+                interactions_path: "/v1/discord/interactions/test".into(),
+            };
+            rsx! {
+                DiscordForm { application, busy: false, on_save: move |_| {},
+                    on_remove: move |_| key.set(None) }
+            }
+        }
+        let key = "ab".repeat(32);
+        let mut dom = VirtualDom::new(Saved);
+        dom.rebuild_in_place();
+        let html = settle(&mut dom, "the saved key", |html| html.contains(&key)).await;
+        assert!(html.contains("The key is saved"));
+        interact(&mut dom, "integrations-discord-off", None);
+        settle(&mut dom, "an empty field", |html| {
+            html.contains("Linking is off") && !html.contains(&key)
+        })
+        .await;
     }
 
     #[test]

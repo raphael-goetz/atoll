@@ -629,7 +629,7 @@ async fn integrations_show_destinations_and_take_the_discord_key_after_a_review(
     open(
         &admin,
         &path,
-        &["Linking is on", "integrations-discord-off"],
+        &["The key is saved", "integrations-discord-off"],
     )
     .await;
 
