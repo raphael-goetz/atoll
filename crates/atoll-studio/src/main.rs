@@ -7,6 +7,7 @@ mod console;
 mod content;
 mod control;
 mod instances;
+mod integrations;
 mod kraken;
 mod library;
 mod live;
@@ -28,6 +29,7 @@ use atoll_client::Client;
 use atoll_types::{NetworkId, Scope};
 use atoll_ui::{Button, EmptyKind, EmptyState};
 use dioxus::prelude::*;
+use integrations::IntegrationSettings;
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
 use players_board::PlayerStats;
@@ -98,6 +100,8 @@ enum Route {
     PlayerStats { network: Option<String> },
     #[route("/settings/tern?:network")]
     TernSettings { network: Option<String> },
+    #[route("/settings/integrations?:network")]
+    IntegrationSettings { network: Option<String> },
     #[route("/groups?:network")]
     Groups { network: Option<String> },
     #[route("/groups/:group?:network")]
@@ -152,6 +156,7 @@ impl Route {
             | Self::Support { network, .. }
             | Self::PlayerStats { network }
             | Self::TernSettings { network }
+            | Self::IntegrationSettings { network }
             | Self::Group { network, .. }
             | Self::Instance { network, .. }
             | Self::Kraken { network, .. }
@@ -197,6 +202,7 @@ impl Route {
                 network: id.map(|id| id.to_string()),
             },
             Self::TernSettings { .. } => assistant::settings::route(id),
+            Self::IntegrationSettings { .. } => integrations::route(id),
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
             Self::Kraken { .. } => Self::kraken(id),
             Self::Groups { .. } | Self::Group { .. } | Self::Instance { .. } => Self::groups(id),

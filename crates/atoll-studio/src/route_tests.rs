@@ -567,6 +567,83 @@ async fn the_off_state_links_admins_to_the_provider_form_and_tells_builders_to_a
 }
 
 #[tokio::test]
+async fn integrations_show_destinations_and_take_the_discord_key_after_a_review() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let admin = member(&owner, &store, &base, id, "admin").await;
+    let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
+    let webhook = json!({
+        "url":"https://discord.example.test/api/webhooks/1/STUDIO-TOKEN-MARKER",
+        "description":"Moderation channel", "format":"discord", "events":["case.opened"],
+    });
+    let plan = scoped.plan("webhook.create", &webhook).await.unwrap();
+    scoped
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>("webhook.create", &webhook, plan.plan_id, None)
+        .await
+        .unwrap();
+
+    let path = format!("/settings/integrations?network={id}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(admin.clone());
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "destinations and the form", |html| {
+        html.contains("Moderation channel") && html.contains("Linking is off")
+    })
+    .await;
+    assert!(!html.contains("STUDIO-TOKEN-MARKER"));
+    assert!(html.contains(&format!("/v1/discord/interactions/{id}")));
+
+    interact(&mut dom, "integrations-discord-save", None);
+    settle(&mut dom, "what is wrong with the key", |html| {
+        html.contains("The public key has 64 characters")
+    })
+    .await;
+    let key = "0123456789abcdef".repeat(4);
+    interact(&mut dom, "integrations-discord-key", Some(&key));
+    interact(&mut dom, "integrations-discord-save", None);
+    settle(&mut dom, "the review", |html| {
+        html.contains("Save Discord application") && html.contains(&id.to_string())
+    })
+    .await;
+    let current = scoped
+        .read::<Value>("discord.get", &json!({}))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(current["public_key"], Value::Null, "nothing is applied yet");
+
+    let input = json!({"public_key": key});
+    let plan = scoped.plan("discord.configure", &input).await.unwrap();
+    scoped
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>("discord.configure", &input, plan.plan_id, None)
+        .await
+        .unwrap();
+    open(
+        &admin,
+        &path,
+        &["Linking is on", "integrations-discord-off"],
+    )
+    .await;
+
+    let builder = member(&owner, &store, &base, id, "builder").await;
+    open(
+        &builder,
+        &path,
+        &["Ask an admin of this network about its integrations"],
+    )
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_saved_key_never_reaches_the_page_or_an_operation_output() {
     const MARKER: &str = "sk-SYNTHETIC-STUDIO-MARKER-41c9";
     let tmp = tempfile::tempdir().unwrap();
