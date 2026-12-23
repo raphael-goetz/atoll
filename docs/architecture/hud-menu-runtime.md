@@ -97,7 +97,7 @@ implementation.
 | Send a player to another server with a click | Does not work. A server has no way to ask the proxy for it. |
 | Run an Atoll operation with a click | Does not work. A server has no way to ask the control plane for it. |
 | Give a kit or a reward with a click | Does not work. Kits and rewards cannot be set up on a host yet. |
-| Use a menu from a published release on a managed server | Does not work yet, see [Not done yet](#not-done-yet). |
+| Use a menu from a published release on a managed server | Works. The lobby follows the `dev` environment: it restarts with each release published there. Other groups follow an environment once an operator sets it. |
 
 A click whose action does not work or is not allowed changes nothing for the
 player. The server log says why.
@@ -243,10 +243,6 @@ registered version is a conflict.
 - A live release update does not refresh open menus (step 50 hot reload).
 - Hosts that installed `atoll.menu` version 1 before `opened_by` and the new
   default grants existed keep the old schema. Installing again is a conflict.
-- Managed servers declare no resource packs to the content SDK, so a release
-  with items is not staged on them yet. Every menu has at least one icon, and
-  every icon is an item, so this holds for every menu. The client runtime
-  rejects the release with "declare the required packs for visual content".
 - Fallback item representations for viewers without the pack (CT-022).
 
 ## Known limits
