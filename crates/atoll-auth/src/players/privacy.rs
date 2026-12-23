@@ -705,6 +705,10 @@ mod tests {
             verifier: [42; 32],
             staff: None,
         };
+        let code = super::super::discord::Code {
+            digest: [43; 32],
+            expires_at: pending.expires_at,
+        };
         // Finished at once: it has no snapshot to go back to.
         let (mut observation, _) = Observation::start(
             observe::Mode::Spectate,
@@ -723,6 +727,7 @@ mod tests {
                 tx.put(LINKS, &subject, &vec![link.clone()], Some(0))?;
                 tx.put(EXTERNAL, &external_key, &subject.player, Some(0))?;
                 tx.put(PENDING, &subject, &pending, Some(0))?;
+                tx.put(DISCORD_CODES, &subject, &code, Some(0))?;
                 let reference = tx.get(PROFILES, &subject)?.unwrap().value.reference;
                 observe::save(tx, subject.network, reference, &observation)?;
                 Ok(reference)
@@ -749,7 +754,7 @@ mod tests {
                 assert_eq!(filtered[SESSIONS.name].as_array().unwrap().len(), 1);
                 assert!(!json!(filtered).to_string().contains("First"));
                 assert!(!filtered.contains_key(PENDING.name));
-                assert_eq!(preview(tx, cutoff, pending.expires_at)?, 5);
+                assert_eq!(preview(tx, cutoff, pending.expires_at)?, 6);
                 assert_eq!(data[observe::TABLE]["mode"], "spectate");
                 assert_eq!(data[LINKS.name][0]["account"]["subject"], "verified");
                 assert_eq!(
@@ -757,6 +762,10 @@ mod tests {
                     json!({
                         "provider": "second", "expires_at": pending.expires_at,
                     })
+                );
+                assert_eq!(
+                    data[DISCORD_CODES.name],
+                    json!({ "expires_at": code.expires_at })
                 );
                 let encoded = json!(data).to_string();
                 for hidden in [
@@ -780,7 +789,7 @@ mod tests {
 
         store
             .write(|tx| {
-                assert_eq!(retain(tx, cutoff, pending.expires_at)?, 5);
+                assert_eq!(retain(tx, cutoff, pending.expires_at)?, 6);
                 assert!(observe::load(tx, subject.network, reference)?.is_none());
                 assert_eq!(preview(tx, cutoff, pending.expires_at)?, 0);
                 let profile = tx.get(PROFILES, &subject)?.unwrap().value;
@@ -796,8 +805,10 @@ mod tests {
                     subject.player
                 );
                 assert!(tx.get(PENDING, &subject)?.is_none());
-                // Exercise erasure with a pending confirmation still present.
+                assert!(tx.get(DISCORD_CODES, &subject)?.is_none());
+                // Exercise erasure with a pending confirmation and a code.
                 tx.put(PENDING, &subject, &pending, Some(0))?;
+                tx.put(DISCORD_CODES, &subject, &code, Some(0))?;
                 observe::save(tx, subject.network, reference, &observation)?;
                 registry.erase(tx, subject)?;
                 registry.erase(tx, subject)?;

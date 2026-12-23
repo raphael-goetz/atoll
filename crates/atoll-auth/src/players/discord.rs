@@ -56,7 +56,7 @@ struct Application {
 /// An open code of one player. The code itself is never stored.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Code {
-    digest: [u8; 32],
+    pub(super) digest: [u8; 32],
     pub(super) expires_at: Timestamp,
 }
 
