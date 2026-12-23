@@ -112,8 +112,9 @@ fn explain(root: &Value, path: &Path, message: &str) -> ApiError {
 fn form(root: &Value, schemas: &[&Value], name: &str) -> Option<Value> {
     let (properties, required) = schemas.iter().find_map(|schema| {
         let required = schema["required"].as_array()?;
+        let properties = schema["properties"].as_object()?;
         let named = required.iter().any(|field| field == name);
-        Some((schema["properties"].as_object()?, required)).filter(|_| named)
+        named.then_some((properties, required))
     })?;
     let fields = required.iter().filter_map(Value::as_str).take(LISTED);
     Some(
