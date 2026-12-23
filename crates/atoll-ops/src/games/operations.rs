@@ -118,6 +118,7 @@ struct Written {
 
 /// Blobs a scaffold needs before its transaction starts.
 struct Staged {
+    values: Values,
     world: Prepared,
     component: BlobId,
     pushed: Option<Pushed>,
@@ -196,6 +197,7 @@ fn stage(ctx: &Context, input: &ScaffoldInput, known: Option<&Record>) -> Result
         return Err(refuse(&issues));
     }
     Ok(Staged {
+        values,
         world,
         component,
         pushed,
@@ -542,6 +544,7 @@ impl Mutation for Scaffold {
             Record {
                 name: input.name,
                 template: input.template,
+                values: staged.values.clone(),
                 seed: input.seed,
                 component: staged.component,
                 pushed: staged.pushed.clone(),
@@ -635,7 +638,7 @@ fn save_rows(
     let entries = rows
         .values()
         .map(|(row, _)| WrittenEntry {
-            key: row.key.to_string(),
+            key: row.key.clone(),
             id: row.id,
             schema: row.schema.clone(),
             revision: row.revision,
@@ -879,6 +882,14 @@ pub(super) fn current(
     )
 }
 
+/// Where to find an entry that a problem names.
+#[derive(Debug, Serialize, JsonSchema)]
+struct EntryRef {
+    key: String,
+    id: ContentId,
+    schema: String,
+}
+
 /// One server of the game's development group.
 #[derive(Debug, Serialize, JsonSchema)]
 struct ServerView {
@@ -899,6 +910,12 @@ struct GameView {
     key: String,
     name: String,
     template: Template,
+    /// Values of the last scaffold. Edits of single entries are not in here.
+    values: Values,
+    /// Seed of the test matches.
+    seed: u64,
+    /// Entries of the game and all it uses.
+    entries: Vec<EntryRef>,
     /// Development build.
     #[schemars(with = "String")]
     component: BlobId,
@@ -986,6 +1003,14 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
         .collect(),
         _ => Vec::new(),
     };
+    let entries = rows
+        .iter()
+        .map(|(id, row)| EntryRef {
+            key: row.key.to_string(),
+            id: *id,
+            schema: row.schema.clone(),
+        })
+        .collect();
     let (problems, candidate) = match state {
         Ok(now) => (Vec::new(), Some(now.candidate)),
         Err(issues) => (issues, None),
@@ -995,6 +1020,9 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
         draft_id: open_draft(&cms, Some(&known))?,
         name: known.name,
         template: known.template,
+        values: known.values,
+        seed: known.seed,
+        entries,
         component: known.component,
         pushed: known.pushed.is_some(),
         problems,

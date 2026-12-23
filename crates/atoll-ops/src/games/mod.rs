@@ -150,6 +150,8 @@ struct Pushed {
 struct Record {
     name: String,
     template: Template,
+    /// Every value of the last scaffold.
+    values: Values,
     seed: u64,
     /// Development build.
     component: BlobId,

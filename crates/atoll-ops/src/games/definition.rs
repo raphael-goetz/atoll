@@ -339,7 +339,7 @@ fn title(item: &str) -> String {
 /// A saved entry with its payload.
 pub(super) struct Row {
     pub(super) key: String,
-    schema: String,
+    pub(super) schema: String,
     schema_version: u32,
     revision: u64,
     digest: BlobId,
