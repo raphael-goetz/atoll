@@ -170,5 +170,6 @@ The same edits are operations for Studio, the command line and agents:
 `build.run` for the progress and `build.export`, which saves an area as a
 schematic in the asset library. Your history is the same in both places.
 `build.edits` lists the edits of all builders for signed-in staff with the role
-`admin`, `owner` or `duty.audit` in this network.
+`admin`, `owner` or `duty.audit` in this network, and a map's own access list
+does not hide it from them.
 See the [API reference](../api/README.md#build-projects).

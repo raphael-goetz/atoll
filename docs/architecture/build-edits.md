@@ -297,7 +297,10 @@ usually takes the edit too. Blocks placed by hand leave no record.
 network selected. The built-in roles `owner`, `admin` and `duty.audit` have it,
 for one network or for all. `audit.read` cannot be held for a network, and a
 map lives in one. As with the audit log, no API or agent token and no linked
-character gets this grant.
+character gets this grant. The list is an audit view: **a map's own access list
+does not hide it from these three roles**, although it does hide
+`build.history`. They are the roles that read the audit log, which already names
+every edit.
 
 The [builder's guide](../guide/building.md) has the commands and the grammar of
 patterns and masks. `crates/atoll-build/src/syntax.rs` reads both.
