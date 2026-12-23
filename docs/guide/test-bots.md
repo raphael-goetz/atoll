@@ -89,6 +89,7 @@ Text is plain, without colors.
 | `camera` | The entity the bot looks through; `own` is true for itself. |
 | `seen`, `gone` | A player entered or left view, with its entity ID. |
 | `pack` | A resource pack offer with the answer given, or a removal. |
+| `sound` | A sound started, with its name, volume slider and position, or the entity it follows. With `stopped`, sounds of this name and slider ended; null means all. |
 | `kicked` | The server ended the connection, with its reason. |
 | `left` | The bot disconnected. |
 | `error` | A line that could not be read or done. The name is `-` if it belongs to no bot. |
