@@ -265,6 +265,8 @@ async fn serve(
     let staged = prepared.as_ref().map(items::Prepared::source);
     let mut engine = items::install(engine, prepared, Some(report)).await?;
     staff.serve(&engine);
+    // Before custom blocks, so furniture sees the use of its item first.
+    let furniture = crate::furniture::install(&engine, pinned.as_ref(), staged.as_deref())?;
     crate::blocks::install(&engine, pinned.as_ref(), staged.as_deref())?;
     actors.hud = crate::hud::install(&engine, pinned.as_ref(), staged.as_deref())?;
     actors.menu = crate::menus::install(
@@ -273,6 +275,7 @@ async fn serve(
         staged.as_deref(),
         games.clone(),
         network,
+        furniture,
     )?;
     // Placed sounds play while this handle lives, which includes the drain.
     let sounds = crate::sounds::install(

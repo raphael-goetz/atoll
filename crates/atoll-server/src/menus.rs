@@ -15,8 +15,11 @@ use atoll_content::{
     rich_text::{Kind, Template, Value, Values, normalize_locale},
     space_advances,
 };
+use atoll_control::DIRECT_CLICK;
 use atoll_kraken::{
-    builtin::{Action, Game, Kit, KitSlot, Menu, MenuPage, NetworkSettings, RenderedPage},
+    builtin::{
+        Action, Furniture, Game, Kit, KitSlot, Menu, MenuPage, NetworkSettings, RenderedPage,
+    },
     client::View,
 };
 use atoll_ops::{
@@ -27,6 +30,7 @@ use atoll_pack::compiler::{release_hud_registry, release_registries};
 use atoll_pumpkin::{
     EMIT_PERMISSION, KIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView,
     MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, RunningEngine, TRANSFER_PERMISSION,
+    furniture::FurnitureUse,
     items::{GivenStack, ItemActionKind, ItemError, ItemEvent, ItemGiver, ItemListener},
 };
 use atoll_types::{PlayerId, ReleaseId, Timestamp};
@@ -79,6 +83,8 @@ struct Content {
     games: BTreeMap<ContentId, Game>,
     kits: BTreeMap<ContentId, Kit>,
     settings: BTreeMap<ContentId, NetworkSettings>,
+    /// What a use of each placed kind does.
+    furniture: BTreeMap<ContentId, Action>,
 }
 
 /// What an allowed click still has to do after the menu state is unlocked.
@@ -92,6 +98,18 @@ enum Signal {
     },
     /// Hand out a kit.
     Kit { player: PlayerId, kit: ContentId },
+}
+
+/// Where an action was clicked, as the control plane finds it in the release:
+/// a slot of a menu page, or the piece of furniture itself with
+/// [`DIRECT_CLICK`].
+#[derive(Clone, Copy)]
+struct Source {
+    entry: ContentId,
+    page: u8,
+    slot: u8,
+    /// The click came from an open menu window.
+    window: bool,
 }
 
 /// Turns the allowed use of an item into a request to open its menu. The
@@ -395,8 +413,8 @@ impl State {
             .context("menu not in the active release")
     }
 
-    /// Open the first page for a player who used an item.
-    fn open_with_item(&mut self, menus: &Menus, player: PlayerId, menu: ContentId) -> Result<()> {
+    /// Open the first page for a player who used an item or furniture.
+    fn open_for(&mut self, menus: &Menus, player: PlayerId, menu: ContentId) -> Result<()> {
         ensure!(
             menus.allows(player, OPEN_PERMISSION),
             "player may not open menus"
@@ -570,72 +588,108 @@ impl State {
                     .and_then(|page| page.slots.iter().find(|s| u32::from(s.index) == index))
                     .and_then(|slot| slot.action.clone())
                     .context("action not bound at this revision")?;
-                match action {
-                    Action::OpenMenu { menu } => {
-                        ensure!(
-                            menus.allows(event.player, OPEN_PERMISSION),
-                            "player may not open menus"
-                        );
-                        self.turn(menus, event.player, menu, 0)?;
-                    }
-                    Action::EmitEvent { game, event: name } => {
-                        ensure!(
-                            menus.allows(event.player, EMIT_PERMISSION),
-                            "player may not send game events"
-                        );
-                        let game = self
-                            .content
-                            .games
-                            .get(&game)
-                            .context("game not in the active release")?;
-                        ensure!(game.has_event(&name), "game does not declare the event");
-                        return Ok(Some(Signal::Event {
-                            player: event.player,
-                            component: game.component.to_string(),
-                            event: name,
-                        }));
-                    }
-                    Action::RunOperation { .. } => {
-                        self.ask(menus, event.player, index, OPERATION_PERMISSION)?;
-                    }
-                    Action::Transfer { network, route } => {
-                        ensure!(
-                            self.content
-                                .settings
-                                .get(&network)
-                                .is_some_and(|settings| settings.has_route(&route)),
-                            "route not in the active release"
-                        );
-                        self.ask(menus, event.player, index, TRANSFER_PERMISSION)?;
-                    }
-                    Action::GiveKit { kit } => {
-                        if !menus.allows(event.player, KIT_PERMISSION) {
-                            menus.tell(event.player, NOT_ALLOWED);
-                            bail!("player may not receive kits");
-                        }
-                        return Ok(Some(Signal::Kit {
-                            player: event.player,
-                            kit,
-                        }));
-                    }
-                    Action::GiveReward { .. } => {
-                        bail!("give_reward refused: rewards are not available")
-                    }
-                }
+                let source = Source {
+                    entry: open.menu,
+                    page: u8::try_from(open.page)?,
+                    slot: u8::try_from(index)?,
+                    window: true,
+                };
+                return self.act(menus, event.player, action, source);
             }
         }
         Ok(None)
     }
 
-    /// Hand the clicked slot to the control plane, which reads the action
-    /// from the release itself. The player hears the answer once.
-    fn ask(&mut self, menus: &Menus, player: PlayerId, slot: u32, permission: &str) -> Result<()> {
+    /// Carry out the action of a valid click. The player's permission counts
+    /// at this moment.
+    fn act(
+        &mut self,
+        menus: &Menus,
+        player: PlayerId,
+        action: Action,
+        source: Source,
+    ) -> Result<Option<Signal>> {
+        match action {
+            Action::OpenMenu { menu } if source.window => {
+                ensure!(
+                    menus.allows(player, OPEN_PERMISSION),
+                    "player may not open menus"
+                );
+                self.turn(menus, player, menu, 0)?;
+            }
+            Action::OpenMenu { menu } => self.open_for(menus, player, menu)?,
+            Action::EmitEvent { game, event } => {
+                ensure!(
+                    menus.allows(player, EMIT_PERMISSION),
+                    "player may not send game events"
+                );
+                let game = self
+                    .content
+                    .games
+                    .get(&game)
+                    .context("game not in the active release")?;
+                ensure!(game.has_event(&event), "game does not declare the event");
+                return Ok(Some(Signal::Event {
+                    player,
+                    component: game.component.to_string(),
+                    event,
+                }));
+            }
+            Action::RunOperation { .. } => {
+                self.ask(menus, player, source, OPERATION_PERMISSION)?;
+            }
+            Action::Transfer { network, route } => {
+                ensure!(
+                    self.content
+                        .settings
+                        .get(&network)
+                        .is_some_and(|settings| settings.has_route(&route)),
+                    "route not in the active release"
+                );
+                self.ask(menus, player, source, TRANSFER_PERMISSION)?;
+            }
+            Action::GiveKit { kit } => {
+                if !menus.allows(player, KIT_PERMISSION) {
+                    menus.tell(player, NOT_ALLOWED);
+                    bail!("player may not receive kits");
+                }
+                return Ok(Some(Signal::Kit { player, kit }));
+            }
+            Action::GiveReward { .. } => {
+                bail!("give_reward refused: rewards are not available")
+            }
+        }
+        Ok(None)
+    }
+
+    /// The action of a placed piece of furniture that a player used.
+    fn furniture(&mut self, menus: &Menus, used: &FurnitureUse) -> Result<Option<Signal>> {
+        let Some(action) = self.content.furniture.get(&used.definition).cloned() else {
+            return Ok(None);
+        };
+        let source = Source {
+            entry: used.definition,
+            page: 0,
+            slot: DIRECT_CLICK,
+            window: false,
+        };
+        self.act(menus, used.player, action, source)
+    }
+
+    /// Hand the click to the control plane, which reads the action from the
+    /// release itself. The player hears the answer once.
+    fn ask(
+        &mut self,
+        menus: &Menus,
+        player: PlayerId,
+        source: Source,
+        permission: &str,
+    ) -> Result<()> {
         if !menus.allows(player, permission) {
             menus.tell(player, NOT_ALLOWED);
             bail!("player lacks {permission}");
         }
-        let open = self.open.get(&player).context("no menu open")?;
-        let place = (open.menu, u8::try_from(open.page)?, u8::try_from(slot)?);
+        let place = (source.entry, source.page, source.slot);
         let asked = self.network.click(player, place);
         if asked.is_err() {
             menus.tell(player, UNAVAILABLE);
@@ -749,6 +803,7 @@ pub(crate) fn install(
     staged: Option<&[u8]>,
     games: Option<Arc<MatchGames>>,
     network: Network,
+    furniture: Option<mpsc::Receiver<FurnitureUse>>,
 ) -> Result<Commands> {
     let Some((view, release)) = active else {
         return Ok(Commands::default());
@@ -780,12 +835,23 @@ pub(crate) fn install(
             .iter::<NetworkSettings>()
             .map(|(id, settings)| (id, settings.clone()))
             .collect(),
+        furniture: view
+            .iter::<Furniture>()
+            .filter_map(|(id, piece)| Some((id, piece.on_use.clone()?)))
+            .collect(),
     };
     let state = State::new(content, items, huds, Some(*release), network);
-    Ok(start(engine, state, games))
+    Ok(start(engine, state, games, furniture))
 }
 
-fn start(engine: &RunningEngine, state: State, games: Option<Arc<MatchGames>>) -> Commands {
+fn start(
+    engine: &RunningEngine,
+    state: State,
+    games: Option<Arc<MatchGames>>,
+    furniture: Option<mpsc::Receiver<FurnitureUse>>,
+) -> Commands {
+    // Without furniture nothing ever arrives here.
+    let mut pieces = furniture.unwrap_or_else(|| mpsc::channel(1).1);
     let (menus, mut events) = engine.install_menus();
     let (requests, mut uses) = mpsc::unbounded_channel();
     // The map is ordered, so the oldest of two menus with the same item wins.
@@ -820,19 +886,19 @@ fn start(engine: &RunningEngine, state: State, games: Option<Arc<MatchGames>>) -
                     let Some(event) = event else { return };
                     let player = event.player;
                     let signal = lock(&shared).event(&pump, event);
-                    let result = match signal {
-                        Ok(Some(Signal::Event { player, component, event })) => {
-                            send(games.clone(), player, component, event).await
-                        }
-                        Ok(Some(Signal::Kit { player, kit })) => {
-                            give(&pump, &giver, &shared, player, kit).await
-                        }
-                        other => other.map(|_| ()),
-                    };
+                    let result = finish(&pump, &giver, &shared, games.clone(), signal).await;
                     (player, result.context("menu action"))
                 }
+                Some(used) = pieces.recv() => {
+                    if !pump.admit(used.player) {
+                        continue;
+                    }
+                    let signal = lock(&shared).furniture(&pump, &used);
+                    let result = finish(&pump, &giver, &shared, games.clone(), signal).await;
+                    (used.player, result.context("furniture action"))
+                }
                 Some((player, menu)) = uses.recv() => {
-                    let result = lock(&shared).open_with_item(&pump, player, menu);
+                    let result = lock(&shared).open_for(&pump, player, menu);
                     (player, result.context("menu item"))
                 }
                 _ = refresh.tick() => {
@@ -863,6 +929,25 @@ fn start(engine: &RunningEngine, state: State, games: Option<Arc<MatchGames>>) -
     });
     Commands {
         runtime: Some((menus, state)),
+    }
+}
+
+/// Do what an allowed click asked for outside the menu state.
+async fn finish(
+    menus: &Menus,
+    giver: &ItemGiver,
+    state: &Mutex<State>,
+    games: Option<Arc<MatchGames>>,
+    signal: Result<Option<Signal>>,
+) -> Result<()> {
+    match signal? {
+        Some(Signal::Event {
+            player,
+            component,
+            event,
+        }) => send(games, player, component, event).await,
+        Some(Signal::Kit { player, kit }) => give(menus, giver, state, player, kit).await,
+        None => Ok(()),
     }
 }
 
@@ -1112,7 +1197,14 @@ mod tests {
         })
         .await?;
         for (staged, known) in [(None, false), (Some(&*pack.registry), true)] {
-            let commands = install(&engine, Some(&pinned), staged, None, Network::default())?;
+            let commands = install(
+                &engine,
+                Some(&pinned),
+                staged,
+                None,
+                Network::default(),
+                None,
+            )?;
             let (_, state) = commands.runtime.as_ref().context("no menu runtime")?;
             let state = state.lock().unwrap_or_else(PoisonError::into_inner);
             let stack = state.items.as_ref().map(|r| r.stack(item, 1, "en"));
@@ -1247,6 +1339,7 @@ mod tests {
             Some(&*pack.registry),
             None,
             Network::default(),
+            None,
         )?;
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
@@ -1335,7 +1428,7 @@ mod tests {
                     {"index": 0, "item": item, "label": text("Info")}]}]))?,
             ),
         ]);
-        let mut commands = start(&engine, state(only(menus)), None);
+        let mut commands = start(&engine, state(only(menus)), None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         let other = Bot::connect(engine.local_addr(), BotOptions::named("Other")).await?;
         online(&engine, 2).await;
@@ -1463,7 +1556,7 @@ mod tests {
         ]))?;
         menu.opened_by = vec![compass, pass];
         let menus = BTreeMap::from([(shop, menu)]);
-        let _commands = start(&engine, state(only(menus)), None);
+        let _commands = start(&engine, state(only(menus)), None, None);
         let (sender, mut used) = mpsc::unbounded_channel();
         engine.subscribe_items(Arc::new(Uses(sender)));
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
@@ -1627,7 +1720,7 @@ mod tests {
             games: BTreeMap::from([(game, definition)]),
             ..Content::default()
         };
-        let mut commands = start(&engine, state(content), Some(Arc::clone(&games)));
+        let mut commands = start(&engine, state(content), Some(Arc::clone(&games)), None);
         engine.place_player(offline_uuid("Alpha"), played)?;
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Alpha")).await?;
         let deadline = Instant::now() + WAIT;
@@ -1892,7 +1985,7 @@ mod tests {
             ..Content::default()
         };
         let state = State::new(content, None, None, None, Network::open(&data, link)?);
-        let mut commands = start(&engine, state, None);
+        let mut commands = start(&engine, state, None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
         let player = PlayerId(bot.uuid());
@@ -2019,7 +2112,7 @@ mod tests {
             ]),
             ..Content::default()
         };
-        let mut commands = start(&engine, state(content), None);
+        let mut commands = start(&engine, state(content), None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
         let open = Command::Open {
@@ -2071,7 +2164,7 @@ mod tests {
                     {"translations": {}, "packaged": "<server_online:int> online"}}]}
         ]))?;
         let content = only(BTreeMap::from([(shop, menu)]));
-        let mut commands = start(&engine, state(content), None);
+        let mut commands = start(&engine, state(content), None, None);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
         let open = Command::Open {

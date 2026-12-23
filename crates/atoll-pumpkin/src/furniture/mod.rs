@@ -1065,9 +1065,14 @@ impl RunningEngine {
     /// the uses of placed pieces that were not a turn. One release per run.
     pub fn install_furniture(
         &self,
-        content: FurnitureContent,
+        mut content: FurnitureContent,
         listener: FurnitureListener,
     ) -> Result<(), EngineError> {
+        // Without a proxy that delivers packs nobody can report one. Such a
+        // server assumes that its players have the pack, as its menus do.
+        if self.server.pack_channel.get().is_none() {
+            content.release = None;
+        }
         let worlds = self.server.worlds.load_full();
         let world = worlds
             .first()

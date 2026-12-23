@@ -20,12 +20,15 @@ use std::{
 };
 
 use atoll_control::{
-    Boundary, CLICK_LIFETIME_MS, CLICKS_PER_EXCHANGE, ClickAnswer, ClickOutcome, LiveExchange,
-    LiveValues, MenuClick,
+    Boundary, CLICK_LIFETIME_MS, CLICKS_PER_EXCHANGE, ClickAnswer, ClickOutcome, DIRECT_CLICK,
+    LiveExchange, LiveValues, MenuClick,
 };
 use atoll_kraken::{
     Kraken,
-    builtin::{Action, MENU, Menu, NETWORK_SETTINGS, NetworkSettings, Parameter, Values},
+    builtin::{
+        Action, FURNITURE, Furniture, MENU, Menu, NETWORK_SETTINGS, NetworkSettings, Parameter,
+        Values,
+    },
 };
 use atoll_ops::{
     Call, Changes, Context, Impact, Mode, Mutation, Operation, Plan, PlanId, Preview, Principal,
@@ -269,7 +272,25 @@ impl Clicks {
     }
 }
 
-/// The action of the clicked slot, from the release and nothing else.
+/// The action a stored entry has at the clicked place.
+fn bound(schema: &str, payload: Value, click: &MenuClick) -> Option<Action> {
+    let (page, slot) = (usize::from(click.page), click.slot);
+    let direct = slot == DIRECT_CLICK && page == 0;
+    match schema {
+        MENU => {
+            let menu: Menu = serde_json::from_value(payload).ok()?;
+            let page = menu.pages.into_iter().nth(page)?;
+            page.slots.into_iter().find(|s| s.index == slot)?.action
+        }
+        FURNITURE => {
+            let piece: Furniture = serde_json::from_value(payload).ok()?;
+            piece.on_use.filter(|_| direct)
+        }
+        _ => None,
+    }
+}
+
+/// The action of the clicked place, from the release and nothing else.
 fn action(cms: &Kraken, release: ReleaseId, click: &MenuClick) -> Result<Option<Task>, ApiError> {
     let manifest = cms.release(release)?;
     let entry = |id, schema: &str| -> Result<Option<Value>, ApiError> {
@@ -278,14 +299,11 @@ fn action(cms: &Kraken, release: ReleaseId, click: &MenuClick) -> Result<Option<
         };
         Ok(cms.get(id, Some(row.revision))?.map(|row| row.payload))
     };
-    let Some(menu) = entry(click.menu, MENU)? else {
+    let Some(row) = manifest.content.get(&click.menu) else {
         return Ok(None);
     };
-    let action = serde_json::from_value::<Menu>(menu)
-        .ok()
-        .and_then(|menu| menu.pages.into_iter().nth(click.page.into()))
-        .and_then(|page| page.slots.into_iter().find(|slot| slot.index == click.slot))
-        .and_then(|slot| slot.action);
+    let action =
+        entry(click.menu, &row.schema)?.and_then(|payload| bound(&row.schema, payload, click));
     Ok(match action {
         Some(Action::Transfer { network, route }) => entry(network, NETWORK_SETTINGS)?
             .and_then(|payload| serde_json::from_value::<NetworkSettings>(payload).ok())
@@ -311,7 +329,7 @@ impl Operation for Live {
     const CAPABILITY: &'static str = NODE_ASSIGNMENTS;
     const SUMMARY: &'static str =
         "Hand over menu clicks and read the network values that a node's servers show";
-    const DESCRIPTION: &'static str = "Each click names a slot of a menu in the server's pinned release and runs at most once. The answer has the player counts, names and queue places of each running server and how recent clicks ended.";
+    const DESCRIPTION: &'static str = "Each click names a slot of a menu or a piece of furniture in the server's pinned release and runs at most once. The answer has the player counts, names and queue places of each running server and how recent clicks ended.";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
 }
@@ -2156,5 +2174,34 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), fresh)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn a_click_on_furniture_finds_only_its_own_action() {
+        let run = |name: &str| json!({"kind":"run_operation","operation":name,"parameters":{}});
+        let piece = json!({"item": ContentId::generate(), "on_use": run("direct"), "shape": {
+            "model": {"path": "demo:stool.json", "hash": "a".repeat(64)}, "rotation": "fixed",
+            "collision_boxes": [{"min": [0, 0, 0], "max": [1, 1, 1]}]}});
+        let found = |schema, page, slot| {
+            let click = MenuClick {
+                instance_id: InstanceId::generate(),
+                generation: 1,
+                sequence: 1,
+                player: serde_json::from_value(json!("00000000-0000-4000-8000-000000000001"))
+                    .unwrap(),
+                menu: ContentId::generate(),
+                page,
+                slot,
+                at: Timestamp::now(),
+            };
+            match bound(schema, piece.clone(), &click) {
+                Some(Action::RunOperation { operation, .. }) => Some(operation.to_string()),
+                _ => None,
+            }
+        };
+        assert_eq!(found(FURNITURE, 0, DIRECT_CLICK).as_deref(), Some("direct"));
+        assert_eq!(found(FURNITURE, 1, DIRECT_CLICK), None);
+        assert_eq!(found(FURNITURE, 0, 0), None);
+        assert_eq!(found(MENU, 0, DIRECT_CLICK), None);
     }
 }

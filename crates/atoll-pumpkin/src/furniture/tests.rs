@@ -103,6 +103,11 @@ impl Fixture {
         })
         .await?;
         let owner = join(&engine, "Owner").await?;
+        // Everything here is within the protected spawn. Operators may build.
+        owner
+            .player()
+            .permission_lvl
+            .store(pumpkin_util::permission::PermissionLvl::Four);
         // Compared with the records, whatever the last run left.
         let runtime = runtime(&engine)?;
         until(&engine, "chunk compared", &[], move |_| {

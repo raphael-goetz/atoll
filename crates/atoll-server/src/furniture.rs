@@ -1,0 +1,396 @@
+//! Install the furniture of the pinned content release before play.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use anyhow::{Context, Result};
+use atoll_content::Key;
+use atoll_kraken::{builtin::Furniture, client::View};
+use atoll_model::{RigNode, RuntimeDisplay, RuntimeRig};
+use atoll_ops::actors::REGISTRY_ARTIFACT;
+use atoll_pumpkin::{
+    EngineError, RunningEngine,
+    furniture::{FurnitureContent, FurnitureDefinition, FurnitureUse},
+};
+use atoll_types::{ContentId, ReleaseId};
+use serde::Deserialize;
+use tokio::sync::mpsc;
+use tracing::warn;
+
+/// Uses that wait for the menu runtime. More are dropped.
+const MAX_USES: usize = 256;
+
+// Only these fields of the compiler's private registry are needed.
+#[derive(Deserialize)]
+struct Registry {
+    allocations: Selectors,
+    rigs: BTreeMap<ContentId, RuntimeRig>,
+}
+
+#[derive(Deserialize)]
+struct Selectors {
+    item_models: BTreeMap<ContentId, Key>,
+}
+
+impl Registry {
+    /// The displays of a kind. A Blockbench model has a compiled graph, a Java
+    /// model is one display. Its geometry spans a block around the display, so
+    /// the display stands half a block above the piece's origin.
+    fn rig(&mut self, id: ContentId) -> Option<RuntimeRig> {
+        self.rigs.remove(&id).or_else(|| {
+            let item_model = self.allocations.item_models.get(&id)?.clone();
+            Some(RuntimeRig {
+                nodes: vec![RigNode {
+                    id: "model".into(),
+                    parent: None,
+                    pivot: [0., 8., 0.],
+                    rotation: [0.; 3],
+                    display: Some(RuntimeDisplay {
+                        item_model,
+                        scale: 1.,
+                        compensation: 1.,
+                    }),
+                }],
+            })
+        })
+    }
+}
+
+/// Let players place the release's furniture in the overworld and repair what
+/// the last stop interrupted. Returns the uses of placed pieces. `staged` is
+/// the verified registry of a Java build next to a release without the
+/// artifact.
+///
+/// A server that runs a release always installs this, because its world may
+/// hold pieces of a kind that the release no longer has.
+pub(crate) fn install(
+    engine: &RunningEngine,
+    active: Option<&(View, ReleaseId)>,
+    staged: Option<&[u8]>,
+) -> Result<Option<mpsc::Receiver<FurnitureUse>>> {
+    let Some((view, release)) = active else {
+        return Ok(None);
+    };
+    let mut registry = view
+        .artifact(REGISTRY_ARTIFACT)
+        .or(staged)
+        .map(serde_json::from_slice::<Registry>)
+        .transpose()
+        .context("invalid furniture registry")?;
+    let mut kinds = BTreeMap::new();
+    for (id, piece) in view.iter::<Furniture>() {
+        let Some(rig) = registry.as_mut().and_then(|registry| registry.rig(id)) else {
+            warn!(furniture = %id, "furniture has no model in the pack and cannot be placed");
+            continue;
+        };
+        let revision = view.revision(id).context("furniture without a revision")?;
+        kinds.insert(
+            id,
+            FurnitureDefinition {
+                item: piece.item,
+                revision: revision.revision,
+                permission: piece.permission.clone(),
+                shape: piece.shape.clone(),
+                rig,
+            },
+        );
+    }
+    let content = FurnitureContent {
+        release: Some(*release),
+        kinds,
+    };
+    let (send, uses) = mpsc::channel(MAX_USES);
+    let listener = Arc::new(move |used: &FurnitureUse| {
+        let _ = send.try_send(*used);
+    });
+    match engine.install_furniture(content, listener) {
+        Ok(()) => Ok(Some(uses)),
+        // A published snapshot is static. Its placements are part of the map.
+        Err(EngineError::InvalidConfig("furniture needs writable terrain")) => Ok(None),
+        Err(error) => Err(error).context("installing furniture"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, time::Duration};
+
+    use atoll_kraken::{
+        DraftEdit, Kraken,
+        builtin::{
+            BindingCatalog, FURNITURE, FURNITURE_VERSION, INTERACTION_VERSION, ITEM, MENU, VERSION,
+        },
+        client::{Cache, Client, Compiler},
+        distribution::{ConsumerKind, Grant, ServerMessage},
+    };
+    use atoll_pack::compiler::{CompileOptions, Target, compile, release_registries};
+    use atoll_pumpkin::{Engine, EngineConfig, WorldKind, furniture::FurnitureStage};
+    use atoll_store::{Storage, Store};
+    use atoll_testkit::{Bot, BotEvent, BotOptions, InteractionChange};
+    use atoll_types::{AccountId, NetworkId};
+    use atoll_wire::menus::WindowPacket;
+    use serde_json::json;
+    use tokio::time::{sleep, timeout};
+
+    use super::*;
+    use crate::{content, network::Network};
+
+    const WAIT: Duration = Duration::from_secs(20);
+    const MODEL: &[u8] = br#"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{}}]}"#;
+
+    /// A pinned release as the node leaves it, with the registry of its pack.
+    struct Pinned {
+        active: (View, ReleaseId),
+        registry: Vec<u8>,
+        item: ContentId,
+        kind: ContentId,
+    }
+
+    /// Publish a stool that opens a menu, then provision it as a node does.
+    async fn publish(root: &Path) -> Result<Pinned> {
+        let store = Store::open(root.join("publisher"))?;
+        let data = root.join("instance");
+        let cms = Kraken::new(store.clone(), NetworkId::generate())
+            .with_binding_permissions(["cms.write"]);
+        cms.register_builtins(&BindingCatalog::default())?;
+        let model = store.blobs().put(MODEL)?;
+        let item = cms.create(
+            "demo:stool_item".parse()?,
+            ITEM,
+            VERSION,
+            json!({"display_name": [{"text": "Stool"}], "material": "minecraft:paper"}),
+        )?;
+        let text = |value: &str| json!({"translations": {}, "packaged": value});
+        let menu = cms.create(
+            "demo:board".parse()?,
+            MENU,
+            INTERACTION_VERSION,
+            json!({"locales": {"network_default": "en", "required": []}, "pages": [{
+                "title": text("Board"), "rows": 1, "slots": [
+                    {"index": 0, "item": item.id, "label": text("Stool")}]}]}),
+        )?;
+        let stool = cms.create(
+            "demo:stool".parse()?,
+            FURNITURE,
+            FURNITURE_VERSION,
+            json!({"item": item.id, "on_use": {"kind": "open_menu", "menu": menu.id}, "shape": {
+                "model": {"path": "demo:stool.json", "hash": model}, "rotation": "cardinal",
+                "collision_boxes": [{"min": [-0.5, 0, -0.5], "max": [0.5, 1, 0.5]}]}}),
+        )?;
+        let author = AccountId::generate();
+        let draft = cms.create_draft("dev", "Stool", author)?;
+        let pins = [&item, &menu, &stool].map(|row| DraftEdit::Pin(row.reference()));
+        let draft = cms.save_draft(draft.id, draft.edit_version, &pins)?;
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        let release = cms.publish(draft.id, candidate.digest, author)?;
+        let assets = serde_json::from_value(json!({"demo:stool.json": model}))?;
+        let set = cms.hud_content(&release.content, assets)?;
+        let pack = compile(&set, store.blobs(), CompileOptions::new(Target::Java26_4_1))?;
+
+        let compiler = Compiler::server(&BindingCatalog::default())?;
+        let grant = compiler.schemas().fold(
+            Grant::new("hub", ConsumerKind::Server, "dev"),
+            Grant::allow_schema,
+        );
+        let snapshot = grant.pinned(&cms, &grant.hello(), release.release)?;
+        let projection = snapshot.cursor.projection;
+        let mut client = Client::open(
+            Cache::open(&data)?,
+            grant.hello(),
+            projection,
+            Arc::new(compiler),
+        )
+        .await?;
+        client.receive(ServerMessage::Snapshot(snapshot)).await?;
+        let settings = serde_json::from_value(json!({
+            "consumer": "hub", "environment": "dev", "projection": projection
+        }))?;
+        let required = Some(release.release);
+        let active = content::load(Some(settings), &data, &Default::default(), required)
+            .await?
+            .context("no verified release")?;
+        Ok(Pinned {
+            active: (active.view.clone(), active.release),
+            registry: pack.registry,
+            item: item.id,
+            kind: stool.id,
+        })
+    }
+
+    async fn start(root: &Path, pinned: &Pinned) -> Result<RunningEngine> {
+        let engine = Engine::start(EngineConfig {
+            data_dir: root.join("engine"),
+            port: 0,
+            online_mode: false,
+            view_distance: 2,
+            simulation_distance: 2,
+            world: WorldKind::Flat,
+            ..Default::default()
+        })
+        .await?;
+        let (_, items, _) =
+            release_registries(&pinned.registry).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+        engine.install_items(Arc::new(items), "en").await?;
+        let (active, staged) = (Some(&pinned.active), Some(&*pinned.registry));
+        let uses = install(&engine, active, staged)?;
+        crate::menus::install(&engine, active, staged, None, Network::default(), uses)?;
+        Ok(engine)
+    }
+
+    /// Look at the middle of a cell.
+    async fn aim(bot: &mut Bot, cell: [i32; 3]) -> Result<()> {
+        let eye = bot.position();
+        let to = |axis: usize| f64::from(cell[axis]) + 0.5 - eye[axis];
+        let (x, y, z) = (to(0), to(1) - 1.62, to(2));
+        let yaw = (-x).atan2(z).to_degrees();
+        let pitch = -y.atan2(x.hypot(z)).to_degrees();
+        bot.look(yaw as f32, pitch as f32).await?;
+        Ok(())
+    }
+
+    /// The clickable box of the only piece.
+    async fn appeared(bot: &mut Bot) -> Result<i32> {
+        let event = bot
+            .wait_for(
+                |e| matches!(e, BotEvent::Interaction(InteractionChange::Spawned(..))),
+                WAIT,
+            )
+            .await?;
+        let BotEvent::Interaction(InteractionChange::Spawned(id, _)) = event else {
+            unreachable!()
+        };
+        // The size follows once the server has paired the box.
+        bot.wait_for(
+            |e| matches!(e, BotEvent::Interaction(InteractionChange::Sized(sized, ..)) if *sized == id),
+            WAIT,
+        )
+        .await?;
+        Ok(id)
+    }
+
+    async fn placed(engine: &RunningEngine, count: usize) -> Result<()> {
+        timeout(WAIT, async {
+            loop {
+                let pieces = engine.placed_furniture();
+                if pieces.len() == count && pieces.iter().all(|p| p.stage == FurnitureStage::Ready)
+                {
+                    return;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .with_context(|| format!("{:?}", engine.placed_furniture()))
+    }
+
+    fn stools(engine: &RunningEngine, bot: &Bot, item: ContentId) -> Result<u32> {
+        Ok(engine
+            .inventory(bot.uuid())?
+            .values()
+            .filter(|stack| {
+                stack
+                    .component("minecraft:custom_data")
+                    .is_some_and(|data| data.contains(&item.to_string()))
+            })
+            .map(|stack| u32::from(stack.count))
+            .sum())
+    }
+
+    // CT-030, points 1, 3, 4 and 6 of the step: from a published release to a
+    // piece that is placed, used, restored and removed by its owner alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn a_published_stool_is_placed_used_restored_and_returned() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let pinned = publish(root.path()).await?;
+        let engine = start(root.path(), &pinned).await?;
+        let mut owner = Bot::connect(engine.local_addr(), BotOptions::named("Owner")).await?;
+        // All of this happens in the protected spawn, where operators build.
+        engine.run_console_command("op Owner").await?;
+        engine.give_item(owner.uuid(), pinned.item, 1).await?;
+        let [x, y, z] = owner.position().map(|v| v.floor() as i32);
+        let cell = [x + 2, y, z];
+        aim(&mut owner, [x + 2, y - 1, z]).await?;
+        owner.use_item_on([x + 2, y - 1, z], 1).await?;
+        let shown = appeared(&mut owner).await?;
+        placed(&engine, 1).await?;
+        assert_eq!(stools(&engine, &owner, pinned.item)?, 0);
+        let piece = engine.placed_furniture().remove(0);
+        assert_eq!((piece.definition, piece.cell), (pinned.kind, cell));
+        assert_eq!((piece.revision, piece.owner), (1, owner.uuid()));
+        let barrier = engine.loaded_block_state(cell).context("unloaded")?;
+        assert_ne!(barrier, 0);
+
+        // A use runs the action that menus and items share.
+        aim(&mut owner, cell).await?;
+        owner.interact(shown).await?;
+        let event = owner
+            .wait_for(
+                |e| matches!(e, BotEvent::Window(WindowPacket::Open { .. })),
+                WAIT,
+            )
+            .await?;
+        let BotEvent::Window(WindowPacket::Open { title, .. }) = event else {
+            unreachable!()
+        };
+        assert_eq!(title, "Board");
+        owner.disconnect().await?;
+        engine.shutdown().await?;
+
+        // The next run has the same piece and the same solid cell.
+        let engine = start(root.path(), &pinned).await?;
+        assert_eq!(engine.placed_furniture(), std::slice::from_ref(&piece));
+        let mut owner = Bot::connect(engine.local_addr(), BotOptions::named("Owner")).await?;
+        let mut guest = Bot::connect(engine.local_addr(), BotOptions::named("Guest")).await?;
+        let shown = appeared(&mut owner).await?;
+        assert_eq!(appeared(&mut guest).await?, shown);
+        assert_eq!(engine.loaded_block_state(cell), Some(barrier));
+
+        // Somebody else can neither take it nor walk through it.
+        aim(&mut guest, cell).await?;
+        guest.attack(shown).await?;
+        guest
+            .wait_for(
+                |e| matches!(e, BotEvent::SystemMessage(text) if text == "This belongs to another player."),
+                WAIT,
+            )
+            .await?;
+        assert_eq!(engine.placed_furniture().len(), 1);
+        let [gx, gy, gz] = guest.position();
+        let (tx, tz) = (f64::from(cell[0]) + 0.5, f64::from(cell[2]) + 0.5);
+        let walk = guest.move_to(tx, gy, tz).await;
+        // The server corrects the first step into the cell. The walk either
+        // notices this itself or ends with the correction still unread.
+        guest
+            .wait_for(|e| matches!(e, BotEvent::PositionSync { .. }), WAIT)
+            .await?;
+        let stands = engine
+            .online_players()
+            .into_iter()
+            .find(|player| player.name == "Guest")
+            .context("the guest left")?;
+        let inside =
+            |at: f64, cell: i32| at + 0.3 > f64::from(cell) && at - 0.3 < f64::from(cell + 1);
+        assert!(
+            !(inside(stands.x, cell[0]) && inside(stands.z, cell[2])),
+            "walked from {gx} {gz} to {} {}: {walk:?}",
+            stands.x,
+            stands.z
+        );
+
+        // The owner takes it back and has the item once.
+        aim(&mut owner, cell).await?;
+        owner.attack(shown).await?;
+        owner
+            .wait_for(
+                |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&shown)),
+                WAIT,
+            )
+            .await?;
+        placed(&engine, 0).await?;
+        assert_eq!(stools(&engine, &owner, pinned.item)?, 1);
+        assert_eq!(engine.loaded_block_state(cell), Some(0));
+        owner.disconnect().await?;
+        guest.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+}
