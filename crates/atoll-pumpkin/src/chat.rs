@@ -372,11 +372,7 @@ impl Audience for View {
     fn preference(&self, player: PlayerRef, _: &Route) -> Preference {
         match self.players.get(&player) {
             Some(p) if matches!(p.config.load().chat_mode, ChatMode::Enabled) => {
-                if p.is_text_filtering_enabled() {
-                    Preference::Mask
-                } else {
-                    Preference::Receive
-                }
+                Preference::Receive
             }
             _ => Preference::Hide,
         }

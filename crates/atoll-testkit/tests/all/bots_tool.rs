@@ -67,7 +67,12 @@ async fn bots_follow_the_command_file_and_print_what_they_see() -> Result {
         let mut watcher = Bot::connect(server.local_addr(), BotOptions::named("Watcher")).await?;
         let mut child = Command::new(env!("CARGO_BIN_EXE_atoll-bots"))
             .args(["--host", &server.local_addr().to_string()])
-            .args(["--names", "Staff1,Player1", "--commands"])
+            .args([
+                "--text-filtering",
+                "--names",
+                "Staff1,Player1",
+                "--commands",
+            ])
             .arg(&path)
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -80,6 +85,7 @@ async fn bots_follow_the_command_file_and_print_what_they_see() -> Result {
             assert_eq!(joined["position"].as_array().map(Vec::len), Some(3));
         }
 
+        // Both bots ask for filtered text. Without filter rules it is unchanged.
         append("Staff1 say hello from the file\n")?;
         output
             .until("Player1", "chat", |data| {

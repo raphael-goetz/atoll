@@ -96,12 +96,8 @@ impl<const N: usize> Audience for Peers<N> {
     fn visible(&self, viewer: PlayerRef, other: PlayerRef) -> bool {
         viewer != self.0[2] && other != self.0[2]
     }
-    fn preference(&self, player: PlayerRef, _: &Route) -> Preference {
-        if player == self.0[1] {
-            Preference::Mask
-        } else {
-            Preference::Receive
-        }
+    fn preference(&self, _: PlayerRef, _: &Route) -> Preference {
+        Preference::Receive
     }
 }
 
@@ -444,10 +440,10 @@ fn private_capture_is_opt_in_and_disabling_it_discards_old_entries() {
 }
 
 #[test]
-fn only_the_acknowledged_variant_or_an_exact_live_grant_permits_private_reads() {
+fn only_an_acknowledged_delivery_or_an_exact_live_grant_permits_private_reads() {
     let network = NetworkId::generate();
     let peers = Peers::new();
-    let [plain, masked, hidden] = peers.0;
+    let [first, second, hidden] = peers.0;
     let mut config = Configuration::default();
     capture(&mut config, "party", Some(Window::default()));
     let mut pipe = Pipeline::new(network, config).unwrap();
@@ -456,11 +452,11 @@ fn only_the_acknowledged_variant_or_an_exact_live_grant_permits_private_reads() 
     let route = Route::Party(ChatGroupId::generate());
     let sent = peers.send(&mut pipe, sender, route, "sample", 0);
     let id = sent.record.id;
-    let view = history.participant(network, masked, id, at(0)).unwrap();
+    let view = history.participant(network, second, id, at(0)).unwrap();
     assert_eq!(view.displays.len(), 1);
-    assert_ne!(view.displays[0].text, "sample");
+    assert_eq!(view.displays[0].text, "sample");
     let encoded = serde_json::to_string(&view).unwrap();
-    for player in [plain, sender, hidden, masked] {
+    for player in [first, sender, hidden, second] {
         assert!(!encoded.contains(&player.to_string()));
     }
     fails(
@@ -584,9 +580,8 @@ fn the_staff_stream_resumes_after_its_cursor_and_reports_evicted_history() {
     assert_eq!(all.items.len(), 4);
     assert!(!all.gap);
     assert_eq!(all.next, history.latest(network).unwrap());
-    // Distinct approved variants, here the plain text and one masked copy.
-    assert_eq!(all.items[0].texts[0], "line 0");
-    assert!(all.items[0].texts.len() <= 2);
+    // Everybody was shown the same text, so there is one variant.
+    assert_eq!(all.items[0].texts, ["line 0"]);
     // A filtered page still advances over the entries it skipped.
     let mine = history
         .public_since(network, 0, 10, |r| r.sender == second, at(10_000))
