@@ -298,7 +298,12 @@ async fn no_token_names_the_discord_application() {
             .unwrap(),
     );
     let scope = json!(Scope::Network(f.network));
-    for kind in ["api", "agent"] {
+    // REST takes no agent token at all, so the registry is asked as well. MCP
+    // calls it with the same principal.
+    for (kind, audience, status) in [
+        ("api", PrincipalKind::Api, StatusCode::FORBIDDEN),
+        ("agent", PrincipalKind::Agent, StatusCode::UNAUTHORIZED),
+    ] {
         let token = |grant: &str| {
             json!({"kind":kind, "label":"test", "scope":scope, "capabilities":[grant],
                 "expires_at":Timestamp::now().checked_add(Duration::from_secs(600)).unwrap()})
@@ -324,7 +329,21 @@ async fn no_token_names_the_discord_application() {
                 Ok(())
             })
             .unwrap();
+        let secret = issued["token"].as_str().unwrap();
+        let principal = f
+            .auth
+            .authenticate(secret, audience, Some(Scope::Network(f.network)))
+            .unwrap();
+        assert!(principal.allows("network.read"), "{kind}");
+        let ctx = f.auth.context(principal);
         let off = json!({"public_key": null});
+        let call = Call {
+            input: off.clone(),
+            mode: Mode::Plan,
+            plan_id: None,
+        };
+        let denied = registry.dispatch(&ctx, "discord.configure", call).await;
+        assert_eq!(denied.unwrap_err().code, ErrorCode::Forbidden, "{kind}");
         let plan = atoll_types::PlanId::generate();
         for (name, body) in [
             ("discord.configure", json!({"input":off, "mode":"plan"})),
@@ -336,15 +355,12 @@ async fn no_token_names_the_discord_application() {
         ] {
             let request = Request::post(format!("/v1/operations/{name}"))
                 .header("content-type", "application/json")
-                .header(
-                    "authorization",
-                    format!("Bearer {}", issued["token"].as_str().unwrap()),
-                )
+                .header("authorization", format!("Bearer {secret}"))
                 .header("x-atoll-scope", scope.to_string())
                 .body(Body::from(body.to_string()))
                 .unwrap();
             let response = f.app.clone().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{kind} {body}");
+            assert_eq!(response.status(), status, "{kind} {body}");
         }
     }
     let ping = f.signed(r#"{"type":1}"#.into()).await;
