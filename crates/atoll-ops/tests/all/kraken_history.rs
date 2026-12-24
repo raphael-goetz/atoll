@@ -2,6 +2,7 @@
 
 use atoll_kraken::{
     DraftEdit, Kraken, ReleaseManifest, Schema,
+    builtin::BindingCatalog,
     history::{Reason, Subject},
 };
 use atoll_ops::{
@@ -59,7 +60,8 @@ impl Fixture {
                 "content.read",
                 "content.publish",
                 "ops.production",
-                "audit.read",
+                "cms.audit",
+                "cms.review",
                 "cms.write",
             ],
         )
@@ -286,5 +288,60 @@ async fn delegated_audit_and_confirmed_collection_use_the_authenticated_scope() 
     let event = f.cms.mutation_history(1, None)?.items.remove(0);
     assert_eq!(event.approvals, [f.account].into());
     assert_eq!(event.correlation, request.request_id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn differing_built_in_types_are_named_and_the_others_installed() -> TestResult {
+    let f = Fixture::new()?;
+    // An earlier build installed another definition of one type.
+    let catalog = BindingCatalog::default();
+    let current = Kraken::new(f.store.clone(), NetworkId::generate());
+    current.register_builtins(&catalog)?;
+    let mut old = current.schema("atoll.motd", 1)?.ok_or("missing type")?;
+    old.json_schema["title"] = json!("Earlier message of the day");
+    f.cms.register_schema(old.clone())?;
+    let staff = f.context(PrincipalKind::Staff);
+    let install = "kraken.schema.install_builtins";
+    let (plan, call) = f.plan(&staff, install, json!({})).await?;
+    assert!(plan.impact.warnings[0].contains("atoll.motd"));
+    let done = f.registry.dispatch(&staff.fresh(), install, call).await?;
+    assert_eq!(done["differing"], json!(["atoll.motd"]));
+    let added = done["added"].as_array().ok_or("missing list")?;
+    assert_eq!(added.len(), 19);
+    assert!(!added.contains(&json!("atoll.motd")));
+    assert_eq!(f.cms.schema("atoll.motd", 1)?, Some(old));
+    let sync = f.cms.install_missing_builtins(&catalog)?;
+    assert!(sync.added().is_empty());
+    assert_eq!(sync.differing, ["atoll.motd"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn relaxed_and_live_review_rules_need_a_production_confirmation() -> TestResult {
+    let f = Fixture::new()?;
+    let staff = f.context(PrincipalKind::Staff);
+    let configure = "kraken.environment.configure";
+    let set = async |environment: &str, approvals: u16| -> TestResult<Plan> {
+        let version = f.cms.environment(environment)?.settings_version;
+        let input = json!({"environment":environment, "expected_version":version,
+            "required_approvals":approvals, "exclude_author":false});
+        let (plan, call) = f.plan(&staff, configure, input).await?;
+        if plan.impact.approvals.is_empty() {
+            f.registry.dispatch(&staff.fresh(), configure, call).await?;
+        } else {
+            // Without the confirmation nothing changes.
+            let refused = f.registry.dispatch(&staff.fresh(), configure, call).await;
+            assert!(refused.is_err());
+            assert_eq!(f.cms.environment(environment)?.settings_version, version);
+        }
+        Ok(plan)
+    };
+    let stricter = set("dev", 2).await?;
+    assert!(stricter.impact.approvals.is_empty());
+    let relaxed = set("dev", 1).await?;
+    assert_eq!(relaxed.impact.approvals, ["ops.production"]);
+    let live = set("production", 3).await?;
+    assert_eq!(live.impact.approvals, ["ops.production"]);
     Ok(())
 }

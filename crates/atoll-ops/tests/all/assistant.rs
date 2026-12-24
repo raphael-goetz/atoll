@@ -1109,7 +1109,7 @@ async fn a_missing_or_older_menu_schema_stops_a_draft_before_the_model_is_called
     let draft = json!({"mode":"draft","kind":"menu","environment":"dev","prompt":"A shop"});
     let missing = user.turn(draft.clone()).await.unwrap_err();
     assert_eq!(missing.code, ErrorCode::Unavailable);
-    let operation = "kraken.schema.install_interactions";
+    let operation = "kraken.schema.install_builtins";
     assert!(missing.message.contains(operation), "{missing:?}");
 
     // As installed before a menu could be opened by an item.

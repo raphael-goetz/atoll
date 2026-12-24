@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 
 use atoll_content::rich_text::{Diagnostic, valid_placeholder};
 #[cfg(not(target_arch = "wasm32"))]
-use atoll_store::Storage;
+use atoll_store::{ReadTransaction, Storage};
 #[cfg(not(target_arch = "wasm32"))]
 use atoll_types::{ApiError, ContentId, ErrorCode};
 use schemars::schema_for;
@@ -383,6 +383,57 @@ impl<S: Storage> Kraken<S> {
     /// Any other difference is a conflict that names the schema.
     pub fn register_builtins(&self, catalog: &BindingCatalog) -> crate::Result<()> {
         self.install_schemas(&catalog.schemas(), true)
+    }
+
+    /// Install the families of this catalog that the network does not have.
+    /// Installed versions are immutable, so the ones that differ from this
+    /// build stay in place and are only named.
+    pub fn install_missing_builtins(&self, catalog: &BindingCatalog) -> crate::Result<BuiltinSync> {
+        let sync = self
+            .store
+            .read(|tx| BuiltinSync::compare(tx, self.network, catalog.schemas()))?;
+        if !sync.missing.is_empty() {
+            self.install_schemas(&sync.missing, true)?;
+        }
+        Ok(sync)
+    }
+}
+
+/// Difference between the built-in types of this build and a network.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, Default)]
+pub struct BuiltinSync {
+    pub(crate) missing: Vec<Schema>,
+    /// IDs of types that the network has in this version with another
+    /// definition, usually from an earlier build. Editor metadata alone does
+    /// not count.
+    pub differing: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BuiltinSync {
+    /// IDs of the types that the network did not have.
+    pub fn added(&self) -> Vec<String> {
+        self.missing.iter().map(|def| def.id.clone()).collect()
+    }
+
+    pub(crate) fn compare(
+        tx: &impl ReadTransaction,
+        network: atoll_types::NetworkId,
+        schemas: Vec<Schema>,
+    ) -> atoll_store::Result<Self> {
+        let mut sync = Self::default();
+        for schema in schemas {
+            let key = (network, schema.id.clone(), schema.version);
+            match tx.get(crate::storage::SCHEMAS, &key)? {
+                None => sync.missing.push(schema),
+                Some(saved) if !schema.matches_saved(&saved.value) => {
+                    sync.differing.push(schema.id);
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(sync)
     }
 }
 

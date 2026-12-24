@@ -65,9 +65,10 @@ async fn confirmed(registry: &Registry, staff: &Context, name: &str, input: Valu
     registry.dispatch(&ctx, name, call).await.unwrap()
 }
 
-// The delegation ceiling of crates/atoll-auth: staff administration, audit (of
-// build projects too), privacy, player records, approvals and node enrollment
-// never transfer.
+// The delegation ceiling of crates/atoll-auth (`delegable` in src/agent.rs):
+// staff administration, audit (of build projects and content history too),
+// privacy, player records, private targets, production and plan approvals never
+// transfer. Node grants are only for node tokens, so no agent gets them either.
 fn delegable(grant: &str) -> bool {
     !(["auth.", "audit.", "privacy.", "players."]
         .iter()
@@ -75,6 +76,7 @@ fn delegable(grant: &str) -> bool {
         || matches!(
             grant,
             MAPS_AUDIT
+                | "cms.audit"
                 | "ops.production"
                 | "plans.approve"
                 | "webhooks.private"

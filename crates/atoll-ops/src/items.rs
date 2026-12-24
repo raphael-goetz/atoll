@@ -76,7 +76,7 @@ impl Operation for List {
     type Input = ListInput;
     type Output = Vec<ItemSummary>;
     const NAME: &'static str = "item.list";
-    const SUMMARY: &'static str = "List custom items in a published release";
+    const SUMMARY: &'static str = "List custom items in the published pack of a content release";
     const DESCRIPTION: &'static str =
         "Return active IDs, editable keys, materials and model selectors in permanent ID order.";
     const CAPABILITY: &'static str = "content.read";
@@ -218,7 +218,7 @@ impl Operation for Lookup {
     type Output = RegisteredItem;
     const NAME: &'static str = "item.lookup";
     const SUMMARY: &'static str = "Validate a complete stack and identify its definition";
-    const DESCRIPTION: &'static str = "Check the stack against the published release and locale before returning the registered item.";
+    const DESCRIPTION: &'static str = "Check the stack against the published content release and locale before returning the registered item.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;

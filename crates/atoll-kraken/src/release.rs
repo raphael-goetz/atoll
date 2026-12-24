@@ -43,6 +43,20 @@ impl Default for EnvironmentSettings {
     }
 }
 
+impl EnvironmentSettings {
+    // A live environment starts with a second pair of eyes.
+    fn reviewed(live: bool) -> Self {
+        let mut settings = Self::default();
+        if live {
+            settings.review = ReviewPolicy {
+                required_approvals: 1,
+                exclude_author: true,
+            };
+        }
+        settings
+    }
+}
+
 /// One independent deployment head in this network.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Environment {
@@ -56,6 +70,10 @@ pub struct Environment {
     pub settings_version: u64,
     /// Current policy and runtime capabilities.
     pub settings: EnvironmentSettings,
+    /// Live environment under another name than `production`. Publication
+    /// needs the same confirmation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub production: bool,
 }
 
 impl Environment {
@@ -66,7 +84,13 @@ impl Environment {
             generation: 0,
             settings_version: 1,
             settings,
+            production: false,
         }
+    }
+
+    /// Whether a change needs the confirmation for live environments.
+    pub fn protected(&self) -> bool {
+        self.production || self.name == "production"
     }
 
     pub(crate) fn check(&self, compatibility: &Compatibility) -> Result<()> {
@@ -165,8 +189,12 @@ pub enum ReleaseKind {
 /// Durable evidence of a successful publication. No payloads or discussion text.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseAudit {
-    /// Distinct rejecting consumers triggering a preauthorized recovery.
-    /// In this case the publisher authorized the guard before distribution.
+    /// This release restores the baseline of a guarded rollout. The publisher
+    /// authorized the guard before distribution, or cancelled it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guard_recovery: bool,
+    /// Distinct rejecting consumers that led to a guard recovery. Absent if
+    /// there was no rejection or a person cancelled it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_rejections: Option<usize>,
     /// Network containing the deployment.
@@ -238,13 +266,7 @@ pub(crate) fn environments(
     Ok(["dev", "staging", "production"]
         .into_iter()
         .map(|name| {
-            let mut settings = EnvironmentSettings::default();
-            if name == "production" {
-                settings.review = ReviewPolicy {
-                    required_approvals: 1,
-                    exclude_author: true,
-                };
-            }
+            let settings = EnvironmentSettings::reviewed(name == "production");
             (name.to_owned(), Environment::new(name, settings))
         })
         .collect())
@@ -255,13 +277,98 @@ pub(crate) fn environment(
     network: NetworkId,
     name: &str,
 ) -> atoll_store::Result<Environment> {
-    Ok(environments(tx, network)?
-        .remove(name)
-        .ok_or_else(unknown_environment)?)
+    let mut all = environments(tx, network)?;
+    match all.remove(name) {
+        Some(env) => Ok(env),
+        None => Err(unknown_environment(&all).into()),
+    }
 }
 
-pub(crate) fn unknown_environment() -> ApiError {
-    ApiError::new(ErrorCode::NotFound, "unknown Kraken environment")
+pub(crate) fn unknown_environment(all: &Environments) -> ApiError {
+    let names: Vec<_> = all.keys().map(String::as_str).collect();
+    let mut error = ApiError::new(
+        ErrorCode::NotFound,
+        format!(
+            "unknown environment, this network has: {}",
+            names.join(", ")
+        ),
+    );
+    error.details = serde_json::json!({"environments": names});
+    error
+}
+
+/// Give an environment of the network's deployment configuration a content
+/// head. An existing head that becomes live also gets the confirmation and a
+/// review policy for live environments. Returns the previous and new review
+/// policy if anything changed.
+pub fn adopt_environment(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    name: &str,
+    production: bool,
+) -> Result<Option<(Option<ReviewPolicy>, ReviewPolicy)>> {
+    let mut all = environments(tx, network)?;
+    let before = all.get(name).cloned();
+    let env = match &before {
+        Some(env) if !production || env.protected() => return Ok(None),
+        Some(env) => {
+            let mut env = env.clone();
+            env.production = true;
+            if env.settings.review.required_approvals == 0 {
+                env.settings.review = EnvironmentSettings::reviewed(true).review;
+            }
+            env.settings_version = env
+                .settings_version
+                .checked_add(1)
+                .ok_or(atoll_store::Error::Exhausted)?;
+            env
+        }
+        None if !valid_component(name) => {
+            return Err(invalid("provide a valid environment name"));
+        }
+        None => Environment {
+            production,
+            ..Environment::new(name, EnvironmentSettings::reviewed(production))
+        },
+    };
+    all.insert(name.to_owned(), env.clone());
+    tx.put(ENVIRONMENTS, &network, &all, None)?;
+    crate::history::record(
+        tx,
+        network,
+        crate::history::Attribution::system(),
+        "kraken.environment.adopt",
+        &name,
+        &before,
+        &env,
+    )?;
+    let old = before.map(|env| env.settings.review);
+    Ok(Some((old, env.settings.review)))
+}
+
+// Compare and replace the settings of an existing environment.
+pub(crate) fn configure(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    name: &str,
+    expected_version: u64,
+    settings: EnvironmentSettings,
+) -> atoll_store::Result<Environment> {
+    let mut all = environments(tx, network)?;
+    let env = match all.remove(name) {
+        Some(mut env) if env.settings_version == expected_version => {
+            env.settings_version = expected_version
+                .checked_add(1)
+                .ok_or(atoll_store::Error::Exhausted)?;
+            env.settings = settings;
+            env
+        }
+        None if expected_version == 0 => Environment::new(name, settings),
+        _ => return Err(conflict("environment settings version changed").into()),
+    };
+    all.insert(name.to_owned(), env.clone());
+    tx.put(ENVIRONMENTS, &network, &all, None)?;
+    Ok(env)
 }
 
 pub(crate) fn release(
@@ -271,7 +378,7 @@ pub(crate) fn release(
 ) -> atoll_store::Result<ReleaseManifest> {
     Ok(tx
         .get(RELEASES, &(network, id))?
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown Kraken release"))?
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown content release"))?
         .value)
 }
 
@@ -361,21 +468,8 @@ impl<S: Storage> Kraken<S> {
         }
         Ok(self.store.write(|tx| {
             crate::distribution::check_settings(tx, self.network, name)?;
-            let mut all = environments(tx, self.network)?;
-            let before = all.get(name).cloned();
-            let env = match all.remove(name) {
-                Some(mut env) if env.settings_version == expected_version => {
-                    env.settings_version = expected_version
-                        .checked_add(1)
-                        .ok_or(atoll_store::Error::Exhausted)?;
-                    env.settings = settings;
-                    env
-                }
-                None if expected_version == 0 => Environment::new(name, settings),
-                _ => return Err(conflict("environment settings version changed").into()),
-            };
-            all.insert(name.to_owned(), env.clone());
-            tx.put(ENVIRONMENTS, &self.network, &all, None)?;
+            let before = environments(tx, self.network)?.remove(name);
+            let env = configure(tx, self.network, name, expected_version, settings)?;
             crate::history::record(
                 tx,
                 self.network,
@@ -409,7 +503,7 @@ impl<S: Storage> Kraken<S> {
         Ok(self
             .store
             .read(|tx| tx.get(AUDIT, &(self.network, id)))?
-            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown Kraken release audit"))?
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown content release audit"))?
             .value)
     }
 
