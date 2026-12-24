@@ -1690,7 +1690,8 @@ async fn an_idle_player_is_safe_and_an_uploaded_item_reaches_the_lobby() -> Resu
 // CT-046 on a real network: a model from the asset library becomes a rig and a
 // mob, both reach the servers with the release, and an operator spawns the mob.
 // The player sees it, hits two boxes of it, and sees it die and drop its item.
-// The bundled lobby has no floor, so the fight is on a flat server next to it.
+// The bundled lobby has only a small platform, so the fight is on a flat server
+// next to it.
 #[tokio::test]
 async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_for_its_drop() -> Result<()> {
     use atoll_testkit::InteractionChange;
@@ -3646,4 +3647,55 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
     let name = folder.file_name().and_then(|name| name.to_str());
     ensure!(message.contains(name.context("folder name")?), "{failure}");
     Ok(())
+}
+
+/// Bots do not fall, so the chunk that the lobby sends is the proof that a
+/// person has something to stand on.
+#[tokio::test]
+async fn the_bundled_lobby_has_a_platform_under_the_spawn() -> Result<()> {
+    use atoll_wire::blocks::ChunkColumn;
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let (network, ready) = Network::start(dir.path(), true).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    ready.instance(&staff, "ready").await?;
+    let mut options = collector("Visitor");
+    options.observe_chunks = true;
+    let mut bot = Bot::connect(ready.public, options).await?;
+    // The proxy's waiting room may send its own empty chunk first.
+    let mut floor = None;
+    bot.wait_for(
+        |event| {
+            if let BotEvent::Chunk { position, packet } = event
+                && *position == [0, 0]
+                && let Ok(column) = ChunkColumn::decode(&packet[1..])
+                && column.get(0, 63, 0, -64) != Some(0)
+            {
+                floor = Some(column);
+            }
+            floor.is_some()
+        },
+        WAIT,
+    )
+    .await
+    .context("waiting for a floor in the spawn chunk")?;
+    ensure!(bot.position() == [0.5, 64.0, 0.5], "{:?}", bot.position());
+    let column = floor.context("no chunk")?;
+    // The first state after air in every version of the game.
+    let stone = Some(1);
+    for (x, z) in (0..256).map(|cell| (cell % 16, cell / 16)) {
+        for y in -64..320 {
+            let expected = if y == 63 && x <= 4 && z <= 4 {
+                stone
+            } else {
+                Some(0)
+            };
+            ensure!(column.get(x, y, z, -64) == expected, "{x} {y} {z}");
+        }
+    }
+    bot.disconnect().await?;
+    network.shutdown().await
 }
