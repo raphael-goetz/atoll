@@ -32,7 +32,7 @@ pub(super) fn delegable(grant: &str) -> bool {
         || roles::private_target(grant)
         || matches!(
             grant,
-            MAPS_AUDIT | "ops.production" | "plans.approve" | "discord.manage"
+            MAPS_AUDIT | "cms.audit" | "ops.production" | "plans.approve" | "discord.manage"
         ))
 }
 

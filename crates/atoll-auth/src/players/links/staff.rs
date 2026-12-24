@@ -24,7 +24,7 @@ fn excluded(grant: &str) -> bool {
         .any(|prefix| grant.starts_with(prefix))
         || matches!(
             grant,
-            NODE_ASSIGNMENTS | NODE_REPORT | MAPS_AUDIT | "discord.manage"
+            NODE_ASSIGNMENTS | NODE_REPORT | MAPS_AUDIT | "cms.audit" | "discord.manage"
         )
 }
 

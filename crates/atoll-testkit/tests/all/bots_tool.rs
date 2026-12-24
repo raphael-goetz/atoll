@@ -143,3 +143,41 @@ async fn nobody_joined_is_a_failure() -> Result {
     assert!(text.contains(" Lost error "), "{text}");
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_prints_the_block_under_its_feet() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = atoll_pumpkin::Engine::start(atoll_pumpkin::EngineConfig {
+        data_dir: dir.path().join("lobby"),
+        port: 0,
+        online_mode: false,
+        ..atoll_pumpkin::Distro::Lobby.settings()
+    })
+    .await?;
+    let path = dir.path().join("commands");
+    fs::write(&path, "")?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atoll-bots"))
+        .args(["--host", &engine.local_addr().to_string()])
+        .args(["--names", "Player1", "--commands"])
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let stdout = child.stdout.take().ok_or("no output")?;
+    let mut output = Output(BufReader::new(stdout).lines());
+    let ground = output.until("Player1", "ground", |_| true).await?;
+    assert_eq!(
+        ground,
+        serde_json::json!({"position": [0, 63, 0], "block": "stone"})
+    );
+    // The bot walks on through the air. A player would fall there.
+    fs::write(&path, "Player1 walk 6 0\n")?;
+    let edge = output.until("Player1", "ground", |_| true).await?;
+    assert_eq!(
+        edge,
+        serde_json::json!({"position": [5, 63, 0], "block": null})
+    );
+    child.kill().await?;
+    engine.shutdown().await?;
+    Ok(())
+}

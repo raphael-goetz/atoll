@@ -182,8 +182,8 @@ after the save. A provider at a public address keeps working.
 ### After the upgrade: add the second menu schema
 
 This concerns networks that installed the menu and NPC schemas with an earlier
-version. In Studio, choose **Install menu and NPC schemas** in the content
-explorer of Kraken CMS again, or run `kraken.schema.install_interactions`. It
+version. In Studio, choose **Install built-in types** in the content
+explorer of Kraken CMS, or run `kraken.schema.install_interactions`. It
 adds version 2 next to version 1. Nothing else changes: menus and NPCs of
 version 1 stay valid and keep working, and Tern can draft menus again.
 

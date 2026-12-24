@@ -405,6 +405,9 @@ pub fn retain(tx: &mut impl WriteTransaction, cutoff: Timestamp) -> Result<usize
         }
         prune_reviews(draft, cutoff);
         tx.put(DRAFTS, &key, draft, Some(row.version))?;
+        if draft.status == DraftStatus::Discarded {
+            crate::distribution::rollout::forget(tx, key.0, draft)?;
+        }
     }
     Ok(count)
 }

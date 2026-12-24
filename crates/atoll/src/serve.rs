@@ -169,8 +169,16 @@ pub(super) async fn rollouts(registry: &Registry, auth: Authenticator) {
         ["network.write"],
     ));
     let mut previous = std::collections::BTreeSet::new();
+    let mut gates = atoll_ops::environments::Gates::default();
+    if let Err(error) = atoll_ops::environments::sync(&context).await {
+        tracing::warn!(code=?error.code, "Cannot open content environments for existing deployment environments");
+    }
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        // A gate on a content release must not wait for a decision forever.
+        if let Err(error) = gates.pass(&context).await {
+            tracing::warn!(code=?error.code, "Content rollout pass failed, retrying");
+        }
         // Groups that follow a Kraken environment get its current release
         // as a new revision and a rolling deploy, which the pass below drives.
         match atoll_ops::follow::follow_content(registry, &context).await {

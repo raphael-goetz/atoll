@@ -31,7 +31,7 @@ pub enum Command {
         player: PlayerId,
         /// Caller-selected HUD number for this player.
         slot: u32,
-        /// Published release on the instance.
+        /// Content release on the instance.
         release: ReleaseId,
         /// HUD in that release.
         hud: ContentId,

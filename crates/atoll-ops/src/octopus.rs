@@ -69,7 +69,7 @@ impl Operation for Inspect {
     type Output = Plan;
     const NAME: &'static str = PLAN;
     const SUMMARY: &'static str = "Preview an Octopus migration without writing to either store";
-    const DESCRIPTION: &'static str = "Inspect the proposed development draft, exclusions and quarantines. Pass the returned summary unchanged to kraken.import.octopus.apply.";
+    const DESCRIPTION: &'static str = "Inspect the proposed development draft, exclusions and quarantines. Pass the returned summary unchanged to kraken.import.octopus.apply. Works on one network and needs its scope in the X-Atoll-Scope header or in --scope.";
     const CAPABILITY: &'static str = IMPORT;
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -104,7 +104,7 @@ impl Operation for Apply {
     type Output = JobRef;
     const NAME: &'static str = "kraken.import.octopus.apply";
     const SUMMARY: &'static str = "Queue a reviewed Octopus import into a development draft";
-    const DESCRIPTION: &'static str = "Plan with the exact dry-run summary. Staff must confirm this plan before apply. Poll job.get and use its committed result_ref with kraken.import.octopus.report.";
+    const DESCRIPTION: &'static str = "Plan with the exact dry-run summary. Staff must confirm this plan before apply. Poll job.get and use its committed result_ref with kraken.import.octopus.report. Works on one network and needs its scope in the X-Atoll-Scope header or in --scope.";
     const CAPABILITY: &'static str = IMPORT;
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -225,7 +225,7 @@ impl Operation for GetReport {
     type Output = Report;
     const NAME: &'static str = "kraken.import.octopus.report";
     const SUMMARY: &'static str = "Read a finished Octopus reconciliation report";
-    const DESCRIPTION: &'static str = "Resolve a committed job result within the authenticated network, including mappings, digests and history gaps.";
+    const DESCRIPTION: &'static str = "Resolve a committed job result within the authenticated network, including mappings, digests and history gaps. Works on one network and needs its scope in the X-Atoll-Scope header or in --scope.";
     const CAPABILITY: &'static str = IMPORT;
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;

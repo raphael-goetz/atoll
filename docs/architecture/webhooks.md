@@ -134,7 +134,7 @@ installs the audit sink. A custom registry must install its transactional
 sink with `Registry::enable_webhook_worker` before starting jobs. No broker or
 external scheduler is required.
 
-Use the same authenticated scope as the source. Kraken releases and sanctions
+Use the same authenticated scope as the source. Content releases and sanctions
 use the exact network scope. Map releases use the scope of the publishing
 operation. The server records the creating principal as owner. A grant in
 one scope gives no access to another scope's subscriptions or history.

@@ -131,8 +131,10 @@ fn Snapshot(env: Environment, release: Deployment, restore: bool) -> Element {
         None => return rsx! { p { role: "status", "Loading pinned content…" } },
     };
     let build = &manifest.compatibility;
-    let choices = crate::kraken::ENVIRONMENTS
-        .into_iter()
+    let choices = cms
+        .envs
+        .iter()
+        .copied()
         .filter(|&name| name != env.name)
         .map(|name| Choice::new(name, crate::kraken::environment_label(name)))
         .collect::<Vec<_>>();

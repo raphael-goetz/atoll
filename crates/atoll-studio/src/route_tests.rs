@@ -1140,7 +1140,7 @@ async fn the_drawer_says_what_a_menu_needs_and_then_finishes_it() {
     interact(&mut dom, "tern-prompt", Some("draft a shop"));
     interact(&mut dom, "tern-prompt-send", None);
     settle(&mut dom, "what is missing", |html| {
-        html.contains("Install menu and NPC schemas")
+        html.contains("Install built-in types")
     })
     .await;
     assert!(fake.requests().is_empty());

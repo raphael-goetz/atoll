@@ -37373,6 +37373,17 @@
                   "null"
                 ]
               },
+              "active_release": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.consumer.list.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Release of the active generation, absent before the first activation\nand after retention removed it."
+              },
               "consumer": {
                 "type": "string"
               },
@@ -37418,10 +37429,15 @@
               "downloaded",
               "staged",
               "active",
+              "active_release",
               "rejected",
               "reason"
             ],
             "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           }
         },
         "description": "A batch of results and an optional continuation for the same query.",
@@ -40368,6 +40384,143 @@
         "title": "Page",
         "type": "object"
       },
+      "kraken.environment.configure.Input": {
+        "additionalProperties": false,
+        "description": "Set the review policy of one environment. Outstanding candidates have to be\nsubmitted again under the new policy.",
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "exclude_author": {
+            "description": "Refuse approvals by the author of the change.",
+            "type": "boolean"
+          },
+          "expected_version": {
+            "description": "`settings_version` from `kraken.environment.get`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "required_approvals": {
+            "description": "Number of distinct approvals before publication. Zero allows a person\nto publish alone.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "environment",
+          "expected_version",
+          "required_approvals",
+          "exclude_author"
+        ],
+        "title": "ConfigureEnvironment",
+        "type": "object"
+      },
+      "kraken.environment.configure.Output": {
+        "$defs": {
+          "EnvironmentSettings": {
+            "description": "Constraints enforced again under the publication transaction.",
+            "properties": {
+              "capabilities": {
+                "description": "Capabilities available on the target runtime.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "review": {
+                "$ref": "#/components/schemas/kraken.environment.configure.Output/$defs/ReviewPolicy",
+                "description": "Review gate for edits, promotions and rollbacks."
+              },
+              "target": {
+                "description": "Target profile supported by the environment.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "target",
+              "capabilities",
+              "review"
+            ],
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReviewPolicy": {
+            "description": "Per-target separation of duties. Each account counts at most once.",
+            "properties": {
+              "exclude_author": {
+                "description": "Neither the proposing account nor the original author may approve.",
+                "type": "boolean"
+              },
+              "required_approvals": {
+                "description": "Minimum number of distinct approvals. Zero allows solo publication.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "required_approvals",
+              "exclude_author"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "One independent deployment head in this network.",
+        "properties": {
+          "active": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.environment.configure.Output/$defs/ReleaseId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The release at this generation, absent only at generation zero."
+          },
+          "generation": {
+            "description": "Zero before first publication. Each successful publication adds one.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Stable network-local name.",
+            "type": "string"
+          },
+          "production": {
+            "description": "Live environment under another name than `production`. Publication\nneeds the same confirmation.",
+            "type": "boolean"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/kraken.environment.configure.Output/$defs/EnvironmentSettings",
+            "description": "Current policy and runtime capabilities."
+          },
+          "settings_version": {
+            "description": "Monotonic configuration revision, independent of publications.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "generation",
+          "active",
+          "settings_version",
+          "settings"
+        ],
+        "title": "Environment",
+        "type": "object"
+      },
       "kraken.environment.get.Input": {
         "additionalProperties": false,
         "description": "Settings and active release of an exact environment.",
@@ -40460,6 +40613,10 @@
             "description": "Stable network-local name.",
             "type": "string"
           },
+          "production": {
+            "description": "Live environment under another name than `production`. Publication\nneeds the same confirmation.",
+            "type": "boolean"
+          },
           "settings": {
             "$ref": "#/components/schemas/kraken.environment.get.Output/$defs/EnvironmentSettings",
             "description": "Current policy and runtime capabilities."
@@ -40479,6 +40636,167 @@
           "settings"
         ],
         "title": "Environment",
+        "type": "object"
+      },
+      "kraken.environment.list.Input": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "List the environments of this network with their review policies.",
+        "properties": {
+          "cursor": {
+            "description": "Pass the continuation in the outer call envelope.",
+            "type": "null"
+          },
+          "limit": {
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "ListEnvironments",
+        "type": "object"
+      },
+      "kraken.environment.list.Output": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "Environment": {
+            "description": "One independent deployment head in this network.",
+            "properties": {
+              "active": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.environment.list.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The release at this generation, absent only at generation zero."
+              },
+              "generation": {
+                "description": "Zero before first publication. Each successful publication adds one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "Stable network-local name.",
+                "type": "string"
+              },
+              "production": {
+                "description": "Live environment under another name than `production`. Publication\nneeds the same confirmation.",
+                "type": "boolean"
+              },
+              "settings": {
+                "$ref": "#/components/schemas/kraken.environment.list.Output/$defs/EnvironmentSettings",
+                "description": "Current policy and runtime capabilities."
+              },
+              "settings_version": {
+                "description": "Monotonic configuration revision, independent of publications.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "generation",
+              "active",
+              "settings_version",
+              "settings"
+            ],
+            "type": "object"
+          },
+          "EnvironmentSettings": {
+            "description": "Constraints enforced again under the publication transaction.",
+            "properties": {
+              "capabilities": {
+                "description": "Capabilities available on the target runtime.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "review": {
+                "$ref": "#/components/schemas/kraken.environment.list.Output/$defs/ReviewPolicy",
+                "description": "Review gate for edits, promotions and rollbacks."
+              },
+              "target": {
+                "description": "Target profile supported by the environment.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "target",
+              "capabilities",
+              "review"
+            ],
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReviewPolicy": {
+            "description": "Per-target separation of duties. Each account counts at most once.",
+            "properties": {
+              "exclude_author": {
+                "description": "Neither the proposing account nor the original author may approve.",
+                "type": "boolean"
+              },
+              "required_approvals": {
+                "description": "Minimum number of distinct approvals. Zero allows solo publication.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "required_approvals",
+              "exclude_author"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "A batch of results and an optional continuation for the same query.",
+        "properties": {
+          "items": {
+            "description": "Results in the order defined by the operation.",
+            "items": {
+              "$ref": "#/components/schemas/kraken.environment.list.Output/$defs/Environment"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.environment.list.Output/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continuation token, or `null` when this is the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page",
         "type": "object"
       },
       "kraken.history.audit.Input": {
@@ -42479,6 +42797,10 @@
           },
           "draft_id": {
             "$ref": "#/components/schemas/kraken.release.publish.Input/$defs/DraftId"
+          },
+          "drop_guard": {
+            "description": "Publish to every consumer at once although the guarded rollout of this\ndraft expired. Only accepted for such a draft.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -43687,9 +44009,42 @@
         "type": "object"
       },
       "kraken.rollout.finish.Input": {
+        "$defs": {
+          "FinishEffect": {
+            "description": "What finishing a gate does to its release. Only one is possible at a time.",
+            "oneOf": [
+              {
+                "const": "cancel",
+                "description": "Remove the gate of a candidate that is not published yet.",
+                "type": "string"
+              },
+              {
+                "const": "withdraw",
+                "description": "Take back a published release before its start time and publish the\nbaseline again.",
+                "type": "string"
+              },
+              {
+                "const": "deliver",
+                "description": "Deliver the current release to every consumer.",
+                "type": "string"
+              }
+            ]
+          }
+        },
         "additionalProperties": false,
-        "description": "Cancel a gate before publication, widen a successful canary, or release\nuntouched groups onto the verified recovery generation.",
+        "description": "Cancel a gate before publication, widen a successful canary, or release\nuntouched groups onto the verified recovery generation. With the effect\n`withdraw`, take back a published release before its start time.",
         "properties": {
+          "effect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.rollout.finish.Input/$defs/FinishEffect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Intended effect. Refused if the gate has moved on and only another one\nis possible. Without it an unpublished gate is cancelled and a started\nrelease delivered, but a release before its start is never withdrawn."
+          },
           "environment": {
             "type": "string"
           },
@@ -43708,6 +44063,10 @@
       },
       "kraken.rollout.finish.Output": {
         "$defs": {
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -43745,7 +44104,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Optional earliest delivery time."
+                "description": "Optional earliest delivery time, at most 30 days ahead."
               }
             },
             "required": [
@@ -43753,6 +44112,79 @@
               "start_at",
               "groups",
               "reject_at"
+            ],
+            "type": "object"
+          },
+          "SettleReason": {
+            "description": "Why a gate ended.",
+            "oneOf": [
+              {
+                "const": "accepted",
+                "description": "At least one consumer of the canary runs the release and none rejected\nit in the decision time. It is delivered to every consumer.",
+                "type": "string"
+              },
+              {
+                "const": "rejected",
+                "description": "Consumers rejected the release, but fewer than the threshold. The\nbaseline is published again.",
+                "type": "string"
+              },
+              {
+                "const": "not_tried",
+                "description": "No consumer of the canary activated the release in the decision time.\nThe baseline is published again.",
+                "type": "string"
+              },
+              {
+                "const": "no_consumer",
+                "description": "No server or proxy has ever followed this environment, so nobody tried\nthe release. The baseline is published again.",
+                "type": "string"
+              },
+              {
+                "const": "not_published",
+                "description": "The approved candidate was not published in time. The environment is\nopen for others. The draft itself needs a new gate or an explicit\ndecision to publish without one.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "A person cancelled the published release before its start time. The\nbaseline is published again.",
+                "type": "string"
+              }
+            ]
+          },
+          "Settled": {
+            "description": "Evidence of a gate that ended without widening or halting by a decision.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/kraken.rollout.finish.Output/$defs/Timestamp",
+                "description": "When the gate ended."
+              },
+              "generation": {
+                "description": "Gated generation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/kraken.rollout.finish.Output/$defs/SettleReason",
+                "description": "Cause."
+              },
+              "restored": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.rollout.finish.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The new content release with the baseline. Absent if the release was\ndelivered or never published, or if the stored baseline is damaged. In\nthat last case the gate stays halted and accepts a replacement."
+              }
+            },
+            "required": [
+              "generation",
+              "reason",
+              "at",
+              "restored"
             ],
             "type": "object"
           },
@@ -43780,8 +44212,48 @@
               "null"
             ]
           },
+          "completed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.rollout.finish.Output/$defs/Settled"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest gate that ended by itself or was cancelled after its\npublication, until another is scheduled."
+          },
+          "completes_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.rollout.finish.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the open gate ends without a decision. Absent without an open\ngate and in the preview of a change."
+          },
+          "completion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.rollout.finish.Output/$defs/SettleReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What happens at `completes_at` as things stand, or why the latest gate\nended by itself."
+          },
           "environment": {
             "type": "string"
+          },
+          "expired": {
+            "description": "Drafts whose gate expired before their publication. Each one needs a\nnew gate, or `drop_guard` in `kraken.release.publish`.",
+            "items": {
+              "$ref": "#/components/schemas/kraken.rollout.finish.Output/$defs/DraftId"
+            },
+            "type": "array"
           },
           "generation": {
             "format": "uint64",
@@ -43825,7 +44297,11 @@
           "baseline",
           "rejections",
           "halted",
-          "restored"
+          "restored",
+          "completes_at",
+          "completion",
+          "completed",
+          "expired"
         ],
         "title": "RolloutState",
         "type": "object"
@@ -43846,6 +44322,10 @@
       },
       "kraken.rollout.get.Output": {
         "$defs": {
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -43883,7 +44363,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Optional earliest delivery time."
+                "description": "Optional earliest delivery time, at most 30 days ahead."
               }
             },
             "required": [
@@ -43891,6 +44371,79 @@
               "start_at",
               "groups",
               "reject_at"
+            ],
+            "type": "object"
+          },
+          "SettleReason": {
+            "description": "Why a gate ended.",
+            "oneOf": [
+              {
+                "const": "accepted",
+                "description": "At least one consumer of the canary runs the release and none rejected\nit in the decision time. It is delivered to every consumer.",
+                "type": "string"
+              },
+              {
+                "const": "rejected",
+                "description": "Consumers rejected the release, but fewer than the threshold. The\nbaseline is published again.",
+                "type": "string"
+              },
+              {
+                "const": "not_tried",
+                "description": "No consumer of the canary activated the release in the decision time.\nThe baseline is published again.",
+                "type": "string"
+              },
+              {
+                "const": "no_consumer",
+                "description": "No server or proxy has ever followed this environment, so nobody tried\nthe release. The baseline is published again.",
+                "type": "string"
+              },
+              {
+                "const": "not_published",
+                "description": "The approved candidate was not published in time. The environment is\nopen for others. The draft itself needs a new gate or an explicit\ndecision to publish without one.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "A person cancelled the published release before its start time. The\nbaseline is published again.",
+                "type": "string"
+              }
+            ]
+          },
+          "Settled": {
+            "description": "Evidence of a gate that ended without widening or halting by a decision.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/kraken.rollout.get.Output/$defs/Timestamp",
+                "description": "When the gate ended."
+              },
+              "generation": {
+                "description": "Gated generation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/kraken.rollout.get.Output/$defs/SettleReason",
+                "description": "Cause."
+              },
+              "restored": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.rollout.get.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The new content release with the baseline. Absent if the release was\ndelivered or never published, or if the stored baseline is damaged. In\nthat last case the gate stays halted and accepts a replacement."
+              }
+            },
+            "required": [
+              "generation",
+              "reason",
+              "at",
+              "restored"
             ],
             "type": "object"
           },
@@ -43918,8 +44471,48 @@
               "null"
             ]
           },
+          "completed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.rollout.get.Output/$defs/Settled"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest gate that ended by itself or was cancelled after its\npublication, until another is scheduled."
+          },
+          "completes_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.rollout.get.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the open gate ends without a decision. Absent without an open\ngate and in the preview of a change."
+          },
+          "completion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.rollout.get.Output/$defs/SettleReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What happens at `completes_at` as things stand, or why the latest gate\nended by itself."
+          },
           "environment": {
             "type": "string"
+          },
+          "expired": {
+            "description": "Drafts whose gate expired before their publication. Each one needs a\nnew gate, or `drop_guard` in `kraken.release.publish`.",
+            "items": {
+              "$ref": "#/components/schemas/kraken.rollout.get.Output/$defs/DraftId"
+            },
+            "type": "array"
           },
           "generation": {
             "format": "uint64",
@@ -43963,7 +44556,11 @@
           "baseline",
           "rejections",
           "halted",
-          "restored"
+          "restored",
+          "completes_at",
+          "completion",
+          "completed",
+          "expired"
         ],
         "title": "RolloutState",
         "type": "object"
@@ -44003,7 +44600,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Optional earliest delivery time."
+                "description": "Optional earliest delivery time, at most 30 days ahead."
               }
             },
             "required": [
@@ -44042,6 +44639,10 @@
       },
       "kraken.rollout.schedule.Output": {
         "$defs": {
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -44079,7 +44680,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Optional earliest delivery time."
+                "description": "Optional earliest delivery time, at most 30 days ahead."
               }
             },
             "required": [
@@ -44087,6 +44688,79 @@
               "start_at",
               "groups",
               "reject_at"
+            ],
+            "type": "object"
+          },
+          "SettleReason": {
+            "description": "Why a gate ended.",
+            "oneOf": [
+              {
+                "const": "accepted",
+                "description": "At least one consumer of the canary runs the release and none rejected\nit in the decision time. It is delivered to every consumer.",
+                "type": "string"
+              },
+              {
+                "const": "rejected",
+                "description": "Consumers rejected the release, but fewer than the threshold. The\nbaseline is published again.",
+                "type": "string"
+              },
+              {
+                "const": "not_tried",
+                "description": "No consumer of the canary activated the release in the decision time.\nThe baseline is published again.",
+                "type": "string"
+              },
+              {
+                "const": "no_consumer",
+                "description": "No server or proxy has ever followed this environment, so nobody tried\nthe release. The baseline is published again.",
+                "type": "string"
+              },
+              {
+                "const": "not_published",
+                "description": "The approved candidate was not published in time. The environment is\nopen for others. The draft itself needs a new gate or an explicit\ndecision to publish without one.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "A person cancelled the published release before its start time. The\nbaseline is published again.",
+                "type": "string"
+              }
+            ]
+          },
+          "Settled": {
+            "description": "Evidence of a gate that ended without widening or halting by a decision.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/kraken.rollout.schedule.Output/$defs/Timestamp",
+                "description": "When the gate ended."
+              },
+              "generation": {
+                "description": "Gated generation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/kraken.rollout.schedule.Output/$defs/SettleReason",
+                "description": "Cause."
+              },
+              "restored": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/kraken.rollout.schedule.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The new content release with the baseline. Absent if the release was\ndelivered or never published, or if the stored baseline is damaged. In\nthat last case the gate stays halted and accepts a replacement."
+              }
+            },
+            "required": [
+              "generation",
+              "reason",
+              "at",
+              "restored"
             ],
             "type": "object"
           },
@@ -44114,8 +44788,48 @@
               "null"
             ]
           },
+          "completed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.rollout.schedule.Output/$defs/Settled"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest gate that ended by itself or was cancelled after its\npublication, until another is scheduled."
+          },
+          "completes_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.rollout.schedule.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the open gate ends without a decision. Absent without an open\ngate and in the preview of a change."
+          },
+          "completion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/kraken.rollout.schedule.Output/$defs/SettleReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What happens at `completes_at` as things stand, or why the latest gate\nended by itself."
+          },
           "environment": {
             "type": "string"
+          },
+          "expired": {
+            "description": "Drafts whose gate expired before their publication. Each one needs a\nnew gate, or `drop_guard` in `kraken.release.publish`.",
+            "items": {
+              "$ref": "#/components/schemas/kraken.rollout.schedule.Output/$defs/DraftId"
+            },
+            "type": "array"
           },
           "generation": {
             "format": "uint64",
@@ -44159,7 +44873,11 @@
           "baseline",
           "rejections",
           "halted",
-          "restored"
+          "restored",
+          "completes_at",
+          "completion",
+          "completed",
+          "expired"
         ],
         "title": "RolloutState",
         "type": "object"
@@ -44775,7 +45493,7 @@
       },
       "kraken.schema.install_builtins.Input": {
         "additionalProperties": false,
-        "description": "Install the default presentation catalog on a fresh network.",
+        "description": "Install every built-in content type. Safe to repeat. `atoll up` does this\nfor its network. The other installers add a part of the same set. A type\nwith another installed definition stays as it is and is named.",
         "title": "InstallBuiltins",
         "type": "object"
       },
@@ -44783,6 +45501,13 @@
         "description": "Newly installed families. Existing identical versions are left in place.",
         "properties": {
           "added": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "differing": {
+            "description": "Installed types whose definition differs from this build. They stay in\nplace, because installed versions are immutable.",
             "items": {
               "type": "string"
             },
@@ -44809,6 +45534,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "differing": {
+            "description": "Installed types whose definition differs from this build. They stay in\nplace, because installed versions are immutable.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -44831,6 +45563,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "differing": {
+            "description": "Installed types whose definition differs from this build. They stay in\nplace, because installed versions are immutable.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -44849,6 +45588,13 @@
         "description": "Newly installed families. Existing identical versions are left in place.",
         "properties": {
           "added": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "differing": {
+            "description": "Installed types whose definition differs from this build. They stay in\nplace, because installed versions are immutable.",
             "items": {
               "type": "string"
             },
@@ -87565,7 +88311,7 @@
             "session": []
           }
         ],
-        "summary": "Inspect block allocations of a published release",
+        "summary": "Inspect block allocations in the published pack of a content release",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -87737,7 +88483,7 @@
             "session": []
           }
         ],
-        "summary": "List custom blocks in a published release",
+        "summary": "List custom blocks in the published pack of a content release",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -90441,7 +91187,7 @@
     },
     "/v1/operations/font.list": {
       "post": {
-        "description": "List fonts and glyph counts in a published release in permanent ID order",
+        "description": "List fonts and glyph counts in a published content release in permanent ID order",
         "operationId": "font.list",
         "parameters": [
           {
@@ -90517,7 +91263,7 @@
             "session": []
           }
         ],
-        "summary": "List fonts and glyph counts in a published release in permanent ID order",
+        "summary": "List fonts and glyph counts in a published content release in permanent ID order",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -94412,7 +95158,7 @@
             "session": []
           }
         ],
-        "summary": "List custom items in a published release",
+        "summary": "List custom items in the published pack of a content release",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -94422,7 +95168,7 @@
     },
     "/v1/operations/item.lookup": {
       "post": {
-        "description": "Check the stack against the published release and locale before returning the registered item.",
+        "description": "Check the stack against the published content release and locale before returning the registered item.",
         "operationId": "item.lookup",
         "parameters": [
           {
@@ -94896,7 +95642,7 @@
     },
     "/v1/operations/kraken.consumer.list": {
       "post": {
-        "description": "Inspect each consumer's assigned and acknowledged generations and last rejection",
+        "description": "Inspect the servers and proxies that follow an environment with the content release each one runs and its last rejection. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.consumer.list",
         "parameters": [
           {
@@ -94972,7 +95718,7 @@
             "session": []
           }
         ],
-        "summary": "Inspect each consumer's assigned and acknowledged generations and last rejection",
+        "summary": "Inspect the servers and proxies that follow an environment with the content release each one runs and its last rejection",
         "x-capability": "cms.review",
         "x-idempotent": true,
         "x-risk": "read",
@@ -94982,7 +95728,7 @@
     },
     "/v1/operations/kraken.draft.add": {
       "post": {
-        "description": "Stage a new entry against a registered schema and return its ID",
+        "description": "Stage a new entry against a registered schema and return its ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.add",
         "parameters": [
           {
@@ -95115,7 +95861,7 @@
     },
     "/v1/operations/kraken.draft.create": {
       "post": {
-        "description": "Open an attributed draft with optional source, assumptions and questions",
+        "description": "Open an attributed draft with optional source, assumptions and questions. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.create",
         "parameters": [
           {
@@ -95248,7 +95994,7 @@
     },
     "/v1/operations/kraken.draft.diff": {
       "post": {
-        "description": "Page through changed keys, field paths and revision digests",
+        "description": "Page through changed keys, field paths and revision digests. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.diff",
         "parameters": [
           {
@@ -95334,7 +96080,7 @@
     },
     "/v1/operations/kraken.draft.discard": {
       "post": {
-        "description": "Close your draft and retain the audit history",
+        "description": "Close your draft and retain the audit history. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.discard",
         "parameters": [
           {
@@ -95467,7 +96213,7 @@
     },
     "/v1/operations/kraken.draft.entry": {
       "post": {
-        "description": "Inspect an entry and its dependencies in a proposed change",
+        "description": "Inspect an entry and its dependencies in a proposed change. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.entry",
         "parameters": [
           {
@@ -95553,7 +96299,7 @@
     },
     "/v1/operations/kraken.draft.get": {
       "post": {
-        "description": "Inspect attribution, assumptions, questions, target and review status",
+        "description": "Inspect attribution, assumptions, questions, target and review status. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.get",
         "parameters": [
           {
@@ -95639,7 +96385,7 @@
     },
     "/v1/operations/kraken.draft.list": {
       "post": {
-        "description": "List proposals, authors, changed entries and review states in one environment",
+        "description": "List proposals, authors, changed entries and review states in one environment. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.list",
         "parameters": [
           {
@@ -95725,7 +96471,7 @@
     },
     "/v1/operations/kraken.draft.patch": {
       "post": {
-        "description": "Set or remove fields by JSON Pointer, or move an entry to a later schema version, and validate the resulting draft",
+        "description": "Set or remove fields by JSON Pointer, or move an entry to a later schema version, and validate the resulting draft. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.patch",
         "parameters": [
           {
@@ -95858,7 +96604,7 @@
     },
     "/v1/operations/kraken.draft.preview": {
       "post": {
-        "description": "Render a proposed presentation for one locale and sample bindings",
+        "description": "Render a proposed presentation for one locale and sample bindings. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.preview",
         "parameters": [
           {
@@ -95944,7 +96690,7 @@
     },
     "/v1/operations/kraken.draft.rename": {
       "post": {
-        "description": "Stage a key change while preserving the content ID",
+        "description": "Stage a key change while preserving the content ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.rename",
         "parameters": [
           {
@@ -96077,7 +96823,7 @@
     },
     "/v1/operations/kraken.draft.tombstone": {
       "post": {
-        "description": "Propose permanent retirement for confirmed publication",
+        "description": "Propose permanent retirement for confirmed publication. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.tombstone",
         "parameters": [
           {
@@ -96210,7 +96956,7 @@
     },
     "/v1/operations/kraken.draft.validate": {
       "post": {
-        "description": "Validate the draft graph, target and retained build outputs",
+        "description": "Validate the draft graph, target and retained build outputs. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.validate",
         "parameters": [
           {
@@ -96296,7 +97042,7 @@
     },
     "/v1/operations/kraken.entry.get": {
       "post": {
-        "description": "Read a visible entry by ID and optional exact revision",
+        "description": "Read a visible entry by ID and optional exact revision. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.get",
         "parameters": [
           {
@@ -96382,7 +97128,7 @@
     },
     "/v1/operations/kraken.entry.history": {
       "post": {
-        "description": "List an entry's revisions, newest first",
+        "description": "List an entry's revisions, newest first. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.history",
         "parameters": [
           {
@@ -96468,7 +97214,7 @@
     },
     "/v1/operations/kraken.entry.restore": {
       "post": {
-        "description": "Stage a prior payload as a forward revision in your draft",
+        "description": "Stage a prior payload as a forward revision in your draft. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.restore",
         "parameters": [
           {
@@ -96601,7 +97347,7 @@
     },
     "/v1/operations/kraken.entry.search": {
       "post": {
-        "description": "Search visible entries by type, key, text and referenced ID",
+        "description": "Search visible entries by type, key, text and referenced ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.search",
         "parameters": [
           {
@@ -96682,9 +97428,142 @@
         "x-version": 1
       }
     },
+    "/v1/operations/kraken.environment.configure": {
+      "post": {
+        "description": "Set how many approvals an environment needs before publication and whether authors may approve their own changes. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "operationId": "kraken.environment.configure",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.environment.configure.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/kraken.environment.configure.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Set how many approvals an environment needs before publication and whether authors may approve their own changes",
+        "x-capability": "content.publish",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/kraken.environment.get": {
       "post": {
-        "description": "Inspect a deployment head, runtime profile and review policy",
+        "description": "Inspect a deployment head, runtime profile and review policy. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.environment.get",
         "parameters": [
           {
@@ -96768,9 +97647,92 @@
         "x-version": 1
       }
     },
+    "/v1/operations/kraken.environment.list": {
+      "post": {
+        "description": "List the environments of a network with their review policies and current content releases. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "operationId": "kraken.environment.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/kraken.environment.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/kraken.environment.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the environments of a network with their review policies and current content releases",
+        "x-capability": "content.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/kraken.history.audit": {
       "post": {
-        "description": "Read redacted Kraken mutation evidence in reverse commit order",
+        "description": "Read redacted Kraken mutation evidence in reverse commit order. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.history.audit",
         "parameters": [
           {
@@ -96844,7 +97806,7 @@
           }
         ],
         "summary": "Read redacted Kraken mutation evidence in reverse commit order",
-        "x-capability": "audit.read",
+        "x-capability": "cms.audit",
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
@@ -96853,7 +97815,7 @@
     },
     "/v1/operations/kraken.import.octopus.apply": {
       "post": {
-        "description": "Plan with the exact dry-run summary. Staff must confirm this plan before apply. Poll job.get and use its committed result_ref with kraken.import.octopus.report.",
+        "description": "Plan with the exact dry-run summary. Staff must confirm this plan before apply. Poll job.get and use its committed result_ref with kraken.import.octopus.report. Works on one network and needs its scope in the X-Atoll-Scope header or in --scope.",
         "operationId": "kraken.import.octopus.apply",
         "parameters": [
           {
@@ -96986,7 +97948,7 @@
     },
     "/v1/operations/kraken.import.octopus.plan": {
       "post": {
-        "description": "Inspect the proposed development draft, exclusions and quarantines. Pass the returned summary unchanged to kraken.import.octopus.apply.",
+        "description": "Inspect the proposed development draft, exclusions and quarantines. Pass the returned summary unchanged to kraken.import.octopus.apply. Works on one network and needs its scope in the X-Atoll-Scope header or in --scope.",
         "operationId": "kraken.import.octopus.plan",
         "parameters": [
           {
@@ -97072,7 +98034,7 @@
     },
     "/v1/operations/kraken.import.octopus.report": {
       "post": {
-        "description": "Resolve a committed job result within the authenticated network, including mappings, digests and history gaps.",
+        "description": "Resolve a committed job result within the authenticated network, including mappings, digests and history gaps. Works on one network and needs its scope in the X-Atoll-Scope header or in --scope.",
         "operationId": "kraken.import.octopus.report",
         "parameters": [
           {
@@ -97158,7 +98120,7 @@
     },
     "/v1/operations/kraken.release.diff": {
       "post": {
-        "description": "Compare a retained release with another release or a draft, with bounded semantic detail",
+        "description": "Compare a retained content release with another one or a draft, with bounded semantic detail. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.diff",
         "parameters": [
           {
@@ -97234,7 +98196,7 @@
             "session": []
           }
         ],
-        "summary": "Compare a retained release with another release or a draft, with bounded semantic detail",
+        "summary": "Compare a retained content release with another one or a draft, with bounded semantic detail",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -97244,7 +98206,7 @@
     },
     "/v1/operations/kraken.release.diff_summary": {
       "post": {
-        "description": "Count changes to fields, schemas, dependencies, assets and activation requirements",
+        "description": "Count changes to fields, schemas, dependencies, assets and activation requirements. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.diff_summary",
         "parameters": [
           {
@@ -97330,7 +98292,7 @@
     },
     "/v1/operations/kraken.release.get": {
       "post": {
-        "description": "Read the authorized manifest of an immutable release",
+        "description": "Read the authorized manifest of an immutable content release. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.get",
         "parameters": [
           {
@@ -97406,7 +98368,7 @@
             "session": []
           }
         ],
-        "summary": "Read the authorized manifest of an immutable release",
+        "summary": "Read the authorized manifest of an immutable content release",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -97416,7 +98378,7 @@
     },
     "/v1/operations/kraken.release.history": {
       "post": {
-        "description": "List retained deployments of one environment, newest first",
+        "description": "List retained content releases of one environment, newest first. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.history",
         "parameters": [
           {
@@ -97492,7 +98454,7 @@
             "session": []
           }
         ],
-        "summary": "List retained deployments of one environment, newest first",
+        "summary": "List retained content releases of one environment, newest first",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -97502,7 +98464,7 @@
     },
     "/v1/operations/kraken.release.promote": {
       "post": {
-        "description": "Submit a locked transfer for destination review as staff with confirmation for production",
+        "description": "Submit a locked transfer for destination review as staff with confirmation for production. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.promote",
         "parameters": [
           {
@@ -97635,7 +98597,7 @@
     },
     "/v1/operations/kraken.release.publish": {
       "post": {
-        "description": "Publish the approved candidate as staff with human confirmation for production or retirement",
+        "description": "Publish the approved candidate as a new content release as staff, with human confirmation for production or retirement. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.publish",
         "parameters": [
           {
@@ -97758,7 +98720,7 @@
             "session": []
           }
         ],
-        "summary": "Publish the approved candidate as staff with human confirmation for production or retirement",
+        "summary": "Publish the approved candidate as a new content release as staff, with human confirmation for production or retirement",
         "x-capability": "content.publish",
         "x-idempotent": false,
         "x-risk": "write",
@@ -97768,7 +98730,7 @@
     },
     "/v1/operations/kraken.release.restore": {
       "post": {
-        "description": "Submit retained pins for review as a new generation of the original environment",
+        "description": "Submit retained pins for review as a new generation of the original environment. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.restore",
         "parameters": [
           {
@@ -97901,7 +98863,7 @@
     },
     "/v1/operations/kraken.retention.apply": {
       "post": {
-        "description": "Reclaim the inspected history after rechecking all pins and consumer assignments",
+        "description": "Reclaim the inspected history after rechecking all pins and consumer assignments. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.retention.apply",
         "parameters": [
           {
@@ -98034,7 +98996,7 @@
     },
     "/v1/operations/kraken.retention.plan": {
       "post": {
-        "description": "Inspect exact removals under a network retention policy",
+        "description": "Inspect exact removals under a network retention policy. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.retention.plan",
         "parameters": [
           {
@@ -98120,7 +99082,7 @@
     },
     "/v1/operations/kraken.review.approve": {
       "post": {
-        "description": "Record a staff vote on an exact submission",
+        "description": "Record a staff vote on an exact submission. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.approve",
         "parameters": [
           {
@@ -98253,7 +99215,7 @@
     },
     "/v1/operations/kraken.review.comment": {
       "post": {
-        "description": "Append discussion on the current candidate without voting",
+        "description": "Append discussion on the current candidate without voting. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.comment",
         "parameters": [
           {
@@ -98386,7 +99348,7 @@
     },
     "/v1/operations/kraken.review.list": {
       "post": {
-        "description": "Read comments and decisions across review rounds",
+        "description": "Read comments and decisions across review rounds. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.list",
         "parameters": [
           {
@@ -98472,7 +99434,7 @@
     },
     "/v1/operations/kraken.review.request": {
       "post": {
-        "description": "Freeze the exact draft, dependencies and environment for review",
+        "description": "Freeze the exact draft, dependencies and environment for review. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.request",
         "parameters": [
           {
@@ -98605,7 +99567,7 @@
     },
     "/v1/operations/kraken.review.request_changes": {
       "post": {
-        "description": "Block the submitted candidate and explain the required changes",
+        "description": "Block the submitted candidate and explain the required changes. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.request_changes",
         "parameters": [
           {
@@ -98738,7 +99700,7 @@
     },
     "/v1/operations/kraken.rollout.finish": {
       "post": {
-        "description": "Cancel an unpublished gate or widen delivery of a successful or recovered release",
+        "description": "Cancel an unpublished gate, withdraw a published release before its start time, or widen delivery of a successful or recovered release. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.rollout.finish",
         "parameters": [
           {
@@ -98861,7 +99823,7 @@
             "session": []
           }
         ],
-        "summary": "Cancel an unpublished gate or widen delivery of a successful or recovered release",
+        "summary": "Cancel an unpublished gate, withdraw a published release before its start time, or widen delivery of a successful or recovered release",
         "x-capability": "content.publish",
         "x-idempotent": false,
         "x-risk": "write",
@@ -98871,7 +99833,7 @@
     },
     "/v1/operations/kraken.rollout.get": {
       "post": {
-        "description": "Inspect a deployment gate, distinct rejections and recovery decision",
+        "description": "Inspect a guarded rollout, its rejections and recovery, and when and why it ends by itself. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.rollout.get",
         "parameters": [
           {
@@ -98947,7 +99909,7 @@
             "session": []
           }
         ],
-        "summary": "Inspect a deployment gate, distinct rejections and recovery decision",
+        "summary": "Inspect a guarded rollout, its rejections and recovery, and when and why it ends by itself",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -98957,7 +99919,7 @@
     },
     "/v1/operations/kraken.rollout.schedule": {
       "post": {
-        "description": "Gate an approved candidate and authorize automatic recovery to its verified parent",
+        "description": "Gate an approved candidate and authorize automatic recovery to its verified parent. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.rollout.schedule",
         "parameters": [
           {
@@ -99090,7 +100052,7 @@
     },
     "/v1/operations/kraken.schema.check": {
       "post": {
-        "description": "Check a proposed definition against existing entries without registering it",
+        "description": "Check a proposed definition against existing entries without registering it. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.check",
         "parameters": [
           {
@@ -99176,7 +100138,7 @@
     },
     "/v1/operations/kraken.schema.describe": {
       "post": {
-        "description": "Describe editor fields, bindings, migrations and typed references",
+        "description": "Describe editor fields, bindings, migrations and typed references. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.describe",
         "parameters": [
           {
@@ -99259,7 +100221,7 @@
     },
     "/v1/operations/kraken.schema.get": {
       "post": {
-        "description": "Read an exact validation schema and editor metadata",
+        "description": "Read an exact validation schema and editor metadata. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.get",
         "parameters": [
           {
@@ -99345,7 +100307,7 @@
     },
     "/v1/operations/kraken.schema.install_builtins": {
       "post": {
-        "description": "Install the five default presentation schemas as staff",
+        "description": "Install every missing built-in content type as staff. Installed types stay in place, and the answer names those that differ from this build. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_builtins",
         "parameters": [
           {
@@ -99465,7 +100427,7 @@
             "session": []
           }
         ],
-        "summary": "Install the five default presentation schemas as staff",
+        "summary": "Install every missing built-in content type as staff. Installed types stay in place, and the answer names those that differ from this build",
         "x-capability": "cms.review",
         "x-idempotent": false,
         "x-risk": "write",
@@ -99475,7 +100437,7 @@
     },
     "/v1/operations/kraken.schema.install_gameplay": {
       "post": {
-        "description": "Install game, map, kit, reward and network settings schemas as staff",
+        "description": "Install only the game, map, kit, reward and network settings types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_gameplay",
         "parameters": [
           {
@@ -99595,7 +100557,7 @@
             "session": []
           }
         ],
-        "summary": "Install game, map, kit, reward and network settings schemas as staff",
+        "summary": "Install only the game, map, kit, reward and network settings types as staff. kraken.schema.install_builtins includes them",
         "x-capability": "cms.review",
         "x-idempotent": false,
         "x-risk": "write",
@@ -99605,7 +100567,7 @@
     },
     "/v1/operations/kraken.schema.install_interactions": {
       "post": {
-        "description": "Install menu and NPC schemas with the default action catalog as staff",
+        "description": "Install only the menu and NPC types with the default action catalog as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_interactions",
         "parameters": [
           {
@@ -99725,7 +100687,7 @@
             "session": []
           }
         ],
-        "summary": "Install menu and NPC schemas with the default action catalog as staff",
+        "summary": "Install only the menu and NPC types with the default action catalog as staff. kraken.schema.install_builtins includes them",
         "x-capability": "cms.review",
         "x-idempotent": false,
         "x-risk": "write",
@@ -99735,7 +100697,7 @@
     },
     "/v1/operations/kraken.schema.install_packs": {
       "post": {
-        "description": "Install item, block, font, HUD, rig, mob and sound schemas as staff",
+        "description": "Install only the item, block, font, HUD, rig, mob and sound types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_packs",
         "parameters": [
           {
@@ -99855,7 +100817,7 @@
             "session": []
           }
         ],
-        "summary": "Install item, block, font, HUD, rig, mob and sound schemas as staff",
+        "summary": "Install only the item, block, font, HUD, rig, mob and sound types as staff. kraken.schema.install_builtins includes them",
         "x-capability": "cms.review",
         "x-idempotent": false,
         "x-risk": "write",
@@ -99865,7 +100827,7 @@
     },
     "/v1/operations/kraken.schema.list": {
       "post": {
-        "description": "List schema IDs and versions in this network",
+        "description": "List schema IDs and versions in this network. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.list",
         "parameters": [
           {
@@ -99948,7 +100910,7 @@
     },
     "/v1/operations/kraken.schema.register": {
       "post": {
-        "description": "Register an immutable custom schema version as staff after checking all live entries",
+        "description": "Register an immutable custom schema version as staff after checking all live entries. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.register",
         "parameters": [
           {
@@ -109356,7 +110318,7 @@
     },
     "/v1/operations/pack.build": {
       "post": {
-        "description": "Verify the frozen release, target and predecessor allocations. Publication of downloadable ZIPs is a separate action.",
+        "description": "Verify the content release, target and predecessor allocations. Players get nothing until pack.publish makes the pack downloadable.",
         "operationId": "pack.build",
         "parameters": [
           {
@@ -109479,7 +110441,7 @@
             "session": []
           }
         ],
-        "summary": "Compile and privately pin an immutable Kraken release",
+        "summary": "Build the pack of a content release and keep it private",
         "x-capability": "content.publish",
         "x-idempotent": true,
         "x-risk": "write",
@@ -109565,7 +110527,7 @@
             "session": []
           }
         ],
-        "summary": "Compile a saved Kraken draft or inspect a pinned release pack",
+        "summary": "Compile the pack of a saved draft or inspect the pack of a content release",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -109651,7 +110613,7 @@
             "session": []
           }
         ],
-        "summary": "Resolve an ordered pack offer for a published release",
+        "summary": "Resolve the ordered pack offer of a content release with a published pack",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -109661,7 +110623,7 @@
     },
     "/v1/operations/pack.list": {
       "post": {
-        "description": "Return ordered layer metadata for published releases in the current scope.",
+        "description": "Return ordered layer metadata for the published packs in the current scope.",
         "operationId": "pack.list",
         "parameters": [
           {
@@ -109734,7 +110696,7 @@
             "session": []
           }
         ],
-        "summary": "List hosted packs grouped by release and target",
+        "summary": "List built packs grouped by content release and target",
         "x-capability": "content.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -109744,7 +110706,7 @@
     },
     "/v1/operations/pack.publish": {
       "post": {
-        "description": "Only staged builds in this scope are eligible. Publishes all ZIPs together and changes neither the environment head nor any server group. If a server already runs the release, players who join it are offered the pack from then on.",
+        "description": "Only staged builds in this scope are eligible. Publishes all ZIPs together and changes neither the environment head nor any server group. If a server already runs the content release, players who join it are offered the pack from then on.",
         "operationId": "pack.publish",
         "parameters": [
           {
@@ -109867,7 +110829,7 @@
             "session": []
           }
         ],
-        "summary": "Publish a verified release stack at immutable public URLs",
+        "summary": "Publish the built pack of a content release at immutable public URLs",
         "x-capability": "content.publish",
         "x-idempotent": true,
         "x-risk": "write",

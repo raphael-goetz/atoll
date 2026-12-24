@@ -9,6 +9,7 @@ mod chat;
 mod commands;
 mod config;
 mod configuration;
+pub mod content;
 mod control;
 mod directory;
 mod forwarding;
@@ -86,7 +87,7 @@ pub enum ProxyError {
     #[error("backend unavailable")]
     Backend,
     /// A configured release could not be offered safely.
-    #[error("pack release unavailable")]
+    #[error("published pack unavailable")]
     PackUnavailable,
     /// A live required pack failed and the viewer must leave the world.
     #[error("pack replacement failed")]
@@ -163,6 +164,7 @@ pub struct Proxy {
     verifier: Arc<dyn SessionVerifier>,
     policy: Option<Arc<dyn AdmissionPolicy>>,
     packs: Option<Arc<packs::PackConfig>>,
+    content: Option<content::LiveContent>,
     sanctions: Option<sanctions::Edge>,
     chat: Option<Arc<chat::Hub>>,
     rsa: Option<RsaKeys>,
@@ -213,6 +215,7 @@ impl Proxy {
             verifier,
             policy: None,
             packs: None,
+            content: None,
             sanctions: None,
             chat: None,
             rsa,
@@ -380,15 +383,21 @@ impl Proxy {
             Intent::Status => {
                 client.transition(Phase::Status)?;
                 let packet = client.receive().await?;
-                client
-                    .send(edge::status_response(
+                let online = self
+                    .cluster_counts()
+                    .map_or_else(|| self.online.load(Relaxed), sanctions::Counts::total);
+                edge::status_request(&packet)?;
+                // Content never decides whether there is an answer.
+                let response = match self.content_status(online) {
+                    Some(answer) => answer.to_vec(),
+                    None => edge::status_response(
                         &packet,
                         &self.config.motd,
-                        self.cluster_counts()
-                            .map_or_else(|| self.online.load(Relaxed), sanctions::Counts::total),
+                        online,
                         self.config.max_players,
-                    )?)
-                    .await?;
+                    )?,
+                };
+                client.send(response).await?;
                 let ping = client.receive().await?;
                 client.send(edge::pong(&ping)?).await?;
                 return Ok(None);
