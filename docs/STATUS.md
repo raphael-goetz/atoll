@@ -16,7 +16,8 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   With a `mask` rule for a word on the default filter, both got `***` for a message with that word, and
   the message as written once the rule was removed. A bot with chat hidden got no player chat until it
   switched chat on again. `atoll-bots` has `--text-filtering` and `--chat-mode` for such checks. A
-  person with a stock client has not repeated the check yet.
+  person with a stock client then wrote on such a network in online mode: the messages read as
+  written, and one with a masked word came back as `***`.
 - **CI runs a fixed Rust version**. Rust 1.101.0 became stable on 24 December. Its Clippy rejects a
   line that 1.100.1 accepts, so the fast checks failed on the push of that day. The workflows run
   1.100.1 now, the version of the merge checks on a developer machine; see
@@ -436,8 +437,8 @@ client, for the first time. A script published a release with a font, six HUDs a
 played.
 
 - **Chat arrived as `***` for many accounts (83).** A client that asks for filtered text got every
-  message masked, its own included. Fixed on 25 December and checked with bots, see above. The check
-  with a person's client is still to come.
+  message masked, its own included. Fixed on 25 December, see above: the same person then read their
+  chat as written.
 - **A release can disconnect a player (60).** While the release reached the lobby, the player was moved
   twice, first to a lobby without the pack, and lost the connection in the second the old lobby stopped.
   A bot, which answers a pack at once, is moved once and stays connected. The cause is not known yet.
