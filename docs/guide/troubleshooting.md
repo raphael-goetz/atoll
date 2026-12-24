@@ -23,8 +23,11 @@ from an operation. `--json` turns both into machine-readable output. Set
 ## Masked chat
 
 A message that arrives as `***` matched a `mask` rule of the network's chat
-filter, which applies to every player. `chat.config.get` lists the rules and
-`chat.filter.evaluate` tests a text. The profanity filter of a Microsoft
+filter. The rule replaces the whole message, for every player.
+`chat.config.get` lists the rules and `chat.filter.evaluate` tests a text. A
+standalone server has its rules in
+[`[server.chat]`](../../crates/atoll-server/README.md#standalone-public-chat)
+of its settings file. The profanity filter of a Microsoft
 account does not matter: the client reports it, but in Atoll it
 [masks nothing](../architecture/chat.md#text-filtering-requested-by-the-client).
 

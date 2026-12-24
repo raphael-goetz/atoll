@@ -157,9 +157,12 @@ authority, which answers only for a player the requester may see.
 
 ## Chat that backends produce
 
-Every message a player authors passes one pipeline exactly once before any
+A message a player authors passes one pipeline exactly once before any
 player sees it. That pipeline belongs to the component that owns delivery to
-the player's client, whichever way the message was produced:
+the player's client, whichever way the message was produced. The one exception
+is `/msg` with its aliases `/tell` and `/w` on a standalone server, where
+players log in without a proxy: the engine delivers it itself, without
+filter rules, quotas or evidence.
 
 | Producer | Standalone server | Backend behind a proxy |
 | --- | --- | --- |
@@ -167,6 +170,7 @@ the player's client, whichever way the message was produced:
 | `/me` | Engine adapter, shown as `* name body` | Proxy command, public route, relayed like public chat |
 | `/say` from a player | Engine adapter, shown as `[name] body` | Refused by the backend |
 | `/teammsg`, `/tm` | Engine adapter, team members only, shown as `[team] <name> body` | Refused by the backend |
+| `/msg`, `/tell`, `/w` | Engine, no pipeline and no filter | Proxy command, direct route |
 | Extension or game send in a player's name | `RunningEngine::chat_as` | Refused by the backend |
 | Console, command block, game system messages | Not player chat: no pipeline | Not player chat: no pipeline |
 
@@ -347,9 +351,12 @@ new entries until space expires.
 A Java client sends a text filtering flag with its settings. It copies the
 flag from the profanity filter of the player's Microsoft account, where it is
 often on. In Atoll the flag masks nothing: the player reads what everybody
-else reads. Only the rules of the network's filter mask words, and they apply
-to every message and every recipient alike. To mask a word, add a rule with
-`chat.config.update`.
+else reads. Only a `mask` rule of the network's filter masks a message. It
+replaces the whole message, not single words, and does so for every recipient
+alike. The rules apply to every message that passes the pipeline, which leaves
+out [`/msg` on a standalone server](#chat-that-backends-produce). Add a rule
+with `chat.config.update`, or in [`[server.chat]`](../../crates/atoll-server/README.md#standalone-public-chat)
+on a standalone server.
 
 ## Evidence lifecycle
 
