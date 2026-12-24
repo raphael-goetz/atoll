@@ -55,6 +55,21 @@ use uuid::Uuid;
 pub use atoll_wire::PROTOCOL_VERSION;
 pub use interactions::InteractionChange;
 
+/// Packs a player has on disk. A Minecraft client keeps a server's pack under
+/// its ID and hash, so the same file under a new ID is downloaded again.
+#[derive(Clone, Debug, Default)]
+pub struct PackStore(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(Uuid, String)>>>);
+
+impl PackStore {
+    /// Whether this pack was missing. It is present afterwards.
+    fn fetch(&self, uuid: Uuid, hash: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((uuid, hash.to_owned()))
+    }
+}
+
 /// Player identity and connection settings.
 #[derive(Clone, Debug)]
 pub struct BotOptions {
@@ -77,6 +92,18 @@ pub struct BotOptions {
     /// all phases and switches. Empty or exhausted scripts leave pushes
     /// unanswered. For a cached pack use `vec![vec![Status::Loaded]]`.
     pub pack_responses: Vec<Vec<packs::Status>>,
+    /// Time between the first reply to a pack and the rest, which a Minecraft
+    /// client spends on download and reload. Zero sends all replies at once.
+    /// Keep [`BotOptions::connect_timeout`] above it: a move to a server with
+    /// a required pack ends only after the last reply.
+    pub pack_delay: Duration,
+    /// Time between the first position in a world and the report that the
+    /// world is loaded, which a Minecraft client spends on its loading screen.
+    pub load_delay: Duration,
+    /// Remember accepted packs as a Minecraft client does on disk and report
+    /// each new one as [`BotEvent::PackDownload`]. Share one store between
+    /// connections to see what a player who comes back downloads again.
+    pub pack_store: Option<PackStore>,
     /// Treat play packets that fail to decode as unobserved instead of
     /// closing the connection. Load runs against other servers use this.
     pub lenient: bool,
@@ -95,6 +122,9 @@ impl Default for BotOptions {
             observe_chunks: false,
             observe_sounds: false,
             pack_responses: Vec::new(),
+            pack_delay: Duration::ZERO,
+            load_delay: Duration::ZERO,
+            pack_store: None,
             lenient: false,
             auto_respawn: true,
         }
@@ -168,6 +198,14 @@ pub enum BotEvent {
         in_play: bool,
         /// Absent when the server withdraws the whole stack.
         uuid: Option<Uuid>,
+    },
+    /// An accepted pack was not in the bot's [`PackStore`]. A Minecraft client
+    /// downloads it at this point; the bot only remembers it.
+    PackDownload {
+        /// ID of the offer.
+        uuid: Uuid,
+        /// SHA-1 of the archive as sent by the server.
+        hash: String,
     },
     /// A new play login and first position were confirmed on this connection.
     Reconfigured {

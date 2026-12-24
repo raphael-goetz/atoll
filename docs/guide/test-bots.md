@@ -35,8 +35,17 @@ or a `wait` holds up the lines after it.
 `--packs accept` answers resource pack offers as loaded, without downloading
 them; the default is `decline`. The packs of published content are required,
 so a bot that declines one while it joins or changes servers is disconnected.
-Use `accept` on a network with such a pack. `--stay SECS` ends the run after that time.
-The bots also leave on `quit`, Ctrl-C and SIGTERM. The exit code is 0 unless
+Use `accept` on a network with such a pack.
+
+A bot answers at once. A Minecraft client needs seconds to download and apply
+a pack, and more to show the next world. `--pack-delay MS` accepts a pack at
+once and reports it as loaded after this time, and `--load-delay MS` does the
+same for the world after each join and switch. Use both to test a rollout as
+a player sees it, for example with `--packs accept --pack-delay 5000
+--load-delay 2000`. The proxy waits 20 seconds for a pack and then ends the
+connection.
+
+`--stay SECS` ends the run after that time. The bots also leave on `quit`, Ctrl-C and SIGTERM. The exit code is 0 unless
 no bot could join.
 
 ## Commands
@@ -93,6 +102,7 @@ Text is plain, without colors.
 | `mob` | A custom mob, or another actor with hitboxes, entered view: the entity IDs of its boxes and the position of the first one. Needs `--packs accept`. |
 | `mob_gone` | It died, was removed or left view, with the same IDs. |
 | `pack` | A resource pack offer with the answer given, or a removal. |
+| `download` | An accepted pack that this bot did not have yet. A client keeps packs by ID and hash, also after it left. |
 | `sound` | A sound started, with its name, volume slider and position, or the entity it follows. With `stopped`, sounds of this name and slider ended; null means all. |
 | `kicked` | The server ended the connection, with its reason. |
 | `left` | The bot disconnected. |

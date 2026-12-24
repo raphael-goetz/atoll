@@ -12,11 +12,11 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader, DuplexStream, split},
     net::TcpStream,
     sync::{broadcast, mpsc, oneshot, watch},
-    time::timeout,
+    time::{Instant, sleep_until, timeout},
 };
 use uuid::Uuid;
 
-use crate::{Bot, BotError, BotEvent, BotOptions, InteractionChange, PROTOCOL_VERSION};
+use crate::{Bot, BotError, BotEvent, BotOptions, InteractionChange, PROTOCOL_VERSION, PackStore};
 
 type Input = Box<dyn AsyncRead + Send + Sync + Unpin>;
 type Output = Box<dyn AsyncWrite + Send + Sync + Unpin>;
@@ -155,6 +155,9 @@ pub(super) async fn connect(
     play.observe_chunks = options.observe_chunks;
     play.observe_sounds = options.observe_sounds;
     play.pack_responses = options.pack_responses.into_iter();
+    play.pack_delay = options.pack_delay;
+    play.load_delay = options.load_delay;
+    play.pack_store = options.pack_store;
     play.lenient = options.lenient;
     play.auto_respawn = options.auto_respawn;
     let first_batch = play.first_batch.subscribe();
@@ -207,6 +210,19 @@ pub(super) struct Action {
     pub(super) sent: oneshot::Sender<Result<(), BotError>>,
 }
 
+/// An answer that a Minecraft client gives only after some work.
+enum Late {
+    Pack(Uuid, Vec<packs::Status>),
+    World,
+}
+
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 struct Play {
     writer: Writer,
     updates: broadcast::Sender<BotEvent>,
@@ -217,6 +233,12 @@ struct Play {
     observe_chunks: bool,
     observe_sounds: bool,
     pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
+    pack_delay: Duration,
+    load_delay: Duration,
+    pack_store: Option<PackStore>,
+    late: Vec<(Instant, Late)>,
+    /// Which packet table the server reads.
+    in_play: bool,
     lenient: bool,
     auto_respawn: bool,
     first_batch: watch::Sender<Option<std::time::Instant>>,
@@ -241,6 +263,11 @@ impl Play {
             observe_chunks: false,
             observe_sounds: false,
             pack_responses: Default::default(),
+            pack_delay: Duration::ZERO,
+            load_delay: Duration::ZERO,
+            pack_store: None,
+            late: Vec::new(),
+            in_play: false,
             lenient: false,
             auto_respawn: true,
             first_batch: watch::Sender::new(None),
@@ -257,18 +284,81 @@ impl Play {
 
     async fn pack_push(&mut self, pack: packs::Push, in_play: bool) -> Result<(), BotError> {
         let uuid = pack.uuid;
+        let hash = pack.sha1.clone();
         self.emit(BotEvent::PackPush {
             in_play,
             pack: pack.into(),
         });
-        if let Some(replies) = self.pack_responses.next() {
-            for status in replies {
-                self.writer
-                    .write(packs::response(uuid, status, in_play)?)
-                    .await?;
+        let Some(mut replies) = self.pack_responses.next() else {
+            return Ok(());
+        };
+        if replies.contains(&packs::Status::Loaded)
+            && let Some(store) = &self.pack_store
+            && store.fetch(uuid, &hash)
+        {
+            self.emit(BotEvent::PackDownload { uuid, hash });
+        }
+        if !self.pack_delay.is_zero() && replies.len() > 1 {
+            let rest = replies.split_off(1);
+            self.late
+                .push((Instant::now() + self.pack_delay, Late::Pack(uuid, rest)));
+        }
+        self.pack_replies(uuid, replies, in_play).await
+    }
+
+    async fn pack_replies(
+        &mut self,
+        uuid: Uuid,
+        replies: Vec<packs::Status>,
+        in_play: bool,
+    ) -> Result<(), BotError> {
+        for status in replies {
+            self.writer
+                .write(packs::response(uuid, status, in_play)?)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// A client stops working on a pack that the server withdraws.
+    fn pack_pop(&mut self, uuid: Option<Uuid>, in_play: bool) {
+        self.late.retain(|(_, late)| match late {
+            Late::Pack(id, _) => uuid.is_some_and(|uuid| uuid != *id),
+            Late::World => true,
+        });
+        self.emit(BotEvent::PackPop { in_play, uuid });
+    }
+
+    fn due(&self) -> Option<Instant> {
+        self.late.iter().map(|(at, _)| *at).min()
+    }
+
+    /// Give every late answer whose time has come, in the current phase.
+    async fn answer_late(&mut self) -> Result<(), BotError> {
+        let now = Instant::now();
+        while let Some(index) = self.late.iter().position(|(at, _)| *at <= now) {
+            match self.late.remove(index).1 {
+                Late::Pack(uuid, replies) => {
+                    self.pack_replies(uuid, replies, self.in_play).await?;
+                }
+                Late::World => self.writer.write(serverbound::player_loaded()?).await?,
             }
         }
         Ok(())
+    }
+
+    /// The next frame, giving late answers while waiting for it. Frame reads
+    /// are not cancellation-safe, so one read lasts until its frame is whole.
+    async fn next(&mut self, reader: &mut Reader) -> Result<Vec<u8>, BotError> {
+        let frame = reader.read();
+        tokio::pin!(frame);
+        loop {
+            let due = self.due();
+            tokio::select! {
+                packet = &mut frame => return Ok(packet?),
+                () = until(due) => self.answer_late().await?,
+            }
+        }
     }
 
     async fn configure(&mut self, reader: &mut Reader) -> Result<(), BotError> {
@@ -276,7 +366,7 @@ impl Play {
             .write(serverbound::client_information()?)
             .await?;
         loop {
-            let frame = reader.read().await?;
+            let frame = self.next(reader).await?;
             let response = match decode_config(&frame)? {
                 ConfigPacket::KnownPacks => serverbound::known_packs()?,
                 ConfigPacket::KeepAlive(id) => serverbound::config_keep_alive(id)?,
@@ -286,10 +376,7 @@ impl Play {
                     continue;
                 }
                 ConfigPacket::PackPop(uuid) => {
-                    self.emit(BotEvent::PackPop {
-                        in_play: false,
-                        uuid,
-                    });
+                    self.pack_pop(uuid, false);
                     continue;
                 }
                 ConfigPacket::RegistryData | ConfigPacket::Other => continue,
@@ -297,6 +384,7 @@ impl Play {
                     self.writer
                         .write(serverbound::finish_configuration()?)
                         .await?;
+                    self.in_play = true;
                     return Ok(());
                 }
                 ConfigPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
@@ -310,13 +398,17 @@ impl Play {
     async fn join_world(&mut self, reader: &mut Reader) -> Result<i32, BotError> {
         loop {
             self.loaded = false;
+            self.in_play = false;
+            // The world is gone, a pack still loads.
+            self.late.retain(|(_, late)| !matches!(late, Late::World));
             self.players.clear();
             self.interactions.clear();
             (self.yaw, self.pitch) = (0.0, 0.0);
             self.configure(reader).await?;
             let mut login_id = None;
             loop {
-                match self.decode(&reader.read().await?)? {
+                let frame = self.next(reader).await?;
+                match self.decode(&frame)? {
                     PlayPacket::Login { entity_id } if login_id.is_none() => {
                         login_id = Some(entity_id);
                     }
@@ -353,8 +445,10 @@ impl Play {
                 let frame = reader.read();
                 tokio::pin!(frame);
                 loop {
+                    let due = self.due();
                     tokio::select! {
                         packet = &mut frame => break packet?,
+                        () = until(due) => self.answer_late().await?,
                         request = requests.recv() => {
                             let Some(action) = request else {
                                 self.writer.shutdown().await?;
@@ -463,10 +557,7 @@ impl Play {
     async fn receive(&mut self, packet: PlayPacket) -> Result<(), BotError> {
         match packet {
             PlayPacket::PackPush(pack) => self.pack_push(pack, true).await?,
-            PlayPacket::PackPop(uuid) => self.emit(BotEvent::PackPop {
-                in_play: true,
-                uuid,
-            }),
+            PlayPacket::PackPop(uuid) => self.pack_pop(uuid, true),
             PlayPacket::KeepAlive(id) => {
                 self.writer.write(serverbound::keep_alive(id)?).await?;
                 self.emit(BotEvent::KeepAlive);
@@ -498,7 +589,12 @@ impl Play {
                     )?)
                     .await?;
                 if !self.loaded {
-                    self.writer.write(serverbound::player_loaded()?).await?;
+                    if self.load_delay.is_zero() {
+                        self.writer.write(serverbound::player_loaded()?).await?;
+                    } else {
+                        self.late
+                            .push((Instant::now() + self.load_delay, Late::World));
+                    }
                     self.loaded = true;
                 }
                 self.location.send_replace(position);
@@ -696,6 +792,79 @@ mod tests {
             }
         }
         assert_eq!(events.try_recv()?, BotEvent::KeepAlive);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_slow_client_accepts_at_once_and_reports_the_pack_and_world_later()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (client, mut peer) = tokio::io::duplex(4096);
+        let (read, write) = split(client);
+        let mut reader = Reader::new(BufReader::new(Box::new(read)));
+        let (updates, mut events) = broadcast::channel(16);
+        let mut play = Play::new(
+            Writer::new(Box::new(write)),
+            updates,
+            watch::Sender::new([0.0; 3]),
+        );
+        let store = PackStore::default();
+        play.pack_responses =
+            vec![vec![Status::Accepted, Status::Downloaded, Status::Loaded]; 2].into_iter();
+        play.pack_delay = Duration::from_millis(200);
+        play.pack_store = Some(store.clone());
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let id = Uuid::from_u128(1);
+        let offer = || {
+            packs::push(
+                id,
+                "https://example.invalid/pack.zip",
+                hash,
+                true,
+                None,
+                false,
+            )
+        };
+        let server = async {
+            write_frame(&mut peer, offer()?, None).await?;
+            assert_eq!(
+                read_frame(&mut peer, None).await?,
+                serverbound::client_information()?
+            );
+            let accepted = packs::response(id, Status::Accepted, false)?;
+            assert_eq!(read_frame(&mut peer, None).await?, accepted);
+            let started = Instant::now();
+            let downloaded = packs::response(id, Status::Downloaded, false)?;
+            assert_eq!(read_frame(&mut peer, None).await?, downloaded);
+            assert!(started.elapsed() >= Duration::from_millis(150));
+            let loaded = packs::response(id, Status::Loaded, false)?;
+            assert_eq!(read_frame(&mut peer, None).await?, loaded);
+            // A withdrawn pack is never reported.
+            write_frame(&mut peer, offer()?, None).await?;
+            assert_eq!(read_frame(&mut peer, None).await?, accepted);
+            write_frame(&mut peer, packs::pop(id, false)?, None).await?;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            write_frame(&mut peer, edge::finish_configuration()?, None).await?;
+            assert_eq!(
+                read_frame(&mut peer, None).await?,
+                serverbound::finish_configuration()?
+            );
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let (configured, served) = tokio::join!(play.configure(&mut reader), server);
+        configured?;
+        served?;
+        play.late.push((Instant::now(), Late::World));
+        play.answer_late().await?;
+        assert_eq!(
+            read_frame(&mut peer, None).await?,
+            serverbound::player_loaded()?
+        );
+        let mut downloads = 0;
+        while let Ok(event) = events.try_recv() {
+            downloads += usize::from(matches!(event, BotEvent::PackDownload { .. }));
+        }
+        assert_eq!(downloads, 1);
+        assert!(!store.fetch(id, hash));
         Ok(())
     }
 
