@@ -21,6 +21,9 @@ env:
   # debug server binary over the 256 MiB blob limit that runtime_link uploads it into.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
+  # Fixed Rust version for every job, see docs/development/ci.md. While this is set, rustup ignores
+  # rust-toolchain.toml, so each toolchain step below names its components and targets.
+  RUSTUP_TOOLCHAIN: "1.100.1"
 
 jobs:
   changes:
@@ -81,7 +84,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown, wasm32-wasip2
       - name: Formatting
@@ -141,8 +144,9 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
-          components: clippy
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, wasm32-wasip2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: atoll-engine
