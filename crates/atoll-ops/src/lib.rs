@@ -21,6 +21,7 @@ mod context;
 pub mod control;
 mod decode;
 pub mod discord;
+pub mod environments;
 pub mod follow;
 mod hooks;
 mod hud;

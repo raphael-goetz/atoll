@@ -100,7 +100,7 @@ loopback stream carries proof back to the proxy for the authority to commit.
 Failed or expired confirmations close the connection. Standalone servers
 keep their existing Java handshake.
 
-For a pinned Kraken release, provision the SDK's verified offline cache at
+For a pinned content release, provision the SDK's verified offline cache at
 `data_dir/kraken-cache-v1` and include the following top-level table in the
 template configuration. Use the grant's projection fingerprint and the
 identity of an entry required by this runtime.

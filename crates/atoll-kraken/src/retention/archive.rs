@@ -428,7 +428,8 @@ fn fresh(tx: &impl ReadTransaction) -> atoll_store::Result<()> {
 impl<S: Storage> Kraken<S> {
     /// Capture one network in one snapshot. Run as an offline administrative
     /// task with GC paused. The complete base64 archive must fit in memory.
-    /// Resolve any outstanding rollout before exporting. Consumer assignments,
+    /// Resolve any outstanding rollout and any draft with an expired guard
+    /// before exporting. Consumer assignments,
     /// access credentials, player data and the operational outbox are excluded.
     pub fn export_history(&self) -> Result<HistoryArchive> {
         Ok(self.store.read(|tx| Ok(export(tx, self)?))?)

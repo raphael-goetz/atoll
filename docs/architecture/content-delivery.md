@@ -79,6 +79,10 @@ to the candidate when `kraken.rollout.finish` widens it. A gate that restored
 its baseline moves nobody, because the restored release has the content the
 servers already run.
 
+A gate that nobody decides about [ends by itself](../development/kraken-history.md).
+If a canary consumer activated the release and none rejected it, the groups
+move to it. Otherwise Kraken publishes the baseline again and the groups stay.
+
 **Limit:** in this version a game server is never part of a canary, also when
 the gate lists consumer groups. Canary consumers are other subscribers of the
 environment. To try a release on servers first, pin it on one group with

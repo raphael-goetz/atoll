@@ -3,6 +3,8 @@
 #![cfg(test)]
 #![cfg(unix)]
 
+#[path = "up/live.rs"]
+mod live;
 mod support;
 
 use std::{
