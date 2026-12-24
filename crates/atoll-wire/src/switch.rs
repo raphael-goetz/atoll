@@ -599,12 +599,25 @@ mod tests {
 
     #[test]
     fn replay_contains_only_current_settings_brand_and_registrations() -> Result<(), WireError> {
+        use serverbound::{ChatMode, ClientSettings};
         let mut state = ClientState::default();
         assert_eq!(state.full_chat(), None);
-        for text_filtering in [false, true] {
-            let packet = serverbound::client_information_with(text_filtering)?;
-            state.observe(&packet, false)?;
-            assert_eq!(state.full_chat(), Some(true));
+        for in_play in [false, true] {
+            for text_filtering in [false, true] {
+                for (chat_mode, full) in [
+                    (ChatMode::Commands, false),
+                    (ChatMode::Enabled, true),
+                    (ChatMode::Hidden, false),
+                ] {
+                    let settings = ClientSettings {
+                        chat_mode,
+                        text_filtering,
+                    };
+                    let packet = serverbound::client_information_with(settings, in_play)?;
+                    state.observe(&packet, in_play)?;
+                    assert_eq!(state.full_chat(), Some(full), "{settings:?}");
+                }
+            }
         }
         let mut settings = encode(&play::SClientInformationPlay {
             locale: "de_de",

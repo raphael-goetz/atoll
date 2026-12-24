@@ -11,6 +11,8 @@ use atoll_types::{
     },
 };
 
+use atoll_testkit::ChatMode;
+
 use super::*;
 
 struct Allow;
@@ -256,6 +258,91 @@ async fn a_client_that_asks_for_filtered_text_reads_what_everybody_reads() -> Re
     edge.stop().await;
     control.stop().await?;
     lobby.shutdown().await?;
+    Ok(())
+}
+
+// The proxy has handled everything this bot sent before, and no player chat
+// arrived meanwhile.
+async fn no_chat(bot: &mut Bot) -> Result {
+    bot.command("/g").await?;
+    bot.wait_for(
+        |event| {
+            assert!(!matches!(event, BotEvent::Chat { .. }), "{event:?}");
+            matches!(event, BotEvent::SystemMessage(text) if text == "Add a message after the command")
+        },
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn chat_visibility_holds_from_login_through_changes_and_moves() -> Result {
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let trusted = Ipv4Addr::LOCALHOST.into();
+    let first = forwarded_engine(&dir.path().join("first"), &key, trusted).await?;
+    let second = forwarded_engine(&dir.path().join("second"), &key, trusted).await?;
+    let engines = [("first", &first), ("second", &second)];
+    let (control, [config]) = Control::start::<1>(dir.path()).await?;
+    let edge = Gateway::build(
+        config,
+        &key,
+        vec![route("first", &first), route("second", &second)],
+        None,
+        false,
+        None,
+        Some(Configuration::default()),
+    )
+    .await?;
+    let chat = edge.chat.clone().ok_or("missing chat")?;
+    // Records are newest first and count the players a message was sent to.
+    let reached = || chat.records().first().map(|record| record.delivered);
+    let with = |name: &str, chat_mode| {
+        let options = BotOptions {
+            chat_mode,
+            ..BotOptions::named(name)
+        };
+        Bot::connect(edge.addr, options)
+    };
+    let mut speaker = edge.connect("Member").await?;
+    let mut hidden = with("Alpha", ChatMode::Hidden).await?;
+    let mut commands = with("Bravo", ChatMode::Commands).await?;
+    // Staff on this listener, so it may switch servers.
+    let mut changing = edge.connect("Visitor").await?;
+    move_to(&mut changing, &engines, "first").await?;
+
+    speaker.command("/g one").await?;
+    heard(&mut speaker, "[Global] <Member> one").await?;
+    heard(&mut changing, "[Global] <Member> one").await?;
+    assert_eq!(reached(), Some(2));
+
+    changing.set_chat_mode(ChatMode::Hidden).await?;
+    no_chat(&mut changing).await?;
+    speaker.command("/g two").await?;
+    heard(&mut speaker, "[Global] <Member> two").await?;
+    assert_eq!(reached(), Some(1));
+    no_chat(&mut changing).await?;
+
+    move_to(&mut changing, &engines, "second").await?;
+    speaker.command("/g three").await?;
+    heard(&mut speaker, "[Global] <Member> three").await?;
+    assert_eq!(reached(), Some(1));
+    for bot in [&mut changing, &mut hidden, &mut commands] {
+        no_chat(bot).await?;
+    }
+
+    changing.set_chat_mode(ChatMode::Enabled).await?;
+    no_chat(&mut changing).await?;
+    speaker.command("/g four").await?;
+    heard(&mut changing, "[Global] <Member> four").await?;
+    assert_eq!(reached(), Some(2));
+
+    drop((speaker, hidden, commands, changing));
+    edge.stop().await;
+    control.stop().await?;
+    first.shutdown().await?;
+    second.shutdown().await?;
     Ok(())
 }
 

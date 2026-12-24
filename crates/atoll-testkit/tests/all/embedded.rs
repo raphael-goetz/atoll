@@ -3,7 +3,9 @@
 use std::{error::Error, time::Duration};
 
 use atoll_pumpkin::{Engine, EngineConfig, EngineError, OnlinePlayer, RunningEngine};
-use atoll_testkit::{Bot, BotError, BotEvent, BotOptions, PROTOCOL_VERSION, run_scenario};
+use atoll_testkit::{
+    Bot, BotError, BotEvent, BotOptions, ChatMode, PROTOCOL_VERSION, run_scenario,
+};
 use tokio::time::{sleep, timeout};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -497,7 +499,19 @@ async fn standalone_chat_reads_the_same_for_a_client_that_asks_for_filtered_text
     };
     let mut asking = Bot::connect_embedded(&server, options).await?;
     let mut plain = Bot::connect_embedded(&server, BotOptions::named("Plain")).await?;
-    wait_for_roster(&server, |players| players.len() == 2).await?;
+    // Never counted as a recipient below.
+    let mut unseen = Vec::new();
+    for (name, chat_mode) in [
+        ("NoChat", ChatMode::Hidden),
+        ("CommandsOnly", ChatMode::Commands),
+    ] {
+        let options = BotOptions {
+            chat_mode,
+            ..BotOptions::named(name)
+        };
+        unseen.push(Bot::connect_embedded(&server, options).await?);
+    }
+    wait_for_roster(&server, |players| players.len() == 4).await?;
 
     asking.chat("hello from one").await?;
     both_read(&mut asking, &mut plain, "<Asking> hello from one").await?;
@@ -517,6 +531,9 @@ async fn standalone_chat_reads_the_same_for_a_client_that_asks_for_filtered_text
         .iter()
         .map(|record| record.outcomes.contains(&Outcome::Transformed));
     assert!(changed.eq([true, false, false, false]));
+    for bot in unseen {
+        bot.disconnect().await?;
+    }
     asking.disconnect().await?;
     plain.disconnect().await?;
     server.shutdown().await?;

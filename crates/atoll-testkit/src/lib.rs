@@ -52,7 +52,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-pub use atoll_wire::PROTOCOL_VERSION;
+pub use atoll_wire::{PROTOCOL_VERSION, serverbound::ChatMode};
 pub use interactions::InteractionChange;
 
 /// Player identity and connection settings.
@@ -86,6 +86,9 @@ pub struct BotOptions {
     /// Ask servers for filtered text, as a client does whose Microsoft account
     /// has the profanity filter on. Off by default.
     pub text_filtering: bool,
+    /// Chat visibility the client reports. The bot still prints what a server
+    /// sends in spite of it.
+    pub chat_mode: ChatMode,
 }
 
 impl Default for BotOptions {
@@ -101,6 +104,7 @@ impl Default for BotOptions {
             lenient: false,
             auto_respawn: true,
             text_filtering: false,
+            chat_mode: ChatMode::Enabled,
         }
     }
 }
@@ -467,6 +471,13 @@ impl Bot {
     /// Send an unsigned command, with or without its initial slash.
     pub async fn command(&self, text: &str) -> Result<(), BotError> {
         self.send(serverbound::command(text)?, Change::None).await
+    }
+
+    /// Change the chat visibility, as in the client's options screen. The
+    /// text filtering setting stays as it is.
+    pub async fn set_chat_mode(&self, mode: ChatMode) -> Result<(), BotError> {
+        // The socket task knows the other settings and builds the packet.
+        self.send(Vec::new(), Change::ChatMode(mode)).await
     }
 
     /// Send a play-phase resource pack response. The UUID can be stale or
