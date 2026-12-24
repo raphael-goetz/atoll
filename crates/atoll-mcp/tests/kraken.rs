@@ -253,7 +253,7 @@ async fn agent_drafts_and_staff_review_publish_promote_and_restore() {
     let cms = Kraken::new(store, network);
     let install = "kraken.schema.install_builtins";
     let installed = staff_change(&ops, &owner, install, json!({})).await;
-    assert_eq!(installed["added"].as_array().unwrap().len(), 5);
+    assert_eq!(installed["added"].as_array().unwrap().len(), 20);
     let repeated = staff_change(&ops, &owner, install, json!({})).await;
     assert_eq!(repeated["added"], json!([]));
     let payload = json!({

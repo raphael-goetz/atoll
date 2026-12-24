@@ -23,30 +23,35 @@ pub(super) const READ: &str = "content.read";
 pub(super) const EDIT: &str = "cms.write";
 const REVIEW: &str = "cms.review";
 const PUBLISH: &str = "content.publish";
-const AUDIT: &str = "audit.read";
+const AUDIT: &str = "cms.audit";
 
 fn denied() -> ApiError {
+    ApiError::new(ErrorCode::Forbidden, "Kraken access denied")
+}
+
+fn unscoped() -> ApiError {
     ApiError::new(
         ErrorCode::Forbidden,
-        "Kraken requires an authorized network scope",
+        "Select a network. This operation works on one network: send the scope \
+         {\"network\":\"<network ID>\"} in the X-Atoll-Scope header, with --scope on \
+         the command line, or choose the network in Studio. network.list shows the IDs",
     )
     .with_guidance(crate::context::NETWORK_ADVICE)
 }
 
 pub(super) fn network(ctx: &Context) -> Result<atoll_types::NetworkId, ApiError> {
     let principal = &ctx.principal;
+    let network = principal
+        .scope
+        .strip_prefix("network:")
+        .ok_or_else(unscoped)?;
     if !matches!(
         principal.kind(),
         PrincipalKind::Agent | PrincipalKind::Staff | PrincipalKind::Api
     ) {
         return Err(denied());
     }
-    principal
-        .scope
-        .strip_prefix("network:")
-        .ok_or_else(denied)?
-        .parse()
-        .map_err(|_| denied())
+    network.parse().map_err(|_| denied())
 }
 
 pub(super) fn service(ctx: &Context) -> Result<Kraken, ApiError> {
@@ -148,10 +153,10 @@ where
     Self: Operation<Input = I, Output = I::Output>,
 {
     async fn execute(&self, ctx: &Context, input: I) -> Result<I::Output, ApiError> {
+        let cms = service(ctx)?;
         if !ctx.principal.allows(READ) {
             return Err(denied());
         }
-        let cms = service(ctx)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
         let projection = ctx.service::<Grant>().ok().cloned();
         let ctx = ctx.clone();
@@ -254,7 +259,11 @@ macro_rules! contracts {
                 const NAME: &'static str = concat!("kraken.", $name);
                 const CAPABILITY: &'static str = $capability;
                 const SUMMARY: &'static str = $summary;
-                const DESCRIPTION: &'static str = $summary;
+                const DESCRIPTION: &'static str = concat!(
+                    $summary,
+                    ". Works on one network and needs its scope: X-Atoll-Scope header \
+                     {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line."
+                );
                 const RISK: Risk = Risk::$risk;
                 const IDEMPOTENT: bool = matches!(Self::RISK, Risk::Read);
             }
@@ -269,7 +278,8 @@ macro_rules! contracts {
 contracts! {
     Read, register_read, Query, Read {
         GetEnvironment => "environment.get", READ, "Inspect a deployment head, runtime profile and review policy";
-        ListConsumers => "consumer.list", REVIEW, "Inspect each consumer's assigned and acknowledged generations and last rejection";
+        ListEnvironments => "environment.list", READ, "List the environments of a network with their review policies and current content releases";
+        ListConsumers => "consumer.list", REVIEW, "Inspect the servers and proxies that follow an environment with the content release each one runs and its last rejection";
         ListDrafts => "draft.list", READ, "List proposals, authors, changed entries and review states in one environment";
         CheckSchema => "schema.check", READ, "Check a proposed definition against existing entries without registering it";
         ListSchemas => "schema.list", READ, "List schema IDs and versions in this network";
@@ -284,19 +294,19 @@ contracts! {
         PreviewDraft => "draft.preview", READ, "Render a proposed presentation for one locale and sample bindings";
         Submission => "draft.validate", READ, "Validate the draft graph, target and retained build outputs";
         Reviews => "review.list", READ, "Read comments and decisions across review rounds";
-        GetRelease => "release.get", READ, "Read the authorized manifest of an immutable release";
-        ReleaseHistory => "release.history", READ, "List retained deployments of one environment, newest first";
-        SemanticDiff => "release.diff", READ, "Compare a retained release with another release or a draft, with bounded semantic detail";
+        GetRelease => "release.get", READ, "Read the authorized manifest of an immutable content release";
+        ReleaseHistory => "release.history", READ, "List retained content releases of one environment, newest first";
+        SemanticDiff => "release.diff", READ, "Compare a retained content release with another one or a draft, with bounded semantic detail";
         SemanticDiffSummary => "release.diff_summary", READ, "Count changes to fields, schemas, dependencies, assets and activation requirements";
-        GetRollout => "rollout.get", READ, "Inspect a deployment gate, distinct rejections and recovery decision";
+        GetRollout => "rollout.get", READ, "Inspect a guarded rollout, its rejections and recovery, and when and why it ends by itself";
         AuditHistory => "history.audit", AUDIT, "Read redacted Kraken mutation evidence in reverse commit order";
         PlanRetention => "retention.plan", PUBLISH, "Inspect exact removals under a network retention policy";
     }
     Write, register_mutation, Change, Write {
-        InstallBuiltins => "schema.install_builtins", REVIEW, "Install the five default presentation schemas as staff";
-        InstallPackSchemas => "schema.install_packs", REVIEW, "Install item, block, font, HUD, rig, mob and sound schemas as staff";
-        InstallInteractionSchemas => "schema.install_interactions", REVIEW, "Install menu and NPC schemas with the default action catalog as staff";
-        InstallGameplaySchemas => "schema.install_gameplay", REVIEW, "Install game, map, kit, reward and network settings schemas as staff";
+        InstallBuiltins => "schema.install_builtins", REVIEW, "Install every missing built-in content type as staff. Installed types stay in place, and the answer names those that differ from this build";
+        InstallPackSchemas => "schema.install_packs", REVIEW, "Install only the item, block, font, HUD, rig, mob and sound types as staff. kraken.schema.install_builtins includes them";
+        InstallInteractionSchemas => "schema.install_interactions", REVIEW, "Install only the menu, NPC and hologram types with the default action catalog as staff. kraken.schema.install_builtins includes them";
+        InstallGameplaySchemas => "schema.install_gameplay", REVIEW, "Install only the game, map, kit, reward and network settings types as staff. kraken.schema.install_builtins includes them";
         RegisterSchema => "schema.register", REVIEW, "Register an immutable custom schema version as staff after checking all live entries";
         CreateDraft => "draft.create", EDIT, "Open an attributed draft with optional source, assumptions and questions";
         AddEntry => "draft.add", EDIT, "Stage a new entry against a registered schema and return its ID";
@@ -309,13 +319,47 @@ contracts! {
         Comment => "review.comment", REVIEW, "Append discussion on the current candidate without voting";
         Approve => "review.approve", REVIEW, "Record a staff vote on an exact submission";
         RequestChanges => "review.request_changes", REVIEW, "Block the submitted candidate and explain the required changes";
-        Publish => "release.publish", PUBLISH, "Publish the approved candidate as staff with human confirmation for production or retirement";
+        ConfigureEnvironment => "environment.configure", PUBLISH, "Set how many approvals an environment needs before publication and whether authors may approve their own changes";
+        Publish => "release.publish", PUBLISH, "Publish the approved candidate as a new content release as staff, with human confirmation for production or retirement";
         Promote => "release.promote", PUBLISH, "Submit a locked transfer for destination review as staff with confirmation for production";
         RestoreRelease => "release.restore", PUBLISH, "Submit retained pins for review as a new generation of the original environment";
         ScheduleRollout => "rollout.schedule", PUBLISH, "Gate an approved candidate and authorize automatic recovery to its verified parent";
-        FinishRollout => "rollout.finish", PUBLISH, "Cancel an unpublished gate or widen delivery of a successful or recovered release";
+        FinishRollout => "rollout.finish", PUBLISH, "Cancel an unpublished gate, withdraw a published release before its start time, or widen delivery of a successful or recovered release";
     }
     Write, register_mutation, Change, Destructive {
         ApplyRetention => "retention.apply", PUBLISH, "Reclaim the inspected history after rechecking all pins and consumer assignments";
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Principal;
+
+    #[test]
+    fn every_operation_states_its_network_scope_and_a_call_without_it_explains_how()
+    -> Result<(), RegistrationError> {
+        let registry = Registry::standard()?;
+        let mut seen = 0;
+        for contract in registry.all_descriptors() {
+            if contract.name.starts_with("kraken.") {
+                seen += 1;
+                assert!(
+                    contract.description.contains("X-Atoll-Scope")
+                        && contract.description.contains("--scope"),
+                    "{}",
+                    contract.name
+                );
+            }
+        }
+        assert!(seen > 40, "{seen}");
+        let owner = Principal::new("owner", [READ]);
+        let error = network(&Context::new(owner)).err();
+        assert!(
+            error.is_some_and(|e| e.message.starts_with("Select a network")
+                && e.message.contains("X-Atoll-Scope")
+                && e.message.contains("network.list"))
+        );
+        Ok(())
     }
 }

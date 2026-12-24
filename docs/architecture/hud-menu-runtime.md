@@ -406,17 +406,18 @@ match starts as authored.
 `kraken.schema.install_interactions` installs the `atoll.menu`, `atoll.npc`
 and `atoll.hologram` schemas with the default viewer bindings and action catalog on a running host,
 so menu drafts can be created there (item icons also need
-`kraken.schema.install_packs`). In Studio it is **Install menu and NPC
-schemas** in the content explorer of Kraken CMS. Repeating it changes nothing. A differing
-registered version is a conflict. `atoll.menu` is at version 2,
-`atoll.npc` at version 3 and `atoll.hologram` at version 1. A host with an
-earlier version gets the new one next to it, and its entries stay valid. To use
+`kraken.schema.install_packs`). In Studio, **Install built-in types**
+in the content explorer of Kraken CMS installs all types. Repeating it changes
+nothing. A differing registered version is a conflict. `atoll.menu` is at
+version 2, `atoll.npc` at version 3 and `atoll.hologram` at version 1. A host
+with an earlier version gets the new one next to it, and its entries stay
+valid. To use
 the new actions in one of them, move it with the `version` field of
 `kraken.draft.patch`, see [Upgrades](../guide/upgrades.md#after-the-upgrade-add-the-second-menu-schema).
 
 `kraken.schema.install_gameplay` does the same for `atoll.game`, `atoll.map`,
-`atoll.kit`, `atoll.reward` and `atoll.network_settings`. In Studio it is
-**Install game, kit and network schemas**. A menu with `emit_event`,
+`atoll.kit`, `atoll.reward` and `atoll.network_settings`. In Studio, the same
+button installs them. A menu with `emit_event`,
 `transfer` or `give_kit` needs it.
 
 ### Not done yet

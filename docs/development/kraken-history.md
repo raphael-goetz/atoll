@@ -96,8 +96,8 @@ after two distinct rejecting consumers.
 }
 ```
 
-Use a UTC timestamp for `start_at` to defer delivery. An empty group set
-selects all consumers. Group membership comes from the authenticated grant.
+Use a UTC timestamp at most 30 days ahead for `start_at` to defer delivery. An
+empty group set selects all consumers. Group membership comes from the authenticated grant.
 Publish through the normal operation after scheduling. A gate change
 invalidates a previous publication plan. The
 [hub](../../crates/atoll-kraken/src/distribution/rollout.rs) reserves this
@@ -116,13 +116,43 @@ resuming delivery.
 
 Apply `kraken.rollout.finish` with the environment and gated generation to
 expand a healthy release, acknowledge recovery or cancel an unpublished gate.
+Before the start time of a published release, `"effect": "withdraw"` takes that
+release back and publishes the baseline again. State the intended `effect`
+(`cancel`, `withdraw` or `deliver`), and the operation refuses if the time has
+made another one true. Without it a release before its start is refused.
+
+A gate also ends without a decision, so it never blocks later publications for
+good. `kraken.rollout.get` shows when (`completes_at`), and afterwards why
+(`completed`):
+
+| Reason | When | Result |
+| --- | --- | --- |
+| `accepted` | 30 minutes, at least one activation by the canary and no rejection | The content release is open to everyone. |
+| `rejected` | 30 minutes, with rejections below the threshold | The baseline is published again. |
+| `not_tried` | 30 minutes without an activation by the canary | The baseline is published again. |
+| `no_consumer` | 30 seconds, if no proxy or other consumer ever connected to the environment. Servers of following groups do not count | Nobody tried the content release. The baseline is published again. |
+| `not_published` | 24 hours after scheduling, without a publication | Other drafts can be published. This one stays guarded. |
+| `cancelled` | A person finished the gate before its start time | The baseline is published again. |
+
+The times after a publication count from the latest of the publication, a later
+`start_at` and the start of the host. Time while the host is off, or a jump of
+its clock, does not count. If the stored baseline is damaged, the gate halts
+instead. A halted gate stays until a person decides, and it does not block a
+replacement. The host checks gates every five seconds and records
+`kraken.rollout.settle` in the history.
+
+A draft whose gate expired as `not_published` appears under `expired` in
+`kraken.rollout.get` and stays guarded when it is submitted again. Schedule it
+again, discard it, or publish it with `"drop_guard": true`. The plan then warns that every consumer gets the release
+at once.
+
 Use `Hub::schedule_guarded` for the same automatic behavior in Rust.
 The earlier `Hub::schedule` API retains its manual halt behavior.
 
 ## Inspect evidence and collect history
 
 `kraken.history.audit` pages through accepted mutations. It requires
-`audit.read` in addition to `content.read`. The
+`cms.audit` in addition to `content.read`. Owners and admins hold it. The
 [portable audit](../../crates/atoll-kraken/src/history.rs) stores network,
 commit sequence, actor, optional delegation, action, hashed target, UTC time,
 reason or plan reference, request correlation, before and after digests,
@@ -161,7 +191,9 @@ even when the rest of the release audit was already anonymized.
 ## Back up and recover an embedded store
 
 Use the [offline Rust API](../../crates/atoll-kraken/src/retention/archive.rs).
-Resolve open rollout gates and pause physical GC. Export one network with
+Resolve open rollout gates, publish or discard drafts with an expired guard,
+and pause physical GC. The export refuses both, because the archive has no
+guards. Export one network with
 `Kraken::export_history`, serialize the returned `HistoryArchive` with Serde,
 and protect it as sensitive editorial data. It includes schemas, revisions,
 tombstones, drafts, review history, candidates, deployment and mutation

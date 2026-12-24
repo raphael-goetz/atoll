@@ -7,6 +7,8 @@ struct Consumer {
     downloaded: Option<u64>,
     staged: Option<u64>,
     active: Option<u64>,
+    #[serde(default)]
+    active_release: Option<String>,
     rejected: Option<u64>,
     reason: Option<String>,
 }
@@ -47,6 +49,9 @@ impl Consumer {
                             dd { code { {generation.map_or_else(|| "No report".into(), |g| g.to_string())} } }
                         }
                     }
+                }
+                if let Some(release) = &self.active_release {
+                    p { class: "ui-field-help", "Runs content release " code { "{release}" } }
                 }
                 if let Some(rejected) = self.rejected {
                     p { class: if status == Status::Failed { "ui-field-error" } else { "ui-field-help" },
@@ -171,6 +176,7 @@ mod tests {
                 downloaded: Some(13),
                 staged: None,
                 active: Some(12),
+                active_release: Some("rel-twelve".into()),
                 rejected: Some(13),
                 reason: Some("Missing <binding>".into()),
             }
@@ -187,6 +193,7 @@ mod tests {
             "12",
             "13",
             "No report",
+            "rel-twelve",
             "Missing &#60;binding&#62;",
         ] {
             assert!(html.contains(label), "{label}");
@@ -200,6 +207,7 @@ mod tests {
                 consumer: "edge-1".into(),
                 desired: 13,
                 active: Some(13),
+                active_release: None,
                 downloaded: Some(13),
                 staged: Some(13),
                 rejected: None,
@@ -209,6 +217,7 @@ mod tests {
                 consumer: "edge-2".into(),
                 desired: 14,
                 active: Some(13),
+                active_release: None,
                 downloaded: Some(14),
                 staged: Some(14),
                 rejected: None,

@@ -6,6 +6,7 @@ mod batch;
 mod catalog;
 mod diff;
 mod edit;
+mod environment;
 mod history;
 mod read;
 mod review;
@@ -30,6 +31,7 @@ pub use batch::DraftBatch;
 pub use diff::*;
 pub use edit::*;
 pub(crate) use edit::{PROPOSALS, materialize, pending};
+pub use environment::*;
 pub use history::*;
 pub use read::*;
 pub use review::*;
@@ -306,6 +308,7 @@ impl Change for DiscardDraft {
         impact.recovery = vec!["Recreate the proposal in a new draft.".into()];
         Ok(Prepared::new(json!(item), impact, move |tx| {
             tx.put(draft::DRAFTS, &(n, closed.id), &closed, None)?;
+            crate::distribution::rollout::forget(tx, n, &closed)?;
             Ok(DraftSummary::from(&closed))
         })
         .tracking(history::Resource::Draft(self.draft_id)))

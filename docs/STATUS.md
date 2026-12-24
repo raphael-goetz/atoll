@@ -1,12 +1,47 @@
 # Project status
 
-_Last updated 23 December 2026, morning. It describes `main`; work on open branches is not included._
+_Last updated 24 December 2026, late evening. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
 
+## Landed on 24 December
+
+- **Published content reaches the proxy (63, 64, 65)**. The proxy of a network started with `atoll up`
+  follows the content releases of its environment, as the lobby does. On such a network a `MOTD` entry
+  was published, and two seconds later the server list showed its two lines with the number of players
+  filled in, without a restart; `kraken.consumer.list` named the proxy with the new release as active.
+  `atoll up` installs every built-in content type at each start, 20 at the moment, and
+  `kraken.schema.install_builtins` had nothing to add. The owner read the last five rows of
+  `kraken.history.audit` in a network session. That operation needs the grant `cms.audit`, which owners
+  and admins hold and which no token, agent or linked in-game character can get. Also new, covered by
+  tests and not looked at on a running network: a `Server list` entry and a restore in the server list,
+  an environment that takes content as soon as `environment.create` has made it,
+  `kraken.environment.list` and `kraken.environment.configure`, and a guarded rollout that ends by itself
+  when nobody decides about it.
+- **Fonts and HUD (39)**. A person with a stock Java client saw a published HUD on the action bar, the
+  boss bar, the title and the sidebar, each line with its icon from a bitmap font. Nothing overlapped
+  or was cut off at the GUI scales 1, 2, 3, 4 and Auto (24 December), and the texts were German a few
+  seconds after the client's language changed (23 December). That was the check the step still needed.
+- **The bundled lobby has a floor**. Players start on a stone platform of 9 by 9 blocks, and a player
+  who walks off it is put back without damage. A person saw both with a stock Java client on
+  23 December. A player who lands on ground more than 32 blocks below the spawn is also brought back,
+  and a lobby that an operator deploys cannot have a map yet.
+
 ## Landed on 23 December
 
+- **Custom mobs (46)**. A [custom mob](architecture/mobs.md) is one definition in a release: an
+  animated model from a `.bbmodel` upload, health and damage, goals, drops and spawn rules
+  ([guide](guide/publish-content.md#publish-a-custom-mob)). A server installs the mobs of its release
+  before it accepts players. On a network started with `atoll up`, with a bot as the player: a model
+  and its texture were uploaded, a rig, an item and a mob were published, `mob.spawn` placed the mob
+  in front of the player, two hits killed it, the player picked up the drop under the item's name,
+  and `mob.clear` removed a second mob after its plan was confirmed. Goals, spawn rules and the
+  saving of mobs are covered by tests, goals and rules with protocol bots; on a running network they
+  have not been looked at yet, and no stock client has drawn a mob. A group that is pinned to a
+  release does not get the mobs of a later one, the count of live mobs in the instance report lags
+  by one heartbeat, and the bundled lobby has natural spawning off, so spawn rules place nothing
+  there.
 - **AI moderation assist (89)**. It is optional and off until someone turns it on. A moderator asks for a
   [triage](architecture/moderation-integrations.md#ai-moderation-assist) of one case. It runs as a
   background job against the provider that Tern uses, and its answer is advice only: a score, labels, a
@@ -41,8 +76,8 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   Tern answered a question, proposed one change that was applied after its review, and drafted an item
   that opened in the item editor. Studio offers the Item and the Menu kind. A menu draft is refused
   before any model is asked while the menu schema is missing, the content explorer has a button that
-  installs it, and the staged menu opens in the entry editor. A mob draft waits for custom mobs (46),
-  so step 96 stays open. No test used a real provider or a real key.
+  installs it, and the staged menu opens in the entry editor. Mob drafts are not built yet, so step 96
+  stays open. No test used a real provider or a real key.
 - **Discord links and webhook addresses (88 part)**. Only an API token of the Discord integration may
   [confirm a link](architecture/moderation-integrations.md#who-may-confirm-a-link); the supporter and
   moderator roles lost that grant. Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
@@ -81,7 +116,7 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 - **Hitboxes (45)**. An actor carries up to 64 [hitboxes](architecture/actor-runtime.md#hitboxes) that
   follow its bones. A click only selects the actor: the server itself checks the player's view ray
   against the exact boxes, the reach and an optional permission. Protocol bots cover it. Custom mobs
-  (46) will be the first content that uses them.
+  (46) use them.
 - **Edit core for build worlds (76 part)**. The library for
   [bulk edits](architecture/build-edits.md) of a build project's world is on main, with a journal, undo
   and schematics. The commands and operations that use it came later the same day (see "Build in the
@@ -322,11 +357,11 @@ as not started there, but a large part of their code is on main (see
 | Area | In progress | Not started |
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
-| Content creation | 39 fonts and HUD | 38 furniture, 46 custom mobs, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | | 38 furniture, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main) |
 | Games | | 94 scaffolder |
-| AI workflow | 96 Tern (mob drafts wait for custom mobs, 46) | |
+| AI workflow | 96 Tern (mob drafts are missing) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
@@ -377,14 +412,37 @@ the problem.
 - **Going back after a store migration does not work.** The upgrade guide describes a `rollback` path
   that the older binary refuses. No migration exists yet, so nothing is affected today.
 
+### Found by the first stock client
+
+On 23 December a person joined a network started with `atoll up` in online mode with an unmodified Java
+client, for the first time. A script published a release with a font, six HUDs and a texture while they
+played.
+
+- **Chat arrives as `***` for many accounts (83).** A client that asks for filtered text gets every
+  message masked, its own included. The client sends the profanity setting of its Microsoft account
+  there, and that is often on. Bots never set it. A fix is written and not merged yet.
+- **A release can disconnect a player (60).** While the release reached the lobby, the player was moved
+  twice, first to a lobby without the pack, and lost the connection in the second the old lobby stopped.
+  A bot, which answers a pack at once, is moved once and stays connected. The cause is not known yet.
+- **The pack is downloaded again at every join.** Each offer carries a new pack ID, so the client's own
+  cache of server packs never matches.
+- **`hud.show` answers success for a player who has left.** The operation only queues the command; the
+  lobby logs that it refused it.
+- **Seen working:** the platform of the bundled lobby, the required pack, and the HUD on the action bar,
+  boss bar, title and sidebar: with German texts a few seconds after a change of language, and on
+  24 December at the GUI scales 1 to 4 and Auto.
+- **Not checked yet:** chat with "Only Show Secure Chat" (83). Atoll delivers chat unsigned, and
+  whether a client with that option shows it could not be told while every message was masked.
+
 ### Not usable yet on a real installation
 
 On 22 December an audit drove a fresh `atoll up` installation through the command line, REST and MCP.
 Several finished steps pass their tests and still cannot be used end to end. The roadmap keeps them as
 built. A point leaves this list once it has been seen working on a running network.
 
-- **Some published content still stops at the server (46, 66).** Servers load no mobs and none of a
-  network's own schemas, and a game entry that refers to a mob keeps its whole release off the servers.
+- **Some published content still stops at the server (66).** Servers load none of a network's own
+  schemas. Whether a game entry that refers to a mob still keeps its whole release off the servers
+  has not been checked again since custom mobs landed.
   A kit reaches a player only through a [menu click](guide/menu-actions.md), and no server code hands
   out rewards.
 - **Following a release has gaps (63, 65).** A group in an environment that needs staff approval cannot
@@ -403,13 +461,9 @@ built. A point leaves this list once it has been seen working on a running netwo
 - **Players have no web session (55, 84, 85, 88).** Appeals and reports over the web, friends and parties
   outside the game and Discord linking need one, and no route creates it. In the game, `/appeal`,
   `/report` and the social commands work.
-- **Some content types were installed and not tried (66).** `kraken.schema.install_gameplay` installs
-  the game, map, kit, reward and network settings schemas since 23 December. A kit and a network
-  settings entry were published on a running network; games, maps and rewards were not. Scenes (48)
-  have no schema to install.
-- **The Kraken audit history is refused for everyone (64).** `kraken.history.audit` needs a grant that no
-  network session keeps. Use `audit.query` in an installation-wide session. A fix is written and not
-  merged yet.
+- **Some content types were installed and not tried (66).** `atoll up` installs every built-in content
+  type at each start. A MOTD, a kit and a network settings entry were published on a running network;
+  games, maps and rewards were not. Scenes (48) have no schema to install.
 - **Service secrets have no reader (97).** They can be stored, scoped and rotated, but no game server or
   proxy can read one.
 
@@ -440,10 +494,9 @@ built. A point leaves this list once it has been seen working on a running netwo
   clans would be a step of their own after v0.1.
 - AI moderation assist: a provider that cannot be reached, refuses the key or answers with an error
   pauses it for the whole network until someone turns it on again with `moderation.assist.configure`.
-  An unusable answer, a timeout or a rate limit fails only that case. A triage is lost, and charged in
-  full, when the person who asked signs out before the answer arrives.
-- Build tools: `build.edits`, the list of every builder's edits, cannot be called yet: it is refused
-  with a network selected and finds no map without one. Your own edits are in `build.history`, and
+  An unusable answer, a timeout or a rate limit fails only that case.
+- Build tools: `build.edits`, the list of every builder's edits in a map, is for staff who hold
+  `maps.audit` (owner, admin and the audit duty). Your own edits are in `build.history`, and
   every edit is in the audit log. Blocks placed or broken by hand are not recorded, and in a map with a
   region that is closed to a builder that builder cannot build by hand at all. Build worlds run inside
   the control process of `atoll up`. A save stops its world for about 0.4 seconds per 100 MiB. A backup

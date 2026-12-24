@@ -185,7 +185,7 @@ pub use publish::Candidate;
 #[cfg(not(target_arch = "wasm32"))]
 pub use release::{
     BuildOutput, Compatibility, Environment, EnvironmentSettings, ReleaseAudit, ReleaseDiff,
-    ReleaseKind, ReleaseManifest, ReviewPolicy, RevisionChange,
+    ReleaseKind, ReleaseManifest, ReviewPolicy, RevisionChange, adopt_environment,
 };
 pub use schema::{EditorMetadata, FieldHint, Schema};
 

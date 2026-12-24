@@ -48,6 +48,9 @@ pub struct Delivery {
     downloaded: Option<u64>,
     staged: Option<u64>,
     active: Option<u64>,
+    /// Release of the active generation, absent before the first activation
+    /// and after retention removed it.
+    active_release: Option<ReleaseId>,
     rejected: Option<u64>,
     reason: Option<String>,
 }
@@ -82,12 +85,23 @@ impl Query for ListConsumers {
                 Phase::Rejected(e) => Some(e.message.clone()),
                 _ => None,
             });
+            let active = state.active.map(|ack| ack.generation);
+            let active_release = match active {
+                Some(generation) => tx
+                    .get(
+                        release::GENERATIONS,
+                        &(cms.network, scope.1.clone(), generation),
+                    )?
+                    .map(|row| row.value),
+                None => None,
+            };
             items.push(Delivery {
                 consumer,
                 desired: state.desired,
                 downloaded: state.downloaded.map(|ack| ack.generation),
                 staged: state.staged.map(|ack| ack.generation),
-                active: state.active.map(|ack| ack.generation),
+                active,
+                active_release,
                 rejected: state.rejected.map(|ack| ack.generation),
                 reason,
             });

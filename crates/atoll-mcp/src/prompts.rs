@@ -142,7 +142,7 @@ pub(crate) const WORKFLOWS: &[Workflow] = &[
     },
     Workflow {
         name: "prepare_release_review_v1",
-        description: "Prepare a Kraken release review",
+        description: "Prepare a content release review",
         operations: &[
             "kraken.draft.get",
             "kraken.draft.diff",

@@ -1,9 +1,10 @@
 //! What one bot sees, as printable events.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use atoll_testkit::{BotEvent, InteractionChange};
 use atoll_wire::{
+    blocks::ChunkColumn,
     figures::{FigureData, FigurePacket},
     hud::HudPacket,
     menus::{WindowPacket, WindowStack},
@@ -61,6 +62,24 @@ pub(crate) struct View {
     mobs: Vec<Vec<i32>>,
     /// On the death screen.
     pub(crate) dead: bool,
+    /// Chunk packets of this world as received.
+    chunks: HashMap<[i32; 2], Arc<[u8]>>,
+    /// Blocks that changed after their chunk arrived.
+    changes: HashMap<[i32; 3], u16>,
+    /// Last printed state under the feet. Empty while a line is due.
+    ground: Option<u16>,
+}
+
+/// Chunks farther from a new one are forgotten.
+const KEEP: i32 = 32;
+
+/// Lowest layer of a vanilla dimension.
+fn bottom(dimension: &str) -> Option<i32> {
+    match dimension {
+        "minecraft:overworld" => Some(-64),
+        "minecraft:the_nether" | "minecraft:the_end" => Some(0),
+        _ => None,
+    }
 }
 
 struct Figure {
@@ -229,6 +248,59 @@ impl View {
         })
     }
 
+    /// The bot stands at a new position after its own movement.
+    pub(crate) fn stand(&mut self, position: [f64; 3]) -> Option<Line> {
+        self.position = position;
+        self.ground()
+    }
+
+    /// The block under the feet, if it is another one than in the last line
+    /// or if the server moved the bot. Nothing before its chunk arrived.
+    fn ground(&mut self) -> Option<Line> {
+        if !self.joined || self.switching {
+            return None;
+        }
+        let [x, y, z] = self.position;
+        // As in the game, the block just below the feet carries the player.
+        let below = [x, y - 0.2, z].map(|value| value.floor() as i32);
+        let state = self.block(below)?;
+        if self.ground.replace(state) == Some(state) {
+            return None;
+        }
+        let block = atoll_pumpkin::block_name(state).filter(|name| !name.ends_with("air"));
+        Some(("ground", json!({"position": below, "block": block})))
+    }
+
+    fn block(&self, at: [i32; 3]) -> Option<u16> {
+        if let Some(state) = self.changes.get(&at) {
+            return Some(*state);
+        }
+        let [x, y, z] = at;
+        let packet = self.chunks.get(&[x.div_euclid(16), z.div_euclid(16)])?;
+        // The packet ID takes one byte.
+        let column = ChunkColumn::decode(packet.get(1..)?).ok()?;
+        let local = |value: i32| value.rem_euclid(16) as usize;
+        let bottom = bottom(self.dimension.as_deref()?)?;
+        // Below and above the world is nothing.
+        Some(column.get(local(x), y, local(z), bottom).unwrap_or(0))
+    }
+
+    fn chunk(&mut self, position: [i32; 2], packet: Arc<[u8]>) {
+        let near =
+            |[x, z]: [i32; 2]| (x - position[0]).abs() <= KEEP && (z - position[1]).abs() <= KEEP;
+        self.chunks.retain(|at, _| near(*at));
+        self.changes.retain(|[x, _, z], _| {
+            let at = [x.div_euclid(16), z.div_euclid(16)];
+            at != position && near(at)
+        });
+        self.chunks.insert(position, packet);
+    }
+
+    fn under_feet(&self, chunk: [i32; 2]) -> bool {
+        let [x, _, z] = self.position;
+        chunk == [x, z].map(|value| (value.floor() as i32).div_euclid(16))
+    }
+
     /// Take one observation and return the lines to print for it.
     pub(crate) fn observe(&mut self, event: BotEvent) -> (Vec<Line>, Option<End>) {
         let mut lines = Vec::new();
@@ -276,11 +348,15 @@ impl View {
                     }
                     lines.push(("moved", data));
                 }
+                self.ground = None;
+                lines.extend(self.ground());
             }
             BotEvent::Reconfigured { .. } => {
                 self.switching = false;
                 self.changed = false;
                 lines.push(("switched", self.place()));
+                self.ground = None;
+                lines.extend(self.ground());
             }
             BotEvent::Chat { sender, text } => {
                 let sender = sender.map(|uuid| self.who(uuid));
@@ -302,6 +378,16 @@ impl View {
             )),
             BotEvent::PackPop { uuid, .. } => lines.push(("pack", json!({"removed": uuid}))),
             BotEvent::Heard(packet) => lines.push(("sound", sound(packet))),
+            BotEvent::Chunk { position, packet } => {
+                self.chunk(position, packet);
+                if self.under_feet(position) {
+                    lines.extend(self.ground());
+                }
+            }
+            BotEvent::BlocksChanged { states, .. } => {
+                self.changes.extend(states);
+                lines.extend(self.ground());
+            }
             BotEvent::Hud(packet) => self.hud(packet, &mut lines),
             BotEvent::Window(packet) => self.window(packet, &mut lines),
             BotEvent::Figure(packet) => self.figure(packet, &mut lines),
@@ -390,6 +476,7 @@ impl View {
                 self.actionbar = None;
                 self.bars.clear();
                 self.dead = false;
+                self.leave_world();
             }
             PlayerPacket::Respawn {
                 dimension,
@@ -398,6 +485,7 @@ impl View {
                 self.changed |= self.dimension.as_ref() != Some(&dimension);
                 self.dimension = Some(dimension);
                 self.dead = false;
+                self.leave_world();
                 self.mode(game_mode, lines);
             }
             PlayerPacket::Health { health, food } => {
@@ -409,6 +497,12 @@ impl View {
             PlayerPacket::Death(message) => self.died(Some(message), lines),
             PlayerPacket::Overlay(_) => self.overlay = true,
         }
+    }
+
+    fn leave_world(&mut self) {
+        self.chunks.clear();
+        self.changes.clear();
+        self.ground = None;
     }
 
     // Health zero and the death screen announce one death. The message may
@@ -573,6 +667,35 @@ mod tests {
         assert_eq!(lines[0].0, "switched");
         assert_eq!(lines[0].1["entity"], 2);
         assert_eq!(kinds(&mut view, here()), ["moved"]);
+    }
+
+    #[test]
+    fn a_changed_block_under_the_feet_prints_once() {
+        let mut view = View::new(HashMap::new(), "decline");
+        let change = |at, state| BotEvent::BlocksChanged {
+            section: false,
+            states: vec![(at, state)],
+        };
+        kinds(&mut view, login(1));
+        // Unknown terrain prints nothing.
+        assert_eq!(kinds(&mut view, here()), ["joined"]);
+        let (lines, _) = view.observe(change([0, 63, 0], 1));
+        assert_eq!(
+            lines[0],
+            ("ground", json!({"position": [0, 63, 0], "block": "stone"}))
+        );
+        assert!(kinds(&mut view, change([0, 63, 0], 1)).is_empty());
+        assert!(kinds(&mut view, change([1, 63, 0], 0)).is_empty());
+        assert_eq!(kinds(&mut view, here()), ["moved", "ground"]);
+        let line = view.stand([1.5, 64.0, 0.5]);
+        assert_eq!(line.map(|line| line.1["block"].clone()), Some(Value::Null));
+        // Another server knows other blocks.
+        kinds(&mut view, login(2));
+        kinds(&mut view, here());
+        assert_eq!(
+            kinds(&mut view, BotEvent::Reconfigured { entity_id: 2 }),
+            ["switched"]
+        );
     }
 
     #[test]
