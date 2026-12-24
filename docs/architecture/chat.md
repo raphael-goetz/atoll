@@ -48,7 +48,9 @@ attempt. The authority evaluates both directions of visibility and blocking
 in one read transaction, including party mutes and message preferences
 for private contacts. The response carries only permitted references and
 the current party ID when applicable. A failed request permits no send.
-The listener also applies the recipient's Java chat mode and text filtering.
+The listener also applies the recipient's Java chat mode: "Commands Only" and
+"Hidden" receive no player chat. The client's text filtering flag changes
+nothing, see [the flag](#text-filtering-requested-by-the-client).
 
 ### Secure chat across switches
 
@@ -266,7 +268,7 @@ timestamp or mismatched epoch receives no callback.
   body. Keep decoration separate from signed content. Never sign a replacement
   on a player's behalf or reinterpret a signed command as signed public chat.
 - Use `Unsigned` for permitted unsigned sources. `Modified` covers rewritten
-  bodies and masking, including recipient-specific masking. Render these as
+  bodies and masking by a filter rule. Render these as
   literal unsigned or system output. Never send the unmasked body alongside a
   mask, including as a signed fallback, hover field or translation argument.
 - Maintain signed ordering and acknowledgement state across backend changes,
@@ -329,6 +331,15 @@ Exact means whole folded message. Pattern means literal folded substring,
 including across punctuation and spaces. Fuzzy uses scalar Levenshtein distance
 one or two on substrings. The first matching rule wins across all indexes.
 A mask replaces the entire body with `***`. Holds never dispatch automatically.
+
+### Text filtering requested by the client
+
+A Java client sends a text filtering flag with its settings. It copies the
+flag from the profanity filter of the player's Microsoft account, where it is
+often on. In Atoll the flag masks nothing: the player reads what everybody
+else reads. Only the rules of the network's filter mask words, and they apply
+to every message and every recipient alike. To mask a word, add a rule with
+`chat.config.update`.
 
 The filter accepts at most 4,096 input bytes and 4,096 expanded scalars.
 Each profile allows 8,192 rules, 256 KiB of folded keys and 64 fuzzy conditions.

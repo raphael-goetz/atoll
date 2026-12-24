@@ -277,7 +277,7 @@ fn valid_channel(name: &str) -> bool {
 #[derive(Default)]
 pub struct ClientState {
     settings: Option<Vec<u8>>,
-    chat_settings: Option<(bool, bool)>,
+    full_chat: Option<bool>,
     locale: String,
     brand: Option<Vec<u8>>,
     channels: BTreeSet<Box<str>>,
@@ -295,11 +295,13 @@ impl ClientState {
         }
     }
 
-    /// Latest (full chat enabled, text filtering requested) pair. Unknown until
-    /// the first client settings packet. Play updates return [`ClientPacket::LoadReply`].
+    /// Whether the client shows player chat, not only commands or nothing.
+    /// Unknown until the first client settings packet. Play updates return
+    /// [`ClientPacket::LoadReply`]. The packet's text filtering flag has no
+    /// accessor: a network's filter applies to every player alike.
     #[must_use]
-    pub fn chat_settings(&self) -> Option<(bool, bool)> {
-        self.chat_settings
+    pub fn full_chat(&self) -> Option<bool> {
+        self.full_chat
     }
 
     /// The latest unexpired session announcement, for the new backend in play.
@@ -449,7 +451,7 @@ impl ClientState {
             return Err(WireError::Invalid("oversized client locale"));
         }
         self.locale = settings.locale.to_owned();
-        self.chat_settings = Some((settings.chat_mode.0 == 0, settings.text_filtering));
+        self.full_chat = Some(settings.chat_mode.0 == 0);
         let mut bytes = Vec::new();
         write_varint(&mut bytes, sb::config::CLIENT_INFORMATION.0)?;
         bytes.extend_from_slice(fields);
@@ -598,9 +600,12 @@ mod tests {
     #[test]
     fn replay_contains_only_current_settings_brand_and_registrations() -> Result<(), WireError> {
         let mut state = ClientState::default();
-        assert_eq!(state.chat_settings(), None);
-        state.observe(&serverbound::client_information()?, false)?;
-        assert_eq!(state.chat_settings(), Some((true, false)));
+        assert_eq!(state.full_chat(), None);
+        for text_filtering in [false, true] {
+            let packet = serverbound::client_information_with(text_filtering)?;
+            state.observe(&packet, false)?;
+            assert_eq!(state.full_chat(), Some(true));
+        }
         let mut settings = encode(&play::SClientInformationPlay {
             locale: "de_de",
             view_distance: 6,
@@ -612,13 +617,13 @@ mod tests {
             server_listing: false,
         })?;
         assert_eq!(state.observe(&settings, true)?, ClientPacket::LoadReply);
-        assert_eq!(state.chat_settings(), Some((false, true)));
+        assert_eq!(state.full_chat(), Some(false));
         assert!(
             state
                 .observe(&settings[..settings.len() - 2], true)
                 .is_err()
         );
-        assert_eq!(state.chat_settings(), Some((false, true)));
+        assert_eq!(state.full_chat(), Some(false));
         assert_eq!(state.locale(), "de_de");
         let brand = encode(&config::SPluginMessage {
             channel: "minecraft:brand",

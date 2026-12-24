@@ -49,8 +49,10 @@ See [crates/atoll-server/src/lib.rs](src/lib.rs) and
 Direct Java logins use one [public chat pipeline](../atoll-pumpkin/src/chat.rs)
 per running engine. Pumpkin validates each message first. The engine respects
 cancelled events, restricted recipients, hidden players, disabled chat and
-isolated match worlds. It sends approved text as unsigned chat and masks it
-for players who request text filtering. The [standard defaults](../../docs/architecture/chat.md)
+isolated match worlds. It sends approved text as unsigned chat. Only the rules
+below mask words, for every player alike; a client that
+[asks for filtered text](../../docs/architecture/chat.md#text-filtering-requested-by-the-client)
+gets the same text. The [standard defaults](../../docs/architecture/chat.md)
 include duplicate detection, sender and channel quotas, and a 15-minute,
 64 MiB rolling public buffer. A trusted host can obtain the network and
 history with `RunningEngine::chat_history`.

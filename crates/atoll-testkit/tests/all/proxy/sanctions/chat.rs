@@ -36,11 +36,16 @@ impl AuditSink for Quiet {
 }
 
 pub(super) async fn publish(control: &Control, revision: u64, pattern: &str) -> Result {
+    let action = Action::Reject {
+        reason: "Message blocked by the network filter.".into(),
+    };
+    publish_action(control, revision, pattern, action).await
+}
+
+async fn publish_action(control: &Control, revision: u64, pattern: &str, action: Action) -> Result {
     let rule = Rule {
         matcher: Matcher::Pattern(pattern.into()),
-        action: Action::Reject {
-            reason: "Message blocked by the network filter.".into(),
-        },
+        action,
     };
     let (_, committed) = confirmed(
         &control.registry,
@@ -177,6 +182,77 @@ async fn listener_chat_rechecks_social_rules_for_direct_reply_party_and_global()
             .any(|r| r.channel == "global" && r.delivered == 1)
     );
     drop((member, leader));
+    edge.stop().await;
+    control.stop().await?;
+    lobby.shutdown().await?;
+    Ok(())
+}
+
+// The next chat line of each bot is exactly this one.
+async fn both_read(one: &mut Bot, two: &mut Bot, expected: &str) -> Result {
+    for bot in [one, two] {
+        let event = bot
+            .wait_for(|event| matches!(event, BotEvent::Chat { .. }), WAIT)
+            .await?;
+        unsigned(&event);
+        assert!(
+            matches!(&event, BotEvent::Chat { text, .. } if text == expected),
+            "{expected}: {event:?}"
+        );
+    }
+    Ok(())
+}
+
+// Many accounts ask for filtered text. Only the network's rules mask words,
+// and they do so for everybody alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_client_that_asks_for_filtered_text_reads_what_everybody_reads() -> Result {
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let lobby =
+        forwarded_engine(&dir.path().join("lobby"), &key, Ipv4Addr::LOCALHOST.into()).await?;
+    let (control, [config]) = Control::start::<1>(dir.path()).await?;
+    publish_action(&control, 0, "spoiler", Action::Mask).await?;
+    let edge = Gateway::build(
+        config,
+        &key,
+        vec![route("lobby", &lobby)],
+        None,
+        false,
+        None,
+        Some(Configuration::default()),
+    )
+    .await?;
+    let options = BotOptions {
+        text_filtering: true,
+        ..BotOptions::named("Visitor")
+    };
+    let mut asking = Bot::connect(edge.addr, options).await?;
+    let mut plain = edge.connect("Member").await?;
+    for bot in [&mut asking, &mut plain] {
+        move_to(bot, &[("lobby", &lobby)], "lobby").await?;
+    }
+
+    // A real client signs its messages.
+    asking.chat_fixture("hello from one", &[5; 256]).await?;
+    both_read(&mut asking, &mut plain, "<Visitor> hello from one").await?;
+    plain.chat("hello from two").await?;
+    both_read(&mut asking, &mut plain, "<Member> hello from two").await?;
+    plain.command("/g hello network").await?;
+    both_read(&mut asking, &mut plain, "[Global] <Member> hello network").await?;
+    plain.chat("a spoiler").await?;
+    both_read(&mut asking, &mut plain, "<Member> ***").await?;
+
+    let records = edge.chat.as_ref().ok_or("missing chat")?.records();
+    assert_eq!(records.len(), 4);
+    assert!(records.iter().all(|record| record.delivered == 2));
+    // Newest first: only the rule changed a message.
+    let changed = records
+        .iter()
+        .map(|record| record.outcomes.contains(&Outcome::Transformed));
+    assert!(changed.eq([true, false, false, false]));
+
+    drop((asking, plain));
     edge.stop().await;
     control.stop().await?;
     lobby.shutdown().await?;
