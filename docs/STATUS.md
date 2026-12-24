@@ -1,9 +1,26 @@
 # Project status
 
-_Last updated 24 December 2026, late evening. It describes `main`; work on open branches is not included._
+_Last updated 25 December 2026, after midnight. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
+
+## Landed on 25 December
+
+- **Chat reads as written for every client (83)**. A client that asks for filtered text got every
+  message as `***`, its own included. Stock clients copy that flag from the profanity filter of the
+  player's Microsoft account. The flag
+  [masks nothing any more](architecture/chat.md#text-filtering-requested-by-the-client): the network's
+  own filter has already run on every message, for everybody. Three bots checked it on a network
+  started with `atoll up`. One that asks for filtered text and one that does not read the same lines.
+  With a `mask` rule for a word on the default filter, both got `***` for a message with that word, and
+  the message as written once the rule was removed. A bot with chat hidden got no player chat until it
+  switched chat on again. `atoll-bots` has `--text-filtering` and `--chat-mode` for such checks. A
+  person with a stock client has not repeated the check yet.
+- **CI runs a fixed Rust version**. Rust 1.101.0 became stable on 24 December. Its Clippy rejects a
+  line that 1.100.1 accepts, so the fast checks failed on the push of that day. The workflows run
+  1.100.1 now, the version of the merge checks on a developer machine; see
+  [the CI page](development/ci.md#rust-version).
 
 ## Landed on 24 December
 
@@ -418,9 +435,9 @@ On 23 December a person joined a network started with `atoll up` in online mode 
 client, for the first time. A script published a release with a font, six HUDs and a texture while they
 played.
 
-- **Chat arrives as `***` for many accounts (83).** A client that asks for filtered text gets every
-  message masked, its own included. The client sends the profanity setting of its Microsoft account
-  there, and that is often on. Bots never set it. A fix is written and not merged yet.
+- **Chat arrived as `***` for many accounts (83).** A client that asks for filtered text got every
+  message masked, its own included. Fixed on 25 December and checked with bots, see above. The check
+  with a person's client is still to come.
 - **A release can disconnect a player (60).** While the release reached the lobby, the player was moved
   twice, first to a lobby without the pack, and lost the connection in the second the old lobby stopped.
   A bot, which answers a pack at once, is moved once and stays connected. The cause is not known yet.
@@ -432,7 +449,7 @@ played.
   boss bar, title and sidebar: with German texts a few seconds after a change of language, and on
   24 December at the GUI scales 1 to 4 and Auto.
 - **Not checked yet:** chat with "Only Show Secure Chat" (83). Atoll delivers chat unsigned, and
-  whether a client with that option shows it could not be told while every message was masked.
+  whether a client with that option shows it is not known.
 
 ### Not usable yet on a real installation
 
@@ -469,6 +486,14 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Rust 1.101: CI stays on 1.100.1 until one change raises it. The Clippy of 1.101.0 reports at least
+  `unnecessary_lazy_evaluations` in `crates/atoll-ui/src/shell/header.rs`; the engine checks passed on
+  it. A developer machine that updates its stable toolchain sees such findings before CI does.
+- Tests that can fail under load: five tests start whole installations or child processes and can run
+  into a time limit when the complete test set runs in parallel on a busy machine. Each passed when run
+  alone. In `crates/atoll/tests/up.rs` they are the restore drill, the bundled lobby's pack offer and
+  the staff member who spectates across servers; the others are the server lease test of `atoll-node`
+  and the `queue` scenario of `managed_games` in `atoll-server`.
 - Custom items: a refused use on an entity also stops the entity's own answer. A player who holds an
   item that is cooling down or not permitted cannot mount a horse or trade with a villager until they
   hold something else.
