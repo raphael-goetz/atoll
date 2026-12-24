@@ -4,6 +4,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pumpkin_data::packet::serverbound::play::CLIENT_INFORMATION;
 use pumpkin_protocol::{
     ConnectionState, VarInt,
     java::server::{
@@ -59,24 +60,60 @@ pub fn login_acknowledged() -> Result<Vec<u8>, WireError> {
 /// Like a real client, the packet ends with the particle preference that the
 /// pinned codec does not model. Vanilla servers require it.
 pub fn client_information() -> Result<Vec<u8>, WireError> {
-    client_information_in("en_us")
+    client_information_with("en_us", ClientSettings::default(), false)
 }
 
-/// Like [`client_information`] with this language, such as `de_de`.
-pub fn client_information_in(locale: &str) -> Result<Vec<u8>, WireError> {
+/// Which chat a client asks for, in wire order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChatMode {
+    /// All chat.
+    #[default]
+    Enabled,
+    /// "Commands Only": system messages, but no player chat.
+    Commands,
+    /// "Hidden": no player chat either.
+    Hidden,
+}
+
+/// The settings of [`client_information_with`] that a test varies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClientSettings {
+    /// The player's chat visibility.
+    pub chat_mode: ChatMode,
+    /// Ask for filtered text. A real client copies this from the profanity
+    /// filter of the Microsoft account.
+    pub text_filtering: bool,
+}
+
+/// [`client_information`] with this language, such as `de_de`, and settings,
+/// for configuration or, as after a change in the options screen, for play.
+pub fn client_information_with(
+    locale: &str,
+    settings: ClientSettings,
+    in_play: bool,
+) -> Result<Vec<u8>, WireError> {
     let mut packet = encode(&config::SClientInformationConfig {
         locale,
         view_distance: 4,
-        chat_mode: VarInt(0),
+        chat_mode: VarInt(settings.chat_mode as i32),
         chat_colors: true,
         skin_parts: 0x7f,
         main_hand: VarInt(1),
-        text_filtering: false,
+        text_filtering: settings.text_filtering,
         server_listing: true,
     })?;
     // Particle status "all".
     crate::write_varint(&mut packet, 0)?;
-    Ok(packet)
+    if !in_play {
+        return Ok(packet);
+    }
+    // Both states use the same fields under different packet IDs.
+    let mut fields = packet.as_slice();
+    crate::read_varint(&mut fields)?;
+    let mut play = Vec::new();
+    crate::write_varint(&mut play, CLIENT_INFORMATION.0)?;
+    play.extend_from_slice(fields);
+    Ok(play)
 }
 
 /// Report no cached packs so that the server sends complete registries.

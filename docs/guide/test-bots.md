@@ -42,12 +42,23 @@ Use `accept` on a network with such a pack. `--stay SECS` ends the run after tha
 The bots also leave on `quit`, Ctrl-C and SIGTERM. The exit code is 0 unless
 no bot could join.
 
+`--text-filtering` makes every bot of the run ask for filtered text. A real
+client does that when the profanity filter of its Microsoft account is on. The
+bots must read the same chat with and without it, see
+[Troubleshooting](troubleshooting.md#masked-chat).
+
+`--chat-mode MODE` sets the chat visibility from a client's options for every
+bot: `enabled` (the default), `commands` or `hidden`. With the last two, a
+server sends no player chat to the bot, only system messages. The bot does not
+hide anything itself, so a `chat` line shows that the server sent it.
+
 ## Commands
 
 | Line | Effect |
 |---|---|
 | `NAME say TEXT` | Send a chat message. |
 | `NAME command TEXT` | Run a command, written without the slash. |
+| `NAME chat-mode MODE` | Change the chat visibility, until the bot leaves. The modes are those of `--chat-mode`. |
 | `NAME look YAW PITCH` | Turn to these angles in degrees. |
 | `NAME walk DX DZ` | Walk this far at walking speed, at most 256 blocks. |
 | `NAME jump` | Jump on the spot. |

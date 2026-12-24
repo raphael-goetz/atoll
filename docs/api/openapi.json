@@ -11659,7 +11659,7 @@
                 "description": "Encoding instruction for the host."
               },
               "text": {
-                "description": "Literal body after filtering and recipient preferences.",
+                "description": "Literal body after filtering, the same for every recipient.",
                 "type": "string"
               }
             },
@@ -11749,7 +11749,7 @@
                 "description": "Encoding instruction for the host."
               },
               "text": {
-                "description": "Literal body after filtering and recipient preferences.",
+                "description": "Literal body after filtering, the same for every recipient.",
                 "type": "string"
               }
             },
@@ -12101,7 +12101,7 @@
                 "description": "Encoding instruction for the host."
               },
               "text": {
-                "description": "Literal body after filtering and recipient preferences.",
+                "description": "Literal body after filtering, the same for every recipient.",
                 "type": "string"
               }
             },
@@ -58516,7 +58516,7 @@
                 "description": "Encoding instruction for the host."
               },
               "text": {
-                "description": "Literal body after filtering and recipient preferences.",
+                "description": "Literal body after filtering, the same for every recipient.",
                 "type": "string"
               }
             },
@@ -59549,7 +59549,7 @@
                 "description": "Encoding instruction for the host."
               },
               "text": {
-                "description": "Literal body after filtering and recipient preferences.",
+                "description": "Literal body after filtering, the same for every recipient.",
                 "type": "string"
               }
             },
@@ -60496,7 +60496,7 @@
                 "description": "Encoding instruction for the host."
               },
               "text": {
-                "description": "Literal body after filtering and recipient preferences.",
+                "description": "Literal body after filtering, the same for every recipient.",
                 "type": "string"
               }
             },
@@ -61498,7 +61498,7 @@
                 "description": "Encoding instruction for the host."
               },
               "text": {
-                "description": "Literal body after filtering and recipient preferences.",
+                "description": "Literal body after filtering, the same for every recipient.",
                 "type": "string"
               }
             },
@@ -62776,7 +62776,7 @@
                 "description": "Encoding instruction for the host."
               },
               "text": {
-                "description": "Literal body after filtering and recipient preferences.",
+                "description": "Literal body after filtering, the same for every recipient.",
                 "type": "string"
               }
             },
