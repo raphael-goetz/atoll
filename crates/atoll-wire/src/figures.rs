@@ -8,7 +8,6 @@ use pumpkin_data::{
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::{
-    ServerPacket,
     java::{client::play::CSpawnEntity, server::play::SCustomClickAction},
     ser::{NetworkReadExt, NetworkReadSliceExt},
 };

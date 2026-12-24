@@ -25,7 +25,7 @@ use atoll_model::rig::{
 use atoll_types::{PlayerId, ReleaseId, TemplateId};
 use bytes::Bytes;
 use pumpkin_core::{
-    entity::{EntityBase, player::Player},
+    entity::player::Player,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         api::events::dialog::dialog_click_action::DialogClickActionEvent,
@@ -101,7 +101,7 @@ pub struct FigureSpec {
 }
 
 /// One shown figure of this run. IDs are never used again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FigureId(u64);
 
 /// One dialogue screen as sent. Valid for a single answer.

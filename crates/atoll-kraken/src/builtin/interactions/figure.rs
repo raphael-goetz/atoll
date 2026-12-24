@@ -144,7 +144,7 @@ pub(super) fn check_placements(placements: &[Placement]) -> Result<(), Problem> 
 pub(in crate::builtin) fn check_places(
     targets: &Targets,
 ) -> Result<(), (atoll_types::ContentId, Problem)> {
-    let mut places: std::collections::BTreeMap<SoundPlacement, usize> = BTreeMap::new();
+    let mut places = std::collections::BTreeMap::<SoundPlacement, usize>::new();
     for (id, target) in targets {
         if ![super::NPC, HOLOGRAM].contains(&target.schema.as_str()) {
             continue;
