@@ -68,6 +68,8 @@ player's UUID as `player`, the item's permanent ID as `id` and a `count`.
 `menu.open` opens a menu for an online player. It takes the same instance
 fields without the release, the UUID as `player` and the menu's permanent ID
 as `menu`. The items that the menu uses as icons must be in the same release.
+The answer says `queued`, not opened: a refusal by the server is a warning in
+`instance.logs`. A player who is not on that instance is refused at once.
 
 ### Find the player's UUID
 

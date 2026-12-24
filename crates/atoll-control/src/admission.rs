@@ -56,6 +56,24 @@ pub(crate) fn inspect(
     Ok(load(tx, network)?.inspect(now))
 }
 
+/// Whether this player has a confirmed seat on this process lifetime. A player
+/// on the way there does not have one yet.
+pub fn on_instance(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerId,
+    (instance, generation): (InstanceId, u64),
+    now: Timestamp,
+) -> Result<bool, ApiError> {
+    let replica = instance.to_string();
+    Ok(load(tx, network)?.claims(now).any(|(claim, status)| {
+        status == Status::Occupied
+            && claim.member.player == player
+            && claim.target.generation == generation
+            && claim.target.replica == replica
+    }))
+}
+
 pub(crate) fn pressure(
     tx: &impl ReadTransaction,
     network: NetworkId,

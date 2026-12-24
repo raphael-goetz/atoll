@@ -1,7 +1,8 @@
 //! Show and clear a released HUD for one online player on a running instance,
 //! so the CLI, MCP and Studio can test a HUD. Uses the same transactional
-//! console relay and permission as `actor.spawn`. The receipt confirms
-//! queueing. Only the running instance can resolve the player and the scope.
+//! console relay and permission as `actor.spawn`. The operation
+//! refuses a player without a confirmed seat on the instance. Its answer says
+//! that the line is queued; the instance logs a later rejection.
 
 use atoll_content::rich_text::Values;
 use atoll_control::{Boundary, Change, Prepared};
@@ -12,11 +13,13 @@ use atoll_pack::{
 use atoll_store::{ReadTransaction, Storage, Store};
 use atoll_types::{
     ApiError, ContentId, ErrorCode, GroupId, InstanceId, NetworkId, PlayerId, ReleaseId, Timestamp,
-    instances::{ConsoleCommand, ConsoleReceipt},
+    instances::ConsoleCommand,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+use crate::player_console::{Receipt, queue};
 
 /// Reserved managed console prefix, consumed before the game dispatcher.
 pub const PREFIX: &str = "atoll:hud ";
@@ -164,7 +167,7 @@ impl Action for Clear {
 }
 
 impl<A: Action> Change for Request<A> {
-    type Output = ConsoleReceipt;
+    type Output = Receipt;
 
     fn preview(
         &self,
@@ -182,14 +185,14 @@ impl<A: Action> Change for Request<A> {
                 "HUD command exceeds the relay limit; use fewer or shorter values",
             ));
         }
-        let mut prepared = ConsoleCommand {
+        let line = ConsoleCommand {
             network_id: self.network_id,
             group_id: self.group_id,
             instance_id: self.instance_id,
             generation: self.generation,
             command: format!("{PREFIX}{payload}"),
-        }
-        .preview(tx, store, scope, now)?;
+        };
+        let mut prepared = queue(line, self.player, tx, store, scope, now)?;
         prepared.impact.changes = json!({
             "instance": self.instance_id, "generation": self.generation, "player": self.player,
             "action": self.action,

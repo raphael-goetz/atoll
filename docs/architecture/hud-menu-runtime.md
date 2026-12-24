@@ -76,6 +76,12 @@ per player and caller-selected slot. Showing a used slot updates it in place.
 A player who rejoined gets a fresh scope. The whole line must fit the
 256-byte relay limit, so keep values short.
 
+Both operations, `menu.open` and `menu.close` refuse a player who has no
+confirmed seat on the instance; `player.directory` shows the current one. The
+answer has `state: "queued"` and says in `rejection` where a later refusal
+appears: as a warning in `instance.logs`. It never means that the player saw
+the HUD or the menu.
+
 ## Menus
 
 Step 40 covers CT-035, CT-036 and GM-025 as far as listed below. The first
