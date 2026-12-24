@@ -50,7 +50,7 @@ publication credentials in a trusted staff session.
 | `release.publish`, `release.promote` | `content.publish` and staff | Commit a reviewed release or open a locked transfer for destination review. |
 | `release.history`, `release.diff`, `release.diff_summary`, `rollout.get` | None | Inspect retained deployments, compare exact pins or inspect canary progress. |
 | `release.restore`, `rollout.schedule`, `rollout.finish` | `content.publish` and staff | Submit a restore for review or manage delivery of an approved candidate. |
-| `history.audit` | `cms.audit`, held by owners and admins | Page through redacted evidence in reverse commit order. |
+| `history.audit` | `cms.audit`, held by owners, admins and `duty.audit` | Page through redacted evidence in reverse commit order. |
 | `retention.plan`, `retention.apply` | `content.publish` | Inspect removals. Applying them requires staff and confirmation with `ops.production`. |
 | `import.octopus.plan`, `import.octopus.apply`, `import.octopus.report` | `content.import` | [Scan, import and reconcile Octopus](octopus-import.md). Apply requires human confirmation and stages a development draft. |
 

@@ -180,6 +180,10 @@ async fn duties_are_separately_assignable_and_support_is_network_scoped() {
         }
     }
 
+    // Reading the audit log covers the content history as well.
+    let auditor = roles.iter().find(|r| r.name == "duty.audit").unwrap();
+    assert!(auditor.capabilities.contains("cms.audit"));
+
     let agent = f.staff(&f.helper, Some(f.network)).principal;
     assert!(agent.allows("support.respond"));
     assert!(agent.allows("players.read"));

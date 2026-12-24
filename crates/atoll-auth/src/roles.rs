@@ -73,7 +73,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("duty.sanctions", &["players.read", "moderation.sanction"]);
     add("duty.appeals", &["players.read", "moderation.appeal"]);
     add("duty.privacy", &["privacy.export", "privacy.erase"]);
-    add("duty.audit", &["audit.read", MAPS_AUDIT]);
+    add("duty.audit", &["audit.read", "cms.audit", MAPS_AUDIT]);
     add("duty.identity", &["players.read", "players.identity"]);
     add("duty.links", &["players.read", "players.links"]);
     add("duty.social", &["social.inspect", "social.moderate"]);
@@ -280,9 +280,11 @@ mod tests {
         assert!(has("admin", "auth.admin"));
         assert!(has("admin", "audit.read"));
         assert!(!has("admin", "audit.export"));
-        // Whoever may read the audit log may see who built what, nobody else.
+        // Whoever may read the audit log may see who built what and who
+        // changed which content, nobody else.
         for &name in BUILTINS.keys() {
             assert_eq!(has(name, MAPS_AUDIT), has(name, "audit.read"), "{name}");
+            assert_eq!(has(name, "cms.audit"), has(name, "audit.read"), "{name}");
         }
         assert!(has("admin", "webhooks.manage"));
         assert!(!has("viewer", "webhooks.read"));
