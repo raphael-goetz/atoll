@@ -83,6 +83,9 @@ pub struct BotOptions {
     /// Respawn as soon as the bot dies. Without it a dead bot stays on the
     /// death screen until [`Bot::respawn`].
     pub auto_respawn: bool,
+    /// Ask servers for filtered text, as a client does whose Microsoft account
+    /// has the profanity filter on. Off by default.
+    pub text_filtering: bool,
 }
 
 impl Default for BotOptions {
@@ -97,6 +100,7 @@ impl Default for BotOptions {
             pack_responses: Vec::new(),
             lenient: false,
             auto_respawn: true,
+            text_filtering: false,
         }
     }
 }

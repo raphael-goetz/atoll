@@ -39,6 +39,11 @@ Use `accept` on a network with such a pack. `--stay SECS` ends the run after tha
 The bots also leave on `quit`, Ctrl-C and SIGTERM. The exit code is 0 unless
 no bot could join.
 
+`--text-filtering` makes every bot of the run ask for filtered text. A real
+client does that when the profanity filter of its Microsoft account is on. The
+bots must read the same chat with and without it, see
+[Troubleshooting](troubleshooting.md#masked-chat).
+
 ## Commands
 
 | Line | Effect |

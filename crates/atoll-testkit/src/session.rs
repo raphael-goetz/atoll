@@ -157,6 +157,7 @@ pub(super) async fn connect(
     play.pack_responses = options.pack_responses.into_iter();
     play.lenient = options.lenient;
     play.auto_respawn = options.auto_respawn;
+    play.text_filtering = options.text_filtering;
     let first_batch = play.first_batch.subscribe();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
 
@@ -219,6 +220,7 @@ struct Play {
     pack_responses: std::vec::IntoIter<Vec<packs::Status>>,
     lenient: bool,
     auto_respawn: bool,
+    text_filtering: bool,
     first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
     observe_effects: bool,
@@ -243,6 +245,7 @@ impl Play {
             pack_responses: Default::default(),
             lenient: false,
             auto_respawn: true,
+            text_filtering: false,
             first_batch: watch::Sender::new(None),
             players: HashMap::new(),
             observe_effects: false,
@@ -273,7 +276,7 @@ impl Play {
 
     async fn configure(&mut self, reader: &mut Reader) -> Result<(), BotError> {
         self.writer
-            .write(serverbound::client_information()?)
+            .write(serverbound::client_information_with(self.text_filtering)?)
             .await?;
         loop {
             let frame = reader.read().await?;

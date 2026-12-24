@@ -59,6 +59,12 @@ pub fn login_acknowledged() -> Result<Vec<u8>, WireError> {
 /// Like a real client, the packet ends with the particle preference that the
 /// pinned codec does not model. Vanilla servers require it.
 pub fn client_information() -> Result<Vec<u8>, WireError> {
+    client_information_with(false)
+}
+
+/// [`client_information`] with the player's text filtering setting. A real
+/// client copies it from the profanity filter of the Microsoft account.
+pub fn client_information_with(text_filtering: bool) -> Result<Vec<u8>, WireError> {
     let mut packet = encode(&config::SClientInformationConfig {
         locale: "en_us",
         view_distance: 4,
@@ -66,7 +72,7 @@ pub fn client_information() -> Result<Vec<u8>, WireError> {
         chat_colors: true,
         skin_parts: 0x7f,
         main_hand: VarInt(1),
-        text_filtering: false,
+        text_filtering,
         server_listing: true,
     })?;
     // Particle status "all".
