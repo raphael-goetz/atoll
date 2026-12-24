@@ -20,6 +20,17 @@ from an operation. `--json` turns both into machine-readable output. Set
 | macOS refuses to open `atoll` | The archive is not notarized and the browser marked the download. | Run `xattr -d com.apple.quarantine atoll atoll-proxy` in the archive directory after verifying the checksum. |
 | A source build of `atoll up` asks for `target/studio` | Only release archives embed Studio. | Run `cargo xtask studio` first, or pass `--studio-dir`. |
 
+## Masked chat
+
+A message that arrives as `***` matched a `mask` rule of the network's chat
+filter. The rule replaces the whole message, for every player.
+`chat.config.get` lists the rules and `chat.filter.evaluate` tests a text. A
+standalone server has its rules in
+[`[server.chat]`](../../crates/atoll-server/README.md#standalone-public-chat)
+of its settings file. The profanity filter of a Microsoft
+account does not matter: the client reports it, but in Atoll it
+[masks nothing](../architecture/chat.md#text-filtering-requested-by-the-client).
+
 ## Services
 
 - `journalctl -u atoll.service` shows the log of a unit. Replace the name

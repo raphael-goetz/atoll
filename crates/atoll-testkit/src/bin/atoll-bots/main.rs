@@ -21,7 +21,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
+use atoll_testkit::{Bot, BotError, BotEvent, BotOptions, ChatMode};
 use atoll_wire::packs::Status;
 use script::{Action, Line, Tail};
 use serde_json::{Value, json};
@@ -42,11 +42,14 @@ Options (defaults in brackets):
   --commands FILE      file with one command per line, followed as it grows
   --packs ANSWER       accept or decline resource packs [decline]
   --stay SECS          leave and end after this time [until `quit`]
+  --text-filtering     ask for filtered text, as many real clients do [off]
+  --chat-mode MODE     chat visibility: enabled, commands or hidden [enabled]
 
 Commands:
   <name|all> say TEXT | command TEXT | look YAW PITCH | walk DX DZ | jump
   <name|all> click SLOT [left|right|shift] | close | hotbar 0-8 | use
   <name|all> attack ENTITY | respawn | leave | join
+  <name|all> chat-mode enabled|commands|hidden
   wait SECS
   quit
 ";
@@ -72,18 +75,25 @@ struct Args {
     commands: PathBuf,
     accept: bool,
     stay: Option<Duration>,
+    text_filtering: bool,
+    chat_mode: ChatMode,
 }
 
 impl Args {
     fn parse() -> Result<Self> {
         let mut host = "127.0.0.1:25565".to_owned();
         let (mut names, mut commands) = (Vec::new(), None);
-        let (mut accept, mut stay) = (false, None);
+        let (mut accept, mut stay, mut text_filtering) = (false, None, false);
+        let mut chat_mode = ChatMode::Enabled;
         let mut input = std::env::args().skip(1);
         while let Some(flag) = input.next() {
             if flag == "--help" || flag == "-h" {
                 print!("{HELP}");
                 std::process::exit(0);
+            }
+            if flag == "--text-filtering" {
+                text_filtering = true;
+                continue;
             }
             let value = input
                 .next()
@@ -98,6 +108,10 @@ impl Args {
                         "decline" => false,
                         _ => bail!("--packs takes accept or decline"),
                     }
+                }
+                "--chat-mode" => {
+                    chat_mode = script::chat_mode(&value)
+                        .context("--chat-mode takes enabled, commands or hidden")?;
                 }
                 "--stay" => {
                     let seconds = value.parse::<f64>().context("--stay takes seconds")?;
@@ -128,6 +142,8 @@ impl Args {
             commands: commands.context("--commands is missing, see --help")?,
             accept,
             stay,
+            text_filtering,
+            chat_mode,
         })
     }
 }
@@ -179,6 +195,8 @@ struct Note {
 struct House {
     host: String,
     accept: bool,
+    text_filtering: bool,
+    chat_mode: ChatMode,
     seats: BTreeMap<String, Option<(u64, Live)>>,
     /// Names of the bots by profile ID.
     names: HashMap<Uuid, String>,
@@ -243,6 +261,8 @@ impl House {
         Self {
             host: args.host.clone(),
             accept: args.accept,
+            text_filtering: args.text_filtering,
+            chat_mode: args.chat_mode,
             seats: args.names.iter().map(|name| (name.clone(), None)).collect(),
             names: args
                 .names
@@ -297,6 +317,8 @@ impl House {
             observe_chunks: true,
             lenient: true,
             auto_respawn: false,
+            text_filtering: self.text_filtering,
+            chat_mode: self.chat_mode,
             ..BotOptions::named(name)
         };
         let mut bot = Bot::connect(address, options).await?;
@@ -466,6 +488,7 @@ impl Live {
         match action {
             Action::Say(text) => self.bot.chat(text).await?,
             Action::Command(text) => self.bot.command(text).await?,
+            Action::ChatMode(mode) => self.bot.set_chat_mode(*mode).await?,
             Action::Look(yaw, pitch) => {
                 self.bot.look(*yaw, *pitch).await?;
                 let mut view = lock(&self.view);
