@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::compiler::{CompiledPack, Diagnostic, PackLayer, PackManifest, Target};
 
+pub(crate) use delivery::push_id;
 pub use delivery::{Delivery, DeliveryPack, PublicBaseUrl};
 
 /// Maximum ZIP bytes read from disk at once. A one-chunk pack has the ZIP's own blob ID.

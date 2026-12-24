@@ -277,7 +277,8 @@ async fn configuration_confirms_the_hosted_zip_once_per_connection() -> Result {
         .await?;
         let mut rejoined = Bot::connect(edge.addr, options).await?;
         let other = push(&mut rejoined, false).await?;
-        assert_ne!(other.uuid, offer.uuid);
+        // The client finds its earlier download under this ID.
+        assert_eq!(other.uuid, offer.uuid);
         let current = gate(server, &rejoined, |g| g.ready).await?;
         assert_ne!(first.session, current.session);
         assert_eq!(events.activations(rejoined.uuid(), release), 2);
@@ -576,21 +577,22 @@ async fn live_replacement_is_per_viewer_and_a_failed_reload_enters_limbo() -> Re
         let old = push(&mut fast, false).await?;
         let mut slow = Bot::connect(edge.addr, script("Late", vec![vec![Status::Loaded]])).await?;
         let other = push(&mut slow, false).await?;
-        assert_ne!(old.uuid, other.uuid);
+        assert_eq!(old.uuid, other.uuid);
         let before = gate(server, &fast, |g| g.base_usable(a)).await?;
         directory.replace(view(2, b)?)?;
         pop(&mut fast, true, old.uuid).await?;
         let next = push(&mut fast, true).await?;
         pop(&mut slow, true, other.uuid).await?;
         let delayed = push(&mut slow, true).await?;
-        assert_ne!(next.uuid, delayed.uuid);
+        assert_eq!(next.uuid, delayed.uuid);
+        assert_ne!(next.uuid, old.uuid);
         assert_ne!(next.sha1, old.sha1);
         assert!(next.required);
         let held = gate(server, &fast, |g| g.release == b && !g.ready).await?;
         assert_eq!(held.active(), None);
         assert!(!held.base_usable(a));
         assert!(held.revision > before.revision);
-        for id in [old.uuid, delayed.uuid, Uuid::nil()] {
+        for id in [old.uuid, Uuid::nil()] {
             fast.respond_pack(id, Status::Loaded).await?;
         }
         fast.respond_pack(next.uuid, Status::Downloaded).await?;

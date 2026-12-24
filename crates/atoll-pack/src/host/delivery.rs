@@ -6,6 +6,7 @@ use atoll_store::BlobId;
 use atoll_types::ReleaseId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
 use url::Url;
 use uuid::Uuid;
 
@@ -67,7 +68,8 @@ pub struct Delivery {
 /// Delivery data for one layer. The URL and hashes are cache keys across pushes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeliveryPack {
-    /// Fresh protocol identifier for this push, never a storage key.
+    /// Protocol identifier of the first push on a connection. The same layer
+    /// always gets the same one, because clients cache downloads under it.
     pub uuid: Uuid,
     /// Layer name unique within this release.
     pub name: String,
@@ -88,8 +90,25 @@ pub struct DeliveryPack {
     pub size: u64,
 }
 
+/// Stable identifier of a layer for its `repeat`th push after the first on one
+/// connection. A client keeps each download under this ID and the SHA-1, so
+/// every join must offer the same one. Its replies carry nothing but the ID, so
+/// a second push on the same connection needs another.
+pub(crate) fn push_id(name: &str, digest: BlobId, repeat: u32) -> Uuid {
+    let hash = Sha1::new()
+        .chain_update(b"atoll/pack-push/v1/")
+        .chain_update(digest.to_string())
+        .chain_update(repeat.to_be_bytes())
+        .chain_update(name)
+        .finalize();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
+}
+
 impl HostedRelease {
-    /// Allocate fresh response correlation IDs even for a rollback to identical bytes.
+    /// Resolve the ordered stack with the IDs of a first push. A connection
+    /// that has used one already gets another from [push_id].
     pub fn delivery(&self, base: &PublicBaseUrl) -> Delivery {
         Delivery {
             release: self.release,
@@ -99,7 +118,7 @@ impl HostedRelease {
                 .packs
                 .iter()
                 .map(|layer| DeliveryPack {
-                    uuid: Uuid::new_v4(),
+                    uuid: push_id(&layer.name, layer.pack.blake3, 0),
                     name: layer.name.clone(),
                     order: layer.order,
                     required: layer.required,

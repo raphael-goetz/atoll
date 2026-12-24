@@ -331,7 +331,7 @@ impl Viewer {
             Phase::Configuration
         };
         let now = self.start.elapsed();
-        let Some(delivery) = delivery else {
+        let Some(mut delivery) = delivery else {
             if self.session.packs().is_empty() {
                 return Ok(());
             }
@@ -368,6 +368,7 @@ impl Viewer {
             }
             return Ok(());
         };
+        self.session.renew(&mut delivery.packs);
         let actions = self
             .session
             .register(

@@ -162,7 +162,8 @@ The engine adapter owns packet encoding, prompts, timers and viewer updates.
    identical prefix keeps its actual client UUIDs. The old suffix is removed
    top-down before the replacement is pushed in order, including when assets
    were deleted. A required failure withdraws the stack and leaves the gate
-   held. Retry or roll back with fresh UUIDs, or disconnect. A transport
+   held. Call `PackSession::renew` before a retry or
+   rollback, or disconnect. A transport
    failure while executing actions must also keep the viewer safely suspended.
 
 See [session replays](tests/all/offer.rs), [publication tests](../atoll-ops/tests/all/packs.rs)
