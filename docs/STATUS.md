@@ -19,6 +19,10 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   an environment that takes content as soon as `environment.create` has made it,
   `kraken.environment.list` and `kraken.environment.configure`, and a guarded rollout that ends by itself
   when nobody decides about it.
+- **Fonts and HUD (39)**. A person with a stock Java client saw a published HUD on the action bar, the
+  boss bar, the title and the sidebar, each line with its icon from a bitmap font. Nothing overlapped
+  or was cut off at the GUI scales 1, 2, 3, 4 and Auto (24 December), and the texts were German a few
+  seconds after the client's language changed (23 December). That was the check the step still needed.
 - **The bundled lobby has a floor**. Players start on a stone platform of 9 by 9 blocks, and a player
   who walks off it is put back without damage. A person saw both with a stock Java client on
   23 December. A player who lands on ground more than 32 blocks below the spawn is also brought back,
@@ -353,7 +357,7 @@ as not started there, but a large part of their code is on main (see
 | Area | In progress | Not started |
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
-| Content creation | 39 fonts and HUD | 38 furniture, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | | 38 furniture, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main) |
 | Games | | 94 scaffolder |
@@ -425,9 +429,10 @@ played.
 - **`hud.show` answers success for a player who has left.** The operation only queues the command; the
   lobby logs that it refused it.
 - **Seen working:** the platform of the bundled lobby, the required pack, and the HUD on the action bar,
-  boss bar, title and sidebar, with German texts a few seconds after a change of language.
-- **Not checked yet:** the HUD at the GUI scales 1 to 4 (39), and signed chat with "Only Show Secure
-  Chat" (83), which could not show while every message was masked.
+  boss bar, title and sidebar: with German texts a few seconds after a change of language, and on
+  24 December at the GUI scales 1 to 4 and Auto.
+- **Not checked yet:** chat with "Only Show Secure Chat" (83). Atoll delivers chat unsigned, and
+  whether a client with that option shows it could not be told while every message was masked.
 
 ### Not usable yet on a real installation
 
