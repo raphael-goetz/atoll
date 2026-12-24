@@ -45561,7 +45561,7 @@
       },
       "kraken.schema.install_interactions.Input": {
         "additionalProperties": false,
-        "description": "Install the `atoll.menu` and `atoll.npc` schemas with this build's\ndefault viewer bindings and action catalog as one staff action. Safe to\nrepeat. Item icons need `schema.install_packs` as well.",
+        "description": "Install the `atoll.menu`, `atoll.npc` and `atoll.hologram` schemas with this build's\ndefault viewer bindings and action catalog as one staff action. Safe to\nrepeat. Item icons need `schema.install_packs` as well.",
         "title": "InstallInteractionSchemas",
         "type": "object"
       },
@@ -67342,7 +67342,7 @@
           },
           "MenuClick": {
             "additionalProperties": false,
-            "description": "One click on a menu slot whose action needs the control plane. It names\nthe slot only: the control plane reads the action from the release.",
+            "description": "One click on a menu slot, an NPC or a hologram whose action needs the control plane. It names\nthe place only: the control plane reads the action from the release.",
             "properties": {
               "at": {
                 "$ref": "#/components/schemas/node.live.Input/$defs/Timestamp",
@@ -67360,10 +67360,10 @@
               },
               "menu": {
                 "$ref": "#/components/schemas/node.live.Input/$defs/ContentId",
-                "description": "Menu in the server's release."
+                "description": "Menu, NPC or hologram in the server's release."
               },
               "page": {
-                "description": "Zero-based page.",
+                "description": "Zero-based page of a menu, or node of an NPC's dialogue.",
                 "format": "uint8",
                 "maximum": 255,
                 "minimum": 0,
@@ -67380,7 +67380,7 @@
                 "type": "integer"
               },
               "slot": {
-                "description": "Slot on that page.",
+                "description": "Slot on that page, zero-based reply of that node, or 255 for the NPC\nor hologram itself.",
                 "format": "uint8",
                 "maximum": 255,
                 "minimum": 0,
@@ -100679,7 +100679,7 @@
     },
     "/v1/operations/kraken.schema.install_interactions": {
       "post": {
-        "description": "Install only the menu and NPC types with the default action catalog as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install only the menu, NPC and hologram types with the default action catalog as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_interactions",
         "parameters": [
           {
@@ -100799,7 +100799,7 @@
             "session": []
           }
         ],
-        "summary": "Install only the menu and NPC types with the default action catalog as staff. kraken.schema.install_builtins includes them",
+        "summary": "Install only the menu, NPC and hologram types with the default action catalog as staff. kraken.schema.install_builtins includes them",
         "x-capability": "cms.review",
         "x-idempotent": false,
         "x-risk": "write",
@@ -109238,7 +109238,7 @@
     },
     "/v1/operations/node.live": {
       "post": {
-        "description": "Each click names a slot of a menu in the server's pinned release and runs at most once. The answer has the player counts, names and queue places of each running server and how recent clicks ended.",
+        "description": "Each click names a slot of a menu, an NPC or a hologram in the server's pinned release and runs at most once. The answer has the player counts, names and queue places of each running server and how recent clicks ended.",
         "operationId": "node.live",
         "parameters": [
           {

@@ -147,8 +147,8 @@ lines in the viewer's language and opens the menu on a click.
   "locales": {"network_default": "en", "required": ["en", "de"]},
   "lines": [
     {
-      "translations": {"en": "<gold>Welcome, <player></gold>", "de": "<gold>Willkommen, <player></gold>"},
-      "packaged": "<gold>Welcome, <player></gold>"
+      "translations": {"en": "<color:gold>Welcome, <player></color>", "de": "<color:gold>Willkommen, <player></color>"},
+      "packaged": "<color:gold>Welcome, <player></color>"
     },
     {
       "translations": {"en": "Click to play", "de": "Klicke zum Spielen"},

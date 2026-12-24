@@ -28,7 +28,7 @@ fn build(skin: Vec<u8>) -> Result<CompiledPack, CompileError> {
     let content: ContentSet = serde_json::from_value(json!({
         "assets": {"hub:skins/guide.png": hash},
         "entries": [{
-            "id": "cnt_00000000000000000000000001", "schema_version": 3, "key": "hub:guide",
+            "id": "cnt_00000000000000000000000001", "schema_version": 1, "key": "hub:guide",
             "definition": {"kind": "npc", "data": {
                 "skin": {"path": "hub:skins/guide.png", "hash": hash}, "slim": true}}
         }]

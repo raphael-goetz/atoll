@@ -338,7 +338,7 @@ fn actor_geometry_stats_spawn_rules_and_text_point_to_bad_fields() {
             json!(6),
         ),
         (
-            "/entries/9/definition/data/dialogue/0/0/translate",
+            "/entries/8/definition/data/title/0/translate",
             json!("hello"),
         ),
     ];
@@ -352,7 +352,7 @@ fn actor_geometry_stats_spawn_rules_and_text_point_to_bad_fields() {
     assert_diagnostic(
         &set,
         DiagnosticCode::InvalidRange,
-        "/entries/9/definition/data/dialogue/0/0",
+        "/entries/8/definition/data/title/0",
     );
 }
 
