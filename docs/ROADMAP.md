@@ -75,7 +75,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 43 | Rig runtime | Bone hierarchy as item display entities with transforms, interpolation and per-viewer tracking | 42 | ✅ |
 | 44 | Animation runtime | Keyframe sampling shared by server and Studio, easing, blending, state machines, events | 43 | ✅ |
 | 45 | Hitboxes | Interaction entities, damage routing, ownership and reach validation | 43 | ✅ |
-| 46 | Custom mobs | Model, stats, AI goals, drops and spawn rules from definitions | 44, 45 | ⬜ |
+| 46 | Custom mobs | Model, stats, AI goals, drops and spawn rules from definitions | 44, 45 |✅ |
 | 47 | Sounds | Custom sound events, spatial and music regions, per-player playback | 33 | ✅ |
 | 48 | Scenes and cinematics | Cancellable timelines for camera paths, actors, sounds, particles and UI with per-player cleanup | 44, 47 | ⬜ |
 | 49 | NPCs and holograms | Text displays, skins, dialogues, click actions bound to operations and game events | 43 | ⬜ |
