@@ -268,9 +268,9 @@ timestamp or mismatched epoch receives no callback.
   body. Keep decoration separate from signed content. Never sign a replacement
   on a player's behalf or reinterpret a signed command as signed public chat.
 - Use `Unsigned` for permitted unsigned sources. `Modified` covers rewritten
-  bodies and masking by a filter rule. Render these as
-  literal unsigned or system output. Never send the unmasked body alongside a
-  mask, including as a signed fallback, hover field or translation argument.
+  bodies and masking by a filter rule. Render these as literal unsigned or
+  system output. Never send the unmasked body alongside a mask, including as a
+  signed fallback, hover field or translation argument.
 - Maintain signed ordering and acknowledgement state across backend changes,
   including suppressed messages. Reject late packets from former generations.
   Do not reset the chain, fabricate receipts or replay a previously accepted
@@ -332,15 +332,6 @@ including across punctuation and spaces. Fuzzy uses scalar Levenshtein distance
 one or two on substrings. The first matching rule wins across all indexes.
 A mask replaces the entire body with `***`. Holds never dispatch automatically.
 
-### Text filtering requested by the client
-
-A Java client sends a text filtering flag with its settings. It copies the
-flag from the profanity filter of the player's Microsoft account, where it is
-often on. In Atoll the flag masks nothing: the player reads what everybody
-else reads. Only the rules of the network's filter mask words, and they apply
-to every message and every recipient alike. To mask a word, add a rule with
-`chat.config.update`.
-
 The filter accepts at most 4,096 input bytes and 4,096 expanded scalars.
 Each profile allows 8,192 rules, 256 KiB of folded keys and 64 fuzzy conditions.
 Over 8,192 pattern hits or 524,288 edit-distance cells fails the evaluation.
@@ -350,6 +341,15 @@ charge a player-wide and a shared channel bucket before evaluating rules.
 The rolling flood window spans channels. A repeat fingerprint is specific to
 the sender and canonical channel, including replies. Full tracking tables deny
 new entries until space expires.
+
+### Text filtering requested by the client
+
+A Java client sends a text filtering flag with its settings. It copies the
+flag from the profanity filter of the player's Microsoft account, where it is
+often on. In Atoll the flag masks nothing: the player reads what everybody
+else reads. Only the rules of the network's filter mask words, and they apply
+to every message and every recipient alike. To mask a word, add a rule with
+`chat.config.update`.
 
 ## Evidence lifecycle
 
