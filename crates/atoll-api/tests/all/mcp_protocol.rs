@@ -618,8 +618,8 @@ async fn a_session_with_every_grant_sees_every_eligible_operation() {
         .count();
     assert_eq!(tools.len(), eligible);
     // Only changes with secret inputs or one-time secret results, the
-    // approval control, the Studio assistant's own turns and the moderation
-    // assist's model turn stay out.
+    // approval control, the Studio assistant's own turns, the moderation
+    // assist's model turn and the notes staff keep about a player stay out.
     // Every other read is a tool.
     let excluded: Vec<_> = registry
         .all_descriptors()
@@ -627,12 +627,14 @@ async fn a_session_with_every_grant_sees_every_eligible_operation() {
         .collect();
     assert!(excluded.iter().all(|op| op.supports_plan
         || op.name.starts_with("assistant.")
-        || op.name == "moderation.assist.triage"));
+        || op.name == "moderation.assist.triage"
+        || op.name == "support.note.list"));
     for name in [
         "plan.approve",
         "token.create",
         "auth.login",
         "moderation.assist.triage",
+        "support.note.list",
     ] {
         assert!(excluded.iter().any(|op| op.name == name), "{name}");
     }
