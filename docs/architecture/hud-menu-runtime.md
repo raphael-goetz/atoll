@@ -387,8 +387,8 @@ figure, is alive and not a spectator, stands in the same world, and looks at it
 within reach. As for actors, walls do not stop a click: the server does not
 check whether a block stands between the player and the figure. A reply in a
 dialogue is refused from a dead player or a spectator, but the distance is not
-checked again. A player who walks away can answer the open screen once, as
-long as they are within `view_range`.
+checked again. A player who walks away can go on replying, also on the next
+screens that a reply opens, until the NPC is out of their view.
 
 After that a click on a figure and a reply in a dialogue run like a click on a
 menu slot, with the same allowance, permission nodes, approvals, waiting times
