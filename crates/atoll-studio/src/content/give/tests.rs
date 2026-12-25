@@ -10,7 +10,7 @@ use atoll_ops::{
     Registry, WriteServices, control as nodes, follow::follow_content, instances::NODE_ACCESS,
     item_delivery::DeliveryCommand,
 };
-use atoll_store::{Store, WriteTx};
+use atoll_store::{Storage, Store, WriteTx};
 use atoll_types::{
     InstanceId, Scope, TokenId,
     players::{Destination, Profile},
