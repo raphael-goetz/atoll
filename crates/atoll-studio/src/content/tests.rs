@@ -941,9 +941,9 @@ fn a_rescaled_element_reaches_the_sides_of_its_block_again() {
 #[test]
 fn a_turned_java_block_shows_the_right_side_the_right_way_up() {
     let model = java(json!({"parent": "minecraft:block/cube"}));
-    // Seen side, the side of the model that is there and its quarters from
-    // the top left, clockwise.
-    let cases: [((u8, u8), &str, &str, [usize; 4]); 7] = [
+    // Turns, seen side, the side of the model that is there and its quarters
+    // from the top left, clockwise.
+    let cases = [
         ((0, 1), "east", "north", [0, 1, 2, 3]),
         ((0, 1), "south", "east", [0, 1, 2, 3]),
         // The top turns clockwise with the block, seen from above.
