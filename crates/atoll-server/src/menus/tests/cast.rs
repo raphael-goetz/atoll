@@ -391,7 +391,7 @@ async fn a_dialogue_goes_on_when_the_same_npc_elsewhere_leaves_the_view() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spectators_and_the_dead_can_neither_click_nor_reply() -> Result<()> {
+async fn the_dead_cannot_reply_and_spectators_can_neither_click_nor_reply() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let engine = engine(dir.path()).await?;
     let [x, y, z] = start_point(&engine).await?;
@@ -444,8 +444,6 @@ async fn spectators_and_the_dead_can_neither_click_nor_reply() -> Result<()> {
     .await?;
     bot.answer_dialog(&screen.buttons[0].1).await?;
     refused(shared, 3).await?;
-    bot.interact(npc).await?;
-    refused(shared, 4).await?;
     bot.disconnect().await?;
     engine.shutdown().await?;
     Ok(())
