@@ -628,12 +628,25 @@ impl Repository {
         let mut directories = Vec::new();
         let mut worlds = Vec::new();
         for entry in &body.entries {
+            // Newer than the store snapshot, see the `source` module.
+            if entry.kind == Kind::File
+                && (source::node_dir(&entry.path, "cursor.json")
+                    || source::node_dir(&entry.path, "restored"))
+            {
+                continue;
+            }
             let destination = match entry.kind {
                 Kind::Store => target.join(DUMP_FILE),
                 _ => target.join(safe_relative(&entry.path)?),
             };
             if entry.kind == Kind::Directory {
                 fs::create_dir_all(&destination)?;
+                if source::node_dir(&entry.path, "instances") {
+                    let marker = destination.with_file_name("restored");
+                    let mut file = File::create(marker)?;
+                    file.write_all(manifest.id.as_bytes())?;
+                    file.sync_all()?;
+                }
                 directories.push((destination, entry.mode));
                 continue;
             }

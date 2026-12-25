@@ -19,6 +19,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use atoll_client::Client;
+use atoll_store::{
+    Store,
+    backup::{BackupOptions, RecoveryKey, Repository},
+};
 use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
 use atoll_types::{
     ApiError, CaseId, ErrorCode, GroupId, NetworkId, OperationId, Scope, Timestamp,
@@ -3288,6 +3292,79 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
         "restore overwrote a non-empty directory"
     );
     Ok(())
+}
+
+/// The files of a running node are read after the store snapshot. This builds
+/// the backup that a node which moved on in between leaves behind.
+#[tokio::test]
+async fn a_backup_with_newer_node_files_restores_and_starts() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let data = root.path().join("control");
+    let password = bootstrap(&data, true).await?;
+    let (network, ready) = Network::start(&data, true).await?;
+    network.shutdown().await?;
+
+    let cursor = data.join("node/dev/cursor.json");
+    let seen: u64 = serde_json::from_slice(&fs::read(&cursor)?)?;
+    fs::write(&cursor, serde_json::to_vec(&(seen + 1_000))?)?;
+    // One more generation of the lobby, which got another port.
+    let instance = fs::read_dir(data.join("node/dev/instances"))?
+        .next()
+        .context("no instance")??
+        .path();
+    let last = fs::read_dir(&instance)?
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u64>().ok())
+        .max()
+        .context("no generation")?;
+    let newer = instance.join((last + 1).to_string());
+    fs::create_dir(&newer)?;
+    for name in ["launch.json", "status.json"] {
+        let from = instance.join(last.to_string()).join(name);
+        let mut record: Value = serde_json::from_slice(&fs::read(from)?)?;
+        record["generation"] = json!(last + 1);
+        if let Some(port) = record.get("port").and_then(Value::as_u64) {
+            record["port"] = json!(port - 1);
+        }
+        fs::write(newer.join(name), serde_json::to_vec(&record)?)?;
+    }
+
+    let key = RecoveryKey::generate()?;
+    let key_file = root.path().join("recovery.key");
+    fs::write(&key_file, key.encode().as_bytes())?;
+    let repository = root.path().join("backups");
+    let options = BackupOptions {
+        dedup_key: zeroize::Zeroizing::new([7; 32]),
+        max_bytes: None,
+        created_at: None,
+    };
+    let store = Store::open(&data)?;
+    store.backup(&Repository::init(&repository, &key.recipient())?, &options)?;
+    drop(store);
+    fs::remove_dir_all(&data)?;
+
+    let restored = root.path().join("restored");
+    let output = atoll()
+        .args(["restore", "--json", "--repository"])
+        .arg(&repository)
+        .arg("--recovery-key")
+        .arg(&key_file)
+        .arg("--target")
+        .arg(&restored)
+        .output()
+        .await?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (network, again) = Network::start(&restored, true).await?;
+    ensure!(again.network_id == ready.network_id);
+    ensure!(!restored.join("node/dev/restored").exists());
+    // The next start is an ordinary one.
+    network.shutdown().await?;
+    let (network, again) = Network::start(&restored, true).await?;
+    again.studio(&password).await?;
+    network.shutdown().await
 }
 
 /// Give a command and read until the answer holds this text.
