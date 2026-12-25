@@ -586,6 +586,8 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     assert_eq!((grant.player, grant.count), (player, 8));
     assert_eq!(json!(grant.id), coin);
 
+    a_plan_on_the_models_page_is_fixed_until_it_ends(&base, n, &group, &assignment).await;
+
     // A release that no pack can be built from never reaches the server. The
     // editor says so instead of asking to wait.
     let model = br#"{"parent":"minecraft:block/cube_all","textures":{"all":"demo:block/none"}}"#;
@@ -647,4 +649,49 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     )
     .await;
     server.abort();
+}
+
+/// The confirmation says what it does, and nothing on the page can change it.
+async fn a_plan_on_the_models_page_is_fixed_until_it_ends(
+    base: &Client,
+    network: NetworkId,
+    group: &Value,
+    assignment: &Value,
+) {
+    let path = screen(Some(network), "dev".into(), "models");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(base.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the Models page", |html| {
+        html.contains("ce-actor-remove")
+    })
+    .await;
+    let locked = |html: &str, id: &str| {
+        let needle = format!(r#"id="{id}""#);
+        let tag = html.split('<').find(|tag| tag.contains(&needle)).unwrap();
+        tag.split('>').next().unwrap().contains("disabled")
+    };
+    let instance = text(&assignment["id"]);
+    interact(&mut dom, "ce-group", Some(&text(&group["id"])));
+    interact(&mut dom, "ce-instance", Some(&instance));
+    let generation = assignment["generation"].to_string();
+    interact(&mut dom, "ce-generation", Some(&generation));
+    interact(&mut dom, "ce-actor-remove", None);
+    let planned = format!("Confirm actor.remove: Remove actor 1 on instance {instance}");
+    let html = settle(&mut dom, "the plan", |html| {
+        html.contains(&planned) && !locked(html, "ce-order-confirm")
+    })
+    .await;
+    for id in ["ce-group", "ce-instance", "ce-position", "ce-mob"] {
+        assert!(locked(&html, id), "{id} can change under the plan");
+    }
+    interact(&mut dom, "ce-order-confirm", None);
+    assert!(locked(&dioxus::ssr::render(&dom), "ce-order-cancel"));
+    let html = settle(&mut dom, "the queued order", |html| {
+        html.contains("Queued actor.remove on the instance.")
+    })
+    .await;
+    assert!(!locked(&html, "ce-group") && !locked(&html, "ce-mob"));
 }

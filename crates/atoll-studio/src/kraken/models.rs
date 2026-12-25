@@ -173,6 +173,9 @@ pub(super) fn Models() -> Element {
     let mut selected = use_signal(|| 0usize);
     let mut timeline = use_signal(Timeline::default);
     let mut choice = use_signal(String::new);
+    // An open plan belongs to the chosen mob and the fields as they were.
+    let planned = use_signal(|| None::<Order>);
+    let pending = use_signal(|| false);
     let entries = use_resource(move || async move {
         if !cms.can("entry.search") {
             return Ok(Vec::new());
@@ -218,6 +221,7 @@ pub(super) fn Models() -> Element {
                 tag: rsx! { Tag { label: "Blockbench", tone: TagTone::Blue } },
                 p { "Import a .bbmodel with the same importer, baker and sampler as the server. Findings point into the file." }
                 Select { id: "ce-mob", label: "Mob entry", value: choice(), options: mobs,
+                    disabled: pending() || planned.read().is_some(),
                     hint: "Shows a mob of this network on its rig, with its hitboxes.",
                     on_select: move |id: String| {
                         choice.set(id);
@@ -253,7 +257,7 @@ pub(super) fn Models() -> Element {
                 mob::Behavior { mob: mob.mob.clone(), items: mob.items.clone() }
             }
             PreviewInGame { clip: timeline.read().clip.clone(),
-                mob: mob.map(|mob| (mob.id, mob.key)) }
+                mob: mob.map(|mob| (mob.id, mob.key)), planned, pending }
             FurnitureSetup {}
             if !cms.can("schema.list") { p { "Kraken access is required to save models as drafts." } }
         }
@@ -394,12 +398,40 @@ fn consequences(plan: &Plan) -> String {
     }
 }
 
+/// What an operation will do, in words. `key` names the mob entry.
+fn describe(name: &str, input: &Value, key: &str) -> String {
+    let word = |field: &str| match &input[field] {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let place = || {
+        let axes = input["position"].as_array().into_iter().flatten();
+        let axes: Vec<_> = axes.map(ToString::to_string).collect();
+        format!("at {} from release {}", axes.join(", "), word("release"))
+    };
+    let action = match name {
+        "mob.spawn" => format!("Spawn {key} {}", place()),
+        "mob.clear" => format!("Remove every {key}"),
+        "actor.spawn" => format!(
+            "Spawn actor {} with rig {} {}",
+            word("actor"),
+            word("rig"),
+            place()
+        ),
+        "actor.play" => format!("Play clip {} on actor {}", word("clip"), word("actor")),
+        _ => format!("Remove actor {}", word("actor")),
+    };
+    format!("{action} on instance {}", word("instance_id"))
+}
+
 /// A plan that waits for its confirmation.
 #[derive(Clone)]
 struct Order {
     name: &'static str,
     input: Value,
     plan: Plan,
+    /// What it does, from the planned input.
+    label: String,
     /// An earlier confirmation got no answer.
     open: bool,
 }
@@ -432,7 +464,12 @@ impl Order {
 /// Spawn the released rig or mob on a running dev instance and play the
 /// selected clip. `mob` is the ID and the key of the chosen mob entry.
 #[component]
-fn PreviewInGame(clip: String, #[props(!optional)] mob: Option<(String, String)>) -> Element {
+fn PreviewInGame(
+    clip: String,
+    #[props(!optional)] mob: Option<(String, String)>,
+    planned: Signal<Option<Order>>,
+    pending: Signal<bool>,
+) -> Element {
     let cms = use_context::<Cms>();
     let mut target = use_signal(|| Target {
         actor: "1".into(),
@@ -440,19 +477,19 @@ fn PreviewInGame(clip: String, #[props(!optional)] mob: Option<(String, String)>
         position: "0.5, 64, 0.5".into(),
         ..Target::default()
     });
-    let mut planned = use_signal(|| None::<Order>);
+    let (mut planned, mut pending) = (planned, pending);
     let mut error = use_signal(|| None::<String>);
     let mut done = use_signal(|| None::<String>);
-    let mut pending = use_signal(|| false);
     let network = cms.network();
     let catalog = cms.session.catalog;
     let allowed = |name: &str| catalog.read().iter().any(|op| op.name == name);
     let can_spawn = allowed("actor.spawn");
-    let mut plan = move |name: &'static str, input: Result<Value, String>| {
+    let mut plan = move |name: &'static str, key: &str, input: Result<Value, String>| {
         let input = match input {
             Ok(input) => input,
             Err(message) => return error.set(Some(message)),
         };
+        let label = describe(name, &input, key);
         error.set(None);
         done.set(None);
         pending.set(true);
@@ -462,6 +499,7 @@ fn PreviewInGame(clip: String, #[props(!optional)] mob: Option<(String, String)>
                     name,
                     input,
                     plan,
+                    label,
                     open: false,
                 })),
                 Err(e) => error.set(Some(e.message)),
@@ -502,7 +540,7 @@ fn PreviewInGame(clip: String, #[props(!optional)] mob: Option<(String, String)>
     let field =
         |id: &'static str, label: &'static str, value: String, set: fn(&mut Target, String)| {
             rsx! {
-                TextField { id, label, value, disabled: pending(),
+                TextField { id, label, value, disabled: pending() || planned.read().is_some(),
                     on_edit: move |v: String| set(&mut target.write(), v) }
             }
         };
@@ -525,39 +563,39 @@ fn PreviewInGame(clip: String, #[props(!optional)] mob: Option<(String, String)>
             if let Some(message) = error() { p { class: "ui-field-error", role: "alert", "{message}" } }
             if let Some(message) = done() { p { role: "status", "{message}" } }
             if let Some(order) = planned() {
-                Banner { tone: AlertTone::Warning, title: "Confirm {order.name}",
+                Banner { tone: AlertTone::Warning, title: "Confirm {order.name}: {order.label}",
                     body: consequences(&order.plan) }
                 div { class: "ui-row",
-                    Button { label: "Confirm", variant: ButtonVariant::Primary, disabled: pending(), on_press: confirm }
-                    Button { label: "Cancel", variant: ButtonVariant::Ghost, on_press: move |_| planned.set(None) }
+                    Button { id: "ce-order-confirm", label: "Confirm", variant: ButtonVariant::Primary, disabled: pending(), on_press: confirm }
+                    Button { id: "ce-order-cancel", label: "Cancel", variant: ButtonVariant::Ghost, disabled: pending(), on_press: move |_| planned.set(None) }
                 }
             } else {
                 div { class: "ui-row",
                     Button { label: "Spawn actor", icon: Glyph::Play, variant: ButtonVariant::Primary,
                         disabled: pending() || !can_spawn,
-                        on_press: move |_| plan("actor.spawn", target.read().spawn(&network)) }
+                        on_press: move |_| plan("actor.spawn", "", target.read().spawn(&network)) }
                     Button { label: "Play clip", icon: Glyph::Play, disabled: pending() || clip.is_empty() || !allowed("actor.play"),
                         on_press: {
                             let (clip, network) = (clip.clone(), cms.network());
-                            move |_| plan("actor.play", target.read().request(&network).map(|mut v| { v["clip"] = json!(clip); v }))
+                            move |_| plan("actor.play", "", target.read().request(&network).map(|mut v| { v["clip"] = json!(clip); v }))
                         } }
-                    Button { label: "Remove actor", icon: Glyph::Trash, variant: ButtonVariant::Ghost,
+                    Button { id: "ce-actor-remove", label: "Remove actor", icon: Glyph::Trash, variant: ButtonVariant::Ghost,
                         disabled: pending() || !allowed("actor.remove"),
-                        on_press: { let network = cms.network(); move |_| plan("actor.remove", target.read().request(&network)) } }
+                        on_press: { let network = cms.network(); move |_| plan("actor.remove", "", target.read().request(&network)) } }
                 }
                 if let Some((id, key)) = mob {
                     div { class: "ui-row", role: "group", aria_label: "Mob {key}",
                         if allowed("mob.spawn") {
                             Button { id: "ce-mob-spawn", label: "Spawn {key}", icon: Glyph::Play, variant: ButtonVariant::Primary,
                                 disabled: pending(),
-                                on_press: { let (id, network) = (id.clone(), cms.network());
-                                    move |_| plan("mob.spawn", target.read().spawn_mob(&network, &id)) } }
+                                on_press: { let (id, key, network) = (id.clone(), key.clone(), cms.network());
+                                    move |_| plan("mob.spawn", &key, target.read().spawn_mob(&network, &id)) } }
                         }
                         if allowed("mob.clear") {
                             Button { id: "ce-mob-clear", label: "Remove every {key}", icon: Glyph::Trash, variant: ButtonVariant::Ghost,
                                 disabled: pending(),
-                                on_press: { let (id, network) = (id.clone(), cms.network());
-                                    move |_| plan("mob.clear", target.read().clear_mob(&network, &id)) } }
+                                on_press: { let (id, key, network) = (id.clone(), key.clone(), cms.network());
+                                    move |_| plan("mob.clear", &key, target.read().clear_mob(&network, &id)) } }
                         }
                     }
                 }
@@ -613,6 +651,7 @@ mod tests {
             name,
             input: Value::Null,
             plan: serde_json::from_value(plan).unwrap(),
+            label: String::new(),
             open: false,
         }
     }
@@ -642,6 +681,27 @@ mod tests {
             assert!(kept.is_none());
             assert!(message.starts_with("This instance is not running. The mob may have"));
             assert!(!message.contains("Confirm sends"));
+        }
+    }
+
+    #[test]
+    fn a_confirmation_names_the_mob_the_place_and_the_server() {
+        let input = json!({"instance_id":"i","release":"r","mob":"m","position":[0.5, 64.0, -2.0],
+            "actor":3,"rig":"lamp","clip":"nod"});
+        for (name, expected) in [
+            (
+                "mob.spawn",
+                "Spawn demo:wolf at 0.5, 64.0, -2.0 from release r on instance i",
+            ),
+            ("mob.clear", "Remove every demo:wolf on instance i"),
+            (
+                "actor.spawn",
+                "Spawn actor 3 with rig lamp at 0.5, 64.0, -2.0 from release r on instance i",
+            ),
+            ("actor.play", "Play clip nod on actor 3 on instance i"),
+            ("actor.remove", "Remove actor 3 on instance i"),
+        ] {
+            assert_eq!(describe(name, &input, "demo:wolf"), expected);
         }
     }
 
