@@ -1087,3 +1087,41 @@ fn hitboxes_are_listed_in_numbers_and_unknown_names_are_errors() {
     let rest = evaluate(&model, &Timeline::default()).unwrap().worlds;
     assert_eq!(super::mob::boxes(&bad, &model, &rest).len(), 1);
 }
+
+#[test]
+fn the_behavior_of_a_mob_reads_as_a_table() {
+    let coin = atoll_types::ContentId::generate();
+    let mob = mob(|source| {
+        source["goals"] = json!([
+            {"kind": "melee", "reach": 1, "cooldown_ticks": 20, "range": 16},
+            {"kind": "wander", "radius": 8.5}
+        ]);
+        source["animations"] = json!({"walk": "bob"});
+        source["drops"] = json!([{"item": coin, "min": 1, "max": 2, "chance": 0.5}]);
+        source["spawn_rules"] = json!([
+            {"biome": "minecraft:plains", "min_light": 0, "max_light": 7, "weight": 3}
+        ]);
+    });
+    let items = std::collections::BTreeMap::from([(coin.to_string(), "demo:coin".to_owned())]);
+    let expected = [
+        ("Health", "20"),
+        ("Movement speed", "0.2 blocks per tick (4 per second)"),
+        ("Attack damage", "3"),
+        ("Protected after a hit", "10 ticks (0.5 s)"),
+        ("Body, width × height", "0.6 × 1.8 blocks"),
+        ("While it stands", "The bind pose"),
+        ("While it walks", "Clip bob"),
+        (
+            "Goal 1",
+            "Melee: walks to a player within 16 blocks and strikes within 1 block, at most every 20 ticks (1 s)",
+        ),
+        ("Goal 2", "Wander: walks within 8.5 blocks of its home"),
+        ("Drop 1", "1 to 2 of demo:coin, chance 50 %"),
+        (
+            "Spawn rule 1",
+            "minecraft:plains, light 0 to 7, weight 3, at most 4 alive",
+        ),
+    ]
+    .map(|(label, value)| (label.to_owned(), value.to_owned()));
+    assert_eq!(super::mob::behavior(&mob, &items), expected);
+}

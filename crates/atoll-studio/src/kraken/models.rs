@@ -1,6 +1,8 @@
 //! Model and mob workbench: `.bbmodel` import diagnostics, a rig inspector,
 //! an animation timeline, the hitboxes of a mob entry and "preview in game" through the actor operations.
 
+use std::collections::BTreeMap;
+
 use atoll_content::{Mob, Rig};
 use atoll_types::{ApiError, ErrorCode, Plan};
 use atoll_ui::{
@@ -28,6 +30,8 @@ struct MobEntry {
     id: String,
     key: String,
     mob: Shared<Mob>,
+    /// Keys of the items it drops, by ID.
+    items: Shared<BTreeMap<String, String>>,
     /// The rig's model from the asset library.
     model: Upload,
 }
@@ -43,6 +47,17 @@ async fn load_mob(cms: Cms, id: String) -> Result<MobEntry, ApiError> {
     let mob = Mob::deserialize(&entry["payload"]).map_err(|_| decode("mob"))?;
     let rig = cms.read("entry.get", json!({"id": mob.model})).await?;
     let rig = Rig::deserialize(&rig["payload"]).map_err(|_| decode("mob's rig"))?;
+    let mut items = BTreeMap::new();
+    for drop in &mob.drops {
+        let id = drop.item.to_string();
+        // The table shows the ID of an item that cannot be read.
+        if !items.contains_key(&id)
+            && let Ok(item) = cms.read("entry.get", json!({ "id": id })).await
+            && let Some(key) = item["key"].as_str()
+        {
+            items.insert(id, key.to_owned());
+        }
+    }
     let client = (cms.session.client)();
     let path = rig.model.path.to_string();
     let model = match client.asset_bytes(&rig.model.hash.to_string()).await {
@@ -59,6 +74,7 @@ async fn load_mob(cms: Cms, id: String) -> Result<MobEntry, ApiError> {
         id,
         key: entry["key"].as_str().unwrap_or_default().to_owned(),
         mob: Shared::new(mob),
+        items: Shared::new(items),
         model,
     })
 }
@@ -203,6 +219,9 @@ pub(super) fn Models() -> Element {
                 Workbench { key: "{loaded.0.digest}", loaded, mob: definition, selected, timeline }
             } else {
                 Placeholder {}
+            }
+            if let Some(mob) = &mob {
+                mob::Behavior { mob: mob.mob.clone(), items: mob.items.clone() }
             }
             PreviewInGame { clip: timeline.read().clip.clone() }
             FurnitureSetup {}

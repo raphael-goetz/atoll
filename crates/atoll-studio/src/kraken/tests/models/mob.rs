@@ -38,7 +38,7 @@ async fn choose(dom: &mut VirtualDom, mob: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_published_mob_is_shown_with_its_hitboxes() {
+async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let limits = Limits {
@@ -129,6 +129,8 @@ async fn a_published_mob_is_shown_with_its_hitboxes() {
         "2 bones · 2 clips · 1 embedded textures",
         "<td>Bone head</td><td>0.5 × 0.5 × 0.5</td><td>-0.25, 0, -0.25</td><td>× 2</td>",
         "Clip nod",
+        "Wander: walks within 8 blocks of its home",
+        "1 to 2 of demo:coin, chance 50 %",
     ] {
         assert!(html.contains(part), "{part} is not in {html}");
     }
