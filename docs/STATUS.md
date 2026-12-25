@@ -7,6 +7,12 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 25 December
 
+- **A server takes players while its first one arrives or its last one leaves (86)**. Routing treated
+  a server as offline from that change until its next heartbeat, so a join, a move or a staff member
+  who started to spectate could be refused in that moment. The last sample that found the server ready
+  now stays valid across the change, for 30 seconds at most, as before. The test with a spectating
+  staff member failed in four to five of ten runs alone on a developer machine and passed in 15 of 15
+  with the change.
 - **A restored installation starts when its node was ahead of the database (97)**. A backup copies the
   database first and reads the node's files after it. A server that changed its phase in between left
   the node ahead of the control plane, and the restored node refused every start with "inconsistent
@@ -572,11 +578,6 @@ built. A point leaves this list once it has been seen working on a running netwo
 - Rust 1.101: CI stays on 1.100.1 until one change raises it. The Clippy of 1.101.0 reports at least
   `unnecessary_lazy_evaluations` in `crates/atoll-ui/src/shell/header.rs`; the engine checks passed on
   it. A developer machine that updates its stable toolchain sees such findings before CI does.
-- **Spectating across servers sometimes does not complete (86).** The test in which a staff member
-  links a character and spectates a player on another server ended with "The observation did not
-  complete" in five of ten runs alone on a developer machine on 25 December, after the camera had
-  already changed. It passed in CI on the same day. Staff could see the same on a real network. The
-  cause is not known.
 - Tests that can fail under load: three tests start whole installations or child processes and can run
   into a time limit when the complete test set runs in parallel on a busy machine. Each passed when run
   alone. They are the bundled lobby's pack offer in `crates/atoll/tests/up.rs`, the server lease test
