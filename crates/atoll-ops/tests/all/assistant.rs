@@ -1904,3 +1904,40 @@ async fn ids_of_another_network_reach_nothing() {
         .draft(serde_json::from_value(foreign["draft_id"].clone()).unwrap());
     assert_eq!(before.unwrap().edit_version, after.unwrap().edit_version);
 }
+
+#[tokio::test]
+async fn prompt_and_answer_stay_out_of_the_audit() {
+    let f = Fixture::new();
+    let mut payload = f.item();
+    payload["lore"] = json!([[{"text":"ANSWER-MARKER"}]]);
+    let good = json!({"key":"demo:blade","name":"ANSWER-MARKER","payload":payload,
+        "assumptions":["ANSWER-MARKER"],"questions":["ANSWER-MARKER"]});
+    let mut bad = good.clone();
+    bad["payload"]["ANSWER-MARKER"] = json!(1);
+    let operate = json!({"operation":"kraken.draft.create","summary":"ANSWER-MARKER",
+        "input":{"environment":"dev","name":"ANSWER-MARKER"}});
+    let said = json!({"answer":"ANSWER-MARKER"});
+    // The first answer is refused and repaired in the same turn.
+    let answers = [bad, good, operate, said].map(|a| Reply::Answer(a.to_string()));
+    let fake = FakeProvider::start(answers).await.unwrap();
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let turn = user
+        .turn(json!({"mode":"draft","kind":"item","environment":"dev","prompt":"PROMPT-MARKER"}))
+        .await
+        .unwrap();
+    assert_eq!(turn["steps"].as_array().unwrap().len(), 2, "{turn}");
+    stage_mob(&user, &turn).await;
+    for mode in ["operate", "ask"] {
+        let input = json!({"mode":mode,"prompt":"PROMPT-MARKER"});
+        let turn = user.turn(input).await.unwrap();
+        assert!(turn.to_string().contains("ANSWER-MARKER"));
+    }
+    let audit = f.audit_text();
+    for operation in ["assistant.turn", "assistant.stage", "kraken.draft.add"] {
+        assert!(audit.contains(operation), "{operation}");
+    }
+    for marker in ["PROMPT-MARKER", "ANSWER-MARKER"] {
+        assert!(!audit.contains(marker), "{marker} is in {audit}");
+    }
+}
