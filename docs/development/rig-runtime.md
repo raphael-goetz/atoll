@@ -50,7 +50,7 @@ cargo xtask wasm-traces
 cargo bench -p atoll-model --bench rig
 ```
 
-`cargo xtask wasm-traces` builds the golden traces of this page and of the [animation runtime](animation-runtime.md) for the browser target and runs them in Node. It installs the `wasm-bindgen` CLI of `Cargo.lock` if it is missing. CI does not run it yet.
+`cargo xtask wasm-traces` builds the golden traces of this page and of the [animation runtime](animation-runtime.md) for the browser target and runs them in Node. It installs the `wasm-bindgen` CLI of `Cargo.lock` if it is missing. CI does not run it yet, so run it by hand before a change to the sampler is merged.
 
 The [golden trace](../../crates/atoll-model/tests/rig_trace.rs) asserts hand-computed poses and hashes the little-endian bytes of 28 samples, world matrices and client transforms. An assertion failure traps in WASM.
 

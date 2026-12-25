@@ -18,16 +18,18 @@ explorer. Below the fields, the editor shows:
   asset library. Choose a local file under **Preview model** to compare: it
   stays in the browser, and Studio says whether its BLAKE3 digest matches
   `model.hash`. The browser imports the file with `atoll-model`, bakes it for
-  the pinned Java target and draws the result with its textures. For furniture, the preview
-  applies the display transform and draws collision boxes, interaction
-  boxes and seats as labelled guides, updating as you edit them. A one-block
-  floor grid gives scale.
+  the pinned Java target and draws the result with its textures. The first
+  view of a Java block model has the angle of the game's inventory: the north
+  side, which is the front, on the right, the east side on the left. For
+  furniture, the preview applies the display transform and draws collision
+  boxes, interaction boxes and seats as labelled guides, updating as you edit
+  them. A one-block floor grid gives scale.
 - **Block variants.** For a block with variants, **Appearance** selects the
   default or one variant. The preview uses that variant's model, or the
   default one, and turns it by its rotation as the blockstate does: X first,
   then Y, around the center of the block. While a local file is chosen under
-  **Preview model**, every appearance shows that file, turned. The line under the picture names
-  the variant and both angles.
+  **Preview model**, every appearance shows that file, turned. The line under
+  the picture names the variant and both angles.
 - **The preview as text.** A table next to the picture gives the width,
   height and depth in pixels (sixteenths of a block) and in blocks, the
   number of elements and bones, every texture with its size, and the problems
@@ -55,6 +57,12 @@ drawn as a checkerboard and named under the picture as an error: Kraken would
 publish the entry, but no pack can be built, so servers keep the old release.
 The game's own textures (`minecraft:`) are never in the library. They are drawn
 as a checkerboard too, and the pack does not need them.
+
+A `.bbmodel` can also take textures from the library, for an item or a rig.
+The preview finds them like the pack compiler: a texture under **Textures**
+replaces the embedded one with that variable, and a texture that the project
+only links to is searched next to the model and under `textures/`. It loads at
+most 64 of them. A local file is drawn with its embedded textures only.
 
 One Java model can have at most 2048 elements and 64 different textures in the
 preview. A larger one is refused with the limit.
@@ -89,9 +97,12 @@ environment (`group.content.set`) has a release with this entry. Otherwise
 the editor names the missing step: save, let a group follow, publish (with a
 link to the publish page) or wait for the server. If the host could not move
 the group to the release, the editor shows the host's reason and links to the
-pack check. The form needs the
-permissions `content.read`, `content.write` and `network.read`. Looking up a name also needs
-`players.identity`; without it, enter the player's UUID.
+pack check. The pack is only one of the possible reasons. With several groups,
+each one has its own reason.
+
+The form needs the permissions `content.read`, `content.write` and
+`network.read`. Looking up a name also needs `players.identity`; without it,
+enter the player's UUID.
 
 A block is given as the item in its **Item** field, which places the block.
 No operation puts a block without an item into an inventory or the world, and
@@ -116,13 +127,15 @@ for rigs and the mobs that stand on them:
 
 - **Mob entry.** Choose an `atoll.mob` entry of the network. The page reads the
   entry, its rig (`atoll.rig`) and the model from the asset library. The list
-  has published entries. A mob that is only in a draft is not in it. A local file chosen at the same
-  time takes the place of the library's model, so you can try a new export
-  under the same hitboxes.
+  has published entries. A mob that is only in a draft is not in it. The page
+  shows the newest published revision, and a server can run an older one. A
+  local file chosen at the same time takes the place of the library's model,
+  so you can try a new export under the same hitboxes.
 - **Upload.** Choose a `.bbmodel`, or **Load generated sample** for a
-  two-bone rig with a procedural texture and two clips (`nod`, `spin`). Import and bake findings appear with
-  their JSON Pointer into the file, for example `/elements/3` for a polygon
-  mesh. A rejected file shows every finding at once.
+  two-bone rig with a procedural texture and two clips (`nod`, `spin`). Import
+  and bake findings appear with their JSON Pointer into the file, for example
+  `/elements/3` for a polygon mesh. A rejected file shows every finding at
+  once.
 - **Rig inspector.** The bone tree lists every bone with its cube count.
   Select one to see its UUID, parent-relative pivot, rest rotation, locators
   and its world position at the playhead.
@@ -140,11 +153,13 @@ for rigs and the mobs that stand on them:
   no pack can be built with it.
 - **Behavior** (mob only). Stats, goals in their order, drops and spawn rules,
   to read. Change them in the entry editor.
-- **Preview in game.** Enter a running development instance (group,
-  instance and generation from `instance.list`) and a published release.
-  Every button plans its operation, shows the plan and applies it after
-  confirmation. A refusal is shown in the server's words. An accepted order is
-  only queued: the instance log says if the server refuses it.
+- **Preview in game.** Enter a running instance (group, instance and
+  generation from `instance.list`) and a published release. Every button plans
+  its operation, says what it will do and where, and applies it after
+  confirmation. Until then nothing on the page can change the plan. A refusal
+  is shown in the server's words. An accepted order is only queued: the
+  instance log says if the server refuses it. If the answer is lost, the plan
+  stays, and **Confirm** sends the same order again instead of a second one.
 
 | Button | For | Operation |
 | --- | --- | --- |
