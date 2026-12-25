@@ -44,7 +44,7 @@ and restarting. The default example stores runtime state under `data/`.
 | `proxy.online_mode` | Defaults to true. False accepts unverified names on loopback, derives offline UUIDs, skips encryption and emits a warning. Use only for local development. |
 | `proxy.compression_threshold` | Byte threshold on the client link. The default is 256. Zero compresses every packet. Use -1 to disable. |
 | `proxy.backend_compression` | Request the client threshold from compatible Atoll backends during v4 forwarding. Defaults to false. |
-| `proxy.login_timeout_ms` | Deadline for handshake, authentication, backend connection and configuration. Default 10000, range 1–120000. With packs enabled, admitted clients get the additional pack budget during configuration. A login waits for the end of the same player's previous connection for at most a quarter of this time, and never longer than 3 s. |
+| `proxy.login_timeout_ms` | Deadline for handshake, authentication, backend connection and configuration. Default 10000, range 1–120000. With packs enabled, admitted clients get the additional pack budget during configuration. A login waits for the end of the same player's previous connection for at most a quarter of this time, and never longer than 3 s. The time it waited is added to the deadline. |
 | `proxy.max_connections` | Hard concurrent socket session limit including incomplete logins and status. Default 512, range 1–65536. |
 | `proxy.switch_staff` | List of UUID strings authorized for `/server` and `/send`. Empty by default. Offline loopback identities are unverified and suitable only for tests. |
 | `proxy.secret_file`, `server.forwarding.secret_file` | Same single-line UTF-8 key, 32–4096 bytes excluding a final line ending. |
@@ -396,7 +396,10 @@ for [network sanctions](#network-sanctions).
    The advertised maximum is still configured on each listener.
 
 The control host serializes ownership and seat operations. A duplicate
-login cannot displace an existing owner. The lease binds the proxy, player
+login cannot displace an existing owner. With `cluster = true`, a player who
+reconnects at once can still be refused once: their login waits until the
+proxy has ended the old session, but the control host may not have received
+that disconnect yet. The next attempt normally works. The lease binds the proxy, player
 and session epoch. A transfer changes the epoch. Delayed commands, renewals
 and disconnects cannot change its replacement. The trusted edge supplies
 verified routing permissions and matchmaking facts. The host resolves
