@@ -334,6 +334,8 @@ pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
             .iter()
             .all(|name| catalog.iter().any(|op| op.name == *name))
     };
+    // Another check would replace the form that waits for its answer.
+    let pending = use_signal(|| false);
     let mut found = use_resource(use_reactive(
         (&block, &id, &allowed),
         move |(block, id, allowed)| async move {
@@ -354,7 +356,7 @@ pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
             Some(Err(error)) => {
                 rsx! { p { class: "ui-field-error", role: "alert", "{error.message}" } }
             }
-            Some(Ok(Found::Servers(servers))) => rsx! { Form { servers, noun } },
+            Some(Ok(Found::Servers(servers))) => rsx! { Form { servers, noun, pending } },
             Some(Ok(Found::NoGroup)) => rsx! {
                 p { "Missing step: no server group follows an environment. Let one follow dev with group.content.set, then publish this {noun} to dev." }
                 Button { label: "Open group.content.set", shell_link: true, icon: Glyph::ArrowRight,
@@ -386,7 +388,7 @@ pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
             if allowed && !id.is_empty() {
                 div { class: "ui-row",
                     Button { id: "ce-give-refresh", label: "Check servers again", icon: Glyph::Retry,
-                        variant: ButtonVariant::Ghost, on_press: move |_| found.restart() }
+                        variant: ButtonVariant::Ghost, disabled: pending(), on_press: move |_| found.restart() }
                 }
             }
         }
@@ -443,13 +445,13 @@ fn Publish(text: String, environment: String) -> Element {
 }
 
 #[component]
-fn Form(servers: Vec<Server>, noun: &'static str) -> Element {
+fn Form(servers: Vec<Server>, noun: &'static str, pending: Signal<bool>) -> Element {
     let session = use_context::<Session>();
     // An instance ID. The list can change order after "Check servers again".
     let mut selected = use_signal(String::new);
     let mut player = use_signal(String::new);
     let mut count = use_signal(|| "1".to_owned());
-    let mut pending = use_signal(|| false);
+    let mut pending = pending;
     let mut answer = use_signal(|| None::<Answer>);
     let Some(server) = chosen(&servers, &selected.read()).cloned() else {
         return rsx! {};
