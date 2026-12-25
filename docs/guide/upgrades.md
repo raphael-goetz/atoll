@@ -173,8 +173,10 @@ after the save. A provider at a public address keeps working.
 This concerns networks that installed the menu and NPC schemas with an earlier
 version. In Studio, choose **Install built-in types** in the content
 explorer of Kraken CMS, or run `kraken.schema.install_interactions`. It
-adds version 2 next to version 1. Nothing else changes: menus and NPCs of
-version 1 stay valid and keep working, and Tern can draft menus again.
+adds version 2 of `atoll.menu` and version 3 of `atoll.npc` next to the
+earlier versions, and the new schema `atoll.hologram`. Entries of earlier
+versions stay valid, menus of version 1 keep working, and Tern can draft menus
+again.
 
 New menus use version 2. A menu of version 1 cannot name an operation, move a
 player to another group or give a kit with the built-in roles. To bring one to
@@ -182,13 +184,13 @@ version 2, call `kraken.draft.patch` in a draft with `"version": 2`, with your
 edits or with `"edits": []`, then submit and publish the draft. The fields stay
 the same.
 
-Bringing a menu or NPC to version 2 has two consequences, because a release that is brought
-back must keep every entry's schema version:
+Bringing a menu to version 2 or an NPC to version 3 has two consequences,
+because a release that is brought back must keep every entry's schema version:
 
 - `kraken.release.restore` refuses a whole earlier release that holds the
-  entry in version 1 ("restore would change the deployed schema version").
+  entry in an earlier version ("restore would change the deployed schema version").
   Restore the other entries by naming their IDs in `entries`, or correct the
-  menu in a draft and publish that. If one of the two releases carries its own
+  entry in a draft and publish that. If one of the two releases carries its own
   build, only the draft is left.
 - `kraken.rollout.schedule` refuses the release that moves the entry, because
   it could not go back by itself. Publish that release directly, and use
@@ -202,6 +204,12 @@ types again, as above. NPCs of earlier versions stay
 valid and are not shown, because they have no place. To show one, bring it to
 version 3 with `kraken.draft.patch` and add `placements`. The two consequences
 above hold for this step as well. In version 3 a skin must be 64 by 64 pixels.
+
+An operation approved with `menu.actions.approve` can now be started from a
+menu slot, an NPC, a reply in its dialogue and a hologram. This includes the
+approvals given before the upgrade. Look through them with
+`menu.actions.list` and take back with `menu.actions.revoke` what players
+should not start there.
 
 ### Store versions and migrations
 
