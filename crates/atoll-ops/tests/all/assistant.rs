@@ -1837,3 +1837,23 @@ async fn a_turn_cancelled_while_it_plans_leaves_no_plan() {
         ErrorCode::NotFound
     );
 }
+
+#[tokio::test]
+async fn a_cancelled_turn_that_has_its_answer_is_charged_what_the_provider_used() {
+    let f = Fixture::new();
+    let fake = opens_drafts().await;
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let used = async || {
+        let status = user.call("assistant.status", Mode::DryRun, json!({})).await;
+        let usage = status.unwrap()["usage"].clone();
+        assert_eq!(usage["tokens_reserved"], 0);
+        usage["tokens_used"].as_u64().unwrap()
+    };
+    // The same request without Cancel. The reservation would be far more.
+    let input = json!({"mode":"operate","prompt":"Open a draft"});
+    user.turn(input).await.unwrap();
+    let one = used().await;
+    let turns = cancel_while_planning(&user).await;
+    assert_eq!(used().await, one * (turns + 1));
+}
