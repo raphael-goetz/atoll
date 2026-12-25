@@ -533,12 +533,17 @@ built. A point leaves this list once it has been seen working on a running netwo
 - Rust 1.101: CI stays on 1.100.1 until one change raises it. The Clippy of 1.101.0 reports at least
   `unnecessary_lazy_evaluations` in `crates/atoll-ui/src/shell/header.rs`; the engine checks passed on
   it. A developer machine that updates its stable toolchain sees such findings before CI does.
-- Tests that can fail under load: four tests start whole installations or child processes and can run
+- **Spectating across servers sometimes does not complete (86).** The test in which a staff member
+  links a character and spectates a player on another server ended with "The observation did not
+  complete" in five of ten runs alone on a developer machine on 25 December, after the camera had
+  already changed. It passed in CI on the same day. Staff could see the same on a real network. The
+  cause is not known.
+- Tests that can fail under load: three tests start whole installations or child processes and can run
   into a time limit when the complete test set runs in parallel on a busy machine. Each passed when run
-  alone. In `crates/atoll/tests/up.rs` they are the bundled lobby's pack offer and the staff member who
-  spectates across servers; the others are the server lease test of `atoll-node` and the `queue`
-  scenario of `managed_games` in `atoll-server`. The restore drill was counted among them until it
-  failed alone, see [Data loss and recovery](#data-loss-and-recovery).
+  alone. They are the bundled lobby's pack offer in `crates/atoll/tests/up.rs`, the server lease test
+  of `atoll-node` and the `queue` scenario of `managed_games` in `atoll-server`. The restore drill and
+  the spectating staff member were counted among them until they failed alone, see above and
+  [Data loss and recovery](#data-loss-and-recovery).
 - **The main branch fails one test in CI since 25 December (60).** `menu.open`, `menu.close`,
   `hud.show` and `hud.clear` refuse a player who is "not on this instance" for a moment after the
   join, while `player.directory` already lists the player on that server. A test that opens a menu
