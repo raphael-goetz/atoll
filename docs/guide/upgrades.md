@@ -138,6 +138,11 @@ atoll ops call group.reconcile --plan \
 
 Apply each plan.
 
+If an earlier version starts the restored folder first, it leaves the file
+`node/dev/restored` in place. The first start of a newer version then removes
+the old generations as described above, and starts no server until those that
+still run have ended.
+
 Earlier versions could end the start of a restored installation with
 `Local node repeatedly exited` and "inconsistent assignment, identity or
 resource reservation". See

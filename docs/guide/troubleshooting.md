@@ -47,7 +47,8 @@ there:
 3. Start `atoll up` with that folder.
 
 If the message comes back, restore an older generation with `--generation` and
-repeat the steps. Never delete this file in a folder that was not restored: it
+repeat the steps. If an earlier version ends with `Lobby startup failed`
+instead, start `atoll up` once more. Never delete this file in a folder that was not restored: it
 keeps the node from following an outdated control plane.
 
 ## Services
