@@ -463,8 +463,9 @@ async fn a_player_who_reconnects_at_once_waits_for_their_old_session() -> Result
         let mut back = login(address).await?;
         let early = timeout(Duration::from_millis(200), back.receive()).await;
         assert!(early.is_err(), "answered while the old session was open");
+        let dialed = timeout(Duration::from_millis(50), network.source.accept()).await;
+        assert!(dialed.is_err(), "a second server connection for one player");
         drop(std::mem::replace(&mut network.client, back));
-        // The old server connection ends first. Two sessions never overlap.
         while network.old.receive().await.is_ok() {}
         let mut server = Peer::backend(&network.source, 256).await?;
         server.send(edge::known_packs()?).await?;
