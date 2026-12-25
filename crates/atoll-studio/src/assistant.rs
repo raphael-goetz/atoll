@@ -609,6 +609,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
             return;
         }
         let Some(id) = crate::support::new_key() else {
+            error.set(Some("The request was not sent, because this browser could not make an ID for it. Reload the page and try again.".into()));
             return;
         };
         exchanges.write().push(AssistantExchange {
