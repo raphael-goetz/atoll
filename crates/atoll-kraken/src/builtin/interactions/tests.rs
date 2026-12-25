@@ -578,7 +578,8 @@ fn placed_figures_stay_within_their_limits() {
     let (npc, hologram) = (schema(&catalog, NPC), schema(&catalog, HOLOGRAM));
     let all = |_: &str| true;
     let place = |name: &str| json!({"place": {"kind": "map", "map": name}, "position": [0, 64, 0], "yaw": -90});
-    let board = example(GUIDE, 3);
+    let mut board = example(GUIDE, 3);
+    board["placements"][0]["yaw"] = json!(-180);
     local(&hologram, &board, &all).unwrap();
     for (path, value, refused) in [
         ("/lines", json!([]), "/lines"),

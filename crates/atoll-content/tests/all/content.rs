@@ -337,10 +337,7 @@ fn actor_geometry_stats_spawn_rules_and_text_point_to_bad_fields() {
             "/entries/4/definition/data/spawn_rules/0/max_light",
             json!(6),
         ),
-        (
-            "/entries/8/definition/data/title/0/translate",
-            json!("hello"),
-        ),
+        ("/entries/8/definition/data/title/0/text", json!("hello")),
     ];
     for (path, value) in &changes {
         *json.pointer_mut(path).unwrap() = value.clone();
