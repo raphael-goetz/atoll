@@ -602,6 +602,9 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         if pending() || applying() {
             return;
         }
+        let Some(id) = crate::support::new_key() else {
+            return;
+        };
         exchanges.write().push(AssistantExchange {
             prompt: text,
             mode: input["mode"].as_str().unwrap_or_default().to_owned(),
@@ -609,7 +612,6 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         });
         pending.set(true);
         error.set(None);
-        let id = OperationId::generate();
         let verifying = input["mode"] == "verify";
         let sender = client();
         input["turn_id"] = json!(id);

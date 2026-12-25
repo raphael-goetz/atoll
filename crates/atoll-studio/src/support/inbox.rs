@@ -124,9 +124,10 @@ fn refused(error: &ApiError) -> String {
     }
 }
 
-/// A new key for one message. The server only needs it to tell messages of
-/// one conversation apart, so the browser's random numbers are enough.
-fn new_key() -> Option<OperationId> {
+/// A new key for one message or one Tern request. The server only needs it to
+/// tell messages of one conversation, or running requests of one account,
+/// apart, so the browser's random numbers are enough.
+pub(crate) fn new_key() -> Option<OperationId> {
     #[cfg(not(target_arch = "wasm32"))]
     return Some(OperationId::generate());
     #[cfg(target_arch = "wasm32")]

@@ -8,6 +8,7 @@
 
 mod assist;
 mod inbox;
+pub(crate) use inbox::new_key;
 mod staff;
 
 use atoll_ui::{
