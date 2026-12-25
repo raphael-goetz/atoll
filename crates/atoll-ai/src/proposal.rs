@@ -13,6 +13,8 @@ use serde_json::{Map, Value};
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_NOTES: usize = 16;
 const MAX_NOTE_BYTES: usize = 512;
+const MAX_PATH_BYTES: usize = 256;
+const MAX_REASON_BYTES: usize = 1024;
 
 /// Content families Tern can draft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -48,13 +50,22 @@ pub struct Rejection {
 }
 
 impl Rejection {
-    /// Build a rejection.
+    /// Build a rejection. Both texts may quote the model's answer, for example
+    /// an unknown field name, so each is cut to a length a person can read.
     pub fn new(path: impl Into<String>, reason: impl Into<String>) -> Self {
         Self {
-            path: path.into(),
-            reason: reason.into(),
+            path: clip(path.into(), MAX_PATH_BYTES),
+            reason: clip(reason.into(), MAX_REASON_BYTES),
         }
     }
+}
+
+fn clip(mut text: String, limit: usize) -> String {
+    if text.len() > limit {
+        text.truncate(text.floor_char_boundary(limit));
+        text.push('…');
+    }
+    text
 }
 
 impl std::fmt::Display for Rejection {
@@ -239,6 +250,16 @@ impl OperationProposal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rejection_quotes_only_the_start_of_a_long_answer() {
+        let rejection = Rejection::new("/ä".repeat(9000), "ä".repeat(9000));
+        assert!(rejection.path.len() <= MAX_PATH_BYTES + 3);
+        assert!(rejection.reason.len() <= MAX_REASON_BYTES + 3);
+        assert!(rejection.path.ends_with('…') && rejection.reason.ends_with('…'));
+        let short = Rejection::new("/payload/model", "Leave out model");
+        assert_eq!(short.to_string(), "/payload/model: Leave out model");
+    }
 
     #[test]
     fn drafts_are_parsed_from_plain_or_fenced_json() {

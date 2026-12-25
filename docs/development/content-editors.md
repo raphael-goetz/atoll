@@ -172,4 +172,8 @@ for rigs and the mobs that stand on them:
 The two mob buttons appear once a mob entry is chosen, and only with the
 permission `instance.console`. Removing mobs also needs `ops.production`.
 
-A Tern draft for an item links to the item editor once it is staged.
+A Tern draft for an item links to the item editor once it is staged. A menu
+or a mob links to the entry editor, which shows and changes every field of
+the draft. The Models page has a mob only once it is published. Until then,
+choose the `.bbmodel` file there to look at the model, and use **Verify** in
+Tern to find a wrong bone, clip or reference.

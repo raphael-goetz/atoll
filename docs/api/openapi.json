@@ -4340,6 +4340,41 @@
         "title": "AssetEntry",
         "type": "object"
       },
+      "assistant.cancel.Input": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Input of `assistant.progress` and `assistant.cancel`.",
+        "properties": {
+          "turn_id": {
+            "$ref": "#/components/schemas/assistant.cancel.Input/$defs/OperationId",
+            "description": "The `turn_id` given to `assistant.turn`."
+          }
+        },
+        "required": [
+          "turn_id"
+        ],
+        "title": "TurnRef",
+        "type": "object"
+      },
+      "assistant.cancel.Output": {
+        "description": "Result of `assistant.cancel`.",
+        "properties": {
+          "cancelled": {
+            "description": "Whether such a turn was running. It then ends without a result.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "title": "Cancelled",
+        "type": "object"
+      },
       "assistant.configure.Input": {
         "$defs": {
           "Limits": {
@@ -4505,7 +4540,7 @@
           },
           "share_library": {
             "default": false,
-            "description": "Allow draft prompts to list names, hashes and kinds of library files\nfor a remote provider. Off unless set. A local provider always gets\nthe listing.",
+            "description": "Allow item drafts to list names, hashes and kinds of library files for\na remote provider, and mob drafts to name the chosen model. Off unless\nset. A local provider always gets both. The IDs of the items chosen as\ndrops of a mob are sent either way.",
             "type": "boolean"
           }
         },
@@ -4635,6 +4670,82 @@
           "limits"
         ],
         "title": "Configured",
+        "type": "object"
+      },
+      "assistant.progress.Input": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Input of `assistant.progress` and `assistant.cancel`.",
+        "properties": {
+          "turn_id": {
+            "$ref": "#/components/schemas/assistant.progress.Input/$defs/OperationId",
+            "description": "The `turn_id` given to `assistant.turn`."
+          }
+        },
+        "required": [
+          "turn_id"
+        ],
+        "title": "TurnRef",
+        "type": "object"
+      },
+      "assistant.progress.Output": {
+        "$defs": {
+          "TurnStep": {
+            "description": "What a running turn does right now.",
+            "oneOf": [
+              {
+                "const": "preparing",
+                "description": "Reading what the request needs. Nothing was sent yet.",
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waiting for the model provider.",
+                "type": "string"
+              },
+              {
+                "const": "checking",
+                "description": "Checking the answer, or in Verify mode the draft.",
+                "type": "string"
+              },
+              {
+                "const": "planning",
+                "description": "Preparing the plan a person will review.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "Where a turn of the caller stands.",
+        "properties": {
+          "round": {
+            "description": "Requests sent to the provider so far. More than one means that an\nearlier answer was refused by the checks.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.progress.Output/$defs/TurnStep"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The running step. Absent if no such turn runs, or not yet."
+          }
+        },
+        "required": [
+          "step",
+          "round"
+        ],
+        "title": "Progress",
         "type": "object"
       },
       "assistant.stage.Input": {
@@ -5074,7 +5185,7 @@
       "assistant.turn.Input": {
         "$defs": {
           "AssistantMode": {
-            "description": "Ask answers questions, Draft proposes content drafts, Operate proposes\none registry mutation. No mode applies anything.",
+            "description": "Ask answers questions, Draft proposes content drafts, Operate proposes\none registry mutation, Verify checks a draft. No mode applies anything.",
             "oneOf": [
               {
                 "const": "ask",
@@ -5090,8 +5201,21 @@
                 "const": "operate",
                 "description": "Propose one mutation the caller may perform and plan it.",
                 "type": "string"
+              },
+              {
+                "const": "verify",
+                "description": "Build the pack of a draft as a test, run the checks of a review request\non it and explain what they found.\nAsks no model, spends nothing and never plans a change.",
+                "type": "string"
               }
             ]
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "DraftKind": {
             "description": "Content families Tern can draft.",
@@ -5112,11 +5236,27 @@
                 "type": "string"
               }
             ]
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           }
         },
         "additionalProperties": false,
         "description": "Input of `assistant.turn`.",
         "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.turn.Input/$defs/DraftId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Kraken draft to check in Verify mode."
+          },
           "environment": {
             "default": null,
             "description": "Kraken environment for Draft mode, such as `dev`.",
@@ -5124,6 +5264,15 @@
               "string",
               "null"
             ]
+          },
+          "items": {
+            "default": [],
+            "description": "Released items a drafted mob may drop. Without any, it drops nothing.",
+            "items": {
+              "$ref": "#/components/schemas/assistant.turn.Input/$defs/ContentId"
+            },
+            "maxItems": 16,
+            "type": "array"
           },
           "kind": {
             "anyOf": [
@@ -5141,16 +5290,39 @@
             "$ref": "#/components/schemas/assistant.turn.Input/$defs/AssistantMode",
             "description": "What Tern may do in this turn."
           },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.turn.Input/$defs/ContentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Released `atoll.rig` entry a drafted mob stands on. Needed when the\nnetwork has more than one. The provider does not get the ID."
+          },
           "prompt": {
-            "description": "The user's request. Treated as data, never as authority.",
+            "default": "",
+            "description": "The user's request. Treated as data, never as authority. Required in\nevery mode except Verify.",
             "maxLength": 4000,
-            "minLength": 1,
             "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.turn.Input/$defs/OperationId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "ID the caller chooses for this turn, a new one each time. With it\n`assistant.progress` tells the running step and `assistant.cancel`\nends the turn."
           }
         },
         "required": [
-          "mode",
-          "prompt"
+          "mode"
         ],
         "title": "TurnInput",
         "type": "object"
@@ -5158,7 +5330,7 @@
       "assistant.turn.Output": {
         "$defs": {
           "AssistantMode": {
-            "description": "Ask answers questions, Draft proposes content drafts, Operate proposes\none registry mutation. No mode applies anything.",
+            "description": "Ask answers questions, Draft proposes content drafts, Operate proposes\none registry mutation, Verify checks a draft. No mode applies anything.",
             "oneOf": [
               {
                 "const": "ask",
@@ -5174,8 +5346,72 @@
                 "const": "operate",
                 "description": "Propose one mutation the caller may perform and plan it.",
                 "type": "string"
+              },
+              {
+                "const": "verify",
+                "description": "Build the pack of a draft as a test, run the checks of a review request\non it and explain what they found.\nAsks no model, spends nothing and never plans a change.",
+                "type": "string"
               }
             ]
+          },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "DraftFinding": {
+            "description": "One problem in a draft, as a release check reported it.",
+            "properties": {
+              "check": {
+                "description": "Operation that found it, or that refuses the draft for it.",
+                "type": "string"
+              },
+              "entry": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/assistant.turn.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Entry the finding is about, if it is about one."
+              },
+              "field": {
+                "description": "JSON Pointer of the field in the entry's payload. Empty for the whole\nentry.",
+                "type": "string"
+              },
+              "key": {
+                "description": "Key of that entry.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "message": {
+                "description": "The problem in one sentence that names the entry and the field.",
+                "type": "string"
+              },
+              "schema": {
+                "description": "Content schema of that entry.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "message",
+              "entry",
+              "key",
+              "schema",
+              "field",
+              "check"
+            ],
+            "type": "object"
+          },
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "DraftKind": {
             "description": "Content families Tern can draft.",
@@ -5196,6 +5432,39 @@
                 "type": "string"
               }
             ]
+          },
+          "DraftNote": {
+            "description": "Something the pack build adjusted. It does not stop a build or a release.",
+            "properties": {
+              "entry": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/assistant.turn.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Entry the note is about, if it is about one. It may have been released\nbefore this draft."
+              },
+              "key": {
+                "description": "Key of that entry.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "message": {
+                "description": "The note in one sentence that names the entry.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "message",
+              "entry",
+              "key"
+            ],
+            "type": "object"
           },
           "DraftProposal": {
             "additionalProperties": false,
@@ -5509,6 +5778,55 @@
               "completion_tokens"
             ],
             "type": "object"
+          },
+          "Verification": {
+            "description": "What the test build of the pack and the checks of a review request say about\na draft.",
+            "properties": {
+              "checks": {
+                "description": "Operations that ran.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "draft_id": {
+                "$ref": "#/components/schemas/assistant.turn.Output/$defs/DraftId",
+                "description": "Draft that was checked."
+              },
+              "edit_version": {
+                "description": "Edit version that was checked. A later edit needs a new check.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "findings": {
+                "description": "Problems found. Empty if the draft passed every check.",
+                "items": {
+                  "$ref": "#/components/schemas/assistant.turn.Output/$defs/DraftFinding"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "Name of that draft.",
+                "type": "string"
+              },
+              "notes": {
+                "description": "Warnings of a pack build that succeeded. They are no problems.",
+                "items": {
+                  "$ref": "#/components/schemas/assistant.turn.Output/$defs/DraftNote"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "draft_id",
+              "name",
+              "edit_version",
+              "checks",
+              "findings",
+              "notes"
+            ],
+            "type": "object"
           }
         },
         "description": "Result of one turn. Nothing in it has been applied.",
@@ -5555,7 +5873,7 @@
                 "type": "null"
               }
             ],
-            "description": "Plan for the next step: opening the draft or the proposed mutation."
+            "description": "Plan for the next step: opening the draft or the proposed mutation.\nNever present in Verify mode."
           },
           "provider": {
             "$ref": "#/components/schemas/assistant.turn.Output/$defs/ProviderSettings",
@@ -5583,6 +5901,17 @@
           "usage": {
             "$ref": "#/components/schemas/assistant.turn.Output/$defs/Ledger",
             "description": "Usage after this turn."
+          },
+          "verification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/assistant.turn.Output/$defs/Verification"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Findings in Verify mode. They come from the checks, not from a model."
           }
         },
         "required": [
@@ -5591,6 +5920,7 @@
           "answer",
           "draft",
           "operation",
+          "verification",
           "planned",
           "steps",
           "usage",
@@ -88957,6 +89287,92 @@
         "x-version": 1
       }
     },
+    "/v1/operations/assistant.cancel": {
+      "post": {
+        "description": "Only the caller's own turns, by the turn_id given to assistant.turn. The turn returns no draft and no plan. A request that the provider may have accepted stays charged. Stored content does not change.",
+        "operationId": "assistant.cancel",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/assistant.cancel.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/assistant.cancel.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "End a running assistant turn without a result",
+        "x-capability": "assistant.use",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/assistant.configure": {
       "post": {
         "description": "Configures a remote OpenAI-compatible provider with an operator key, or a local OpenAI-compatible server without a key, together with the token and cost limits. The key is sealed on this node and never returned. A cost budget of zero keeps remote providers disabled.",
@@ -89087,9 +89503,95 @@
         "x-version": 1
       }
     },
+    "/v1/operations/assistant.progress": {
+      "post": {
+        "description": "Only the caller's own turns, by the turn_id given to assistant.turn.",
+        "operationId": "assistant.progress",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/assistant.progress.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/assistant.progress.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Tell which step a running assistant turn is in",
+        "x-capability": "assistant.use",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/assistant.stage": {
       "post": {
-        "description": "Validates the proposal again, including any edits, and plans kraken.draft.add on the caller's draft. Calls no model. The plan carries an approval token and is applied by the caller.",
+        "description": "Validates the proposal again, including any edits, and plans kraken.draft.add on the caller's draft. An entry it refers to must be released or staged in the same draft. Calls no model. The plan carries an approval token and is applied by the caller.",
         "operationId": "assistant.stage",
         "parameters": [
           {
@@ -89341,7 +89843,7 @@
     },
     "/v1/operations/assistant.turn": {
       "post": {
-        "description": "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.",
+        "description": "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Verify builds the pack of a draft as a test, runs the checks of a review request on it and returns what they found; it asks no model and changes nothing. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.",
         "operationId": "assistant.turn",
         "parameters": [
           {

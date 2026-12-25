@@ -19,6 +19,7 @@ use dioxus::{prelude::*, router::Navigator};
 use serde_json::json;
 
 use crate::{Route, workspace::Session};
+pub(super) use api::collect;
 pub(super) use editor::use_guard;
 
 /// Every network starts with these. `environment.create` adds more.

@@ -13,9 +13,9 @@
 //! the database. No operation returns it.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     net::IpAddr,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -24,9 +24,11 @@ use atoll_ai::{
     OpenAiCompatible, OperationProposal, Pricing, ProviderKind, ProviderSettings, Rejection,
     Reservation, Role, Step, StepResult, TurnError, Usage,
 };
-use atoll_kraken::{Dependency, Kraken, ListFilter, Schema, builtin};
+use atoll_kraken::{
+    DraftId, Kraken, ListFilter, ReleaseKind, Schema, builtin, operations::DiffTarget,
+};
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, ContentId, ErrorCode, Impact};
+use atoll_types::{ApiError, ContentId, ErrorCode, Impact, OperationId, PlanId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,6 +50,8 @@ pub const MANAGE: &str = "assistant.manage";
 const PRIVATE: &str = "assistant.private";
 /// Agent surface recorded on every plan and dry-run Tern issues.
 pub const SURFACE: &str = "assistant";
+/// Read every second while a turn runs, so successful calls are not audited.
+pub(crate) const PROGRESS: &str = "assistant.progress";
 const KEY_FILE: &str = "assistant.key";
 const MAX_PROMPT: usize = 4000;
 /// Time budget of one `assistant.turn`, long enough for a slow local model.
@@ -168,7 +172,7 @@ fn scope(ctx: &Context) -> Result<(String, Store), ApiError> {
 }
 
 /// Ask answers questions, Draft proposes content drafts, Operate proposes
-/// one registry mutation. No mode applies anything.
+/// one registry mutation, Verify checks a draft. No mode applies anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AssistantMode {
@@ -178,6 +182,10 @@ pub enum AssistantMode {
     Draft,
     /// Propose one mutation the caller may perform and plan it.
     Operate,
+    /// Build the pack of a draft as a test, run the checks of a review request
+    /// on it and explain what they found.
+    /// Asks no model, spends nothing and never plans a change.
+    Verify,
 }
 
 /// Input of `assistant.status`.
@@ -290,9 +298,10 @@ pub struct ConfigureInput {
     /// scheme, host and port of the endpoint stay the same.
     #[serde(default)]
     pub keep_key: bool,
-    /// Allow draft prompts to list names, hashes and kinds of library files
-    /// for a remote provider. Off unless set. A local provider always gets
-    /// the listing.
+    /// Allow item drafts to list names, hashes and kinds of library files for
+    /// a remote provider, and mob drafts to name the chosen model. Off unless
+    /// set. A local provider always gets both. The IDs of the items chosen as
+    /// drops of a mob are sent either way.
     #[serde(default)]
     pub share_library: bool,
     /// Prices for reservations. Ignored for local providers.
@@ -467,7 +476,7 @@ impl Mutation for Configure {
             && provider.kind == ProviderKind::Remote
         {
             warnings.push(format!(
-                "Prompts, Tern's instructions, the content schema of a draft and earlier answers of the same turn will be sent to {}",
+                "Prompts, Tern's instructions, the content schema of a draft, the IDs of the items chosen as drops of a mob and earlier answers of the same turn will be sent to {}",
                 provider
                     .validate()
                     .ok()
@@ -475,7 +484,7 @@ impl Mutation for Configure {
                     .unwrap_or_default()
             ));
             warnings.push(if input.share_library {
-                format!("Item drafts also send the names, hashes and kinds of up to {ASSET_ROWS} files of the asset library")
+                format!("Item drafts also send the names, hashes and kinds of up to {ASSET_ROWS} files of the asset library, and mob drafts the name of the chosen model")
             } else {
                 "File names of the asset library are not sent".into()
             });
@@ -669,6 +678,186 @@ impl Meter for StoreMeter {
     }
 }
 
+/// Charges the open request of a turn that ends early, because it was
+/// cancelled, ran out of time or its caller went away: the provider may have
+/// accepted it and reports no usage, so the reservation stays charged as
+/// uncertain. Tern and moderation assist share this rule.
+pub(crate) struct Held<'a> {
+    meter: &'a StoreMeter,
+    open: Mutex<Option<Reservation>>,
+}
+
+impl<'a> Held<'a> {
+    pub(crate) fn new(meter: &'a StoreMeter) -> Self {
+        Self {
+            meter,
+            open: Mutex::new(None),
+        }
+    }
+
+    fn open(&self) -> MutexGuard<'_, Option<Reservation>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn spent(&self, estimate: Estimate) -> bool {
+        self.meter.spent(estimate)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Some(reservation) = self.open().take()
+            && self.meter.settle(reservation, None).is_err()
+        {
+            tracing::warn!("the reservation of an ended model request could not be settled");
+        }
+    }
+}
+
+impl Meter for Held<'_> {
+    fn reserve(&self, estimate: Estimate) -> Result<Reservation, MeterError> {
+        let reservation = self.meter.reserve(estimate)?;
+        *self.open() = Some(reservation);
+        Ok(reservation)
+    }
+    fn settle(&self, reservation: Reservation, usage: Option<Usage>) -> Result<(), MeterError> {
+        self.open().take();
+        self.meter.settle(reservation, usage)
+    }
+    fn release(&self, reservation: Reservation) -> Result<(), MeterError> {
+        self.open().take();
+        self.meter.release(reservation)
+    }
+}
+
+/// What a running turn does right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStep {
+    /// Reading what the request needs. Nothing was sent yet.
+    Preparing,
+    /// Waiting for the model provider.
+    Asking,
+    /// Checking the answer, or in Verify mode the draft.
+    Checking,
+    /// Preparing the plan a person will review.
+    Planning,
+}
+
+/// One running turn, while its caller waits for the answer.
+struct Running {
+    /// The step and the number of requests sent so far.
+    state: Mutex<(TurnStep, u32)>,
+    cancelled: tokio::sync::watch::Sender<bool>,
+}
+
+impl Running {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new((TurnStep::Preparing, 0)),
+            cancelled: tokio::sync::watch::Sender::new(false),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, (TurnStep, u32)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn enter(&self, step: TurnStep) {
+        self.state().0 = step;
+    }
+
+    /// Returns once somebody cancelled this turn. Never while it plans: the
+    /// worker would store its plan anyway, and only the finished turn knows
+    /// which plan to delete.
+    async fn cancelled(&self) {
+        let mut seen = self.cancelled.subscribe();
+        // The sender lives as long as this turn.
+        let gone = seen.wait_for(|cancelled| *cancelled).await.is_err();
+        if gone || self.state().0 == TurnStep::Planning {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Network, principal and the ID the caller chose for the turn.
+type TurnKey = (String, String, OperationId);
+
+/// Turns that run in this process. Only the principal that started a turn can
+/// see or cancel it. Nothing here outlives the request of the turn.
+#[derive(Default)]
+pub(crate) struct Turns(Mutex<HashMap<TurnKey, Arc<Running>>>);
+
+impl Turns {
+    fn all(&self) -> MutexGuard<'_, HashMap<TurnKey, Arc<Running>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn find(&self, ctx: &Context, id: OperationId) -> Result<Option<Arc<Running>>, ApiError> {
+        Ok(self.all().get(&turn_key(ctx, id)?).cloned())
+    }
+
+    fn start(&self, ctx: &Context, id: OperationId) -> Result<Listed<'_>, ApiError> {
+        let key = turn_key(ctx, id)?;
+        let running = Arc::new(Running::new());
+        match self.all().entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(_) => Err(ApiError::new(
+                ErrorCode::Conflict,
+                "A turn with this ID is already running",
+            )),
+            std::collections::hash_map::Entry::Vacant(free) => {
+                free.insert(running.clone());
+                Ok(Listed {
+                    turns: self,
+                    key,
+                    running,
+                })
+            }
+        }
+    }
+}
+
+fn turn_key(ctx: &Context, id: OperationId) -> Result<TurnKey, ApiError> {
+    let network = kraken::network(ctx)?.to_string();
+    Ok((network, ctx.principal.id.clone(), id))
+}
+
+/// Takes a turn off the list when it ends, however it ends.
+struct Listed<'a> {
+    turns: &'a Turns,
+    key: TurnKey,
+    running: Arc<Running>,
+}
+
+impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+        self.turns.all().remove(&self.key);
+    }
+}
+
+/// Follows the requests of one turn: a reservation comes before each request
+/// and its settlement after each answer.
+struct Followed<'a> {
+    held: Held<'a>,
+    running: &'a Running,
+}
+
+impl Meter for Followed<'_> {
+    fn reserve(&self, estimate: Estimate) -> Result<Reservation, MeterError> {
+        let reservation = self.held.reserve(estimate)?;
+        let mut state = self.running.state();
+        *state = (TurnStep::Asking, state.1 + 1);
+        Ok(reservation)
+    }
+    fn settle(&self, reservation: Reservation, usage: Option<Usage>) -> Result<(), MeterError> {
+        self.running.enter(TurnStep::Checking);
+        self.held.settle(reservation, usage)
+    }
+    fn release(&self, reservation: Reservation) -> Result<(), MeterError> {
+        self.held.release(reservation)
+    }
+}
+
 /// Longest wait for the address of a provider.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -719,8 +908,10 @@ pub(crate) async fn connect(
 pub struct TurnInput {
     /// What Tern may do in this turn.
     pub mode: AssistantMode,
-    /// The user's request. Treated as data, never as authority.
-    #[schemars(length(min = 1, max = 4000))]
+    /// The user's request. Treated as data, never as authority. Required in
+    /// every mode except Verify.
+    #[serde(default)]
+    #[schemars(length(max = 4000))]
     pub prompt: String,
     /// Content family for Draft mode.
     #[serde(default)]
@@ -728,6 +919,70 @@ pub struct TurnInput {
     /// Kraken environment for Draft mode, such as `dev`.
     #[serde(default)]
     pub environment: Option<String>,
+    /// Released `atoll.rig` entry a drafted mob stands on. Needed when the
+    /// network has more than one. The provider does not get the ID.
+    #[serde(default)]
+    pub model: Option<ContentId>,
+    /// Released items a drafted mob may drop. Without any, it drops nothing.
+    #[serde(default)]
+    #[schemars(length(max = 16))]
+    pub items: Vec<ContentId>,
+    /// Kraken draft to check in Verify mode.
+    #[serde(default)]
+    pub draft_id: Option<DraftId>,
+    /// ID the caller chooses for this turn, a new one each time. With it
+    /// `assistant.progress` tells the running step and `assistant.cancel`
+    /// ends the turn.
+    #[serde(default)]
+    pub turn_id: Option<OperationId>,
+}
+
+/// One problem in a draft, as a release check reported it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DraftFinding {
+    /// The problem in one sentence that names the entry and the field.
+    pub message: String,
+    /// Entry the finding is about, if it is about one.
+    pub entry: Option<ContentId>,
+    /// Key of that entry.
+    pub key: Option<String>,
+    /// Content schema of that entry.
+    pub schema: Option<String>,
+    /// JSON Pointer of the field in the entry's payload. Empty for the whole
+    /// entry.
+    pub field: String,
+    /// Operation that found it, or that refuses the draft for it.
+    pub check: String,
+}
+
+/// Something the pack build adjusted. It does not stop a build or a release.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DraftNote {
+    /// The note in one sentence that names the entry.
+    pub message: String,
+    /// Entry the note is about, if it is about one. It may have been released
+    /// before this draft.
+    pub entry: Option<ContentId>,
+    /// Key of that entry.
+    pub key: Option<String>,
+}
+
+/// What the test build of the pack and the checks of a review request say about
+/// a draft.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Verification {
+    /// Draft that was checked.
+    pub draft_id: DraftId,
+    /// Name of that draft.
+    pub name: String,
+    /// Edit version that was checked. A later edit needs a new check.
+    pub edit_version: u64,
+    /// Operations that ran.
+    pub checks: Vec<String>,
+    /// Problems found. Empty if the draft passed every check.
+    pub findings: Vec<DraftFinding>,
+    /// Warnings of a pack build that succeeded. They are no problems.
+    pub notes: Vec<DraftNote>,
 }
 
 /// A plan issued by Tern for the caller to review and apply.
@@ -754,7 +1009,10 @@ pub struct Turn {
     pub draft: Option<DraftProposal>,
     /// Validated operation proposal in Operate mode.
     pub operation: Option<OperationProposal>,
+    /// Findings in Verify mode. They come from the checks, not from a model.
+    pub verification: Option<Verification>,
     /// Plan for the next step: opening the draft or the proposed mutation.
+    /// Never present in Verify mode.
     pub planned: Option<Planned>,
     /// Model rounds, without prompt or answer text.
     pub steps: Vec<Step>,
@@ -775,38 +1033,38 @@ pub fn draft_schema(kind: DraftKind) -> (&'static str, u32) {
     }
 }
 
+/// The schema a model answers with. [MobBrief::complete] adds a mob's model.
 fn payload_schema(kind: DraftKind) -> Value {
     let schema = match kind {
         DraftKind::Item => schemars::schema_for!(atoll_content::Item),
         DraftKind::Mob => schemars::schema_for!(atoll_content::Mob),
         DraftKind::Menu => schemars::schema_for!(builtin::Menu),
     };
-    schema.into()
+    let mut schema = Value::from(schema);
+    if kind == DraftKind::Mob {
+        if let Some(fields) = schema["properties"].as_object_mut() {
+            fields.remove("model");
+        }
+        if let Some(required) = schema["required"].as_array_mut() {
+            required.retain(|field| field != "model");
+        }
+    }
+    schema
 }
 
-fn decode<T: serde::de::DeserializeOwned>(payload: &Value) -> Result<(), Rejection> {
-    serde_path_to_error::deserialize::<_, T>(payload)
-        .map(|_| ())
-        .map_err(|error| {
-            let path = error.path().to_string();
-            let path = if path == "." {
-                "/payload".to_owned()
-            } else {
-                format!("/payload/{}", path.replace('.', "/"))
-            };
-            Rejection::new(path, error.into_inner().to_string())
-        })
-}
-
-/// Parse a model answer and check its payload against the content type.
-pub fn validate_draft(
-    kind: DraftKind,
-    answer: &str,
-    models: &LibraryModels,
-) -> Result<DraftProposal, Rejection> {
-    let draft = DraftProposal::parse(kind, answer)?;
-    check_payload(&draft, models)?;
-    Ok(draft)
+fn decode<T: serde::de::DeserializeOwned>(payload: &Value) -> Result<T, Rejection> {
+    use serde_path_to_error::Segment;
+    serde_path_to_error::deserialize(payload).map_err(|error| {
+        let mut path = "/payload".to_owned();
+        for segment in error.path() {
+            match segment {
+                Segment::Seq { index } => path.push_str(&format!("/{index}")),
+                Segment::Map { key } => path.push_str(&format!("/{key}")),
+                Segment::Enum { .. } | Segment::Unknown => {}
+            }
+        }
+        Rejection::new(path, error.into_inner().to_string())
+    })
 }
 
 fn check_payload(draft: &DraftProposal, models: &LibraryModels) -> Result<(), Rejection> {
@@ -817,9 +1075,19 @@ fn check_payload(draft: &DraftProposal, models: &LibraryModels) -> Result<(), Re
             "/payload/model",
             "Leave out model, or use the exact path and hash of a model in the network's asset library",
         )),
-        DraftKind::Item => decode::<atoll_content::Item>(&draft.payload),
-        DraftKind::Mob => decode::<atoll_content::Mob>(&draft.payload),
-        DraftKind::Menu => decode::<builtin::Menu>(&draft.payload),
+        DraftKind::Item => decode::<atoll_content::Item>(&draft.payload).map(drop),
+        DraftKind::Mob => {
+            let mob: atoll_content::Mob = decode(&draft.payload)?;
+            let mut problems = mob.analyze().1.into_iter();
+            match problems.find(|p| p.severity == atoll_content::Severity::Error) {
+                Some(problem) => Err(Rejection::new(
+                    format!("/payload{}", problem.path),
+                    problem.message,
+                )),
+                None => Ok(()),
+            }
+        }
+        DraftKind::Menu => decode::<builtin::Menu>(&draft.payload).map(drop),
     }
 }
 
@@ -866,29 +1134,18 @@ fn is_live(cms: &Kraken, id: ContentId, family: &str) -> bool {
         .is_ok_and(|row| row.is_some_and(|row| !row.tombstone && row.schema == family))
 }
 
-/// Check what only this network can answer: the actions in its stored schema
-/// and the entries a draft refers to. Staging refuses the same mistakes, but
-/// by then the model has been paid and can no longer repair them.
+/// A problem that Kraken found in a payload, as a rejection of the proposal.
+fn rejection(error: &ApiError) -> Rejection {
+    let path = error.details["path"].as_str().unwrap_or_default();
+    Rejection::new(format!("/payload{path}"), error.message.as_str())
+}
+
+/// Check a proposal with the rules of `kraken.draft.add` and that every entry
+/// it names is released, while the model can still repair it.
 fn check_stored(cms: &Kraken, stored: &Schema, draft: &DraftProposal) -> Result<(), Rejection> {
-    let edges = match draft.kind {
-        DraftKind::Item => Vec::new(),
-        DraftKind::Mob => {
-            let mob: atoll_content::Mob = serde_json::from_value(draft.payload.clone())
-                .map_err(|error| Rejection::new("/payload", error.to_string()))?;
-            vec![Dependency {
-                id: mob.model,
-                schema: RIG.into(),
-                path: "/model".into(),
-            }]
-        }
-        // [draftable] and the plan for kraken.draft.add prove both grants.
-        DraftKind::Menu => {
-            let allows = |grant: &str| matches!(grant, kraken::EDIT | kraken::READ);
-            builtin::validation::check_unpinned(stored, &draft.payload, &allows).map_err(
-                |problem| Rejection::new(format!("/payload{}", problem.path), problem.message),
-            )?
-        }
-    };
+    let edges = cms
+        .check_entry(stored, &draft.payload)
+        .map_err(|error| rejection(&error))?;
     match edges.iter().find(|e| !is_live(cms, e.id, &e.schema)) {
         Some(edge) => Err(Rejection::new(
             format!("/payload{}", edge.path),
@@ -901,18 +1158,134 @@ fn check_stored(cms: &Kraken, stored: &Schema, draft: &DraftProposal) -> Result<
     }
 }
 
-/// Tell the model which entries it may refer to. A local provider gets a list.
+/// What the person chose for a mob. Tern never picks a model on its own.
+struct MobBrief {
+    model: ContentId,
+    name: String,
+    items: Vec<(ContentId, String)>,
+}
+
+impl MobBrief {
+    fn new(cms: &Kraken, input: &TurnInput) -> Result<Self, ApiError> {
+        let name = |id: ContentId, family: &str| {
+            let row = cms.get(id, None)?;
+            Ok::<_, ApiError>(
+                row.filter(|row| !row.tombstone && row.schema == family)
+                    .map(|row| row.key.to_string()),
+            )
+        };
+        let model = match input.model {
+            Some(id) => id,
+            None => {
+                let rigs = cms.list(&ListFilter::Schema(RIG.into()), 2, None)?;
+                match rigs.items.as_slice() {
+                    [only] => only.id,
+                    _ => {
+                        return Err(invalid(
+                            "/model",
+                            "This network has several rigged models. Choose the one this mob stands on",
+                        ));
+                    }
+                }
+            }
+        };
+        let model_name = name(model, RIG)?.ok_or_else(|| {
+            invalid(
+                "/model",
+                "Choose a released rigged model entry (atoll.rig) of this network",
+            )
+        })?;
+        if input.items.len() > atoll_content::MAX_DROPS {
+            return Err(invalid("/items", "Choose at most 16 items"));
+        }
+        let mut items = Vec::new();
+        for (index, id) in input.items.iter().enumerate() {
+            let key = name(*id, builtin::ITEM)?.ok_or_else(|| {
+                invalid(
+                    &format!("/items/{index}"),
+                    "Choose a released item of this network",
+                )
+            })?;
+            items.push((*id, key));
+        }
+        Ok(Self {
+            model,
+            name: model_name,
+            items,
+        })
+    }
+
+    /// `named` allows the name of the model, `local` the names of the items.
+    fn context(&self, named: bool, local: bool) -> String {
+        let mut text = String::from(" The person chose the rigged model");
+        if named {
+            text.push_str(&format!(" {}", self.name));
+        }
+        text.push_str(". Leave out the field model, Atoll fills it in. Leave out bone in hitboxes and leave out animations, unless the brief names the bone or clip exactly. Add spawn_rules only if the brief asks for natural spawning.");
+        if self.items.is_empty() {
+            text.push_str(" Leave out drops, because no items were chosen.");
+            return text;
+        }
+        text.push_str(" Drops may use only these item IDs:");
+        for (id, key) in &self.items {
+            text.push_str(&format!("\n- {id}"));
+            if local {
+                text.push_str(&format!(" {key}"));
+            }
+        }
+        text
+    }
+
+    /// Fill in the chosen model and refuse what the person did not provide.
+    fn complete(&self, draft: &mut DraftProposal, prompt: &str) -> Result<(), Rejection> {
+        let chosen = json!(self.model);
+        if let Some(payload) = draft.payload.as_object_mut()
+            && *payload.entry("model").or_insert_with(|| chosen.clone()) != chosen
+        {
+            return Err(Rejection::new(
+                "/payload/model",
+                "Leave out model. The person has chosen it",
+            ));
+        }
+        let mob: atoll_content::Mob = decode(&draft.payload)?;
+        let bones = mob.hitboxes.iter().enumerate().filter_map(|(i, hitbox)| {
+            Some((format!("hitboxes/{i}/bone"), hitbox.bone.as_deref()?))
+        });
+        let clips = mob
+            .animations
+            .named()
+            .map(|(field, clip)| (format!("animations/{field}"), clip));
+        if let Some((path, _)) = bones.chain(clips).find(|(_, name)| !mentions(prompt, name)) {
+            return Err(Rejection::new(
+                format!("/payload/{path}"),
+                "Leave this out. The brief does not give this name, and only the pack build would find a wrong one",
+            ));
+        }
+        let chosen = |id: ContentId| self.items.iter().any(|(item, _)| *item == id);
+        match mob.drops.iter().position(|drop| !chosen(drop.item)) {
+            Some(index) => Err(Rejection::new(
+                format!("/payload/drops/{index}/item"),
+                "Use the ID of an item the person chose, or leave out this drop",
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Does the brief contain exactly this name, not as a part of a longer word?
+fn mentions(prompt: &str, name: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    !name.trim().is_empty()
+        && prompt.match_indices(name).any(|(at, _)| {
+            !prompt[..at].ends_with(part) && !prompt[at + name.len()..].starts_with(part)
+        })
+}
+
+/// Tell the model which items a menu may show. A local provider gets a list.
 /// A remote one learns only the IDs the author wrote, so a prompt without one
 /// is refused before anything is sent.
-fn entry_context(
-    cms: &Kraken,
-    kind: DraftKind,
-    prompt: &str,
-    local: bool,
-) -> Result<String, ApiError> {
-    let Some(family) = needed_family(kind) else {
-        return Ok(String::new());
-    };
+fn menu_context(cms: &Kraken, prompt: &str, local: bool) -> Result<String, ApiError> {
+    let family = builtin::ITEM;
     if !local {
         let named = prompt
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -925,14 +1298,7 @@ fn entry_context(
         } else {
             Err(invalid(
                 "/prompt",
-                match kind {
-                    DraftKind::Mob => {
-                        "A remote provider is not told which models this network has. Write the ID of the rigged model entry in your prompt"
-                    }
-                    _ => {
-                        "A remote provider is not told which items this network has. Write the ID of every item the menu shows in your prompt. It starts with cnt_ and is in the address of the item's editor page"
-                    }
-                },
+                "A remote provider is not told which items this network has. Write the ID of every item the menu shows in your prompt. It starts with cnt_ and is in the address of the item's editor page",
             ))
         };
     }
@@ -1170,7 +1536,7 @@ fn draftable(
             }
             let mut error = unavailable(match kind {
                 DraftKind::Mob => {
-                    "A mob needs a rigged model entry (atoll.rig), and this network has none. Upload the .bbmodel file to the asset library, add an atoll.rig entry that names it with kraken.draft.add, then ask for the mob again. The file in the library alone is not enough"
+                    "A mob needs a rigged model entry (atoll.rig), and this network has none. Upload the .bbmodel file to the asset library, add an atoll.rig entry that names it to a draft, have it released, then ask for the mob again. The file in the library alone is not enough"
                 }
                 _ => {
                     "A menu shows items as icons, and this network has no released item yet. Draft an item, have it released, then ask for the menu again"
@@ -1185,6 +1551,217 @@ fn draftable(
     Err(error)
 }
 
+/// Operations a Verify turn may call, all of them reads: the pack build of
+/// the draft and what `kraken.review.request` checks before it submits.
+const CHECKS: [&str; 2] = ["pack.check", "kraken.draft.validate"];
+
+/// Call one of [CHECKS] as the caller. Anything else is refused, so a Verify
+/// turn cannot change or plan anything.
+async fn look(
+    host: &AssistantHost,
+    ctx: &Context,
+    operation: &str,
+    input: Value,
+) -> Result<Value, ApiError> {
+    let read = host
+        .registry
+        .descriptor(operation)
+        .is_some_and(|descriptor| descriptor.risk == Risk::Read);
+    if !read || !CHECKS.contains(&operation) {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "A check may not change anything",
+        ));
+    }
+    let call = Call {
+        input,
+        mode: Mode::DryRun,
+        plan_id: None,
+    };
+    host.registry
+        .dispatch(&delegated(ctx), operation, call)
+        .await
+}
+
+/// The field inside a payload for a pointer into the compiled content set.
+fn field_of(path: &str) -> &str {
+    let inside = path
+        .strip_prefix("/entries/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(_, rest)| rest);
+    match inside {
+        Some(rest) => rest.strip_prefix("definition/data").unwrap_or_default(),
+        None => path,
+    }
+}
+
+/// Did the other check already report this field? Both see the same broken
+/// reference. Two problems that one check found in a field are two problems.
+fn repeated(known: &[DraftFinding], check: &str, entry: Option<ContentId>, field: &str) -> bool {
+    let same = |f: &DraftFinding| f.entry == entry && f.field == field && f.check != check;
+    entry.is_some() && known.iter().any(same)
+}
+
+/// Run every check on a draft. A refused check is a finding if the draft is
+/// at fault, and an error of the turn otherwise.
+async fn verify(
+    host: &AssistantHost,
+    ctx: &Context,
+    store: &Store,
+    draft_id: DraftId,
+) -> Result<Verification, ApiError> {
+    if !ctx.principal.allows(kraken::READ) {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Your role may not read content drafts",
+        ));
+    }
+    let cms = kraken::service(ctx)?;
+    let draft = cms.draft(draft_id)?;
+    let version = draft.edit_version;
+    // (check, entry, path, message)
+    let mut problems: Vec<(&str, Option<ContentId>, String, String)> = Vec::new();
+    let mut warnings: Vec<(Option<ContentId>, String)> = Vec::new();
+    if draft.kind == ReleaseKind::Changes && draft.changes.is_empty() {
+        let message = "It has no changes yet, so nobody can review it";
+        problems.push(("kraken.review.request", None, String::new(), message.into()));
+    }
+    for check in CHECKS {
+        let input = match check {
+            "pack.check" => json!({"source": {"draft": draft_id}}),
+            _ => json!({"draft_id": draft_id, "expected": version}),
+        };
+        let entry = |value: &Value| serde_json::from_value(value.clone()).ok().flatten();
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        match look(host, ctx, check, input).await {
+            Ok(output) => {
+                // Only a pack that was built has a summary. What is listed
+                // next to it did not stop the build.
+                let built = !output["summary"].is_null();
+                for row in output["diagnostics"].as_array().into_iter().flatten() {
+                    let (id, message) = (entry(&row["entry"]), text(&row["message"]));
+                    if built {
+                        warnings.push((id, message));
+                    } else {
+                        problems.push((check, id, text(&row["path"]), message));
+                    }
+                }
+            }
+            Err(error) if matches!(error.code, ErrorCode::InvalidInput | ErrorCode::Conflict) => {
+                let details = &error.details;
+                let (id, path) = (entry(&details["id"]), text(&details["path"]));
+                problems.push((check, id, path, error.message));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if cms.draft(draft_id)?.edit_version != version {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "The draft changed during the check. Check it again",
+        ));
+    }
+    let entries = store
+        .read(|tx| Ok(cms.pack_snapshot(tx, DiffTarget::Draft(draft_id))))?
+        .map(|snapshot| snapshot.entries)
+        .unwrap_or_default();
+    // A check names an entry that is not there. The mistake is in the entry
+    // that refers to it.
+    for (_, entry, path, message) in &mut problems {
+        let Some(missing) = entry.filter(|id| !entries.contains_key(id)) else {
+            continue;
+        };
+        let origin = entries.values().find_map(|row| {
+            let edge = row.dependencies.iter().find(|edge| edge.id == missing)?;
+            Some((row.id, edge))
+        });
+        if let Some((id, edge)) = origin {
+            (*entry, *path) = (Some(id), edge.path.clone());
+            // The pack check looks at the release this draft was opened on. A
+            // review request takes the current version of what is not in it.
+            *message = if draft.changes.get(&missing) == Some(&None) {
+                format!("This draft removes entry {missing}, which is still needed here")
+            } else if is_live(&cms, missing, &edge.schema) {
+                format!(
+                    "Entry {missing} was released after this draft was opened, or only in another environment. A review request uses its current version. The pack check could not include it, so bones and clips were not checked"
+                )
+            } else {
+                format!(
+                    "Entry {missing} is neither released in this environment nor part of this draft"
+                )
+            };
+        }
+    }
+    // The entry's key and how a sentence about it starts.
+    let named = |entry: Option<ContentId>, other: &str| {
+        let key = entry
+            .and_then(|id| entries.get(&id))
+            .map(|row| row.key.to_string());
+        let subject = match (&key, entry) {
+            (Some(key), _) => key.clone(),
+            (None, Some(id)) => id.to_string(),
+            (None, None) => other.to_owned(),
+        };
+        (key, subject)
+    };
+    let mut findings: Vec<DraftFinding> = Vec::new();
+    for (check, entry, path, message) in problems {
+        let field = field_of(&path).to_owned();
+        if repeated(&findings, check, entry, &field) {
+            continue;
+        }
+        let (key, subject) = named(entry, "The draft");
+        let place = match field.is_empty() {
+            true => subject,
+            false => format!("{subject}, field {field}"),
+        };
+        let message = message.trim_end_matches('.');
+        findings.push(DraftFinding {
+            message: format!("{place}: {message}."),
+            entry,
+            key,
+            schema: entry
+                .and_then(|id| entries.get(&id))
+                .map(|row| row.schema.clone()),
+            field,
+            check: check.to_owned(),
+        });
+    }
+    let mut notes: Vec<DraftNote> = Vec::new();
+    for (entry, message) in warnings {
+        let (key, subject) = named(entry, "The pack");
+        let note = DraftNote {
+            message: format!("{subject}: {}.", message.trim_end_matches('.')),
+            entry,
+            key,
+        };
+        // One model can have the same adjustment at many of its cubes.
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    Ok(Verification {
+        draft_id,
+        name: draft.name,
+        edit_version: version,
+        checks: CHECKS.map(str::to_owned).to_vec(),
+        findings,
+        notes,
+    })
+}
+
+/// Delete the plan of a cancelled turn. If that fails, the plan expires.
+async fn forget(ctx: &Context, planned: &Planned) {
+    let Ok(id) = serde_json::from_value::<PlanId>(planned.plan["plan_id"].clone()) else {
+        return;
+    };
+    let ctx = ctx.clone();
+    let deleted = tokio::task::spawn_blocking(move || crate::discard_plan(&ctx, id)).await;
+    if !matches!(deleted, Ok(Ok(()))) {
+        tracing::warn!("the plan of a cancelled turn could not be deleted");
+    }
+}
+
 struct TakeTurn;
 
 impl Operation for TakeTurn {
@@ -1193,7 +1770,7 @@ impl Operation for TakeTurn {
     const NAME: &'static str = "assistant.turn";
     const SUMMARY: &'static str =
         "Ask the assistant, draft content or prepare a plan from a prompt";
-    const DESCRIPTION: &'static str = "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.";
+    const DESCRIPTION: &'static str = "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Verify builds the pack of a draft as a test, runs the checks of a review request on it and returns what they found; it asks no model and changes nothing. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.";
     const CAPABILITY: &'static str = USE;
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = false;
@@ -1202,14 +1779,148 @@ impl Operation for TakeTurn {
 impl ReadOperation for TakeTurn {
     async fn execute(&self, ctx: &Context, input: TurnInput) -> Result<Turn, ApiError> {
         let host = ctx.service::<AssistantHost>()?.clone();
+        let Some(id) = input.turn_id else {
+            return self.take(&host, ctx, input, &Running::new()).await;
+        };
+        let turns = host.registry.turns();
+        let listed = turns.start(ctx, id)?;
+        let running = &listed.running;
+        let outcome = tokio::select! {
+            // An answer that is there is settled with its real usage, even if
+            // the turn was cancelled meanwhile.
+            biased;
+            outcome = self.take(&host, ctx, input, running) => Some(outcome),
+            () = running.cancelled() => None,
+        };
+        let cancelled = *running.cancelled.borrow();
+        match outcome {
+            Some(outcome) if !cancelled => outcome,
+            // Whatever the turn still produced is thrown away. Its plan would
+            // wait in the reviewers' list, although nobody has its token.
+            thrown => {
+                if let Some(Ok(turn)) = thrown
+                    && let Some(planned) = turn.planned
+                {
+                    forget(ctx, &planned).await;
+                }
+                Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "You cancelled this request. Nothing was staged",
+                ))
+            }
+        }
+    }
+}
+
+/// Input of `assistant.progress` and `assistant.cancel`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TurnRef {
+    /// The `turn_id` given to `assistant.turn`.
+    pub turn_id: OperationId,
+}
+
+/// Where a turn of the caller stands.
+#[derive(Serialize, JsonSchema)]
+pub struct Progress {
+    /// The running step. Absent if no such turn runs, or not yet.
+    pub step: Option<TurnStep>,
+    /// Requests sent to the provider so far. More than one means that an
+    /// earlier answer was refused by the checks.
+    pub round: u32,
+}
+
+struct GetProgress;
+
+impl Operation for GetProgress {
+    type Input = TurnRef;
+    type Output = Progress;
+    const NAME: &'static str = PROGRESS;
+    const SUMMARY: &'static str = "Tell which step a running assistant turn is in";
+    const DESCRIPTION: &'static str =
+        "Only the caller's own turns, by the turn_id given to assistant.turn.";
+    const CAPABILITY: &'static str = USE;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for GetProgress {
+    async fn execute(&self, ctx: &Context, input: TurnRef) -> Result<Progress, ApiError> {
+        let host = ctx.service::<AssistantHost>()?;
+        let running = host.registry.turns().find(ctx, input.turn_id)?;
+        let state = running.map(|running| *running.state());
+        Ok(Progress {
+            step: state.map(|(step, _)| step),
+            round: state.map_or(0, |(_, round)| round),
+        })
+    }
+}
+
+/// Result of `assistant.cancel`.
+#[derive(Serialize, JsonSchema)]
+pub struct Cancelled {
+    /// Whether such a turn was running. It then ends without a result.
+    pub cancelled: bool,
+}
+
+struct Cancel;
+
+impl Operation for Cancel {
+    type Input = TurnRef;
+    type Output = Cancelled;
+    const NAME: &'static str = "assistant.cancel";
+    const SUMMARY: &'static str = "End a running assistant turn without a result";
+    const DESCRIPTION: &'static str = "Only the caller's own turns, by the turn_id given to assistant.turn. The turn returns no draft and no plan. A request that the provider may have accepted stays charged. Stored content does not change.";
+    const CAPABILITY: &'static str = USE;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Cancel {
+    async fn execute(&self, ctx: &Context, input: TurnRef) -> Result<Cancelled, ApiError> {
+        let host = ctx.service::<AssistantHost>()?;
+        let running = host.registry.turns().find(ctx, input.turn_id)?;
+        if let Some(running) = &running {
+            running.cancelled.send_replace(true);
+        }
+        Ok(Cancelled {
+            cancelled: running.is_some(),
+        })
+    }
+}
+
+impl TakeTurn {
+    async fn take(
+        &self,
+        host: &AssistantHost,
+        ctx: &Context,
+        input: TurnInput,
+        running: &Running,
+    ) -> Result<Turn, ApiError> {
         let (network, store) = scope(ctx)?;
-        if input.prompt.trim().is_empty() || input.prompt.len() > MAX_PROMPT {
+        let verifying = input.mode == AssistantMode::Verify;
+        if verifying != input.draft_id.is_some() {
+            return Err(invalid(
+                "/draft_id",
+                "Verify mode, and no other, needs the draft to check",
+            ));
+        }
+        let empty = input.prompt.trim().is_empty() && !verifying;
+        if empty || input.prompt.len() > MAX_PROMPT {
             return Err(invalid("/prompt", "Write a prompt of 1-4000 bytes"));
+        }
+        let mob = input.mode == AssistantMode::Draft && input.kind == Some(DraftKind::Mob);
+        if !mob && (input.model.is_some() || !input.items.is_empty()) {
+            return Err(invalid(
+                "/model",
+                "Only a mob draft takes a model and items",
+            ));
         }
         let content = match (input.mode, input.kind, &input.environment) {
             (AssistantMode::Draft, Some(kind), Some(env)) if !env.is_empty() => {
-                let (cms, stored) = draftable(&host, ctx, kind, env)?;
-                Some((kind, cms, stored))
+                let (cms, stored) = draftable(host, ctx, kind, env)?;
+                let mob = mob.then(|| MobBrief::new(&cms, &input)).transpose()?;
+                Some((kind, cms, stored, mob))
             }
             (AssistantMode::Draft, ..) => {
                 return Err(invalid(
@@ -1222,6 +1933,27 @@ impl ReadOperation for TakeTurn {
         let (settings, _) = load(&store, &network)?;
         let settings =
             settings.ok_or_else(|| unavailable("No assistant provider is configured"))?;
+        let mut turn = Turn {
+            mode: input.mode,
+            provider: settings.provider.clone(),
+            answer: None,
+            draft: None,
+            operation: None,
+            verification: None,
+            planned: None,
+            steps: Vec::new(),
+            usage: Ledger::default(),
+            remaining_tokens: 0,
+            remaining_cost_micros: 0,
+        };
+        if let Some(draft_id) = input.draft_id {
+            running.enter(TurnStep::Checking);
+            turn.verification = Some(verify(host, ctx, &store, draft_id).await?);
+            turn.usage = load(&store, &network)?.1;
+            turn.remaining_tokens = turn.usage.remaining_tokens(&settings.limits);
+            turn.remaining_cost_micros = turn.usage.remaining_cost(&settings.limits);
+            return Ok(turn);
+        }
         let remaining = ctx
             .deadline
             .checked_duration_since(Instant::now())
@@ -1230,9 +1962,13 @@ impl ReadOperation for TakeTurn {
         // A draft can only reference a model that exists in the library.
         let models = LibraryModels::load(&store, &ctx.principal.scope)?;
         let context = match &content {
-            Some((kind, cms, _)) => {
+            Some((kind, cms, _, mob)) => {
                 let local = settings.provider.kind == ProviderKind::Local;
-                let entries = entry_context(cms, *kind, &input.prompt, local)?;
+                let entries = match (kind, mob) {
+                    (_, Some(mob)) => mob.context(settings.lists_library(), local),
+                    (DraftKind::Menu, _) => menu_context(cms, &input.prompt, local)?,
+                    _ => String::new(),
+                };
                 if settings.lists_library() {
                     asset_context(&store, &ctx.principal.scope, *kind) + &entries
                 } else {
@@ -1246,38 +1982,35 @@ impl ReadOperation for TakeTurn {
         let (provider, meter) = connect(&store, &network, &settings, remaining.min(host.timeout))
             .await?
             .ok_or_else(|| unavailable(unusable(&settings)))?;
+        let requests = Followed {
+            held: Held::new(&meter),
+            running,
+        };
         let messages = vec![
             Message::new(Role::System, system_prompt(&input, &context)),
             Message::new(Role::User, input.prompt.clone()),
         ];
-        let mut turn = Turn {
-            mode: input.mode,
-            provider: settings.provider.clone(),
-            answer: None,
-            draft: None,
-            operation: None,
-            planned: None,
-            steps: Vec::new(),
-            usage: Ledger::default(),
-            remaining_tokens: 0,
-            remaining_cost_micros: 0,
-        };
         match (input.mode, content) {
-            (AssistantMode::Draft, Some((kind, cms, stored))) => {
+            (AssistantMode::Draft, Some((kind, cms, stored, mob))) => {
                 let outcome = atoll_ai::run(
                     &provider,
-                    &meter,
+                    &requests,
                     &settings.limits,
                     messages,
                     deadline,
                     |answer| {
-                        let draft = validate_draft(kind, answer, &models)?;
+                        let mut draft = DraftProposal::parse(kind, answer)?;
+                        if let Some(mob) = &mob {
+                            mob.complete(&mut draft, &input.prompt)?;
+                        }
+                        check_payload(&draft, &models)?;
                         check_stored(&cms, &stored, &draft)?;
                         Ok(draft)
                     },
                 )
                 .await
                 .map_err(|error| turn_error(error, private))?;
+                running.enter(TurnStep::Planning);
                 turn.steps = outcome.steps;
                 let draft = outcome.value;
                 let model = turn
@@ -1295,13 +2028,13 @@ impl ReadOperation for TakeTurn {
                     "name": draft.name,
                     "brief": brief,
                 });
-                turn.planned = Some(plan(&host, ctx, "kraken.draft.create", create).await?);
+                turn.planned = Some(plan(host, ctx, "kraken.draft.create", create).await?);
                 turn.draft = Some(draft);
             }
             (AssistantMode::Operate, _) => {
                 let outcome = atoll_ai::run(
                     &provider,
-                    &meter,
+                    &requests,
                     &settings.limits,
                     messages,
                     deadline,
@@ -1318,18 +2051,19 @@ impl ReadOperation for TakeTurn {
                 )
                 .await
                 .map_err(|error| turn_error(error, private))?;
+                running.enter(TurnStep::Planning);
                 turn.steps = outcome.steps;
                 let proposal = outcome.value;
                 // A denied authorization ends the turn; it is never repaired.
-                proposable(&host, ctx, &proposal.operation)?;
+                proposable(host, ctx, &proposal.operation)?;
                 turn.planned =
-                    Some(plan(&host, ctx, &proposal.operation, proposal.input.clone()).await?);
+                    Some(plan(host, ctx, &proposal.operation, proposal.input.clone()).await?);
                 turn.operation = Some(proposal);
             }
             _ => {
                 let outcome = atoll_ai::run(
                     &provider,
-                    &meter,
+                    &requests,
                     &settings.limits,
                     messages,
                     deadline,
@@ -1521,7 +2255,7 @@ impl Operation for Stage {
     type Output = Planned;
     const NAME: &'static str = "assistant.stage";
     const SUMMARY: &'static str = "Plan staging an assistant proposal in an open Kraken draft";
-    const DESCRIPTION: &'static str = "Validates the proposal again, including any edits, and plans kraken.draft.add on the caller's draft. Calls no model. The plan carries an approval token and is applied by the caller.";
+    const DESCRIPTION: &'static str = "Validates the proposal again, including any edits, and plans kraken.draft.add on the caller's draft. An entry it refers to must be released or staged in the same draft. Calls no model. The plan carries an approval token and is applied by the caller.";
     const CAPABILITY: &'static str = USE;
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -1546,15 +2280,16 @@ impl ReadOperation for Stage {
         } else {
             None
         };
-        let checked = check_payload(&draft, &models).and_then(|()| match &stored {
-            Some(stored) => check_stored(&cms, stored, &draft),
-            None => Ok(()),
-        });
-        checked.map_err(|rejection| {
+        let refused = |rejection: Rejection| {
             let mut error = invalid(&format!("/draft{}", rejection.path), &rejection.reason);
             error.details["rejection"] = json!(rejection);
             error
-        })?;
+        };
+        check_payload(&draft, &models).map_err(refused)?;
+        if let Some(stored) = &stored {
+            cms.check_entry(stored, &draft.payload)
+                .map_err(|error| refused(rejection(&error)))?;
+        }
         let add = json!({
             "draft_id": input.draft_id,
             "expected": input.expected,
@@ -1563,7 +2298,18 @@ impl ReadOperation for Stage {
             "version": version,
             "payload": draft.payload,
         });
-        plan(&host, ctx, "kraken.draft.add", add).await
+        // The plan checks the references: a released entry or one that is
+        // staged in the same draft.
+        plan(&host, ctx, "kraken.draft.add", add)
+            .await
+            .map_err(|error| {
+                let field = error.details["path"].as_str();
+                if error.code == ErrorCode::InvalidInput && field.is_some_and(|p| p != "/key") {
+                    refused(rejection(&error))
+                } else {
+                    error
+                }
+            })
     }
 }
 
@@ -1571,6 +2317,8 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     // Turns spend budget and nest agent calls. Keep them off MCP.
     registry.register_read_hidden(GetStatus, None)?;
     registry.register_read_hidden(TakeTurn, Some(TURN_BUDGET))?;
+    registry.register_read_hidden(GetProgress, None)?;
+    registry.register_read_hidden(Cancel, None)?;
     registry.register_read_hidden(Stage, None)?;
     registry.register_read_hidden(TestConnection, Some(TEST_TIMEOUT + Duration::from_secs(5)))?;
     registry.register_mutation(Configure)
@@ -1579,7 +2327,63 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Principal;
     use atoll_ai::ProviderError;
+
+    #[tokio::test]
+    async fn a_verify_turn_can_call_nothing_but_its_checks() {
+        let registry = Arc::new(Registry::standard().unwrap());
+        let host = AssistantHost::new(registry.clone());
+        // A caller who may do everything: the turn itself has to refuse.
+        let all = registry.entries.values().map(|e| e.descriptor.capability);
+        let ctx = Context::new(Principal::new("owner", all.collect::<Vec<_>>()));
+        let mut writes = 0;
+        for (name, entry) in &registry.entries {
+            writes += usize::from(entry.descriptor.risk != Risk::Read);
+            let refused = look(&host, &ctx, name, json!({})).await.unwrap_err();
+            let own = "A check may not change anything";
+            assert_eq!(refused.message != own, CHECKS.contains(name), "{name}");
+        }
+        assert!(writes > 50, "{writes}");
+        assert!(
+            CHECKS
+                .iter()
+                .all(|name| registry.entries.contains_key(name))
+        );
+    }
+
+    #[test]
+    fn only_the_same_problem_from_the_other_check_is_left_out() {
+        let entry = Some(ContentId::generate());
+        let known = [DraftFinding {
+            message: "demo:wolf, field /drops: Too many.".into(),
+            entry,
+            key: None,
+            schema: None,
+            field: "/drops".into(),
+            check: CHECKS[0].into(),
+        }];
+        assert!(!repeated(&known, CHECKS[0], entry, "/drops"));
+        assert!(repeated(&known, CHECKS[1], entry, "/drops"));
+        assert!(!repeated(&known, CHECKS[1], entry, "/model"));
+        assert!(!repeated(&known, CHECKS[1], None, "/drops"));
+    }
+
+    #[test]
+    fn a_finding_names_the_field_inside_the_payload() {
+        for (path, field) in [
+            (
+                "/entries/3/definition/data/hitboxes/0/bone",
+                "/hitboxes/0/bone",
+            ),
+            ("/entries/3/definition/data", ""),
+            ("/entries/3/id", ""),
+            ("/pages/0/slots/1/item", "/pages/0/slots/1/item"),
+            ("", ""),
+        ] {
+            assert_eq!(field_of(path), field, "{path}");
+        }
+    }
 
     fn settings(kind: ProviderKind, private_target: bool) -> Settings {
         Settings {

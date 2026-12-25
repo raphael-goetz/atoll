@@ -5,6 +5,25 @@ use crate::{
     schema::{field_error, valid_pointer},
 };
 
+impl Kraken {
+    /// Check a payload with the rules [AddEntry] applies, without a draft and
+    /// without saving anything. `def` is the definition this network stores.
+    ///
+    /// Returns the references. The caller checks that each names an entry of
+    /// its schema. Rules that need the content of a target are not checked
+    /// here. A review request finds a menu background that names no bitmap
+    /// glyph of its font. Only a pack build finds a bone or clip that the
+    /// model of a mob lacks, or drops above the stack limit for items with
+    /// small stacks: review and publication do not look for them.
+    pub fn check_entry(&self, def: &Schema, payload: &Value) -> Result<Vec<crate::Dependency>> {
+        let bytes = canonical_json(payload).map_err(atoll_store::Error::from)?;
+        let payload = serde_json::from_slice(&bytes).map_err(atoll_store::Error::from)?;
+        def.validate_as(ContentId::generate(), &payload, &|permission| {
+            self.editor_allows(permission)
+        })
+    }
+}
+
 type Proposed = BTreeMap<ContentId, RevisionMetadata>;
 pub(crate) const PROPOSALS: Table<(NetworkId, DraftId), Proposed> =
     Table::new("kraken.proposals", 1);

@@ -260,3 +260,89 @@ async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior_and_can_be_spaw
     }
     server.abort();
 }
+
+/// The person names the bone and the clip, because Tern does not guess them.
+#[tokio::test]
+async fn a_mob_that_tern_drafted_opens_here_once_it_is_published() {
+    use atoll_ai::fake::{FakeProvider, Reply};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (base, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = change(
+        &base,
+        "network.create",
+        json!({"name":"tern-mob","budget":{"cpu_millis":1000,"memory_mib":1024}}),
+    )
+    .await;
+    let n: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    let staff = base.clone().with_scope(Scope::Network(n));
+    change(&staff, "kraken.schema.install_packs", json!({})).await;
+    let publish = async |draft: &Value| {
+        let current = staff
+            .read::<Value>("kraken.draft.get", &json!({"draft_id":draft}))
+            .await
+            .unwrap()
+            .output;
+        let input = json!({"draft_id":draft,"expected":current["edit_version"]});
+        let requested = change(&staff, "kraken.review.request", input).await;
+        let input = json!({"draft_id":draft,"candidate":requested["candidate"]});
+        change(&staff, "kraken.release.publish", input).await;
+    };
+
+    let bytes = crate::content::sample::project().unwrap();
+    let size = bytes.len() as u64;
+    let source = Source::Bytes(Rc::new(bytes));
+    let receipt = send(&staff, "asset", "lantern.bbmodel", size, &source, |_| {})
+        .await
+        .unwrap();
+    let input = json!({"upload":receipt["upload"],"path":"demo:models/lantern.bbmodel","used_as":"blockbench"});
+    let asset = change(&staff, "asset.register", input).await;
+    let input = json!({"environment":"dev","name":"Rig"});
+    let draft = change(&staff, "kraken.draft.create", input).await["draft_id"].clone();
+    let model = json!({"model":{"path":asset["path"],"hash":asset["hash"]}});
+    let input = json!({"draft_id":draft,"expected":0,"key":"demo:lantern_rig","schema":"atoll.rig","version":1,"payload":model});
+    change(&staff, "kraken.draft.add", input).await;
+    publish(&draft).await;
+
+    let answer = json!({"key":"demo:lantern_mob","name":"Lantern mob","assumptions":[],"questions":[],
+        "payload":{
+            "stats":{"max_health":20.0,"movement_speed":0.2,"attack_damage":3.0},
+            "hitboxes":[
+                {"min":[-0.4,0.0,-0.4],"max":[0.4,0.5,0.4]},
+                {"min":[-0.25,0.0,-0.25],"max":[0.25,0.5,0.25],"bone":"head","damage":2.0}],
+            "goals":[{"kind":"wander","radius":8.0}],
+            "animations":{"idle":"nod"}}});
+    let fake = FakeProvider::start([Reply::Answer(answer.to_string())])
+        .await
+        .unwrap();
+    let input =
+        json!({"provider":{"kind":"local","endpoint":fake.endpoint(),"model":"fake-local"}});
+    change(&staff, "assistant.configure", input).await;
+    let input = json!({"mode":"draft","kind":"mob","environment":"dev",
+        "prompt":"A lantern mob. The bone head takes double damage and it plays nod while idle."});
+    let turn = staff
+        .read::<Value>("assistant.turn", &input)
+        .await
+        .unwrap()
+        .output;
+    let input = turn["planned"]["input"].clone();
+    let opened = change(&staff, "kraken.draft.create", input).await;
+    let input = json!({"draft":turn["draft"],"draft_id":opened["draft_id"],"expected":opened["edit_version"]});
+    let staged = staff
+        .read::<Value>("assistant.stage", &input)
+        .await
+        .unwrap()
+        .output;
+    let added = change(&staff, "kraken.draft.add", staged["input"].clone()).await;
+    publish(&opened["draft_id"]).await;
+
+    let html = choose(&mut page(&base, n), added["entry_id"].as_str().unwrap()).await;
+    for part in [
+        "<td>Bone head</td><td>0.5 × 0.5 × 0.5</td><td>-0.25, 0, -0.25</td><td>× 2</td>",
+        "Clip nod",
+        "Wander: walks within 8 blocks of its home",
+    ] {
+        assert!(html.contains(part), "{part} is not in {html}");
+    }
+    server.abort();
+}
