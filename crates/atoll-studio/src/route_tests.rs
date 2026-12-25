@@ -176,7 +176,7 @@ pub(crate) async fn open(client: &Client, path: &str, expected: &[&str]) {
             .iter()
             .filter(|text| !html.contains(**text))
             .collect();
-        panic!("direct load of {path} did not render {missing:?}");
+        panic!("direct load of {path} did not render {missing:?}. The page was {html}");
     }
 }
 
