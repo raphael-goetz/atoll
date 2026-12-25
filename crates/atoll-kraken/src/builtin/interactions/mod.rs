@@ -24,8 +24,8 @@ pub use action::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use figure::check_places;
 pub use figure::{
-    Caption, HOLOGRAM, Hologram, MAX_DIALOGUE_DEPTH, MAX_FIGURES_PER_PLACE, MAX_HOLOGRAM_LINES,
-    MAX_PLACEMENTS, Placement, RenderedNode,
+    Caption, HOLOGRAM, Hologram, MAX_DIALOGUE_DEPTH, MAX_FIGURES, MAX_FIGURES_PER_PLACE,
+    MAX_HOLOGRAM_LINES, MAX_PLACEMENTS, Placement, RenderedNode,
 };
 
 /// Paginated inventory menu.

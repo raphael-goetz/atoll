@@ -658,6 +658,44 @@ fn a_place_holds_a_bounded_number_of_figures() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_release_holds_a_bounded_number_of_figures() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{DraftEdit, Kraken};
+    use atoll_store::Store;
+    use atoll_types::{AccountId, NetworkId};
+
+    let dir = tempfile::tempdir()?;
+    let cms = Kraken::new(Store::open(dir.path())?, NetworkId::generate());
+    cms.register_builtins(&BindingCatalog::default())?;
+    // Each on a map of its own, so no single place is too full.
+    let board = |n: usize, places: usize| -> crate::Result<DraftEdit> {
+        let mut board = example(GUIDE, 3);
+        board.as_object_mut().unwrap().remove("on_click");
+        board["placements"] = json!(vec![
+            json!({"place": {"kind": "map", "map": format!("arena-{n}")}, "position": [0, 64, 0]});
+            places
+        ]);
+        let key = format!("hub:board_{n}").parse().unwrap();
+        let entry = cms.create(key, HOLOGRAM, 1, board)?;
+        Ok(DraftEdit::Pin(entry.reference()))
+    };
+    let edits = (0..64)
+        .map(|n| board(n, 16))
+        .collect::<crate::Result<Vec<_>>>()?;
+    let draft = cms.create_draft("dev", "Boards", AccountId::generate())?;
+    let draft = cms.save_draft(draft.id, draft.edit_version, &edits)?;
+    cms.submit_draft(draft.id, draft.edit_version)?;
+
+    let draft = cms.draft(draft.id)?;
+    let draft = cms.save_draft(draft.id, draft.edit_version, &[board(64, 1)?])?;
+    let refused = cms.submit_draft(draft.id, draft.edit_version).unwrap_err();
+    let path = refused.details["path"].as_str().unwrap_or_default();
+    assert!(path.starts_with("/placements/"), "{refused:?}");
+    assert!(refused.message.contains("1024"), "{}", refused.message);
+    Ok(())
+}
+
+#[test]
 fn captions_and_dialogue_nodes_use_the_viewers_language() {
     let catalog = BindingCatalog::default();
     let board: Hologram = serde_json::from_value(example(GUIDE, 3)).unwrap();

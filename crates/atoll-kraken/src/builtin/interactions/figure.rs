@@ -23,6 +23,9 @@ pub const MAX_PLACEMENTS: usize = 16;
 /// Most NPCs and holograms together on one map or server template, counted
 /// over a whole release.
 pub const MAX_FIGURES_PER_PLACE: usize = 128;
+/// Most places of all NPCs and holograms of a release. A game server shows
+/// no more than this.
+pub const MAX_FIGURES: usize = 1024;
 /// Most lines of one hologram.
 pub const MAX_HOLOGRAM_LINES: usize = 16;
 /// Most dialogue nodes from the opening to an end, for a placed NPC.
@@ -139,12 +142,13 @@ pub(super) fn check_placements(placements: &[Placement]) -> Result<(), Problem> 
     Ok(())
 }
 
-/// Count the NPCs and holograms of a snapshot on each place.
+/// Count the NPCs and holograms of a snapshot, on each place and in total.
 #[cfg(not(target_arch = "wasm32"))]
 pub(in crate::builtin) fn check_places(
     targets: &Targets,
 ) -> Result<(), (atoll_types::ContentId, Problem)> {
     let mut places = std::collections::BTreeMap::<SoundPlacement, usize>::new();
+    let mut total = 0;
     for (id, target) in targets {
         if ![super::NPC, HOLOGRAM].contains(&target.schema.as_str()) {
             continue;
@@ -153,6 +157,16 @@ pub(in crate::builtin) fn check_places(
             continue;
         };
         for (i, placement) in placements.iter().enumerate() {
+            total += 1;
+            if total > MAX_FIGURES {
+                return Err((
+                    *id,
+                    Problem::new(
+                        format!("/placements/{i}"),
+                        "use at most 1024 places for all NPCs and holograms of a release",
+                    ),
+                ));
+            }
             let Ok(place) = SoundPlacement::deserialize(&placement["place"]) else {
                 continue;
             };
