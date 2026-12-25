@@ -182,7 +182,8 @@ pub enum AssistantMode {
     Draft,
     /// Propose one mutation the caller may perform and plan it.
     Operate,
-    /// Run the checks of a release on a draft and explain what they found.
+    /// Build the pack of a draft as a test, run the checks of a review request
+    /// on it and explain what they found.
     /// Asks no model, spends nothing and never plans a change.
     Verify,
 }
@@ -962,7 +963,8 @@ pub struct DraftNote {
     pub key: Option<String>,
 }
 
-/// What the release checks say about a draft.
+/// What the test build of the pack and the checks of a review request say about
+/// a draft.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Verification {
     /// Draft that was checked.
@@ -1747,7 +1749,7 @@ impl Operation for TakeTurn {
     const NAME: &'static str = "assistant.turn";
     const SUMMARY: &'static str =
         "Ask the assistant, draft content or prepare a plan from a prompt";
-    const DESCRIPTION: &'static str = "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Verify runs the release checks on a draft and returns their findings; it asks no model and changes nothing. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.";
+    const DESCRIPTION: &'static str = "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Verify builds the pack of a draft as a test, runs the checks of a review request on it and returns what they found; it asks no model and changes nothing. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.";
     const CAPABILITY: &'static str = USE;
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = false;

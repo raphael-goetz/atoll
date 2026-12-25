@@ -11,10 +11,10 @@ impl Kraken {
     ///
     /// Returns the references. The caller checks that each names an entry of
     /// its schema. Rules that need the content of a target are not checked
-    /// here: whether a menu background names a bitmap glyph of its font, or
-    /// whether a mob's drops exceed the stack limit for items with small
-    /// stacks. Only the checks of a release find those, and an entry that was
-    /// released in another environment only.
+    /// here. A review request finds a menu background that names no bitmap
+    /// glyph of its font. Only a pack build finds a bone or clip that the
+    /// model of a mob lacks, or drops above the stack limit for items with
+    /// small stacks: review and publication do not look for them.
     pub fn check_entry(&self, def: &Schema, payload: &Value) -> Result<Vec<crate::Dependency>> {
         let bytes = canonical_json(payload).map_err(atoll_store::Error::from)?;
         let payload = serde_json::from_slice(&bytes).map_err(atoll_store::Error::from)?;

@@ -72,7 +72,8 @@ pub enum AssistantReply {
         /// The model's one-line reason.
         summary: String,
     },
-    /// What the release checks say about a draft. No model wrote this.
+    /// What the test build and the checks of a review request say about a
+    /// draft. No model wrote this.
     Findings {
         /// Name of the checked draft.
         draft: String,

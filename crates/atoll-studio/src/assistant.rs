@@ -366,7 +366,7 @@ fn VerifyChoices(
                 on_press: move |_| drafts.restart() }
         }
         p { class: "ui-caption", role: "note",
-            "Runs the same checks as a release. Asks no model, costs nothing and changes nothing." }
+            "Builds the resource pack as a test and runs the checks of a review request. Asks no model, costs nothing and changes nothing." }
     }
 }
 
