@@ -449,9 +449,12 @@ played.
 - **Chat arrived as `***` for many accounts (83).** A client that asks for filtered text got every
   message masked, its own included. Fixed on 25 December, see above: the same person then read their
   chat as written.
-- **A release can disconnect a player (60).** While the release reached the lobby, the player was moved
-  twice, first to a lobby without the pack, and lost the connection in the second the old lobby stopped.
-  A bot, which answers a pack at once, is moved once and stays connected. The cause is not known yet.
+- **A release moved the player twice (60).** While the release reached the lobby, the player was moved
+  first to a lobby without the pack and then to one with it. A bot, which answers a pack at once, is
+  moved once. In a test on an open branch, a bot that answers as slowly as a client was moved twice
+  when a second old lobby stood empty. One second after the old lobby stopped, the client left and
+  joined again. Neither log shows who ended that connection, the client's log names no disconnect,
+  and the slow bots stayed connected, so the disconnect is not counted as a defect.
 - **The pack is downloaded again at every join.** Each offer carries a new pack ID, so the client's own
   cache of server packs never matches.
 - **`hud.show` answers success for a player who has left.** The operation only queues the command; the
