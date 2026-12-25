@@ -737,6 +737,26 @@ fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
 }
 
 #[test]
+fn the_schemas_say_who_an_approval_covers() {
+    let catalog = BindingCatalog::default();
+    for (id, covered) in [
+        (MENU, "open the menu"),
+        (NPC, "click the NPC or choose the reply in its dialogue"),
+        (HOLOGRAM, "click the hologram"),
+    ] {
+        let schema = schema(&catalog, id).json_schema;
+        let actions = schema["$defs"]["Action"]["oneOf"].as_array().unwrap();
+        let text = actions
+            .iter()
+            .find(|action| action["properties"]["kind"]["const"] == "run_operation")
+            .and_then(|action| action["description"].as_str())
+            .unwrap();
+        let expected = format!("every player who can {covered}.");
+        assert!(text.ends_with(&expected), "{id}: {text}");
+    }
+}
+
+#[test]
 fn the_whole_text_of_a_figure_has_a_size_limit() {
     let catalog = BindingCatalog::default();
     let (hologram, npc) = (schema(&catalog, HOLOGRAM), schema(&catalog, NPC));

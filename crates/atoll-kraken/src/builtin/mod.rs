@@ -262,6 +262,16 @@ impl BindingCatalog {
             schema.migrations = (VERSION..version)
                 .map(|older| (older, "unchanged".into()))
                 .collect();
+            // The action type is shared, and its text belongs to the installed
+            // menu schema, which must not change.
+            let clickers = match schema.id.as_str() {
+                NPC => Some("click the NPC or choose the reply in its dialogue"),
+                HOLOGRAM => Some("click the hologram"),
+                _ => None,
+            };
+            if let Some(clickers) = clickers {
+                describe_approval(&mut schema.json_schema, clickers);
+            }
             schema.json_schema[BINDINGS] = json!(self.viewer);
             schema.json_schema[ACTIONS] = json!(self.actions);
             schemas.push(schema);
@@ -290,6 +300,18 @@ impl BindingCatalog {
                 &self.public,
             ),
         ]
+    }
+}
+
+/// Say in the field text of `run_operation` who an approval covers.
+fn describe_approval(schema: &mut Json, clickers: &str) {
+    let variants = schema.pointer_mut("/$defs/Action/oneOf");
+    for variant in variants.and_then(Json::as_array_mut).into_iter().flatten() {
+        if variant["properties"]["kind"]["const"] == "run_operation" {
+            variant["description"] = json!(format!(
+                "Invoke an explicitly approved operation with exactly its declared inputs. The approval holds for every player who can {clickers}."
+            ));
+        }
     }
 }
 
