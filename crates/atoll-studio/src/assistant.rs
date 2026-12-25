@@ -298,6 +298,7 @@ fn MobChoices(
         if !drops.is_empty() {
             details { class: "ui-disclosure",
                 summary { "Drops · {chosen} chosen" }
+                p { class: "ui-caption", "Tern sends the ID of each item you tick to the provider." }
                 for item in drops.iter().take(DROPS_SHOWN).cloned() {
                     Checkbox { key: "{item.id}", id: "tern-drop-{item.id}", label: item.label.clone(),
                         checked: items.read().contains(&item.id),

@@ -592,12 +592,14 @@ async fn the_person_picks_the_model_of_a_mob_if_there_are_several() {
     assert_eq!(refused(item).await.details["path"], "/model");
     assert!(fake.requests().is_empty());
 
-    draft["items"] = json!([]);
+    draft["items"] = json!([f.icon]);
     let turn = user.turn(draft).await.unwrap();
     assert_eq!(turn["draft"]["payload"]["model"], json!(bear.id));
     // Without the consent for library files not even the name leaves.
     let sent = fake.requests()[0].body.to_string();
     assert!(!sent.contains("bear_rig") && !sent.contains(&bear.id.to_string()));
+    // The answer has to name a drop, so its ID is sent. Its key is not.
+    assert!(sent.contains(f.icon.as_str().unwrap()) && !sent.contains("demo:icon"));
 }
 
 #[tokio::test]
@@ -1345,6 +1347,9 @@ async fn library_files_are_named_to_a_remote_provider_only_with_permission() {
             .await
             .contains("File names of the asset library are not sent")
     );
+    // Whatever the consent for library files says.
+    let drops = "the IDs of the items chosen as drops of a mob";
+    assert!(warnings(&remote).await.contains(drops));
     user.configure(remote.clone()).await;
     user.turn(draft.clone()).await.unwrap();
     let prompt = fake.requests()[0].body.to_string();
@@ -1357,6 +1362,7 @@ async fn library_files_are_named_to_a_remote_provider_only_with_permission() {
             .await
             .contains("names, hashes and kinds of up to 40 files")
     );
+    assert!(warnings(&remote).await.contains(drops));
     user.configure(remote).await;
     let status = user
         .call("assistant.status", Mode::DryRun, json!({}))

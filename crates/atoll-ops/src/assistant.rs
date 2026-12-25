@@ -298,9 +298,10 @@ pub struct ConfigureInput {
     /// scheme, host and port of the endpoint stay the same.
     #[serde(default)]
     pub keep_key: bool,
-    /// Allow draft prompts to list names, hashes and kinds of library files
-    /// for a remote provider. Off unless set. A local provider always gets
-    /// the listing.
+    /// Allow item drafts to list names, hashes and kinds of library files for
+    /// a remote provider, and mob drafts to name the chosen model. Off unless
+    /// set. A local provider always gets both. The IDs of the items chosen as
+    /// drops of a mob are sent either way.
     #[serde(default)]
     pub share_library: bool,
     /// Prices for reservations. Ignored for local providers.
@@ -475,7 +476,7 @@ impl Mutation for Configure {
             && provider.kind == ProviderKind::Remote
         {
             warnings.push(format!(
-                "Prompts, Tern's instructions, the content schema of a draft and earlier answers of the same turn will be sent to {}",
+                "Prompts, Tern's instructions, the content schema of a draft, the IDs of the items chosen as drops of a mob and earlier answers of the same turn will be sent to {}",
                 provider
                     .validate()
                     .ok()
