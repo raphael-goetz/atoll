@@ -25,7 +25,8 @@ explorer. Below the fields, the editor shows:
 - **Block variants.** For a block with variants, **Appearance** selects the
   default or one variant. The preview uses that variant's model, or the
   default one, and turns it by its rotation as the blockstate does: X first,
-  then Y, around the center of the block. The line under the picture names
+  then Y, around the center of the block. While a local file is chosen under
+  **Preview model**, every appearance shows that file, turned. The line under the picture names
   the variant and both angles.
 - **The preview as text.** A table next to the picture gives the width,
   height and depth in pixels (sixteenths of a block) and in blocks, the
@@ -50,8 +51,13 @@ A Java model names its textures instead of containing them. The preview takes
 them from the entry's **Textures** field first and then from the asset library,
 by the rule of the pack compiler: `demo:block/crate` is the file
 `demo:textures/block/crate.png`. A texture that the library does not have is
-drawn as a checkerboard and named under the picture. The game's own textures
-(`minecraft:`) are never in the library.
+drawn as a checkerboard and named under the picture as an error: Kraken would
+publish the entry, but no pack can be built, so servers keep the old release.
+The game's own textures (`minecraft:`) are never in the library. They are drawn
+as a checkerboard too, and the pack does not need them.
+
+One Java model can have at most 2048 elements and 64 different textures in the
+preview. A larger one is refused with the limit.
 
 The importer (`crates/atoll-model/src/java.rs`) reads a model with its own
 `elements`, or one of these full cubes as `parent`: `block/cube`, `cube_all`,
@@ -81,8 +87,10 @@ host does not answer, the form says that the item may have been given.
 The form appears only if a running server of a group that follows an
 environment (`group.content.set`) has a release with this entry. Otherwise
 the editor names the missing step: save, let a group follow, publish (with a
-link to the publish page) or wait for the server. The form needs the
-permissions `content.write` and `network.read`. Looking up a name also needs
+link to the publish page) or wait for the server. If the host could not move
+the group to the release, the editor shows the host's reason and links to the
+pack check. The form needs the
+permissions `content.read`, `content.write` and `network.read`. Looking up a name also needs
 `players.identity`; without it, enter the player's UUID.
 
 A block is given as the item in its **Item** field, which places the block.

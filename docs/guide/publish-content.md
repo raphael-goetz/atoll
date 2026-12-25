@@ -57,7 +57,9 @@ itself. See [Sounds](../development/sounds.md).
 ## Hand it to a player
 
 In Studio, open the published item or block and use **Give it to a player**
-under the preview. It needs only the player's name and an amount.
+under the preview. Enter the player and an amount, and choose a server if
+several run the release. A player's name needs the grant `players.identity`.
+Without it, enter the UUID.
 
 From a script or the CLI, use the operations.
 `item.deliver` puts one stack into the inventory of an online player. It
