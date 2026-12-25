@@ -575,13 +575,11 @@ mod tests {
         };
         let mut seat = reserve().await?;
         assert!(proxy.seats.managed() && !seat.managed());
+        // A final refusal reaches the caller as such, so it is not repeated.
+        let early = seat.confirm(member.epoch).await;
+        assert_eq!(early, Err(SeatError::Stale));
         seat.redeem().await?;
         seat.entering();
-        // A final refusal reaches the caller as such, so it is not repeated.
-        assert_eq!(
-            seat.confirm(SessionEpoch::generate()).await,
-            Err(SeatError::Stale)
-        );
         seat.confirm(member.epoch).await?;
         seat.established();
         session.located_in(true);
