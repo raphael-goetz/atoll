@@ -12,7 +12,13 @@ use super::{
 
 /// At most two decimals, without trailing zeros.
 pub(crate) fn short(value: f64) -> String {
-    let text = format!("{value:.2}");
+    rounded(value, 2)
+}
+
+/// At most this many decimals, without trailing zeros. A pixel is 0.0625
+/// blocks, so four decimals keep it exact.
+pub(crate) fn rounded(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 

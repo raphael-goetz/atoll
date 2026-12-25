@@ -10,7 +10,7 @@ use dioxus::prelude::*;
 
 use super::{
     Shared,
-    facts::{Rows, short},
+    facts::{Rows, rounded, short},
     model::{Finding, Loaded},
     raster::{Line, corner_edges},
 };
@@ -88,7 +88,7 @@ pub(crate) fn problems(mob: &Mob, loaded: &Loaded) -> Vec<Finding> {
 }
 
 fn triple(values: [f64; 3], separator: &str) -> String {
-    values.map(short).join(separator)
+    values.map(|value| rounded(value, 4)).join(separator)
 }
 
 /// Every hitbox in numbers, in the order of the definition.
@@ -216,7 +216,12 @@ pub(crate) fn behavior(mob: &Mob, items: &BTreeMap<String, String>) -> Vec<(Stri
         } else {
             format!("{} to {}", drop.min, drop.max)
         };
-        let chance = short(f64::from(drop.chance) * 100.);
+        let percent = f64::from(drop.chance) * 100.;
+        let chance = if percent > 0. && percent < 0.005 {
+            "less than 0.01".to_owned()
+        } else {
+            short(percent)
+        };
         format!(
             "{count} of {}, chance {chance} %",
             items.get(&id).unwrap_or(&id)

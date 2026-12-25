@@ -1137,3 +1137,23 @@ fn a_mob_with_only_an_idle_clip_plays_it_while_it_walks() {
         );
     }
 }
+
+#[test]
+fn small_numbers_of_a_mob_do_not_round_to_another_value() {
+    let coin = atoll_types::ContentId::generate();
+    let mob = mob(|source| {
+        source["hitboxes"][0]["max"] = json!([-0.4375, 1, 0.25]);
+        source["drops"] = json!([
+            {"item": coin, "min": 1, "max": 1, "chance": 0.00004},
+            {"item": coin, "min": 1, "max": 1, "chance": 0}
+        ]);
+    });
+    let rows = super::mob::behavior(&mob, &std::collections::BTreeMap::new());
+    let chance = |label: &str| rows.iter().find(|row| row.0 == label).unwrap().1.clone();
+    assert!(chance("Drop 1").ends_with("chance less than 0.01 %"));
+    assert!(chance("Drop 2").ends_with("chance 0 %"));
+    let html = dioxus::ssr::render_element(rsx! {
+        super::mob::HitboxTable { mob: Shared::new(mob) }
+    });
+    assert!(html.contains("<td>0.0625 × 1 × 0.5</td>"), "{html}");
+}
