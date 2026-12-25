@@ -1247,3 +1247,38 @@ fn a_linked_texture_is_looked_up_where_the_pack_compiler_looks() {
     );
     assert!(paths(json!({"name": "Fur Texture"})).is_empty());
 }
+
+#[test]
+fn a_java_block_first_shows_its_front_on_the_right_like_the_inventory() {
+    let model = java(json!({"parent": "minecraft:block/cube"}));
+    let triangles = model.triangles(Motion::Rest).unwrap();
+    let camera = Camera::framing(&triangles).inventory();
+    // The sides that face the camera at a pixel, each one drawn alone.
+    let at = |x: usize, y: usize| -> Vec<&str> {
+        let planes = [
+            ("north", 2, 0.),
+            ("south", 2, 1.),
+            ("east", 0, 1.),
+            ("west", 0, 0.),
+            ("up", 1, 1.),
+            ("down", 1, 0.),
+        ];
+        let visible = planes.into_iter().filter(|&(_, axis, plane)| {
+            let in_plane = |p: &[f64; 3]| (p[axis] - plane).abs() < 1e-9;
+            let side: Vec<_> = triangles
+                .iter()
+                .filter(|t| t.positions.iter().all(in_plane))
+                .cloned()
+                .collect();
+            assert_eq!(side.len(), 2);
+            render(&side, &model.images, &camera, 64, 64).pixel(x, y)[3] != 0
+        });
+        visible.map(|(side, ..)| side).collect()
+    };
+    assert_eq!(at(42, 38), ["north"]);
+    assert_eq!(at(22, 38), ["east"]);
+    assert_eq!(at(32, 18), ["up"]);
+    let rows = super::facts::facts(&model, &triangles);
+    assert!(rows.iter().any(|(label, value)| label == "First view"
+        && value.starts_with("North side on the right, east side on the left")));
+}

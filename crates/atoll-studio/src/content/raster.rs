@@ -49,6 +49,16 @@ impl Camera {
         }
     }
 
+    /// The angle of a block in the game's inventory: north on the right, east
+    /// on the left and the top above.
+    pub(crate) fn inventory(self) -> Self {
+        Self {
+            yaw: 135.,
+            pitch: 30.,
+            ..self
+        }
+    }
+
     /// Apply a drag in pixels.
     pub(crate) fn orbit(&mut self, dx: f64, dy: f64) {
         self.yaw = (self.yaw - dx * 0.5).rem_euclid(360.);

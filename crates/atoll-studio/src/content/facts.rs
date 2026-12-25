@@ -70,6 +70,12 @@ pub(crate) fn facts(loaded: &Loaded, triangles: &[Triangle]) -> Vec<(String, Str
             format!("{}, {}", count(elements, "element"), count(bones, "bone")),
         ),
     ];
+    if loaded.is_java() {
+        rows.push((
+            "First view".to_owned(),
+            "North side on the right, east side on the left, top above".to_owned(),
+        ));
+    }
     if loaded.model().textures.is_empty() {
         rows.push(("Textures".to_owned(), "None".to_owned()));
     }

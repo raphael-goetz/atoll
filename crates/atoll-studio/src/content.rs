@@ -319,6 +319,14 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
         block::turn(&loaded.0, &mut triangles, look.turns);
         (loaded, Shared::new(triangles))
     });
+    let framing = |loaded: &Loaded, triangles: &[Triangle]| {
+        let camera = raster::Camera::framing(triangles);
+        if loaded.is_java() {
+            camera.inventory()
+        } else {
+            camera
+        }
+    };
     let (guides, mut legend) = guides(&schema, &payload);
     if schema == "atoll.block" {
         legend.push(look.describe());
@@ -357,7 +365,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
             match (&state, geometry) {
                 (Upload::Loaded(_, _), Some((loaded, triangles))) => rsx! {
                     viewport::Viewport { key: "{loaded.0.digest}", id: "ce-viewport", label: "Preview of the {noun} model",
-                        framing: raster::Camera::framing(&triangles.0), triangles: triangles.clone(), images: Shared(Rc::new(loaded.0.images.clone())),
+                        framing: framing(&loaded.0, &triangles.0), triangles: triangles.clone(), images: Shared(Rc::new(loaded.0.images.clone())),
                         lines: Shared::new(guides.clone()), legend: legend.clone() }
                     facts::ModelFacts { loaded: loaded.clone(), triangles }
                     if !expected.is_empty() {
