@@ -12699,38 +12699,21 @@
         "title": "StreamPage",
         "type": "object"
       },
-      "discord.link.confirm.Input": {
-        "$defs": {
-          "PlayerRef": {
-            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          }
-        },
+      "discord.configure.Input": {
         "additionalProperties": false,
-        "description": "Input of `discord.link.confirm`.",
         "properties": {
-          "code": {
-            "description": "The code the player typed.",
-            "type": "string"
-          },
-          "discord_user": {
-            "description": "Discord account that typed the code.",
-            "type": "string"
-          },
-          "player": {
-            "$ref": "#/components/schemas/discord.link.confirm.Input/$defs/PlayerRef",
-            "description": "The player the code was issued to."
+          "public_key": {
+            "description": "The public key from the General Information page of the network's\nDiscord application, 64 hexadecimal digits. Null turns linking off.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "required": [
-          "code",
-          "player",
-          "discord_user"
-        ],
-        "title": "ConfirmInput",
+        "title": "Configure",
         "type": "object"
       },
-      "discord.link.confirm.Output": {
+      "discord.configure.Output": {
         "$defs": {
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
@@ -12738,51 +12721,44 @@
             "type": "string"
           }
         },
-        "description": "A confirmed link.",
+        "description": "Discord linking of this network. The key is public, and there is no secret.",
         "properties": {
-          "discord_user": {
-            "description": "Discord account ID (a numeric snowflake).",
+          "configured_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/discord.configure.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "interactions_path": {
+            "description": "Append this to the public HTTPS address of the API and enter the result\nas the application's Interactions Endpoint URL.",
             "type": "string"
           },
-          "linked_at": {
-            "$ref": "#/components/schemas/discord.link.confirm.Output/$defs/Timestamp",
-            "description": "Confirmation time."
+          "public_key": {
+            "description": "Null while linking is off.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "discord_user",
-          "linked_at"
+          "public_key",
+          "configured_at",
+          "interactions_path"
         ],
-        "title": "Link",
+        "title": "Settings",
         "type": "object"
       },
-      "discord.link.remove.Input": {
+      "discord.get.Input": {
         "additionalProperties": false,
-        "description": "Input of `discord.link.remove`.",
-        "title": "RemoveInput",
+        "title": "Empty",
         "type": "object"
       },
-      "discord.link.remove.Output": {
-        "description": "Whether a link existed.",
-        "properties": {
-          "removed": {
-            "description": "False when there was nothing to remove.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "removed"
-        ],
-        "title": "Removed",
-        "type": "object"
-      },
-      "discord.link.request.Input": {
-        "additionalProperties": false,
-        "description": "Input of `discord.link.request`.",
-        "title": "RequestInput",
-        "type": "object"
-      },
-      "discord.link.request.Output": {
+      "discord.get.Output": {
         "$defs": {
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
@@ -12790,22 +12766,36 @@
             "type": "string"
           }
         },
-        "description": "A fresh code. Shown once.",
+        "description": "Discord linking of this network. The key is public, and there is no secret.",
         "properties": {
-          "code": {
-            "description": "Eight characters to type in Discord. Single-use.",
+          "configured_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/discord.get.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "interactions_path": {
+            "description": "Append this to the public HTTPS address of the API and enter the result\nas the application's Interactions Endpoint URL.",
             "type": "string"
           },
-          "expires_at": {
-            "$ref": "#/components/schemas/discord.link.request.Output/$defs/Timestamp",
-            "description": "The code is refused from this instant."
+          "public_key": {
+            "description": "Null while linking is off.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "code",
-          "expires_at"
+          "public_key",
+          "configured_at",
+          "interactions_path"
         ],
-        "title": "Issued",
+        "title": "Settings",
         "type": "object"
       },
       "environment.create.Input": {
@@ -84289,6 +84279,84 @@
         "x-capability": "content.read"
       }
     },
+    "/v1/discord/interactions/{network}": {
+      "post": {
+        "description": "Only for Discord. Answers 404 until discord.configure sets the application's public key.",
+        "operationId": "discordInteraction",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "network",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Signature-Ed25519",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-fA-F]{128}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Signature-Timestamp",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Interaction response"
+          },
+          "400": {
+            "description": "Signed, but not a known interaction"
+          },
+          "401": {
+            "description": "Missing or wrong signature, or an old timestamp"
+          },
+          "404": {
+            "description": "No Discord application is configured for this network"
+          },
+          "408": {
+            "description": "The body did not arrive in time"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "description": "Unavailable or at capacity"
+          }
+        },
+        "security": [],
+        "summary": "Receive a signed interaction of the network's own Discord application"
+      }
+    },
     "/v1/events": {
       "get": {
         "description": "Offer both subprotocols. Acknowledge each event cursor. Reconnect with a new ticket after a reset.",
@@ -90599,10 +90667,10 @@
         "x-version": 1
       }
     },
-    "/v1/operations/discord.link.confirm": {
+    "/v1/operations/discord.configure": {
       "post": {
-        "description": "For the network's Discord integration, with its API token; signed-in sessions are refused. Links the Discord account to the player only if the code was issued to that player, is unused and has not expired. Every refused code returns the same message.",
-        "operationId": "discord.link.confirm",
+        "description": "Whoever controls this application can link any Discord account to a player who gives them a code. Use the network's own application. Null turns linking off and keeps existing links. Needs a signed-in staff session.",
+        "operationId": "discord.configure",
         "parameters": [
           {
             "$ref": "#/components/parameters/Origin"
@@ -90648,140 +90716,7 @@
                         "type": "null"
                       },
                       "input": {
-                        "$ref": "#/components/schemas/discord.link.confirm.Input"
-                      }
-                    },
-                    "required": [
-                      "input"
-                    ],
-                    "then": {
-                      "properties": {
-                        "plan_id": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "plan_id"
-                      ]
-                    },
-                    "type": "object"
-                  }
-                ]
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/CallResponse"
-                    },
-                    {
-                      "properties": {
-                        "output": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/components/schemas/Impact"
-                            },
-                            {
-                              "$ref": "#/components/schemas/Plan"
-                            },
-                            {
-                              "$ref": "#/components/schemas/discord.link.confirm.Output"
-                            }
-                          ],
-                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
-                        }
-                      },
-                      "type": "object"
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Success",
-            "headers": {
-              "x-trace-id": {
-                "$ref": "#/components/headers/TraceId"
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Failure"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          },
-          {
-            "csrf": [],
-            "session": []
-          }
-        ],
-        "summary": "Confirm a Discord link code for a player",
-        "x-capability": "discord.link",
-        "x-idempotent": false,
-        "x-risk": "write",
-        "x-supports-plan": true,
-        "x-version": 1
-      }
-    },
-    "/v1/operations/discord.link.remove": {
-      "post": {
-        "description": "Linked players only. Deletes the Discord link and any open code.",
-        "operationId": "discord.link.remove",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/Origin"
-          },
-          {
-            "$ref": "#/components/parameters/Scope"
-          },
-          {
-            "$ref": "#/components/parameters/Confirmation"
-          },
-          {
-            "$ref": "#/components/parameters/ApprovalToken"
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/CallRequest"
-                  },
-                  {
-                    "else": {
-                      "properties": {
-                        "plan_id": {
-                          "type": "null"
-                        }
-                      }
-                    },
-                    "if": {
-                      "properties": {
-                        "mode": {
-                          "const": "apply"
-                        }
-                      },
-                      "required": [
-                        "mode"
-                      ]
-                    },
-                    "properties": {
-                      "cursor": {
-                        "type": "null"
-                      },
-                      "input": {
-                        "$ref": "#/components/schemas/discord.link.remove.Input"
+                        "$ref": "#/components/schemas/discord.configure.Input"
                       }
                     },
                     "then": {
@@ -90822,7 +90757,7 @@
                               "$ref": "#/components/schemas/Plan"
                             },
                             {
-                              "$ref": "#/components/schemas/discord.link.remove.Output"
+                              "$ref": "#/components/schemas/discord.configure.Output"
                             }
                           ],
                           "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
@@ -90854,30 +90789,24 @@
             "session": []
           }
         ],
-        "summary": "Remove your Discord link",
-        "x-capability": "social.write",
+        "summary": "Set or remove the Discord application that may link players",
+        "x-capability": "discord.manage",
         "x-idempotent": true,
         "x-risk": "write",
         "x-supports-plan": true,
         "x-version": 1
       }
     },
-    "/v1/operations/discord.link.request": {
+    "/v1/operations/discord.get": {
       "post": {
-        "description": "Linked players only. Returns a single-use code that expires after ten minutes and replaces any earlier code. Type it in the network's Discord integration together with your player.",
-        "operationId": "discord.link.request",
+        "description": "The public key of the network's Discord application and the path of its interaction endpoint. Linking is off while the key is null.",
+        "operationId": "discord.get",
         "parameters": [
           {
             "$ref": "#/components/parameters/Origin"
           },
           {
             "$ref": "#/components/parameters/Scope"
-          },
-          {
-            "$ref": "#/components/parameters/Confirmation"
-          },
-          {
-            "$ref": "#/components/parameters/ApprovalToken"
           }
         ],
         "requestBody": {
@@ -90889,40 +90818,10 @@
                     "$ref": "#/components/schemas/CallRequest"
                   },
                   {
-                    "else": {
-                      "properties": {
-                        "plan_id": {
-                          "type": "null"
-                        }
-                      }
-                    },
-                    "if": {
-                      "properties": {
-                        "mode": {
-                          "const": "apply"
-                        }
-                      },
-                      "required": [
-                        "mode"
-                      ]
-                    },
                     "properties": {
-                      "cursor": {
-                        "type": "null"
-                      },
                       "input": {
-                        "$ref": "#/components/schemas/discord.link.request.Input"
+                        "$ref": "#/components/schemas/discord.get.Input"
                       }
-                    },
-                    "then": {
-                      "properties": {
-                        "plan_id": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "plan_id"
-                      ]
                     },
                     "type": "object"
                   }
@@ -90944,18 +90843,7 @@
                     {
                       "properties": {
                         "output": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/components/schemas/Impact"
-                            },
-                            {
-                              "$ref": "#/components/schemas/Plan"
-                            },
-                            {
-                              "$ref": "#/components/schemas/discord.link.request.Output"
-                            }
-                          ],
-                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                          "$ref": "#/components/schemas/discord.get.Output"
                         }
                       },
                       "type": "object"
@@ -90984,11 +90872,11 @@
             "session": []
           }
         ],
-        "summary": "Get a code that links your Discord account",
-        "x-capability": "social.write",
-        "x-idempotent": false,
-        "x-risk": "write",
-        "x-supports-plan": true,
+        "summary": "Show the Discord linking settings of this network",
+        "x-capability": "discord.manage",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },

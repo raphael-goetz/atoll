@@ -22,7 +22,8 @@ use crate::{
 
 const POLICY: Table<Option<Scope>, AgentRules> = Table::new("auth.agent_policy", 1);
 
-/// Staff approvals and credential management are never transferable.
+/// Staff approvals and credential management are never transferable. Nor is
+/// naming the application that proves Discord accounts.
 pub(super) fn delegable(grant: &str) -> bool {
     !(grant.starts_with("auth.")
         || grant.starts_with("audit.")
@@ -31,7 +32,7 @@ pub(super) fn delegable(grant: &str) -> bool {
         || roles::private_target(grant)
         || matches!(
             grant,
-            MAPS_AUDIT | "cms.audit" | "ops.production" | "plans.approve"
+            MAPS_AUDIT | "cms.audit" | "ops.production" | "plans.approve" | "discord.manage"
         ))
 }
 

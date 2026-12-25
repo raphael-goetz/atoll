@@ -31,7 +31,7 @@ use crate::{
 };
 
 const LIFETIME: Duration = Duration::from_secs(300);
-const LOCAL_PROVIDER: &str = "atoll";
+pub(super) const LOCAL_PROVIDER: &str = "atoll";
 
 fn local_id(external: &ExternalAccount) -> Result<Option<AccountId>, ApiError> {
     (external.provider == LOCAL_PROVIDER)
@@ -104,6 +104,12 @@ pub struct VerifiedExternal {
     assertion: OperationId,
 }
 
+impl VerifiedExternal {
+    pub(super) fn account(&self) -> (NetworkId, &ExternalAccount) {
+        (self.network, &self.account)
+    }
+}
+
 /// Player-only external session bound to the exact generation of a link.
 /// Revalidate with [Authenticator::linked_context] for each request.
 #[derive(Clone, Copy)]
@@ -156,14 +162,17 @@ fn expires(now: Timestamp) -> Result<Timestamp, ApiError> {
     now.checked_add(LIFETIME).ok_or_else(denied)
 }
 
-fn accounts(tx: &impl ReadTransaction, subject: Subject) -> Result<Vec<AccountLink>, ApiError> {
+pub(super) fn accounts(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+) -> Result<Vec<AccountLink>, ApiError> {
     Ok(tx
         .get(LINKS, &subject)?
         .map(|r| r.value)
         .unwrap_or_default())
 }
 
-fn external_binding(
+pub(super) fn external_binding(
     tx: &impl ReadTransaction,
     network: NetworkId,
     account: &ExternalAccount,
@@ -193,6 +202,8 @@ impl Authenticator {
     /// Check a provider assertion without persisting the proof or its diagnostics.
     /// The reserved `atoll` provider requires a current interactive staff
     /// session. Third-party verifiers cannot assert a local account identity.
+    /// Nor can they assert a Discord account: only a signed interaction does
+    /// ([Self::verify_discord]).
     pub fn verify_external(
         &self,
         network: NetworkId,
@@ -213,6 +224,8 @@ impl Authenticator {
                 self.authenticate(proof, PrincipalKind::Staff, Some(Scope::Network(network)))?;
             let session = StaffSession::new(&principal)?;
             (principal.id, Some(session))
+        } else if provider == super::discord::PROVIDER {
+            return Err(failure());
         } else {
             let subject = self
                 .external_verifier
@@ -229,18 +242,20 @@ impl Authenticator {
             provider: provider.into(),
             subject,
         };
-        let binding = self
-            .store
-            .read(|tx| {
-                Ok(external_binding(tx, network, &account)?.map(|(_, generation)| generation))
-            })
-            .map_err(|err| {
-                self.failure(
-                    "player.verify_external",
-                    OperationId::generate(),
-                    err.into(),
-                )
-            })?;
+        self.assertion(network, account, staff)
+            .map_err(|err| self.failure("player.verify_external", OperationId::generate(), err))
+    }
+
+    /// Wrap a subject whose control the caller has just verified.
+    pub(super) fn assertion(
+        &self,
+        network: NetworkId,
+        account: ExternalAccount,
+        staff: Option<StaffSession>,
+    ) -> Result<VerifiedExternal, ApiError> {
+        let binding = self.store.read(|tx| {
+            Ok(external_binding(tx, network, &account)?.map(|(_, generation)| generation))
+        })?;
         Ok(VerifiedExternal {
             network,
             account,
@@ -608,6 +623,23 @@ pub(super) fn link_staff(
     bind(tx, subject, account, true, now)
 }
 
+/// Link the player who proved control in the game to a third-party account
+/// whose control `external` proves.
+pub(super) fn link_verified(
+    tx: &mut WriteTx,
+    subject: Subject,
+    external: &VerifiedExternal,
+    now: Timestamp,
+) -> Result<(), ApiError> {
+    if external.network != subject.network || external.expires_at <= now {
+        return Err(denied());
+    }
+    check_proof(tx, &external.account, external.staff.as_ref())?;
+    available(tx, subject, &external.account)?;
+    // Such an account is no staff account, so the character acts for nobody.
+    bind(tx, subject, external.account.clone(), false, now)
+}
+
 fn unbind(tx: &mut WriteTx, subject: Subject, link: AccountLink) -> Result<(), ApiError> {
     remove_staff_link(tx, subject, &link)?;
     tx.delete(LINKED_SESSIONS, &subject, None)?;
@@ -622,11 +654,11 @@ fn unbind(tx: &mut WriteTx, subject: Subject, link: AccountLink) -> Result<(), A
     Ok(())
 }
 
-/// Remove the staff link at the player's own request. False if there is none.
-pub(super) fn unlink_staff(tx: &mut WriteTx, subject: Subject) -> Result<bool, ApiError> {
+/// Remove a provider's link at the player's own request. False if there is none.
+pub(super) fn unlink(tx: &mut WriteTx, subject: Subject, provider: &str) -> Result<bool, ApiError> {
     let link = accounts(tx, subject)?
         .into_iter()
-        .find(|link| link.account.provider == LOCAL_PROVIDER);
+        .find(|link| link.account.provider == provider);
     let Some(link) = link else {
         return Ok(false);
     };

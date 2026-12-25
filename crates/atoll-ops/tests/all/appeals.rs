@@ -231,7 +231,15 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
     host.run(&by_reviewer, "moderation.case.claim", claim(2))
         .await
         .unwrap();
-    let decide = json!({"id": appeal, "expected_revision": 3, "outcome": "lift",
+    // A private staff note between the player's appeal and the answer to it.
+    host.run(
+        &by_reviewer,
+        "moderation.case.comment",
+        json!({"id": case_id, "expected_revision": 3, "change": {"comment": "Ask about the sibling"}}),
+    )
+    .await
+    .unwrap();
+    let decide = json!({"id": appeal, "expected_revision": 4, "outcome": "lift",
         "reason": "Shared device", "response": "The ban is lifted"});
     // The issuer can neither propose the decision nor confirm it.
     assert_eq!(
@@ -281,6 +289,7 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
     assert_eq!(mine[0]["appeals"][0]["outcome"], "lift");
     assert_eq!(mine[0]["appeals"][0]["response"], "The ban is lifted");
     assert!(!mine.to_string().contains(&reviewer.to_string()));
+    assert!(!mine.to_string().contains("Ask about the sibling"));
     // The case timeline links the appeal in revision order.
     let case = host
         .read(&by_reviewer, "moderation.case.get", json!({"id": case_id}))
@@ -302,8 +311,15 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
         .collect();
     assert_eq!(
         kinds,
-        ["reported", "appeal_filed", "claimed", "appeal_decided"]
+        [
+            "reported",
+            "appeal_filed",
+            "claimed",
+            "commented",
+            "appeal_decided"
+        ]
     );
+    assert!(case.to_string().contains("Ask about the sibling"));
     assert_eq!(case["case"]["status"], "resolved");
 
     // A second case is closed with a note.
@@ -367,6 +383,7 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
             "Synthetic violation",
             "Another violation",
             "Brothers sharing a computer",
+            "Ask about the sibling",
         ] {
             assert!(!payload.contains(text), "{text} in {}", fact.topic);
         }
