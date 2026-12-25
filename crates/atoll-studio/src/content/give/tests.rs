@@ -41,6 +41,23 @@ fn a_request_names_the_running_generation_the_player_and_one_stack() {
 }
 
 #[test]
+fn the_chosen_server_stays_chosen_when_the_list_changes() {
+    let server = |instance: &str| Server {
+        label: instance.into(),
+        deployment: json!({ "instance_id": instance }),
+        item: "coin".into(),
+        limit: 8,
+    };
+    let list = [server("new"), server("first"), server("second")];
+    let label = |list: &[Server], id: &str| chosen(list, id).map(|s| s.label.clone());
+    assert_eq!(label(&list, "second").as_deref(), Some("second"));
+    assert_eq!(label(&list[1..], "second").as_deref(), Some("second"));
+    assert_eq!(label(&list, "").as_deref(), Some("new"));
+    assert_eq!(label(&list, "stopped").as_deref(), Some("new"));
+    assert_eq!(label(&[], "second"), None);
+}
+
+#[test]
 fn the_amount_stays_within_one_stack() {
     assert_eq!(amount(" 8 ", 8), Some(8));
     for refused in ["", "0", "9", "-1", "1.5", "300"] {

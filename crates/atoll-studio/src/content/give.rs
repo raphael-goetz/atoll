@@ -28,6 +28,18 @@ struct Server {
     limit: u8,
 }
 
+impl Server {
+    fn instance(&self) -> String {
+        text(&self.deployment["instance_id"])
+    }
+}
+
+/// The server with this instance ID, or the first one of the list.
+fn chosen<'a>(servers: &'a [Server], instance: &str) -> Option<&'a Server> {
+    let known = servers.iter().find(|s| s.instance() == instance);
+    known.or_else(|| servers.first())
+}
+
 /// Where the published entry can be tried, or the step before that.
 #[derive(Clone, Debug, PartialEq)]
 enum Found {
@@ -364,21 +376,21 @@ fn Publish(text: String, environment: String) -> Element {
 #[component]
 fn Form(servers: Vec<Server>, noun: &'static str) -> Element {
     let session = use_context::<Session>();
-    let mut selected = use_signal(|| 0usize);
+    // An instance ID. The list can change order after "Check servers again".
+    let mut selected = use_signal(String::new);
     let mut player = use_signal(String::new);
     let mut count = use_signal(|| "1".to_owned());
     let mut pending = use_signal(|| false);
     let mut answer = use_signal(|| None::<Answer>);
-    let index = selected().min(servers.len().saturating_sub(1));
-    let Some(server) = servers.get(index).cloned() else {
+    let Some(server) = chosen(&servers, &selected.read()).cloned() else {
         return rsx! {};
     };
+    let instance = server.instance();
     let limit = server.limit;
     let valid = amount(&count(), limit);
     let options = servers
         .iter()
-        .enumerate()
-        .map(|(i, server)| Choice::new(i.to_string(), server.label.clone()))
+        .map(|server| Choice::new(server.instance(), server.label.clone()))
         .collect::<Vec<_>>();
     let give = move |_| {
         let (Some(count), false) = (valid, pending()) else {
@@ -426,8 +438,8 @@ fn Form(servers: Vec<Server>, noun: &'static str) -> Element {
         p { class: "ui-field-help", "The player gets the published {noun}, without the edits on this page." }
         div { class: "ce-target",
             if options.len() > 1 {
-                Select { id: "ce-give-server", label: "Server", value: index.to_string(), options, disabled: pending(),
-                    on_select: move |value: String| selected.set(value.parse().unwrap_or_default()) }
+                Select { id: "ce-give-server", label: "Server", value: instance, options, disabled: pending(),
+                    on_select: move |value| selected.set(value) }
             }
             TextField { id: "ce-give-player", label: "Player name", value: player(), required: true, disabled: pending(),
                 hint: "Must be online on this server. A UUID works too.",
