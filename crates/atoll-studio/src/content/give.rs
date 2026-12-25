@@ -270,14 +270,24 @@ async fn deliver(
     answer.map(|r| r.output).map_err(uncertain)
 }
 
-/// Name an apply whose outcome is open: no answer came back, or none that can
-/// be read. The item may be on its way then, and another press would hand out
-/// another stack. Every other code is a refusal that queued nothing.
+/// Whether the outcome of an apply is open: no answer came back, or none that
+/// can be read. Every other code is a refusal that queued nothing.
+pub(crate) fn is_open(error: &ApiError) -> bool {
+    matches!(error.code, ErrorCode::Unavailable | ErrorCode::Internal)
+}
+
+/// The message of an error with one more sentence.
+pub(crate) fn followed_by(error: &ApiError, sentence: &str) -> String {
+    format!("{}. {sentence}", error.message.trim_end_matches('.'))
+}
+
+/// Name an apply whose outcome is open. The item may be on its way then, and
+/// another press would hand out another stack.
 fn uncertain(mut error: ApiError) -> ApiError {
-    if matches!(error.code, ErrorCode::Unavailable | ErrorCode::Internal) {
-        let cause = error.message.trim_end_matches('.');
-        error.message = format!(
-            "{cause}. The item may have been given. Look in the player's inventory before you give it again."
+    if is_open(&error) {
+        error.message = followed_by(
+            &error,
+            "The item may have been given. Look in the player's inventory before you give it again.",
         );
     }
     error

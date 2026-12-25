@@ -17,7 +17,7 @@ use super::Cms;
 use crate::content::{
     self, Findings, ModelPicker, Shared, Upload,
     facts::ModelFacts,
-    mob,
+    give, mob,
     model::Finding,
     raster::Camera,
     rig::{self as timeline, RigInspector, Timeline, TimelineControls},
@@ -394,6 +394,41 @@ fn consequences(plan: &Plan) -> String {
     }
 }
 
+/// A plan that waits for its confirmation.
+#[derive(Clone)]
+struct Order {
+    name: &'static str,
+    input: Value,
+    plan: Plan,
+    /// An earlier confirmation got no answer.
+    open: bool,
+}
+
+impl Order {
+    /// What to show after a failed confirmation, and the order if it stays.
+    /// It stays while its outcome is open: the same plan has the same key, so
+    /// another confirmation cannot spawn a second mob.
+    fn failed(mut self, error: &ApiError) -> (Option<Self>, String) {
+        let open = give::is_open(error);
+        if !open && !self.open {
+            return (None, error.message.clone());
+        }
+        let look = match self.name {
+            "mob.spawn" => {
+                "The mob may have been spawned. Look on the server before you spawn it again."
+            }
+            "mob.clear" => "The mobs may have been removed. Look on the server.",
+            _ => "The server may have received the order. Look there before you repeat it.",
+        };
+        let mut message = give::followed_by(error, look);
+        if open {
+            message.push_str(" Confirm sends the same order again, not a second one.");
+        }
+        self.open = true;
+        (open.then_some(self), message)
+    }
+}
+
 /// Spawn the released rig or mob on a running dev instance and play the
 /// selected clip. `mob` is the ID and the key of the chosen mob entry.
 #[component]
@@ -405,7 +440,7 @@ fn PreviewInGame(clip: String, #[props(!optional)] mob: Option<(String, String)>
         position: "0.5, 64, 0.5".into(),
         ..Target::default()
     });
-    let mut planned = use_signal(|| None::<(String, Value, Plan)>);
+    let mut planned = use_signal(|| None::<Order>);
     let mut error = use_signal(|| None::<String>);
     let mut done = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
@@ -423,29 +458,43 @@ fn PreviewInGame(clip: String, #[props(!optional)] mob: Option<(String, String)>
         pending.set(true);
         spawn(async move {
             match (cms.session.client)().plan(name, &input).await {
-                Ok(plan) => planned.set(Some((name.to_owned(), input, plan))),
+                Ok(plan) => planned.set(Some(Order {
+                    name,
+                    input,
+                    plan,
+                    open: false,
+                })),
                 Err(e) => error.set(Some(e.message)),
             }
             pending.set(false);
         });
     };
     let confirm = move |_| {
-        let Some((name, input, plan)) = planned() else {
+        let Some(order) = planned() else {
             return;
         };
+        error.set(None);
         pending.set(true);
         spawn(async move {
-            let client = (cms.session.client)().confirm(&plan.digest);
-            match client
-                .apply::<Value>(&name, &input, plan.plan_id, None)
-                .await
-            {
-                Ok(_) => done.set(Some(format!(
-                    "Queued {name} on the instance. Its log says if the server refuses it."
-                ))),
-                Err(e) => error.set(Some(e.message)),
-            }
-            planned.set(None);
+            let client = (cms.session.client)().confirm(&order.plan.digest);
+            let answer = client
+                .apply::<Value>(order.name, &order.input, order.plan.plan_id, None)
+                .await;
+            let kept = match answer {
+                Ok(_) => {
+                    done.set(Some(format!(
+                        "Queued {} on the instance. Its log says if the server refuses it.",
+                        order.name
+                    )));
+                    None
+                }
+                Err(e) => {
+                    let (kept, message) = order.failed(&e);
+                    error.set(Some(message));
+                    kept
+                }
+            };
+            planned.set(kept);
             pending.set(false);
         });
     };
@@ -475,9 +524,9 @@ fn PreviewInGame(clip: String, #[props(!optional)] mob: Option<(String, String)>
             }
             if let Some(message) = error() { p { class: "ui-field-error", role: "alert", "{message}" } }
             if let Some(message) = done() { p { role: "status", "{message}" } }
-            if let Some((name, _, plan)) = planned() {
-                Banner { tone: AlertTone::Warning, title: "Confirm {name}",
-                    body: consequences(&plan) }
+            if let Some(order) = planned() {
+                Banner { tone: AlertTone::Warning, title: "Confirm {order.name}",
+                    body: consequences(&order.plan) }
                 div { class: "ui-row",
                     Button { label: "Confirm", variant: ButtonVariant::Primary, disabled: pending(), on_press: confirm }
                     Button { label: "Cancel", variant: ButtonVariant::Ghost, on_press: move |_| planned.set(None) }
@@ -554,6 +603,47 @@ fn FurnitureSetup() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn order(name: &'static str) -> Order {
+        let plan = json!({"plan_id": atoll_types::PlanId::generate(), "digest": "d",
+            "expires_at": "2026-12-25T21:00:00Z", "impact": {"changes": null, "resources": [],
+            "affected_players": null, "warnings": [], "cost": null, "migration": null,
+            "approvals": [], "recovery": []}});
+        Order {
+            name,
+            input: Value::Null,
+            plan: serde_json::from_value(plan).unwrap(),
+            open: false,
+        }
+    }
+
+    #[test]
+    fn a_lost_answer_keeps_the_plan_and_a_refusal_drops_it() {
+        let gone = ApiError::new(ErrorCode::Unavailable, "API connection unavailable");
+        let unreadable = ApiError::new(ErrorCode::Internal, "Unexpected API response.");
+        let refusal = ApiError::new(ErrorCode::Conflict, "This instance is not running");
+
+        let (kept, message) = order("mob.spawn").failed(&refusal);
+        assert!(kept.is_none());
+        assert_eq!(message, "This instance is not running");
+
+        for error in [&gone, &unreadable] {
+            let first = order("mob.spawn");
+            let id = first.plan.plan_id;
+            let (kept, message) = first.failed(error);
+            assert!(message.contains(
+                ". The mob may have been spawned. Look on the server before you spawn it again."
+            ));
+            assert!(message.contains("Confirm sends the same order again"));
+            let kept = kept.unwrap();
+            assert_eq!(kept.plan.plan_id, id);
+            // The refusal of the repetition says nothing about the first try.
+            let (kept, message) = kept.failed(&refusal);
+            assert!(kept.is_none());
+            assert!(message.starts_with("This instance is not running. The mob may have"));
+            assert!(!message.contains("Confirm sends"));
+        }
+    }
 
     #[test]
     fn a_mob_is_spawned_and_cleared_by_its_own_id_without_an_actor() {
