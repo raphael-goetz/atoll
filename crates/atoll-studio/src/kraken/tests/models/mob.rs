@@ -2,9 +2,10 @@
 use std::rc::Rc;
 
 use atoll_api::Limits;
+use atoll_auth::Authenticator;
 use atoll_client::Client;
 use atoll_store::Store;
-use atoll_types::{NetworkId, Scope};
+use atoll_types::{NetworkId, OperationId, Scope};
 use dioxus::prelude::*;
 use dioxus_history::{History, MemoryHistory};
 use serde_json::{Value, json};
@@ -38,14 +39,14 @@ async fn choose(dom: &mut VirtualDom, mob: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior() {
+async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior_and_can_be_spawned() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let limits = Limits {
         requests_per_minute: 5000,
         ..Limits::default()
     };
-    let (base, server, _, _) = serve_raw(&store, limits).await;
+    let (base, server, address, _) = serve_raw(&store, limits).await;
     let network = change(
         &base,
         "network.create",
@@ -133,6 +134,51 @@ async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior() {
         "1 to 2 of demo:coin, chance 50 %",
     ] {
         assert!(html.contains(part), "{part} is not in {html}");
+    }
+
+    // A refusal is shown in the server's own words.
+    let ids = [
+        atoll_types::GroupId::generate().to_string(),
+        atoll_types::InstanceId::generate().to_string(),
+        atoll_types::ReleaseId::generate().to_string(),
+    ];
+    let fields = ["ce-group", "ce-instance", "ce-release"];
+    for (field, id) in fields.iter().zip(&ids) {
+        interact(&mut dom, field, Some(id));
+    }
+    let input = json!({"network_id":n,"group_id":ids[0],"instance_id":ids[1],"generation":1,
+        "release":ids[2],"mob":mob,"position":[0.5, 64.0, 0.5]});
+    let refusal = base.plan("mob.spawn", &input).await.unwrap_err().message;
+    assert!(!html.contains(&refusal));
+    interact(&mut dom, "ce-mob-spawn", None);
+    settle(&mut dom, "the server's refusal", |html| {
+        html.contains(&refusal)
+    })
+    .await;
+    assert!(html.contains("ce-mob-clear"));
+
+    // Without the permission for the console, the mob is there to look at.
+    let password = OperationId::generate().to_string();
+    let account = change(
+        &base,
+        "account.create",
+        json!({"handle":"dev","display_name":"Dev","password":password}),
+    )
+    .await;
+    change(
+        &base,
+        "role.assign",
+        json!({"account_id":account,"scope":{"network":n},"role":"developer"}),
+    )
+    .await;
+    let token = Authenticator::new(store.clone())
+        .login("dev", &password, "fixture")
+        .unwrap()
+        .token;
+    let developer = Client::new(&address).unwrap().cookie(token);
+    let html = choose(&mut page(&developer, n), &mob).await;
+    for button in ["ce-mob-spawn", "ce-mob-clear"] {
+        assert!(!html.contains(button), "{button}");
     }
     server.abort();
 }

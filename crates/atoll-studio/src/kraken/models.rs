@@ -1,5 +1,6 @@
 //! Model and mob workbench: `.bbmodel` import diagnostics, a rig inspector,
-//! an animation timeline, the hitboxes of a mob entry and "preview in game" through the actor operations.
+//! an animation timeline, the hitboxes and the behavior of a mob entry, and
+//! "preview in game" through the actor and mob operations.
 
 use std::collections::BTreeMap;
 
@@ -79,6 +80,13 @@ async fn load_mob(cms: Cms, id: String) -> Result<MobEntry, ApiError> {
     })
 }
 
+fn number(value: &str, field: &str) -> Result<u64, String> {
+    value
+        .trim()
+        .parse()
+        .map_err(|_| format!("Enter a whole number for {field}."))
+}
+
 #[derive(Clone, Default, PartialEq)]
 struct Target {
     group: String,
@@ -91,14 +99,8 @@ struct Target {
 }
 
 impl Target {
-    /// Common actor request fields. Errors name the field to fix.
-    fn request(&self, network: &str) -> Result<Value, String> {
-        let number = |value: &str, field: &str| {
-            value
-                .trim()
-                .parse::<u64>()
-                .map_err(|_| format!("Enter a whole number for {field}."))
-        };
+    /// The running server. Errors name the field to fix.
+    fn server(&self, network: &str) -> Result<Value, String> {
         let required = |value: &str, field: &str| {
             let value = value.trim();
             if value.is_empty() {
@@ -112,26 +114,53 @@ impl Target {
             "group_id": required(&self.group, "group ID")?,
             "instance_id": required(&self.instance, "instance ID")?,
             "generation": number(&self.generation, "the generation")?,
-            "actor": number(&self.actor, "the actor number")?,
         }))
     }
 
-    fn spawn(&self, network: &str) -> Result<Value, String> {
-        let mut input = self.request(network)?;
-        let position = self
-            .position
+    /// Common actor request fields.
+    fn request(&self, network: &str) -> Result<Value, String> {
+        let mut input = self.server(network)?;
+        input["actor"] = json!(number(&self.actor, "the actor number")?);
+        Ok(input)
+    }
+
+    fn position(&self) -> Result<Vec<f64>, String> {
+        self.position
             .split(',')
             .map(|c| c.trim().parse::<f64>())
             .collect::<Result<Vec<_>, _>>()
             .ok()
             .filter(|p| p.len() == 3 && p.iter().all(|c| c.is_finite()))
-            .ok_or("Enter the position as x, y, z in blocks.")?;
+            .ok_or_else(|| "Enter the position as x, y, z in blocks.".into())
+    }
+
+    fn spawn(&self, network: &str) -> Result<Value, String> {
+        let mut input = self.request(network)?;
         input["release"] = json!(self.release.trim());
         input["rig"] = json!(self.rig.trim());
-        input["position"] = json!(position);
+        input["position"] = json!(self.position()?);
         if self.release.trim().is_empty() || self.rig.trim().is_empty() {
             return Err("Enter the content release and the rig's content ID.".into());
         }
+        Ok(input)
+    }
+
+    /// Input of `mob.spawn` for one mob entry.
+    fn spawn_mob(&self, network: &str, mob: &str) -> Result<Value, String> {
+        let mut input = self.server(network)?;
+        if self.release.trim().is_empty() {
+            return Err("Enter the release that the server runs.".into());
+        }
+        input["release"] = json!(self.release.trim());
+        input["mob"] = json!(mob);
+        input["position"] = json!(self.position()?);
+        Ok(input)
+    }
+
+    /// Input of `mob.clear`, always for this one kind.
+    fn clear_mob(&self, network: &str, mob: &str) -> Result<Value, String> {
+        let mut input = self.server(network)?;
+        input["mob"] = json!(mob);
         Ok(input)
     }
 }
@@ -223,7 +252,8 @@ pub(super) fn Models() -> Element {
             if let Some(mob) = &mob {
                 mob::Behavior { mob: mob.mob.clone(), items: mob.items.clone() }
             }
-            PreviewInGame { clip: timeline.read().clip.clone() }
+            PreviewInGame { clip: timeline.read().clip.clone(),
+                mob: mob.map(|mob| (mob.id, mob.key)) }
             FurnitureSetup {}
             if !cms.can("schema.list") { p { "Kraken access is required to save models as drafts." } }
         }
@@ -348,9 +378,26 @@ fn Workbench(
     }
 }
 
-/// Spawn the released rig on a running dev instance and play the selected clip.
+/// What a person reads before the confirmation: the server's warnings, and for
+/// `mob.clear` how many mobs it last reported.
+fn consequences(plan: &Plan) -> String {
+    let mut parts = plan.impact.warnings.clone();
+    let mobs = &plan.impact.changes["mobs"];
+    if let (Some(live), Some(saved)) = (mobs["live"].as_u64(), mobs["saved"].as_u64()) {
+        parts.push(format!("Last report: {live} in the world, {saved} saved."));
+    }
+    parts.extend(plan.impact.resources.iter().cloned());
+    if parts.is_empty() {
+        "Review the target instance before confirming.".to_owned()
+    } else {
+        parts.join(" ")
+    }
+}
+
+/// Spawn the released rig or mob on a running dev instance and play the
+/// selected clip. `mob` is the ID and the key of the chosen mob entry.
 #[component]
-fn PreviewInGame(clip: String) -> Element {
+fn PreviewInGame(clip: String, #[props(!optional)] mob: Option<(String, String)>) -> Element {
     let cms = use_context::<Cms>();
     let mut target = use_signal(|| Target {
         actor: "1".into(),
@@ -393,7 +440,9 @@ fn PreviewInGame(clip: String) -> Element {
                 .apply::<Value>(&name, &input, plan.plan_id, None)
                 .await
             {
-                Ok(_) => done.set(Some(format!("Queued {name} on the instance."))),
+                Ok(_) => done.set(Some(format!(
+                    "Queued {name} on the instance. Its log says if the server refuses it."
+                ))),
                 Err(e) => error.set(Some(e.message)),
             }
             planned.set(None);
@@ -411,7 +460,7 @@ fn PreviewInGame(clip: String) -> Element {
     rsx! {
         Card { title: "Preview in game",
             tag: rsx! { Tag { label: "Dev server", tone: TagTone::Green } },
-            p { "Spawn a released rig on a running development instance through actor.spawn, then play the timeline's clip. Use instance.list for the IDs and generation." }
+            p { "Spawn a released rig on a running development instance through actor.spawn, then play the timeline's clip. A chosen mob entry appears as a whole mob through mob.spawn, with its health and goals. Use instance.list for the IDs and generation." }
             div { class: "ce-target",
                 {field("ce-group", "Group ID", t.group.clone(), |t, v| t.group = v)}
                 {field("ce-instance", "Instance ID", t.instance.clone(), |t, v| t.instance = v)}
@@ -428,7 +477,7 @@ fn PreviewInGame(clip: String) -> Element {
             if let Some(message) = done() { p { role: "status", "{message}" } }
             if let Some((name, _, plan)) = planned() {
                 Banner { tone: AlertTone::Warning, title: "Confirm {name}",
-                    body: if plan.impact.resources.is_empty() { "Review the target instance before confirming.".to_owned() } else { plan.impact.resources.join(", ") } }
+                    body: consequences(&plan) }
                 div { class: "ui-row",
                     Button { label: "Confirm", variant: ButtonVariant::Primary, disabled: pending(), on_press: confirm }
                     Button { label: "Cancel", variant: ButtonVariant::Ghost, on_press: move |_| planned.set(None) }
@@ -446,6 +495,22 @@ fn PreviewInGame(clip: String) -> Element {
                     Button { label: "Remove actor", icon: Glyph::Trash, variant: ButtonVariant::Ghost,
                         disabled: pending() || !allowed("actor.remove"),
                         on_press: { let network = cms.network(); move |_| plan("actor.remove", target.read().request(&network)) } }
+                }
+                if let Some((id, key)) = mob {
+                    div { class: "ui-row", role: "group", aria_label: "Mob {key}",
+                        if allowed("mob.spawn") {
+                            Button { id: "ce-mob-spawn", label: "Spawn {key}", icon: Glyph::Play, variant: ButtonVariant::Primary,
+                                disabled: pending(),
+                                on_press: { let (id, network) = (id.clone(), cms.network());
+                                    move |_| plan("mob.spawn", target.read().spawn_mob(&network, &id)) } }
+                        }
+                        if allowed("mob.clear") {
+                            Button { id: "ce-mob-clear", label: "Remove every {key}", icon: Glyph::Trash, variant: ButtonVariant::Ghost,
+                                disabled: pending(),
+                                on_press: { let (id, network) = (id.clone(), cms.network());
+                                    move |_| plan("mob.clear", target.read().clear_mob(&network, &id)) } }
+                        }
+                    }
                 }
             }
         }
@@ -483,5 +548,43 @@ fn FurnitureSetup() -> Element {
             Button { label: "Register furniture schema", icon: Glyph::Plus, disabled: pending() || !cms.can("schema.register"),
                 on_press: register }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mob_is_spawned_and_cleared_by_its_own_id_without_an_actor() {
+        let target = Target {
+            group: " g ".into(),
+            instance: "i".into(),
+            generation: "3".into(),
+            release: "r".into(),
+            actor: String::new(),
+            position: "0.5, 64, -2".into(),
+            ..Target::default()
+        };
+        assert_eq!(
+            target.spawn_mob("n", "m"),
+            Ok(
+                json!({"network_id":"n","group_id":"g","instance_id":"i","generation":3,
+                "release":"r","mob":"m","position":[0.5, 64.0, -2.0]})
+            )
+        );
+        assert_eq!(
+            target.clear_mob("n", "m"),
+            Ok(json!({"network_id":"n","group_id":"g","instance_id":"i","generation":3,"mob":"m"}))
+        );
+        let refused = |change: fn(&mut Target)| {
+            let mut target = target.clone();
+            change(&mut target);
+            target.spawn_mob("n", "m").unwrap_err()
+        };
+        assert!(refused(|t| t.release.clear()).contains("release"));
+        assert!(refused(|t| t.position = "1, 2".into()).contains("x, y, z"));
+        assert!(refused(|t| t.generation = "new".into()).contains("the generation"));
+        assert!(target.request("n").unwrap_err().contains("actor number"));
     }
 }
