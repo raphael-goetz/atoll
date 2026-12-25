@@ -502,7 +502,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     let html = dioxus::ssr::render(&dom);
     let button = html.split("<button").find(|b| b.contains("ce-give-send"));
     let tag = button.and_then(|b| b.split('>').next()).unwrap();
-    assert!(tag.contains("disabled"), "{tag}");
+    assert!(tag.contains(r#"aria-disabled="true""#), "{tag}");
 
     // Exactly the one accepted request waits for the node.
     let mut exchange = machine.reference();
