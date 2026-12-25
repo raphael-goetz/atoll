@@ -65,6 +65,25 @@ async fn screen_commands_need_the_player_on_the_instance_and_answer_queued() {
         assert!(error.details["reason"].is_null(), "{error:?}");
     }
 
+    // A seat with an unknown arrival counts only while it can be confirmed.
+    seats.uncertain(&claim).unwrap();
+    let arriving = |now| {
+        let target = (replica.replica.parse().unwrap(), replica.generation);
+        host.store
+            .read(|tx| {
+                Ok(admission::arriving(
+                    tx,
+                    f.network,
+                    visitor.player,
+                    target,
+                    now,
+                )?)
+            })
+            .unwrap()
+    };
+    assert!(arriving(Timestamp::now()));
+    assert!(!arriving(claim.expires_at));
+
     seats.confirm(&claim, visitor.epoch).unwrap();
     for (name, extra) in operations {
         let error = staff
