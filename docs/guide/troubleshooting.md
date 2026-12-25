@@ -32,6 +32,24 @@ of its settings file. The profanity filter of a Microsoft
 account does not matter: the client reports it, but in Atoll it
 [masks nothing](../architecture/chat.md#text-filtering-requested-by-the-client).
 
+## A restored installation does not start
+
+`atoll up` ends with `Local node repeatedly exited` and the log repeats
+"inconsistent assignment, identity or resource reservation". The backup holds
+node files that are newer than its control plane records. Restore the same
+generation again with a current Atoll, into a new directory.
+
+If you cannot update, do this in the folder that you just restored, and only
+there:
+
+1. Stop Atoll, and make sure that the old installation no longer runs.
+2. Delete `node/dev/cursor.json` in the restored folder.
+3. Start `atoll up` with that folder.
+
+If the message comes back, restore an older generation with `--generation` and
+repeat the steps. Never delete this file in a folder that was not restored: it
+keeps the node from following an outdated control plane.
+
 ## Services
 
 - `journalctl -u atoll.service` shows the log of a unit. Replace the name

@@ -113,6 +113,17 @@ object or file whose digest does not match; it names each problem and leaves
 the target empty again. Every persistent world is rebuilt from its
 checkpoint.
 
+The backup runs while the network does, so the files of the local node can be
+newer than the records of the control plane. The control plane counts: the
+restored node drops what is newer and starts every server again under a new
+generation. A node on another host is not part of the backup. It keeps what it
+saw last and refuses a control plane that went back behind that.
+
+Versions before this fix could end the start of a restored installation with
+`Local node repeatedly exited` and "inconsistent assignment, identity or
+resource reservation". See
+[Troubleshooting](troubleshooting.md#a-restored-installation-does-not-start).
+
 Writes after the newest generation are lost, so the interval bounds the
 recovery point: 15 minutes meets the provisional limit. The automated
 restore drill (`restore_drill_rebuilds_a_destroyed_installation_within_the_limits`
