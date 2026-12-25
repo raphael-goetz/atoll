@@ -41,6 +41,17 @@ pub(crate) fn queue(
     let (network, target) = (line.network_id, (line.instance_id, line.generation));
     let prepared = line.preview(tx, store, scope, now)?;
     if !admission::on_instance(tx, network, player, target, now)? {
+        // The directory lists a player on the server they are joining. Do not
+        // send its reader back there. Nothing was queued, so repeating is safe.
+        if admission::arriving(tx, network, player, target, now)? {
+            let mut error = ApiError::new(
+                ErrorCode::Conflict,
+                "The player has not arrived on this instance yet. Try again in a moment",
+            )
+            .with_guidance("Repeat the call until the player has joined.");
+            error.retryable = true;
+            return Err(error);
+        }
         return Err(ApiError::new(
             ErrorCode::Conflict,
             "The player is not on this instance. Find the current one with player.directory",

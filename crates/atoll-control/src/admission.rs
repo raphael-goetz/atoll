@@ -65,9 +65,36 @@ pub fn on_instance(
     (instance, generation): (InstanceId, u64),
     now: Timestamp,
 ) -> Result<bool, ApiError> {
+    seated(tx, network, player, (instance, generation), now, |status| {
+        status == Status::Occupied
+    })
+}
+
+/// Whether this player is on the way to this process lifetime. The player
+/// directory lists the destination already before the server confirms them.
+pub fn arriving(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerId,
+    target: (InstanceId, u64),
+    now: Timestamp,
+) -> Result<bool, ApiError> {
+    seated(tx, network, player, target, now, |status| {
+        matches!(status, Status::Held | Status::Redeemed | Status::Uncertain)
+    })
+}
+
+fn seated(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerId,
+    (instance, generation): (InstanceId, u64),
+    now: Timestamp,
+    wanted: impl Fn(Status) -> bool,
+) -> Result<bool, ApiError> {
     let replica = instance.to_string();
     Ok(load(tx, network)?.claims(now).any(|(claim, status)| {
-        status == Status::Occupied
+        wanted(status)
             && claim.member.player == player
             && claim.target.generation == generation
             && claim.target.replica == replica

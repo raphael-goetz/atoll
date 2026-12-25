@@ -419,6 +419,25 @@ async fn replanned(owner: &Client, name: &str, input: Value) -> Result<Value> {
     change(owner, name, input).await
 }
 
+/// Like [`replanned`] for a player who joined a moment ago. The directory lists
+/// them before the server has confirmed the arrival.
+async fn on_arrival(owner: &Client, name: &str, input: Value) -> Result<Value> {
+    timeout(WAIT, async {
+        loop {
+            match replanned(owner, name, input.clone()).await {
+                Err(error)
+                    if error
+                        .downcast_ref::<ApiError>()
+                        .is_some_and(|e| e.retryable) => {}
+                result => return result,
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("waiting until {name} accepts the player"))?
+}
+
 #[tokio::test]
 #[ignore = "CL-047 samples the process tree after five idle minutes"]
 async fn idle_management_rss() -> Result<()> {
@@ -2562,7 +2581,7 @@ async fn an_open_page_counts_the_players_on_every_server_of_the_group() -> Resul
     open["generation"] = row["generation"].clone();
     open["player"] = json!(bot.uuid());
     open["menu"] = ids[1].clone();
-    replanned(&staff, "menu.open", open).await?;
+    on_arrival(&staff, "menu.open", open).await?;
     while page(&mut bot).await?.2 != "1 of 1" {}
 
     // Placement spreads players over the lobbies. Find one on the other.
@@ -2716,7 +2735,7 @@ async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Resu
     open["generation"] = row["generation"].clone();
     open["player"] = json!(bot.uuid());
     open["menu"] = ids[3].clone();
-    replanned(&staff, "menu.open", open).await?;
+    on_arrival(&staff, "menu.open", open).await?;
     let mut seen = page(&mut bot).await?;
     while seen.2 != "1 online" {
         // The values can be from the moment before this player joined.

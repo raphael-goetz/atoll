@@ -77,7 +77,9 @@ A player who rejoined gets a fresh scope. The whole line must fit the
 256-byte relay limit, so keep values short.
 
 Both operations, `menu.open` and `menu.close` refuse a player who has no
-confirmed seat on the instance; `player.directory` shows the current one. The
+confirmed seat on the instance; `player.directory` shows the current one. It
+lists a player who is still joining too. The refusal then says that the player
+has not arrived yet and is marked `retryable`. The
 answer has `state: "queued"` and says in `rejection` where a later refusal
 appears: as a warning in `instance.logs`. It never means that the player saw
 the HUD or the menu.

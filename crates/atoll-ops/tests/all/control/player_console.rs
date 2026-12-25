@@ -54,7 +54,14 @@ async fn screen_commands_need_the_player_on_the_instance_and_answer_queued() {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict, "{name}");
+        assert!(error.message.contains("has not arrived"), "{error:?}");
+        assert!(error.retryable, "{error:?}");
+        let error = staff
+            .preview(name, request(elsewhere.player, extra.clone()))
+            .await
+            .unwrap_err();
         assert!(error.message.contains("player.directory"), "{error:?}");
+        assert!(!error.retryable, "{error:?}");
     }
 
     seats.confirm(&claim, visitor.epoch).unwrap();
@@ -64,6 +71,7 @@ async fn screen_commands_need_the_player_on_the_instance_and_answer_queued() {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict, "{name}");
+        assert!(error.message.contains("player.directory"), "{error:?}");
         let answer = staff.change(name, request(visitor.player, extra)).await;
         assert_eq!(answer["state"], "queued", "{name}");
         assert_eq!(answer["instance_id"], replica.replica, "{name}");
