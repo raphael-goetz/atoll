@@ -481,7 +481,6 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::monitor::tests::serial;
 
     type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -533,7 +532,6 @@ mod tests {
 
     #[test]
     fn a_restored_node_follows_control_where_its_records_are_newer() -> Outcome {
-        let _serial = serial();
         let (root, config) = node()?;
         let executable = std::env::current_exe()?;
         // Before the disaster, this instance reached generation 2 on another
@@ -598,7 +596,6 @@ mod tests {
 
     #[test]
     fn a_server_that_ended_during_the_backup_is_lost_and_not_failed() -> Outcome {
-        let _serial = serial();
         let (root, config) = node()?;
         let (mut processes, _lease) = Processes::open(root.path(), "control", &config)?;
         let mut running = work()?;
@@ -647,7 +644,6 @@ mod tests {
 
     #[test]
     fn a_node_upgrade_repeats_the_launch_it_already_recorded() -> Outcome {
-        let _serial = serial();
         let (root, config) = node()?;
         let (mut processes, _lease) = Processes::open(root.path(), "control", &config)?;
         let work = work()?;
