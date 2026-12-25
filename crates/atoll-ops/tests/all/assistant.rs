@@ -1857,3 +1857,50 @@ async fn a_cancelled_turn_that_has_its_answer_is_charged_what_the_provider_used(
     let turns = cancel_while_planning(&user).await;
     assert_eq!(used().await, one * (turns + 1));
 }
+
+#[tokio::test]
+async fn ids_of_another_network_reach_nothing() {
+    let theirs = Fixture::new();
+    let owner = theirs.user(&producer());
+    let rig = released_rig(&owner).await;
+    let foreign = open_draft(&owner).await;
+    let before = theirs
+        .cms
+        .draft(serde_json::from_value(foreign["draft_id"].clone()).unwrap());
+    // A second network in the same store.
+    let network = NetworkId::generate();
+    let cms = Kraken::new(theirs.store.clone(), network);
+    cms.register_builtins(&builtin::BindingCatalog::default())
+        .unwrap();
+    let model = json!({"model":{"path":"demo:own.bbmodel","hash":"a".repeat(64)}});
+    let own = cms
+        .create("demo:own_rig".parse().unwrap(), builtin::RIG, 1, model)
+        .unwrap();
+    let fake = FakeProvider::start([]).await.unwrap();
+    let mut user = theirs.user(&producer());
+    user.ctx.principal.scope = format!("network:{network}");
+    user.configure(local(&fake)).await;
+
+    let refused = async |input: Value| user.turn(input).await.unwrap_err();
+    let verify = json!({"mode":"verify","draft_id":foreign["draft_id"]});
+    assert_eq!(refused(verify).await.code, ErrorCode::NotFound);
+    let mut draft = json!({"mode":"draft","kind":"mob","environment":"dev","prompt":"A wolf",
+        "model":rig});
+    assert_eq!(refused(draft.clone()).await.details["path"], "/model");
+    draft["model"] = json!(own.id);
+    draft["items"] = json!([theirs.icon]);
+    assert_eq!(refused(draft).await.details["path"], "/items/0");
+    let stage = json!({"draft":{"kind":"item","key":"demo:blade","name":"Blade",
+        "payload":theirs.item()},"draft_id":foreign["draft_id"],
+        "expected":foreign["edit_version"]});
+    let error = user
+        .call("assistant.stage", Mode::DryRun, stage)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound, "{error:?}");
+    assert!(fake.requests().is_empty());
+    let after = theirs
+        .cms
+        .draft(serde_json::from_value(foreign["draft_id"].clone()).unwrap());
+    assert_eq!(before.unwrap().edit_version, after.unwrap().edit_version);
+}
