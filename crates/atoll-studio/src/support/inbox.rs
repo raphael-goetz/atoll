@@ -556,7 +556,7 @@ fn Conversation(id: String, changes: Signal<u64>) -> Element {
             Header { ticket: ticket.clone(), actions: current.actions.clone(), busy: busy(),
                 on_action: press }
             if let Some(message) = problem() {
-                Alert { title: "Nothing was changed", tone: AlertTone::Warning, body: message }
+                Alert { title: "The change was not confirmed", tone: AlertTone::Warning, body: message }
             }
             ChatThread { id: "support-log", label: "Conversation with player {short(&ticket.player)}",
                 messages: entries(&lines.read()), loading: loading(),
