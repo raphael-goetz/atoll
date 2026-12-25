@@ -154,7 +154,9 @@ where
 {
     async fn execute(&self, ctx: &Context, input: I) -> Result<I::Output, ApiError> {
         let cms = service(ctx)?;
-        if !ctx.principal.allows(READ) {
+        // The registry has checked the operation's own grant. The history
+        // shows who changed what and when, but no content, so it needs no more.
+        if Self::CAPABILITY != AUDIT && !ctx.principal.allows(READ) {
             return Err(denied());
         }
         let store = ctx.service::<WriteServices>()?.store.clone();

@@ -191,7 +191,8 @@ For live delivery, publish the artifacts first, then update the same backend
 generation's `release` with `DirectoryPublisher::replace`. A custom directory
 can implement `BackendDirectory::pack_updates` with the same snapshot feed.
 Each viewer keeps confirmed identical layers in order. Changed layers are
-withdrawn top-down and offered with fresh UUIDs. A failed required replacement
+withdrawn top-down. Every connection offers the same layer under the same UUID
+first, and another one if it returns to a layer it had withdrawn. A failed required replacement
 moves that viewer to spectator limbo without automatic retries. If limbo is
 unavailable, the connection closes. Reconnect or request an authorized move
 to try again. A standalone static directory takes new pins on restart.

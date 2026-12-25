@@ -376,6 +376,9 @@ impl View {
                     "prompt": pack.prompt, "in_play": in_play, "answer": self.packs,
                 }),
             )),
+            BotEvent::PackDownload { uuid, hash } => {
+                lines.push(("download", json!({"id": uuid, "sha1": hash})));
+            }
             BotEvent::PackPop { uuid, .. } => lines.push(("pack", json!({"removed": uuid}))),
             BotEvent::Heard(packet) => lines.push(("sound", sound(packet))),
             BotEvent::Chunk { position, packet } => {

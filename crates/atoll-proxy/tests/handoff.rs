@@ -4,8 +4,8 @@
 use std::{error::Error, net::Ipv4Addr, pin::Pin, sync::Arc, time::Duration};
 
 use atoll_proxy::{
-    Backend, DirectoryPublisher, LocalCommands, MojangVerifier, Profile, Proxy, ProxyConfig,
-    ResolvedPlayers, Snapshot, SwitchError, SwitchHandle,
+    Admission, AdmissionPolicy, Backend, DirectoryPublisher, LocalCommands, MojangVerifier,
+    Profile, Proxy, ProxyConfig, ResolvedPlayers, Snapshot, SwitchError, SwitchHandle,
 };
 use atoll_routing::{
     CompiledPolicy, Conditions, Purpose, Rule, RuleSet, Selection, seats::RequestId,
@@ -22,6 +22,7 @@ use atoll_wire::{
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
+    sync::watch,
     task::{AbortHandle, JoinHandle},
     time::timeout,
 };
@@ -43,6 +44,24 @@ impl LocalCommands for Builds {
         Box::pin(async move {
             let rest = command.strip_prefix("build ")?;
             Some(format!("{player} {rest}"))
+        })
+    }
+}
+
+/// Refuses one server to everybody and lets `open` decide about the others.
+struct Doors {
+    open: watch::Sender<bool>,
+    refused: &'static str,
+}
+
+impl AdmissionPolicy for Doors {
+    fn subscribe<'a>(&'a self, _: uuid::Uuid, backend: &'a Backend) -> Admission<'a> {
+        Box::pin(async move {
+            if backend.replica == self.refused {
+                watch::channel(false).1
+            } else {
+                self.open.subscribe()
+            }
         })
     }
 }
@@ -301,6 +320,21 @@ impl Drop for Network {
 
 impl Network {
     async fn start() -> Result<Self> {
+        Self::playing(None).await
+    }
+
+    async fn playing(doors: Option<Arc<Doors>>) -> Result<Self> {
+        let mut network = Self::entering(ProxyConfig::default().login_timeout_ms, doors).await?;
+        let Self { client, old, .. } = &mut network;
+        client.send(actions::known_packs()?).await?;
+        assert_eq!(old.receive().await?, actions::client_information()?);
+        assert_eq!(old.receive().await?, actions::known_packs()?);
+        old.finish(client).await?;
+        Ok(network)
+    }
+
+    /// Stop before the client answers the first configuration request.
+    async fn entering(login_timeout_ms: u64, doors: Option<Arc<Doors>>) -> Result<Self> {
         let listen = (Ipv4Addr::LOCALHOST, 0);
         let edge_listener = TcpListener::bind(listen).await?;
         let address = edge_listener.local_addr()?;
@@ -321,6 +355,7 @@ impl Network {
                 listen: address,
                 online_mode: false,
                 compression_threshold: -1,
+                login_timeout_ms,
                 ..Default::default()
             },
             format!("{:032x}", rand::random::<u128>()),
@@ -329,6 +364,10 @@ impl Network {
         )
         .await?
         .with_local_commands(Arc::new(Builds));
+        let proxy = match doors {
+            Some(doors) => proxy.with_policy(doors),
+            None => proxy,
+        };
         let switches = proxy.switches();
         let listener = tokio::spawn(proxy.serve(edge_listener)).abort_handle();
         let mut client = Peer::new(TcpStream::connect(address).await?)?;
@@ -353,10 +392,6 @@ impl Network {
         client.send(actions::login_acknowledged()?).await?;
         client.send(actions::client_information()?).await?;
         assert_eq!(client.receive().await?, edge::known_packs()?);
-        client.send(actions::known_packs()?).await?;
-        assert_eq!(old.receive().await?, actions::client_information()?);
-        assert_eq!(old.receive().await?, actions::known_packs()?);
-        old.finish(&mut client).await?;
         Ok(Self {
             client,
             old,
@@ -549,6 +584,172 @@ async fn login_for_a_drained_virtual_host_enters_limbo_without_dialing() -> Resu
             }
             result = join => result,
         }
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_player_the_new_lobby_refuses_leaves_a_drained_one_for_another_old_one() -> Result {
+    timeout(DEADLINE, async {
+        let doors = Doors {
+            open: watch::Sender::new(true),
+            refused: "new",
+        };
+        let mut network = Network::playing(Some(Arc::new(doors))).await?;
+        let new = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let lobby = |name: &str, endpoint| Backend {
+            routing_group: "hub".into(),
+            connections: Some(0),
+            ..Backend::ready(name, 1, endpoint, 5)
+        };
+        network.directory.replace(Snapshot::new(
+            2,
+            vec![
+                Backend {
+                    draining: true,
+                    ..lobby("source", network.source.local_addr()?)
+                },
+                lobby("target", network.target.local_addr()?),
+                Backend {
+                    release: Some("new".into()),
+                    ..lobby("new", new.local_addr()?)
+                },
+            ],
+        )?)?;
+        let mut destination = Peer::backend(&network.target, 0).await?;
+        network.transfer(&mut destination).await?;
+        network.client.send(actions::chat_ack(1)?).await?;
+        assert_eq!(destination.receive().await?, actions::chat_ack(1)?);
+        Ok(())
+    })
+    .await?
+}
+
+/// Collects the log of this test's thread, which also runs the proxy.
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    fn collect(&self) -> tracing::subscriber::DefaultGuard {
+        let log = self.clone();
+        tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(move || log.clone())
+                .finish(),
+        )
+    }
+
+    fn text(&self) -> String {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The proxy's only line, which names the cause and nobody.
+    fn ended(&self, cause: &str) {
+        let text = self.text();
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|line| line.contains("Proxy ends a player's connection"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(lines[0].contains(cause), "{text}");
+        assert!(!text.contains(NAME), "{text}");
+    }
+}
+
+const INTERRUPTED: &str = "The connection to the server was interrupted";
+
+#[tokio::test]
+async fn a_player_whose_session_the_proxy_ends_reads_a_reason_and_the_log_has_the_cause() -> Result
+{
+    let log = Log::default();
+    let _guard = log.collect();
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        // Nobody asked the client to leave the world.
+        network
+            .client
+            .send(switch::configuration_acknowledged()?)
+            .await?;
+        match decode_play(&network.client.receive().await?)? {
+            PlayPacket::Disconnect(reason) => assert!(reason.contains(INTERRUPTED), "{reason}"),
+            other => return Err(format!("{other:?} instead of a reason").into()),
+        }
+        assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
+        log.ended("unexpected configuration acknowledgement");
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_revoked_admission_is_logged_and_a_servers_own_kick_is_not() -> Result {
+    timeout(DEADLINE, async {
+        let log = Log::default();
+        let guard = log.collect();
+        let doors = Arc::new(Doors {
+            open: watch::Sender::new(true),
+            refused: "",
+        });
+        let network = Network::playing(Some(doors.clone())).await?;
+        doors.open.send_replace(false);
+        assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
+        log.ended("admission denied");
+        drop(guard);
+
+        let log = Log::default();
+        let _guard = log.collect();
+        let mut network = Network::start().await?;
+        let kick = limbo::disconnect("Goodbye")?;
+        network.old.send(kick.clone()).await?;
+        assert_eq!(network.client.receive().await?, kick);
+        assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
+        assert!(!log.text().contains("Proxy ends"), "{}", log.text());
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_join_that_takes_too_long_ends_with_a_reason() -> Result {
+    let log = Log::default();
+    let _guard = log.collect();
+    timeout(DEADLINE, async {
+        // The client never answers the first configuration request.
+        let mut network = Network::entering(1_500, None).await?;
+        loop {
+            match decode_config(&network.client.receive().await?)? {
+                // The proxy asks whether the client still follows. It does not.
+                ConfigPacket::Ping(_) => {}
+                ConfigPacket::Disconnect(reason) => {
+                    assert!(reason.contains(INTERRUPTED), "{reason}");
+                    break;
+                }
+                other => return Err(format!("{other:?} instead of a reason").into()),
+            }
+        }
+        assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
+        log.ended("connection timed out");
+        Ok(())
     })
     .await?
 }

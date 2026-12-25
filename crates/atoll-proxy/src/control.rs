@@ -87,6 +87,8 @@ pub(crate) struct Request {
     action: Check,
     instance: Option<String>,
     group: Option<String>,
+    /// Replicas that would soon move the player again.
+    avoid: Vec<String>,
     guard: Option<Guard>,
     pub(crate) reply: oneshot::Sender<Result<(), SwitchError>>,
 }
@@ -96,6 +98,7 @@ impl Request {
     pub(crate) fn apply(&self, route: &mut RouteRequest) -> Check {
         route.instance.clone_from(&self.instance);
         route.group.clone_from(&self.group);
+        route.excluded.extend_from_slice(&self.avoid);
         let action =
             if self.guard.is_some() && self.action == Check::QuickJoin && route.party_size > 1 {
                 Check::PartyMove
@@ -109,6 +112,30 @@ impl Request {
             _ => Purpose::StaffMove,
         };
         action
+    }
+
+    /// Whether the player moves only because their server is being replaced.
+    pub(crate) fn evacuates(&self) -> bool {
+        self.drain_source.is_some()
+    }
+
+    /// Allow the avoided replicas after a refusal that waiting may not change.
+    /// Returns whether another attempt makes sense. An unavailable destination
+    /// is worth waiting for. `Restricted` can also mean that access cannot be
+    /// verified now. If that ends between the two attempts, the player may go
+    /// to an old lobby and move once more.
+    pub(crate) fn widen(&mut self, refusal: &ProxyError) -> bool {
+        if self.avoid.is_empty()
+            || !matches!(
+                refusal,
+                ProxyError::Full | ProxyError::Denied | ProxyError::Restricted(_)
+            )
+        {
+            return false;
+        }
+        self.avoid.clear();
+        self.id = RequestId::generate();
+        true
     }
 
     pub(crate) fn check(
@@ -258,6 +285,7 @@ impl SwitchHandle {
             .send
             .try_send(Request {
                 drain_source: None,
+                avoid: Vec::new(),
                 migration: None,
                 follow: Some(follow),
                 id: RequestId::generate(),
@@ -395,6 +423,7 @@ impl SwitchHandle {
                 .send
                 .try_send(Request {
                     drain_source: None,
+                    avoid: Vec::new(),
                     migration: Some(Migration {
                         destination,
                         epoch,
@@ -489,6 +518,7 @@ impl SwitchHandle {
             .send
             .try_send(Request {
                 drain_source: None,
+                avoid: Vec::new(),
                 migration: None,
                 follow: None,
                 id,

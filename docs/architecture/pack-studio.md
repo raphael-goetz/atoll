@@ -34,7 +34,9 @@ does not change protocol negotiation.
 5. Under **Session applications**, refresh to read the proxy's recent
    reports. The observer retains up to 512 pushes in memory per connected
    network until restart. A connection has a fresh random session ID.
-   Each layer has a distinct push ID. Loaded means the client reported
+   The same layer keeps its push ID on every connection, because clients
+   store a download under it, so session and push ID together name one row.
+   Loaded means the client reported
    successful application of that layer. Other required layers can still
    hold the connection. A detached observer, an empty observation window
    and a declined offer have distinct displays.

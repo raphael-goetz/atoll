@@ -331,7 +331,7 @@ impl Viewer {
             Phase::Configuration
         };
         let now = self.start.elapsed();
-        let Some(delivery) = delivery else {
+        let Some(mut delivery) = delivery else {
             if self.session.packs().is_empty() {
                 return Ok(());
             }
@@ -368,6 +368,7 @@ impl Viewer {
             }
             return Ok(());
         };
+        self.session.renew(&mut delivery.packs);
         let actions = self
             .session
             .register(
@@ -457,7 +458,7 @@ impl Viewer {
                 .packs()
                 .iter()
                 .any(|p| p.pack.uuid == uuid && p.response == Some(Response::Declined));
-            link.send(packs::disconnect(declined, false)?).await?;
+            link.dismiss(packs::disconnect(declined, false)?).await?;
             return Err(ProxyError::Denied);
         }
         Ok(())
@@ -507,8 +508,10 @@ impl Client {
         let delivery = match pin {
             Some(pin) => {
                 let delivery = viewer.config.lookup(pin).await?;
-                if server.is_none_or(|s| !s.current()) {
-                    return Err(ProxyError::Backend);
+                // The client has left its old world, so bridge a short pause.
+                match server {
+                    Some(server) if server.settled().await => {}
+                    _ => return Err(ProxyError::Backend),
                 }
                 gate.verify().await?;
                 delivery

@@ -5,6 +5,9 @@
 //! match, gets one directed move to another ready replica of the same group.
 //! The move reserves a seat at the destination like any other switch and
 //! releases the old seat only after the destination confirms the player.
+//! While replicas on another content release have room, the move goes to one of
+//! them: a replica still on the old release is replaced next, which would move
+//! the player a second time.
 //! Players in an active match stay until the match ends.
 
 use std::collections::HashMap;
@@ -21,17 +24,80 @@ fn movable(backend: &Backend) -> bool {
     backend.lobby || backend.phase.as_deref() == Some("waiting")
 }
 
+fn open(backend: &Backend) -> bool {
+    backend.ready && backend.online && !backend.draining && !backend.blocked && !backend.failed
+}
+
+/// Free places by the last report. Only a hint: the seat authority decides.
+fn room(backend: &Backend) -> u32 {
+    let used = backend.connections.unwrap_or(backend.capacity);
+    let free = backend
+        .capacity
+        .saturating_sub(used.saturating_add(backend.pending));
+    match (backend.participant_limit, backend.participants) {
+        (Some(limit), Some(players)) => free.min(limit.saturating_sub(players)),
+        _ => free,
+    }
+}
+
+/// Where players of one release leave to.
+struct Exit {
+    group: String,
+    /// Places on replicas that run another release.
+    room: u32,
+    /// Open replicas that still run the release being replaced.
+    old: Vec<String>,
+}
+
+impl Exit {
+    fn new(source: &Backend, snapshot: &Snapshot) -> Self {
+        let group = source.effective_group();
+        let (mut room_left, mut old) = (0_u32, Vec::new());
+        for backend in snapshot.backends() {
+            if !open(backend) || backend.effective_group() != group {
+                continue;
+            }
+            if backend.release == source.release {
+                old.push(backend.replica.clone());
+            } else {
+                room_left = room_left.saturating_add(room(backend));
+            }
+        }
+        Self {
+            group,
+            room: room_left,
+            old,
+        }
+    }
+
+    /// Replicas to avoid for one more player.
+    fn avoid(&mut self) -> Vec<String> {
+        if self.room == 0 {
+            return Vec::new();
+        }
+        self.room -= 1;
+        self.old.clone()
+    }
+}
+
 impl SwitchHandle {
     /// Request up to 32 moves per pass for confirmed sessions on a draining
     /// replica. Sessions already moving or with a queued request are
     /// skipped and retried on a later pass. Returns the number of submitted
     /// moves. Never blocks on the sessions themselves.
     pub fn evacuate(&self, snapshot: &Snapshot) -> usize {
-        let draining: HashMap<(&str, u64), String> = snapshot
+        let mut exits: HashMap<(String, Option<&str>), Exit> = HashMap::new();
+        let draining: HashMap<(&str, u64), (String, Option<&str>)> = snapshot
             .backends()
             .iter()
             .filter(|b| b.draining && movable(b))
-            .map(|b| ((b.replica.as_str(), b.generation), b.effective_group()))
+            .map(|b| {
+                let key = (b.effective_group(), b.release.as_deref());
+                exits
+                    .entry(key.clone())
+                    .or_insert_with(|| Exit::new(b, snapshot));
+                ((b.replica.as_str(), b.generation), key)
+            })
             .collect();
         if draining.is_empty() {
             return 0;
@@ -43,33 +109,33 @@ impl SwitchHandle {
                 continue;
             };
             let target = &source.target;
-            let Some(group) = draining
+            let Some(exit) = draining
                 .get(&(target.replica.as_str(), target.generation))
-                .filter(|group| !group.is_empty())
+                .filter(|(group, _)| !group.is_empty())
+                .and_then(|key| exits.get_mut(key))
             else {
+                continue;
+            };
+            let Ok(place) = entry.send.try_reserve() else {
                 continue;
             };
             // Bind the move to this exact socket and claim. A competing
             // transfer can complete while the request waits in the inbox.
-            if entry
-                .send
-                .try_send(Request {
-                    drain_source: Some(source.clone()),
-                    migration: None,
-                    follow: None,
-                    id: RequestId::generate(),
-                    action: Check::Transfer,
-                    instance: None,
-                    group: Some(group.clone()),
-                    guard: None,
-                    reply: oneshot::channel().0,
-                })
-                .is_ok()
-            {
-                submitted += 1;
-                if submitted == 32 {
-                    break;
-                }
+            place.send(Request {
+                drain_source: Some(source.clone()),
+                migration: None,
+                follow: None,
+                id: RequestId::generate(),
+                action: Check::Transfer,
+                instance: None,
+                group: Some(exit.group.clone()),
+                avoid: exit.avoid(),
+                guard: None,
+                reply: oneshot::channel().0,
+            });
+            submitted += 1;
+            if submitted == 32 {
+                break;
             }
         }
         drop(sessions);
@@ -99,6 +165,43 @@ mod tests {
             lobby,
             ..Backend::ready(name, 1, (Ipv4Addr::LOCALHOST, 25566).into(), 10)
         }
+    }
+
+    #[test]
+    fn players_leave_for_the_new_release_while_it_has_room() -> Result<(), crate::ProxyError> {
+        let on = |name: &str, release: Option<&str>, connections| Backend {
+            release: release.map(str::to_owned),
+            connections: Some(connections),
+            ..backend(name, false, true)
+        };
+        let source = Backend {
+            draining: true,
+            ..on("a", None, 3)
+        };
+        let next = on("next", Some("new"), 9);
+        let elsewhere = Backend {
+            routing_group: "arena".into(),
+            ..on("elsewhere", None, 0)
+        };
+        let all = vec![source.clone(), on("b", None, 0), next.clone(), elsewhere];
+        let mut exit = Exit::new(&source, &Snapshot::new(1, all.clone())?);
+        assert_eq!(exit.avoid(), ["b"]);
+        // The new lobby is full. A second move later beats no move now.
+        assert!(exit.avoid().is_empty());
+        // Without a changed release, or before its lobby is ready, any will do.
+        for replacement in [
+            on("next", None, 0),
+            Backend {
+                ready: false,
+                ..next
+            },
+        ] {
+            let mut all = all.clone();
+            all[2] = replacement;
+            let mut exit = Exit::new(&source, &Snapshot::new(1, all)?);
+            assert!(exit.avoid().is_empty());
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -137,6 +240,7 @@ mod tests {
         assert_eq!(request.apply(&mut route), Check::Transfer);
         assert_eq!(route.group.as_deref(), Some("hub"));
         assert!(route.instance.is_none());
+        assert!(route.excluded.is_empty());
         assert!(sessions[1].requests.try_recv().is_err());
         assert!(sessions[2].requests.try_recv().is_err());
         request.check(&handle, None)?;
@@ -151,6 +255,58 @@ mod tests {
         )?;
         assert_eq!(handle.evacuate(&waiting), 1);
         assert_eq!(handle.evacuate(&Snapshot::new(3, vec![])?), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_refused_player_may_go_to_an_old_lobby_but_waits_for_an_unavailable_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ProxyError::{Backend as Unavailable, Denied, Full, Restricted};
+
+        let source = backend("a", true, true);
+        let snapshot = Snapshot::new(
+            1,
+            vec![
+                source.clone(),
+                backend("b", false, true),
+                Backend {
+                    release: Some("new".into()),
+                    connections: Some(0),
+                    ..backend("next", false, true)
+                },
+            ],
+        )?;
+        for refusal in [Full, Denied, Restricted("No hub for you".into())] {
+            let handle = SwitchHandle::default();
+            let mut session = handle.register(&Profile::offline("Lobby"))?;
+            let claim = Claim {
+                placement: None,
+                reservation: ReservationId::generate(),
+                target: source.candidate().target(),
+                member: session.member()?,
+                role: Role::Participant,
+                expires_at: atoll_types::Timestamp::now(),
+            };
+            session.confirm(Some(&claim));
+            assert_eq!(handle.evacuate(&snapshot), 1);
+            let mut request = session.requests.try_recv()?;
+            assert!(request.evacuates());
+            let excluded = |request: &Request| {
+                let mut route = RouteRequest::default();
+                request.apply(&mut route);
+                route.excluded
+            };
+            assert_eq!(excluded(&request), ["b"]);
+            let id = request.id;
+            assert!(!request.widen(&Unavailable));
+            assert_eq!(request.id, id);
+            assert!(request.widen(&refusal));
+            // The authority binds an ID to its first attempt.
+            assert_ne!(request.id, id);
+            assert!(excluded(&request).is_empty());
+            // One more attempt, not an endless series.
+            assert!(!request.widen(&refusal));
+        }
         Ok(())
     }
 }

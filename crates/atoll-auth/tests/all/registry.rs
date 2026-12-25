@@ -657,6 +657,36 @@ async fn delegated_grants_are_bounded_by_current_issuer_policy() {
 }
 
 #[tokio::test]
+async fn an_auditor_cannot_delegate_reading_content_or_the_history() {
+    let f = Fixture::new();
+    let (id, password) = f.account("auditor").await;
+    let scope = Scope::Network(atoll_types::NetworkId::generate());
+    for input in [
+        json!({"account_id":id, "role":"viewer"}),
+        json!({"account_id":id, "role":"duty.audit", "scope":scope}),
+    ] {
+        f.change(&f.owner, "role.assign", input).await.unwrap();
+    }
+    let auditor = staff(&f.auth, "auditor", &password, None);
+    for kind in ["agent", "api"] {
+        for grant in [
+            "content.read",
+            "content.write",
+            "cms.audit",
+            "audit.read",
+            atoll_ops::build::MAPS_AUDIT,
+        ] {
+            let input = json!({"kind":kind, "label":"reader", "scope":scope,
+                "capabilities":[grant], "expires_at":future()});
+            assert!(
+                matches!(f.plan(&auditor, "token.create", &input).await, Err(e) if e.code == ErrorCode::Forbidden),
+                "{kind} {grant}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn registry_session_login_rotation_logout_and_replay() {
     let f = Fixture::new();
     let (_, password) = f.account("staff").await;

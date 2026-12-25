@@ -183,7 +183,7 @@ impl Operation for Deliver {
     const NAME: &'static str = "pack.delivery";
     const SUMMARY: &'static str =
         "Resolve the ordered pack offer of a content release with a published pack";
-    const DESCRIPTION: &'static str = "Returns public URLs, digests, Java SHA-1 hashes and fresh push UUIDs. Obtain a new offer for each connection or retry.";
+    const DESCRIPTION: &'static str = "Returns public URLs, digests, Java SHA-1 hashes and push UUIDs. The same layer always has the same push UUID, because clients cache a download under it. Use it once per connection.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;

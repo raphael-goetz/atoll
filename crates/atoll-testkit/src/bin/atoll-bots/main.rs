@@ -21,7 +21,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use atoll_testkit::{Bot, BotError, BotEvent, BotOptions, ChatMode};
+use atoll_testkit::{Bot, BotError, BotEvent, BotOptions, ChatMode, PackStore};
 use atoll_wire::packs::Status;
 use script::{Action, Line, Tail};
 use serde_json::{Value, json};
@@ -42,6 +42,8 @@ Options (defaults in brackets):
   --commands FILE      file with one command per line, followed as it grows
   --locale TAG         language of the clients, such as de_de [en_us]
   --packs ANSWER       accept or decline resource packs [decline]
+  --pack-delay MS      time from accepting a pack to reporting it as loaded [0]
+  --load-delay MS      time from entering a world to reporting it as loaded [0]
   --stay SECS          leave and end after this time [until `quit`]
   --text-filtering     ask for filtered text, as many real clients do [off]
   --chat-mode MODE     chat visibility: enabled, commands or hidden [enabled]
@@ -76,6 +78,8 @@ struct Args {
     commands: PathBuf,
     accept: bool,
     locale: String,
+    pack_delay: Duration,
+    load_delay: Duration,
     stay: Option<Duration>,
     text_filtering: bool,
     chat_mode: ChatMode,
@@ -86,6 +90,7 @@ impl Args {
         let mut host = "127.0.0.1:25565".to_owned();
         let (mut names, mut commands) = (Vec::new(), None);
         let (mut accept, mut stay, mut text_filtering) = (false, None, false);
+        let (mut pack_delay, mut load_delay) = (Duration::ZERO, Duration::ZERO);
         let mut chat_mode = ChatMode::Enabled;
         let mut locale = "en_us".to_owned();
         let mut input = std::env::args().skip(1);
@@ -113,6 +118,8 @@ impl Args {
                     }
                 }
                 "--locale" => locale = value,
+                "--pack-delay" => pack_delay = delay(&flag, &value)?,
+                "--load-delay" => load_delay = delay(&flag, &value)?,
                 "--chat-mode" => {
                     chat_mode = script::chat_mode(&value)
                         .context("--chat-mode takes enabled, commands or hidden")?;
@@ -146,11 +153,22 @@ impl Args {
             commands: commands.context("--commands is missing, see --help")?,
             accept,
             locale,
+            pack_delay,
+            load_delay,
             stay,
             text_filtering,
             chat_mode,
         })
     }
+}
+
+/// A delay in milliseconds, at most a minute.
+fn delay(flag: &str, value: &str) -> Result<Duration> {
+    let time = value
+        .parse()
+        .with_context(|| format!("{flag} takes milliseconds"))?;
+    ensure!(time <= 60_000, "{flag} takes at most 60000 milliseconds");
+    Ok(Duration::from_millis(time))
 }
 
 /// Print one event line in UTC. A closed output must not stop the bots.
@@ -201,6 +219,10 @@ struct House {
     host: String,
     accept: bool,
     locale: String,
+    pack_delay: Duration,
+    load_delay: Duration,
+    /// Packs each bot has downloaded, kept while it is away.
+    stores: HashMap<String, PackStore>,
     text_filtering: bool,
     chat_mode: ChatMode,
     seats: BTreeMap<String, Option<(u64, Live)>>,
@@ -268,6 +290,13 @@ impl House {
             host: args.host.clone(),
             accept: args.accept,
             locale: args.locale.clone(),
+            pack_delay: args.pack_delay,
+            load_delay: args.load_delay,
+            stores: args
+                .names
+                .iter()
+                .map(|name| (name.clone(), PackStore::default()))
+                .collect(),
             text_filtering: args.text_filtering,
             chat_mode: args.chat_mode,
             seats: args.names.iter().map(|name| (name.clone(), None)).collect(),
@@ -318,8 +347,11 @@ impl House {
             vec![Status::Declined]
         };
         let options = BotOptions {
-            connect_timeout: CONNECT,
+            connect_timeout: CONNECT + self.pack_delay + self.load_delay,
             pack_responses: vec![answer; PACKS],
+            pack_delay: self.pack_delay,
+            load_delay: self.load_delay,
+            pack_store: self.stores.get(name).cloned(),
             observe_sounds: true,
             observe_chunks: true,
             lenient: true,

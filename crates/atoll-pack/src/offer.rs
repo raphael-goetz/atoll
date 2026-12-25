@@ -20,7 +20,7 @@ use std::{
 use atoll_types::ReleaseId;
 use uuid::Uuid;
 
-use crate::host::DeliveryPack;
+use crate::host::{DeliveryPack, push_id};
 
 /// The protocol phase in which the stack was offered.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -178,6 +178,19 @@ impl PackSession {
         }
     }
 
+    /// Give every layer whose ID this connection has seen the next stable ID of
+    /// the same content. A late reply to the earlier push then matches nothing,
+    /// while other connections keep offering the ID that clients have cached.
+    pub fn renew(&self, packs: &mut [DeliveryPack]) {
+        for pack in packs {
+            let mut repeat = 0;
+            while self.pushed.contains(&pack.uuid) {
+                repeat += 1;
+                pack.uuid = push_id(&pack.name, pack.digest, repeat);
+            }
+        }
+    }
+
     /// Target metadata, including the deadline for all pending packs.
     pub fn offer(&self) -> Option<Offer> {
         self.offer
@@ -214,7 +227,7 @@ impl PackSession {
     /// Register the entire target atomically before handing back any pushes.
     ///
     /// Repeating a current offer is idempotent and never extends its deadline.
-    /// Retry a held offer with fresh UUIDs. A replacement keeps only the
+    /// Retry a held offer after [Self::renew]. A replacement keeps only the
     /// confirmed, byte-identical bottom prefix in place with its actual UUIDs.
     /// Pop the rest top-down before pushing new layers in manifest order.
     ///

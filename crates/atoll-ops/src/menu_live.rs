@@ -1,17 +1,19 @@
 //! Open and close a released menu for one online player on a running
 //! instance. Uses the same console relay and permission as `hud.show`. The
-//! receipt confirms queueing. The instance resolves the menu in its pinned
+//! answer says that the line is queued. The instance resolves the menu in its pinned
 //! release and owns the view revision and action IDs of every window.
 
 use atoll_control::{Boundary, Change, Prepared};
 use atoll_store::{ReadTransaction, Store};
 use atoll_types::{
     ApiError, ContentId, ErrorCode, GroupId, InstanceId, NetworkId, PlayerId, Timestamp,
-    instances::{ConsoleCommand, ConsoleReceipt},
+    instances::ConsoleCommand,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+use crate::player_console::{Receipt, queue};
 
 /// Reserved managed console prefix, consumed before the game dispatcher.
 pub const PREFIX: &str = "atoll:menu ";
@@ -101,7 +103,7 @@ impl Action for Close {
 }
 
 impl<A: Action> Change for Request<A> {
-    type Output = ConsoleReceipt;
+    type Output = Receipt;
 
     fn preview(
         &self,
@@ -113,14 +115,14 @@ impl<A: Action> Change for Request<A> {
         let command = self.action.command(self.player)?;
         let payload = serde_json::to_string(&command)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid menu command"))?;
-        let mut prepared = ConsoleCommand {
+        let line = ConsoleCommand {
             network_id: self.network_id,
             group_id: self.group_id,
             instance_id: self.instance_id,
             generation: self.generation,
             command: format!("{PREFIX}{payload}"),
-        }
-        .preview(tx, store, scope, now)?;
+        };
+        let mut prepared = queue(line, self.player, tx, store, scope, now)?;
         prepared.impact.changes = json!({
             "instance": self.instance_id, "generation": self.generation, "player": self.player,
             "action": self.action,

@@ -3,6 +3,8 @@
 #![cfg(test)]
 #![cfg(unix)]
 
+#[path = "up/client_rollout.rs"]
+mod client_rollout;
 #[path = "up/live.rs"]
 mod live;
 mod support;
@@ -2565,7 +2567,7 @@ async fn an_open_page_counts_the_players_on_every_server_of_the_group() -> Resul
     open["generation"] = row["generation"].clone();
     open["player"] = json!(bot.uuid());
     open["menu"] = ids[1].clone();
-    change(&staff, "menu.open", open).await?;
+    replanned(&staff, "menu.open", open).await?;
     while page(&mut bot).await?.2 != "1 of 1" {}
 
     // Placement spreads players over the lobbies. Find one on the other.
@@ -2719,7 +2721,7 @@ async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Resu
     open["generation"] = row["generation"].clone();
     open["player"] = json!(bot.uuid());
     open["menu"] = ids[3].clone();
-    change(&staff, "menu.open", open).await?;
+    replanned(&staff, "menu.open", open).await?;
     let mut seen = page(&mut bot).await?;
     while seen.2 != "1 online" {
         // The values can be from the moment before this player joined.

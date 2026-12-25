@@ -11,18 +11,25 @@ use atoll_wire::{
     serverbound,
     switch::{self, BackendPacket},
 };
-use tokio::{net::TcpStream, sync::watch, time::timeout};
+use tokio::{
+    net::TcpStream,
+    sync::watch,
+    time::{Instant, sleep, timeout},
+};
 
 use crate::{
     Assignment, Profile, Proxy, ProxyError,
     control::Registration,
     forwarding, revoked,
-    routing::Attempt,
+    routing::{Attempt, Standing},
     sanctions::{Gate, Identity},
     transport::{Link, Peer, Phase, Side},
 };
 
 pub(super) const ATTEMPTS: usize = 3;
+/// How long a destination may lack a matching report before it counts as gone.
+pub(super) const PAUSE: Duration = Duration::from_secs(1);
+pub(super) const RECHECK: Duration = Duration::from_millis(50);
 
 pub(super) struct Server<'a> {
     // Close both streams before the seat guard reconciles a failed arrival.
@@ -35,6 +42,20 @@ pub(super) struct Server<'a> {
 impl Server<'_> {
     pub(super) fn current(&self) -> bool {
         self.assignment.current()
+    }
+
+    /// Whether the destination still takes this player. Bridge a short pause
+    /// between two of its reports: giving up here costs the player a second
+    /// move or the connection.
+    pub(super) async fn settled(&self) -> bool {
+        let deadline = Instant::now() + PAUSE;
+        loop {
+            match self.assignment.standing() {
+                Standing::Current => return true,
+                Standing::Paused if Instant::now() < deadline => sleep(RECHECK).await,
+                Standing::Paused | Standing::Gone => return false,
+            }
+        }
     }
 
     pub(super) async fn send(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
@@ -60,7 +81,9 @@ impl Target<'_> {
         {
             return Err(ProxyError::Denied);
         }
-        if self.server.as_ref().is_some_and(|server| !server.current()) {
+        if let Some(server) = &self.server
+            && !server.settled().await
+        {
             return Err(ProxyError::Backend);
         }
         self.gate.verify().await
@@ -124,6 +147,7 @@ impl Proxy {
                 source: None,
                 failed: &failed,
                 grant: grant.as_ref(),
+                evacuates: false,
             };
             let assignment = match self.assign(route.clone(), attempt).await {
                 Ok(assignment) => assignment,

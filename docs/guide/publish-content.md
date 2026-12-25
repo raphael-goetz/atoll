@@ -37,7 +37,12 @@ release a server is assigned under `content_release` and the one it runs
 under `runtime.release`. On a local test host the new lobby was listed
 about eight seconds after the publication, and the old one as `stopped`.
 Connected players move over without a disconnect. They get an offer only if
-the pack changed; new players get it when they join. A release with
+the pack changed; new players get it when they join. A player on a replaced
+lobby moves to one that already runs the release, also when another old lobby
+is emptier. An old lobby takes the player when the new ones are full, refuse
+the player or are not ready at that moment. The player then moves again when
+that lobby is replaced. A client keeps a pack it has
+downloaded and does not fetch it again when the player comes back. A release with
 server-side content only, such as messages, needs no pack.
 
 Menus, kits, rewards, games and NPCs can refer to your items, blocks,
@@ -68,6 +73,8 @@ player's UUID as `player`, the item's permanent ID as `id` and a `count`.
 `menu.open` opens a menu for an online player. It takes the same instance
 fields without the release, the UUID as `player` and the menu's permanent ID
 as `menu`. The items that the menu uses as icons must be in the same release.
+The answer says `queued`, not opened: a refusal by the server is a warning in
+`instance.logs`. A player who is not on that instance is refused at once.
 
 ### Find the player's UUID
 
@@ -206,7 +213,9 @@ the details.
 ## More servers on one machine
 
 The first start reserves two loopback ports for game servers, one lobby
-and its replacement. Add a range before you create more groups:
+and its replacement. Add a range before you create more groups or scale the
+lobby to two: without a free port for the replacement the lobbies stay on
+their release, and `group.get` says so under `content.blocked`.
 
 ```sh
 atoll up --game-ports 25600-25631

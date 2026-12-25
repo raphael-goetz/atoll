@@ -681,3 +681,47 @@ fn invalid_stacks_cannot_displace_a_ready_release() {
     assert_eq!(session.active(), Some(target));
     assert!(session.packs()[0].usable);
 }
+
+#[test]
+fn a_repeated_layer_gets_the_same_ids_on_every_connection() {
+    let mut round = Vec::new();
+    for _ in 0..2 {
+        let mut session = PackSession::new(Uuid::new_v4());
+        let mut ids = Vec::new();
+        for target in [1, 2, 3] {
+            let mut packs = [pack(1, 0, true)];
+            session.renew(&mut packs);
+            session
+                .register(release(target), &packs, Phase::Play, NOW, END)
+                .unwrap();
+            ids.push(packs[0].uuid);
+            // A different layer in between withdraws the first one.
+            let mut other = [pack(2, 0, true)];
+            session.renew(&mut other);
+            session
+                .register(release(target + 3), &other, Phase::Play, NOW, END)
+                .unwrap();
+        }
+        assert_eq!(ids[0], id(1));
+        assert!(ids[1] != ids[0] && ids[2] != ids[1] && ids[2] != ids[0]);
+        round.push(ids);
+    }
+    assert_eq!(round[0], round[1]);
+}
+
+#[test]
+fn an_unchanged_applied_layer_is_not_pushed_again() {
+    let mut session = PackSession::new(SESSION);
+    let mut packs = [pack(1, 0, true)];
+    session
+        .register(release(1), &packs, Phase::Play, NOW, END)
+        .unwrap();
+    let actions = session.respond(SESSION, release(1), id(1), Loaded, NOW);
+    assert_eq!(actions, [Activate(release(1))]);
+    session.renew(&mut packs);
+    let actions = session
+        .register(release(2), &packs, Phase::Play, NOW, END)
+        .unwrap();
+    assert_eq!(actions, [Activate(release(2))]);
+    assert_eq!(session.packs()[0].pack.uuid, id(1));
+}

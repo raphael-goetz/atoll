@@ -1,0 +1,54 @@
+//! The shared answer of `hud.show`, `hud.clear`, `menu.open` and `menu.close`:
+//! console lines that concern one player on one running instance.
+
+use atoll_control::{Boundary, Change, Prepared, admission};
+use atoll_store::{ReadTransaction, Store};
+use atoll_types::{
+    ApiError, ErrorCode, PlayerId, Timestamp,
+    instances::{ConsoleCommand, ConsoleReceipt},
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// How far the command got when the operation answered.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum State {
+    /// Waits for the server. Nothing has changed on the player's screen yet.
+    Queued,
+}
+
+/// Acceptance for delivery, not proof that the player saw anything.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct Receipt {
+    #[serde(flatten)]
+    queued: ConsoleReceipt,
+    /// Always `queued`: the server runs the command after this answer.
+    state: State,
+    /// Where a later rejection by the server becomes visible.
+    rejection: String,
+}
+
+/// Queue the line if the player has a confirmed seat on that instance.
+pub(crate) fn queue(
+    line: ConsoleCommand,
+    player: PlayerId,
+    tx: &impl ReadTransaction,
+    store: &Store,
+    scope: Boundary,
+    now: Timestamp,
+) -> Result<Prepared<Receipt>, ApiError> {
+    let (network, target) = (line.network_id, (line.instance_id, line.generation));
+    let prepared = line.preview(tx, store, scope, now)?;
+    if !admission::on_instance(tx, network, player, target, now)? {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "The player is not on this instance. Find the current one with player.directory",
+        ));
+    }
+    Ok(prepared.map(|queued| Receipt {
+        queued,
+        state: State::Queued,
+        rejection: "The server logs a rejection as a warning. Read it with instance.logs".into(),
+    }))
+}
