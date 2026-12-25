@@ -48,9 +48,13 @@ enum Found {
     /// Environments that server groups follow, none with this entry.
     Unpublished(BTreeSet<String>),
     /// Published, but no server of these groups runs it yet.
-    Waiting {
+    Waiting(String),
+    /// Published, but the host could not move these groups to that release.
+    Blocked {
         groups: String,
-        reason: Option<String>,
+        environment: String,
+        message: String,
+        retrying: bool,
     },
     /// A published block that no item places.
     NoItem,
@@ -161,7 +165,7 @@ async fn find(
         .values()
         .map(|group| text(&group["content"]["follow"]))
         .collect();
-    let mut containing = BTreeSet::new();
+    let mut containing = BTreeMap::new();
     for name in &environments {
         let input = json!({"environment": name});
         let Some(environment) = read(client, "kraken.environment.get", input).await? else {
@@ -174,26 +178,32 @@ async fn find(
         let release = read(client, "kraken.release.get", input).await?;
         let row = release.map(|release| release["content"][id].clone());
         if row.is_some_and(|row| row.is_object() && row["tombstone"] != true) {
-            containing.insert(name.clone());
+            containing.insert(name.clone(), active.to_owned());
         }
     }
     if containing.is_empty() {
         return Ok(Found::Unpublished(environments));
     }
-    let waiting: Vec<&Value> = groups
-        .values()
-        .filter(|group| containing.contains(&text(&group["content"]["follow"])))
+    // A group's reason counts only if it is about the release with the entry.
+    let release = |group: &Value| containing.get(&text(&group["content"]["follow"]));
+    let waiting: Vec<&Value> = groups.values().filter(|g| release(g).is_some()).collect();
+    let blocked: Vec<&Value> = waiting
+        .iter()
+        .copied()
+        .filter(|g| g["content"]["blocked"]["release"].as_str() == release(g).map(String::as_str))
         .collect();
-    Ok(Found::Waiting {
-        groups: waiting
-            .iter()
-            .map(|group| text(&group["name"]))
-            .collect::<Vec<_>>()
-            .join(", "),
-        reason: waiting
-            .iter()
-            .find_map(|group| group["content"]["blocked"]["message"].as_str())
-            .map(str::to_owned),
+    let names = |groups: &[&Value]| {
+        let names: Vec<_> = groups.iter().map(|group| text(&group["name"])).collect();
+        names.join(", ")
+    };
+    Ok(match blocked.first() {
+        Some(first) => Found::Blocked {
+            groups: names(&blocked),
+            environment: text(&first["content"]["follow"]),
+            message: text(&first["content"]["blocked"]["message"]),
+            retrying: first["content"]["blocked"]["retrying"] == true,
+        },
+        None => Found::Waiting(names(&waiting)),
     })
 }
 
@@ -330,9 +340,23 @@ pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
                 };
                 rsx! { Publish { text: format!("Missing step: publish this {noun} to {first}. Your servers follow that environment."), environment: first } }
             }
-            Some(Ok(Found::Waiting { groups, reason })) => rsx! {
+            Some(Ok(Found::Waiting(groups))) => rsx! {
                 p { "Missing step: this {noun} is published, but no server of {groups} runs that release yet." }
-                if let Some(reason) = reason { p { class: "ui-field-error", "{reason}" } }
+            },
+            Some(Ok(Found::Blocked {
+                groups,
+                environment,
+                message,
+                retrying,
+            })) => rsx! {
+                p { "This {noun} is published, but {groups} cannot run that release. The host says:" }
+                p { class: "ui-field-error", role: "alert", "{message}" }
+                p {
+                    if retrying { "The host tries again by itself. " }
+                    "Check the pack of the release to see which entry is at fault. Correct it and publish again."
+                }
+                Button { label: "Open the pack check", shell_link: true, icon: Glyph::ArrowRight,
+                    href: screen(session.network, environment, "packs") }
             },
             Some(Ok(Found::NoItem)) => rsx! {
                 p { "This block cannot be given: Atoll has no operation that hands out or places a block itself. Choose a custom item under Item, publish both, and the player gets the item that places the block." }
@@ -353,20 +377,25 @@ pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
     }
 }
 
-/// A missing publication with the way to the publish page.
-#[component]
-fn Publish(text: String, environment: String) -> Element {
-    let session = use_context::<Session>();
-    let href = Route::Kraken {
-        network: session.network.map(|id| id.to_string()),
+/// A Kraken page of the network in one environment.
+fn screen(network: Option<NetworkId>, environment: String, name: &str) -> String {
+    Route::Kraken {
+        network: network.map(|id| id.to_string()),
         environment: (environment != "dev").then_some(environment),
-        screen: Some("release".into()),
+        screen: Some(name.into()),
         schema: None,
         version: None,
         entry: None,
         draft: None,
     }
-    .to_string();
+    .to_string()
+}
+
+/// A missing publication with the way to the publish page.
+#[component]
+fn Publish(text: String, environment: String) -> Element {
+    let session = use_context::<Session>();
+    let href = screen(session.network, environment, "release");
     rsx! {
         p { "{text}" }
         Button { label: "Open the publish page", href, shell_link: true, icon: Glyph::ArrowRight }

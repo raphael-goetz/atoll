@@ -167,10 +167,10 @@ impl Machine {
     }
 
     /// One pass of the controller that moves groups to a new release.
-    async fn follow(&self) {
+    /// Returns how many groups could not follow.
+    async fn follow(&self) -> usize {
         let ctx = self.context(Principal::new("rollout-controller", ["network.write"]));
-        let errors = follow_content(&self.registry, &ctx).await.unwrap();
-        assert!(errors.is_empty(), "{errors:?}");
+        follow_content(&self.registry, &ctx).await.unwrap().len()
     }
 
     async fn poll(&self) -> Value {
@@ -413,7 +413,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     .await;
 
     // The server starts and confirms the release.
-    machine.follow().await;
+    assert_eq!(machine.follow().await, 0);
     machine.heartbeat(json!([])).await;
     change(
         &base,
@@ -532,5 +532,66 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     let grant = DeliveryCommand::parse(commands[0]["command"].as_str().unwrap()).unwrap();
     assert_eq!((grant.player, grant.count), (player, 8));
     assert_eq!(json!(grant.id), coin);
+
+    // A release that no pack can be built from never reaches the server. The
+    // editor says so instead of asking to wait.
+    let model = br#"{"parent":"minecraft:block/cube_all","textures":{"all":"demo:block/none"}}"#;
+    let source = Source::Bytes(Rc::new(model.to_vec()));
+    let receipt = send(
+        &staff,
+        "asset",
+        "none.json",
+        model.len() as u64,
+        &source,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let asset = change(
+        &staff,
+        "asset.register",
+        json!({"upload":receipt["upload"],"path":"demo:models/none.json","used_as":"model"}),
+    )
+    .await;
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Broken"}),
+    )
+    .await["draft_id"]
+        .clone();
+    let broken = change(
+        &staff,
+        "kraken.draft.add",
+        json!({"draft_id":draft,"expected":0,"key":"demo:broken","schema":"atoll.block","version":1,
+            "payload":{"model":{"path":asset["path"],"hash":asset["hash"]},"item":null,
+                "carrier":"note_block","collision":"full","hardness":1.0}}),
+    )
+    .await["entry_id"]
+        .clone();
+    let requested = change(
+        &staff,
+        "kraken.review.request",
+        json!({"draft_id":draft,"expected":1}),
+    )
+    .await;
+    change(
+        &staff,
+        "kraken.release.publish",
+        json!({"draft_id":draft,"candidate":requested["candidate"]}),
+    )
+    .await;
+    assert_eq!(machine.follow().await, 1);
+    open(
+        &base,
+        &entry(n, "atoll.block", &broken, &Value::Null),
+        &[
+            "This block is published, but hub cannot run that release. The host says:",
+            "Pack validation failed. Check the release for diagnostics.",
+            "screen=packs",
+            "The asset library has no texture demo:block/none.",
+        ],
+    )
+    .await;
     server.abort();
 }
