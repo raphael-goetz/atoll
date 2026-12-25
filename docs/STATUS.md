@@ -533,6 +533,15 @@ built. A point leaves this list once it has been seen working on a running netwo
   alone. In `crates/atoll/tests/up.rs` they are the restore drill, the bundled lobby's pack offer and
   the staff member who spectates across servers; the others are the server lease test of `atoll-node`
   and the `queue` scenario of `managed_games` in `atoll-server`.
+- **The main branch fails one test in CI since 25 December (60).** `menu.open`, `menu.close`,
+  `hud.show` and `hud.clear` refuse a player who is "not on this instance" for a moment after the
+  join, while `player.directory` already lists the player on that server. A test that opens a menu
+  right after a join (`an_open_page_counts_the_players_on_every_server_of_the_group` in
+  `crates/atoll/tests/up.rs`) was refused six times in a row on CI's machine. How long the moment
+  lasts is not measured; ten seconds after a move the operations were accepted on a running network.
+  Since 25 December this test program runs in CI only, not in the merge checks on a developer
+  machine, so the failure showed after the merge. It also stopped the CI run, so the test programs
+  after it did not run on that push.
 - A test of the staff console failed once in CI (25 December): a staff character that left during a
   spectate and joined again at once was refused with "Access denied". The test waits until the game
   servers have dropped the character, not until the proxy has. It passed eight of eight times alone
