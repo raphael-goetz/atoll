@@ -187,8 +187,15 @@ role holders get access without a new assignment:
 - `supporter` can read and answer them, and read and write staff notes.
 - `moderator` and `admin` can read, assign and escalate them. They cannot
   answer or read notes unless they also hold `supporter`.
+- The owner can do all of it.
+- A custom role or token that already holds `support.read` or `support.respond`
+  gets what these grants allow now. Tokens see states, but no message text, and
+  cannot answer.
 
-Check who holds these roles before you tell players about `/support`.
+Check who holds these roles and grants before you tell players about `/support`.
+
+The proxy now answers `/support` itself, before a server sees it. If one of your
+servers has its own `/support` command, players no longer reach it. Rename it.
 
 ### Before the upgrade: webhook addresses are no longer shown
 
