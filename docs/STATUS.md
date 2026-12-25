@@ -23,7 +23,9 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   listed the player there. A login now waits for the previous session of the same account to end: a
   quarter of the login limit, at most three seconds. Before, it was refused at once with "Access
   denied". One account never has two sessions, and a new login never replaces a live one. Two tests
-  that failed in CI showed both; CI now reports every failing test program of a push.
+  that failed in CI showed both; CI now reports every failing test program of a push. On a running
+  network `hud.show` answered "arriving" for the six seconds that a slow bot took to load the world
+  and `queued` after that, and five rounds of leaving and joining again at once all joined.
   [Limits](#other-limits-and-follow-ups).
 - **Chat reads as written for every client (83)**. A client that asks for filtered text got every
   message as `***`, its own included. Stock clients copy that flag from the profanity filter of the
