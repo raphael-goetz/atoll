@@ -458,7 +458,7 @@ impl Viewer {
                 .packs()
                 .iter()
                 .any(|p| p.pack.uuid == uuid && p.response == Some(Response::Declined));
-            link.send(packs::disconnect(declined, false)?).await?;
+            link.dismiss(packs::disconnect(declined, false)?).await?;
             return Err(ProxyError::Denied);
         }
         Ok(())

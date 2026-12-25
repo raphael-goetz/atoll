@@ -383,7 +383,7 @@ impl Client {
         if recoverable {
             Err(ProxyError::Backend)
         } else {
-            self.link.send(packet).await?;
+            self.link.dismiss(packet).await?;
             Err(ProxyError::Denied)
         }
     }

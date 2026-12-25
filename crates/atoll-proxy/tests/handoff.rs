@@ -655,15 +655,17 @@ impl Log {
         )
     }
 
+    fn text(&self) -> String {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
     /// The proxy's only line, which names the cause and nobody.
     fn ended(&self, cause: &str) {
-        let text = {
-            let bytes = self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            String::from_utf8_lossy(&bytes).into_owned()
-        };
+        let text = self.text();
         let lines: Vec<_> = text
             .lines()
             .filter(|line| line.contains("Proxy ends a player's connection"))
@@ -694,6 +696,34 @@ async fn a_player_whose_session_the_proxy_ends_reads_a_reason_and_the_log_has_th
         }
         assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
         log.ended("unexpected configuration acknowledgement");
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_revoked_admission_is_logged_and_a_servers_own_kick_is_not() -> Result {
+    timeout(DEADLINE, async {
+        let log = Log::default();
+        let guard = log.collect();
+        let doors = Arc::new(Doors {
+            open: watch::Sender::new(true),
+            refused: "",
+        });
+        let mut network = Network::playing(Some(doors.clone())).await?;
+        doors.open.send_replace(false);
+        assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
+        log.ended("admission denied");
+        drop(guard);
+
+        let log = Log::default();
+        let _guard = log.collect();
+        let mut network = Network::start().await?;
+        let kick = limbo::disconnect("Goodbye")?;
+        network.old.send(kick.clone()).await?;
+        assert_eq!(network.client.receive().await?, kick);
+        assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
+        assert!(!log.text().contains("Proxy ends"), "{}", log.text());
         Ok(())
     })
     .await?

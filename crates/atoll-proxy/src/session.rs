@@ -758,15 +758,21 @@ impl Play<'_> {
     /// Say why the proxy ends this connection, so that a player never sees it
     /// just close and the log has a reason. Best effort: the client may be gone.
     async fn farewell(&mut self, error: &ProxyError) {
-        // The client left, or whoever denied access has sent the reason.
-        if matches!(
-            error,
-            ProxyError::Io(_) | ProxyError::Wire(WireError::Io(_)) | ProxyError::Denied
-        ) {
+        // The client left, or a kick has already told the player why.
+        if self.client.link.dismissed()
+            || matches!(
+                error,
+                ProxyError::Io(_) | ProxyError::Wire(WireError::Io(_))
+            )
+        {
             return;
         }
         let cause = std::error::Error::source(error).map(ToString::to_string);
         tracing::warn!(%error, cause, "Proxy ends a player's connection");
+        // A revoked admission has no text for the player. Only the log has it.
+        if matches!(error, ProxyError::Denied) {
+            return;
+        }
         let german = self.client.state.locale().starts_with("de_");
         let reason = match error {
             ProxyError::Restricted(reason) => reason.as_str(),
