@@ -37,6 +37,9 @@ missed it. The next login then shows one line that points to `/support`. If
 more is unread than fits, `/support` starts at the oldest unread reply and says
 that there is more.
 
+The proxy answers `/support` itself. A command of the same name on one of your
+servers is never reached.
+
 ## Answer a player
 
 1. Open **Support** and choose a conversation. Players who wait for an answer
@@ -51,6 +54,15 @@ If the player is offline, the answer waits and is shown at the next login, in
 order. After 14 days an ended conversation no longer reopens on its own.
 Before that the player's next message opens it again. Staff can reopen any
 ended conversation that is still stored, unless the player has a newer one.
+
+A player with 30 messages in a row without a reply cannot write more. Closing or
+resolving the conversation does not change that, and `/support` tells the player.
+To let them write again, reopen the conversation if it has ended, claim it and
+answer. Otherwise they can start a new one 14 days after the end.
+
+A conversation stays with an owner who loses the role or whose account is
+disabled. It is visible under **All open**, and someone with `support.assign`
+can give it to a colleague.
 
 **Staff notes** have their own panel with a dashed border. Players never see
 them, and an export of the player's data does not contain them.
@@ -82,10 +94,11 @@ are `support.list`, `support.get`, `support.claim`, `support.assign`,
 | Limit | Value |
 | --- | --- |
 | Conversations | One per player and network at a time |
-| Player message | 512 characters, one line of plain text without `§` or text direction characters |
-| Player pace | One message in 3 seconds, 20 in 10 minutes, 30 in a row without a staff reply |
+| Player message | 512 characters, one line of plain text without `§` or text direction characters. The game's chat field holds about 250 characters, `/support` included, so the 512 apply to other ways in |
+| Player pace | One message in 3 seconds, 20 in 10 minutes, 30 in a row without a staff reply, see [above](#answer-a-player) |
+| Limit for the whole network | None. The inbox reads every stored conversation for each list and after each change |
 | `/support` with or without text | 10 times a minute in one game session |
-| Blocking a player | Not possible. Staff cannot shut one player out of support. The limits above are the only protection |
+| Blocking a player | Not possible. Staff cannot shut one player out of support. The limits of one player are the only protection |
 | Staff reply | 1024 characters, one line of plain text |
 | Staff note | 2000 characters, one line of plain text |
 | Reopening by the player | Within 14 days after the end |
