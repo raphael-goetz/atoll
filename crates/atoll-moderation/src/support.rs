@@ -584,7 +584,7 @@ pub fn text(value: &str, max: usize) -> Result<String, ApiError> {
     // the direction of the text around them.
     let refused = |c: char| {
         c.is_control()
-            || matches!(c, '§' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            || matches!(c, '§' | '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
     };
     let value = value.trim();
     if value.is_empty() || value.chars().count() > max || value.chars().any(refused) {

@@ -622,6 +622,9 @@ fn totals_follow_the_transitions() {
     // Closing what is resolved is not a second end.
     net.step(id, owner, Step::Close, 9_000).unwrap();
     let (counters, _) = net.totals(9_000);
+        "a\u{200e}b",
+        "a\u{200f}b",
+        "a\u{61c}b",
     let measured = |d: &Durations| (d.count, d.total_seconds, d.percentile(50));
     assert_eq!(measured(&counters.first_reply), (1, 100, 300));
     assert_eq!(measured(&counters.resolution), (1, 700, 900));
