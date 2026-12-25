@@ -245,3 +245,47 @@ fn elements_keep_the_order_of_the_file() {
     let order: Vec<f64> = display.elements.iter().map(|e| e.from[1]).collect();
     assert_eq!(order, (0..12).map(f64::from).collect::<Vec<_>>());
 }
+
+#[test]
+fn a_model_beyond_the_limits_is_refused_with_the_limit() {
+    let model = |elements: usize, textures: usize| {
+        let slots: BTreeMap<_, _> = (0..textures)
+            .map(|i| (i.to_string(), format!("demo:block/{i}")))
+            .collect();
+        let elements: Vec<_> = (0..elements)
+            .map(|i| {
+                json!({"from": [0, 0, 0], "to": [1, 1, 1],
+                "faces": {"up": {"texture": format!("#{}", i % textures)}}})
+            })
+            .collect();
+        import(&json!({"textures": slots, "elements": elements}))
+    };
+    let largest = model(2048, 64).unwrap().model;
+    assert_eq!(largest.bones[0].cubes.len(), 2048);
+    assert_eq!(largest.textures.len(), 64);
+    let refusal = |result: Result<ImportedModel, JavaModelError>| result.unwrap_err().to_string();
+    assert_eq!(
+        refusal(model(2049, 64)),
+        "more than 2048 elements at /elements"
+    );
+    assert_eq!(
+        refusal(model(65, 65)),
+        "more than 64 different textures at /textures"
+    );
+}
+
+#[test]
+fn a_long_chain_of_variables_is_followed_once() {
+    // 2,000 elements with four faces each start a chain of 60,000. Without a
+    // memory that is close to half a billion lookups.
+    let last = 60_000;
+    let mut slots: BTreeMap<_, _> = (0..last)
+        .map(|i| (i.to_string(), format!("#{}", i + 1)))
+        .collect();
+    slots.insert(last.to_string(), "demo:block/end".into());
+    let faces = json!({"up": {"texture": "#0"}, "down": {"texture": "#1"},
+        "north": {"texture": "#2"}, "south": {"texture": "#3"}});
+    let elements = vec![json!({"from": [0, 0, 0], "to": [1, 1, 1], "faces": faces}); 2000];
+    let model = import(&json!({"textures": slots, "elements": elements})).unwrap();
+    assert_eq!(model.model.textures.len(), 1);
+}

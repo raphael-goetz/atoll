@@ -95,6 +95,12 @@ const CUBES: [(&str, &[(&str, &str)]); 8] = [
     ),
 ];
 
+/// Most elements of one model. Detailed block models have some dozens.
+const MAX_ELEMENTS: usize = 2048;
+
+/// Most different textures of one model.
+const MAX_TEXTURES: usize = 64;
+
 /// Failure to read a Java model. No partial model is returned.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum JavaModelError {
@@ -208,6 +214,8 @@ struct Textures<R> {
     /// A parent whose variables are unknown.
     parent: Option<String>,
     resolver: R,
+    /// Variables that were followed before, with their place in the table.
+    known: BTreeMap<String, usize>,
     table: Vec<Texture>,
     report: CompatibilityReport,
 }
@@ -217,8 +225,11 @@ impl<R: FnMut(&str) -> Option<(AssetHash, Resolution)>> Textures<R> {
     /// always names a variable, with or without the leading `#`.
     fn index(&mut self, reference: &str) -> Result<usize, JavaModelError> {
         let mut slot = reference.strip_prefix('#').unwrap_or(reference);
-        let mut steps = 0;
-        let resource = loop {
+        let mut chain = Vec::new();
+        let index = loop {
+            if let Some(&index) = self.known.get(slot) {
+                break index;
+            }
             let path = || format!("/textures/{}", pointer_token(slot));
             let Some(value) = self.slots.get(slot) else {
                 return Err(match &self.parent {
@@ -226,22 +237,34 @@ impl<R: FnMut(&str) -> Option<(AssetHash, Resolution)>> Textures<R> {
                     None => ImportError::invalid(path(), "texture variable without a value").into(),
                 });
             };
+            chain.push(slot.to_owned());
             let Some(next) = value.strip_prefix('#') else {
-                break value;
+                let (value, slot) = (value.clone(), slot.to_owned());
+                break self.resolve(&value, &slot)?;
             };
-            steps += 1;
-            if steps > self.slots.len() {
+            if chain.len() > self.slots.len() {
                 return Err(ImportError::invalid(path(), "cyclic texture variable").into());
             }
             slot = next;
         };
+        self.known
+            .extend(chain.into_iter().map(|slot| (slot, index)));
+        Ok(index)
+    }
+
+    fn resolve(&mut self, resource: &str, slot: &str) -> Result<usize, JavaModelError> {
         let resource = if resource.contains(':') {
-            resource.clone()
+            resource.to_owned()
         } else {
             format!("minecraft:{resource}")
         };
         if let Some(index) = self.table.iter().position(|t| t.name == resource) {
             return Ok(index);
+        }
+        if self.table.len() == MAX_TEXTURES {
+            return Err(
+                ImportError::invalid("/textures", "more than 64 different textures").into(),
+            );
         }
         let found = (self.resolver)(&resource);
         if found.is_none() {
@@ -282,7 +305,8 @@ const GRID: Resolution = Resolution {
 /// and pixel size of its PNG. An unresolved one stays in the texture table
 /// without a hash, with a [`DiagnosticCode::MissingTexture`] finding.
 ///
-/// The file has the same size and nesting limits as a Blockbench project.
+/// The file has the same size and nesting limits as a Blockbench project, and
+/// at most 2048 elements and 64 different textures.
 /// `display`, `gui_light`, `overrides` and tints do not change the result.
 pub fn import_java_model(
     bytes: &[u8],
@@ -312,6 +336,9 @@ pub fn import_java_model(
         Some(value) => read(value, "/elements")?,
         None => Vec::new(),
     };
+    if elements.len() > MAX_ELEMENTS {
+        return Err(ImportError::invalid("/elements", "more than 2048 elements").into());
+    }
     let unknown = parent.filter(|_| cube.is_none());
     if elements.is_empty() {
         match unknown {
@@ -329,6 +356,7 @@ pub fn import_java_model(
         slots,
         parent: unknown,
         resolver,
+        known: BTreeMap::new(),
         table: Vec::new(),
         report: CompatibilityReport::default(),
     };
