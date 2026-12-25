@@ -35,38 +35,63 @@ pub(crate) async fn serve(proxy: &Proxy) {
         return std::future::pending().await;
     };
     let remote = edge.shared.remote.clone();
-    // A session that is still loading must not hold up another player.
-    let mut tasks = JoinSet::new();
-    let mut busy = BTreeSet::new();
+    let mut deliveries = Deliveries::default();
     loop {
+        // Before the request, not after it. Its answer can be older than the
+        // acknowledgement of a delivery that ends meanwhile.
+        deliveries.settle().await;
         let found = remote.request::<Vec<Queued>>(Request::SupportQueue).await;
-        while let Some(done) = tasks.try_join_next() {
-            match done {
-                Ok(player) => {
-                    busy.remove(&player);
-                }
-                Err(_) => {
-                    // The task cannot say whose it was. Start over.
-                    tracing::error!("Support delivery failed");
-                    while tasks.join_next().await.is_some() {}
-                    busy.clear();
-                }
-            }
-        }
         let Ok(found) = found else {
             sleep(RETRY).await;
             continue;
         };
         for queued in found {
-            if busy.insert(queued.player) {
-                tasks.spawn(deliver(remote.clone(), proxy.switches(), queued));
+            let player = queued.player;
+            deliveries.start(player, deliver(remote.clone(), proxy.switches(), queued));
+        }
+    }
+}
+
+/// One delivery at a time for each player. A session that is still loading
+/// does not hold up another player.
+#[derive(Default)]
+struct Deliveries {
+    tasks: JoinSet<PlayerId>,
+    busy: BTreeSet<PlayerId>,
+}
+
+impl Deliveries {
+    /// Forget the deliveries that have ended.
+    async fn settle(&mut self) {
+        while let Some(done) = self.tasks.try_join_next() {
+            match done {
+                Ok(player) => {
+                    self.busy.remove(&player);
+                }
+                Err(_) => {
+                    // The task cannot say whose it was. Start over.
+                    tracing::error!("Support delivery failed");
+                    while self.tasks.join_next().await.is_some() {}
+                    self.busy.clear();
+                }
             }
+        }
+    }
+
+    /// Skip a player with a delivery that had not ended at the last
+    /// [Self::settle]. The next request finds what is still waiting.
+    fn start(&mut self, player: PlayerId, delivery: impl Future<Output = ()> + Send + 'static) {
+        if self.busy.insert(player) {
+            self.tasks.spawn(async move {
+                delivery.await;
+                player
+            });
         }
     }
 }
 
 // In order, and never past a line that was not shown.
-async fn deliver(remote: Remote, switches: SwitchHandle, queued: Queued) -> PlayerId {
+async fn deliver(remote: Remote, switches: SwitchHandle, queued: Queued) {
     for message in queued.messages {
         let seq = message.seq;
         let Some(shown) = switches.answer(queued.player, queued.epoch, queued.ticket, message)
@@ -86,7 +111,6 @@ async fn deliver(remote: Remote, switches: SwitchHandle, queued: Queued) -> Play
             break;
         }
     }
-    queued.player
 }
 
 /// Point a player who logged in to a reply that counts as delivered although
@@ -230,6 +254,22 @@ fn history(ticket: &PlayerTicket, german: bool) -> String {
         (PlayerState::WaitingForYou, false) => "waiting for you",
         (PlayerState::WaitingForYou, true) => "wartet auf dich",
         (PlayerState::Resolved, false) => "solved. Write /support <message> if it is not",
+        (PlayerState::Resolved, false) if ticket.must_wait => {
+            "solved. You can write again when the staff open it and answer, or 14 days after its end"
+        }
+        (PlayerState::Resolved, true) if ticket.must_wait => {
+            "gelöst. Du kannst wieder schreiben, wenn das Team sie öffnet und antwortet, oder 14 Tage nach ihrem Ende"
+        }
+        (PlayerState::Closed, false) if ticket.must_wait => {
+            "closed. You can write again when the staff open it and answer, or 14 days after its end"
+        }
+        (PlayerState::Closed, true) if ticket.must_wait => {
+            "geschlossen. Du kannst wieder schreiben, wenn das Team sie öffnet und antwortet, oder 14 Tage nach ihrem Ende"
+        }
+        (_, false) if ticket.must_wait => "waiting for staff. You can write again when they answer",
+        (_, true) if ticket.must_wait => {
+            "wartet auf das Team. Du kannst wieder schreiben, wenn es antwortet"
+        }
         (PlayerState::Resolved, true) => "gelöst. Schreibe /support <Nachricht>, falls nicht",
         (PlayerState::Closed, false) => "closed. Write /support <message> to continue",
         (PlayerState::Closed, true) => {
@@ -254,22 +294,6 @@ fn history(ticket: &PlayerTicket, german: bool) -> String {
 /// What showing this answer proves to staff, if anything.
 pub(super) fn proof(answer: &Answer) -> Option<Shown> {
     let Answer::Status(reader, Some(ticket)) = answer else {
-        (PlayerState::Resolved, false) if ticket.must_wait => {
-            "solved. You can write again when the staff open it and answer, or 14 days after its end"
-        }
-        (PlayerState::Resolved, true) if ticket.must_wait => {
-            "gelöst. Du kannst wieder schreiben, wenn das Team sie öffnet und antwortet, oder 14 Tage nach ihrem Ende"
-        }
-        (PlayerState::Closed, false) if ticket.must_wait => {
-            "closed. You can write again when the staff open it and answer, or 14 days after its end"
-        }
-        (PlayerState::Closed, true) if ticket.must_wait => {
-            "geschlossen. Du kannst wieder schreiben, wenn das Team sie öffnet und antwortet, oder 14 Tage nach ihrem Ende"
-        }
-        (_, false) if ticket.must_wait => "waiting for staff. You can write again when they answer",
-        (_, true) if ticket.must_wait => {
-            "wartet auf das Team. Du kannst wieder schreiben, wenn es antwortet"
-        }
         return None;
     };
     Some(Shown {
@@ -333,6 +357,7 @@ mod tests {
         let text = history(&ticket, true);
         assert!(text.ends_with("Schreibe noch einmal /support."));
         // The game counts such a character as six bytes.
+            must_wait: true,
         assert!(text.len() * 3 / 2 < 65_535);
         let packet = atoll_wire::limbo::status(&text).unwrap();
         assert!(matches!(
@@ -357,9 +382,10 @@ mod tests {
         };
         let answer = Answer::Status(PlayerRef::generate(), Some(ticket));
         assert_eq!(
-            must_wait: true,
+            must_wait: false,
             text(&answer, false),
             "Support conversation: waiting for you\nYou: Help\nStaff: Where?"
+        let mut held = ticket.clone();
         );
         assert_eq!(
             text(&answer, true),
@@ -368,10 +394,6 @@ mod tests {
         let shown = proof(&answer).unwrap();
         assert!(shown.read && shown.seq == 5);
         assert!(proof(&Answer::Sent(Start::Opened)).is_none());
-    }
-}
-            must_wait: false,
-        let mut held = ticket.clone();
 
         // No state invites a player to write who would be refused.
         held.must_wait = true;
@@ -389,3 +411,28 @@ mod tests {
             assert!(text.contains("Du kannst wieder schreiben, wenn"), "{text}");
             assert!(!text.contains("Schreibe /support") && !text.contains("auf dich"));
         }
+    }
+
+    #[tokio::test]
+    async fn an_answer_from_before_a_delivery_ended_does_not_start_another() {
+        let player = PlayerId(uuid::Uuid::nil());
+        let mut deliveries = Deliveries::default();
+        let (shown, mut ended) = tokio::sync::mpsc::channel(2);
+        let count = |shown: &tokio::sync::mpsc::Sender<()>| {
+            let shown = shown.clone();
+            async move {
+                let _ = shown.send(()).await;
+            }
+        };
+        deliveries.start(player, count(&shown));
+        ended.recv().await.unwrap();
+        // It ended while the next queue was on its way.
+        deliveries.start(player, count(&shown));
+        assert_eq!(deliveries.tasks.len(), 1);
+        while deliveries.busy.contains(&player) {
+            tokio::task::yield_now().await;
+            deliveries.settle().await;
+        }
+        deliveries.start(player, count(&shown));
+        assert_eq!(deliveries.tasks.len(), 1);
+        ended.recv().await.unwrap();
