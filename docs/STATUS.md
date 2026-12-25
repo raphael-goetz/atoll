@@ -1,12 +1,27 @@
 # Project status
 
-_Last updated 25 December 2026, in the evening. It describes `main`; work on open branches is not included._
+_Last updated 25 December 2026, late evening. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
 
 ## Landed on 25 December
 
+- **Live support (87)**. A player writes `/support <message>` in the game, and staff answer on the
+  [Support page](guide/support.md) in Studio or over the API. A supporter claims a conversation, and
+  only its owner answers. Moderators and admins read, assign and escalate; they do not answer and see
+  no staff notes. An answer reaches the player at once, or in order at the next visit, and a line
+  points to `/support` when an answer may have been missed. Staff notes never reach a player. API
+  tokens, MCP clients and Tern get the states without the message text. For 14 days a player's next
+  message opens an ended conversation again. Muted players can write. A player is limited to 512
+  characters, one message in 3 seconds, 20 in 10 minutes and 30 in a row without an answer.
+  Conversations are part of privacy export and erasure, and they are deleted 180 days after their end
+  or after 180 days without a change. Checked on a running test network with a bot player, three staff
+  accounts, an API token and a browser: the message of a muted player arrived; a moderator could read
+  it and was refused the answer, the claim and the notes; the second supporter was refused with the
+  owner's account; an answer typed in Studio appeared in the game in the same second; two answers
+  given while the player was away arrived in order at the next join; and no note text reached the
+  player. [Limits](#other-limits-and-follow-ups).
 - **Model and mob editor (73)**. The Models page takes a Blockbench project, shows its bones and plays
   its clips, and saves it to the asset library. For a published mob it draws the hitboxes on the rig
   in the pose of the timeline, lists them in numbers, and shows what the entry tells the server to do:
@@ -305,7 +320,7 @@ an unmodified Java client, and several do not reach a network started with `atol
   [webhook destination](architecture/moderation-integrations.md) can post new and escalated cases and
   appeals to Discord without names or texts. The optional assist scores and summarizes a case for staff
   and never sanctions. Studio has number-only boards for support and players. Linking a Discord account
-  was not usable then, and live support conversations do not exist.
+  was not usable then, and live support conversations did not exist; they landed on 25 December.
 - **Game SDK (92)**. A game is one Rust type with lifecycle methods, built on the
   [SDK](../crates/atoll-game-sdk/README.md) with teams, kits, objectives, cooldowns, statistics and
   results. A two-team example plays a full round in the tests.
@@ -467,7 +482,7 @@ an unmodified Java client, and several do not reach a network started with `atol
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
 | Content creation | | 38 furniture, 48 scenes and cinematics, 50 content hot reload |
-| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support |
+| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | |
 | Games | | 94 scaffolder |
 | AI workflow | 96 Tern (mob drafts are missing) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
@@ -592,6 +607,14 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Live support (87): players have no web session yet, so a banned player cannot reach support. That
+  is the web part of MD-041, and no open step carries it. There is no limit for a whole network, and
+  the inbox reads every stored conversation after each change. Staff cannot shut one player out of
+  support. A conversation stays with an owner who lost the role until someone assigns it, and Studio
+  assigns by account ID, not by name. The game's chat field holds about 250 characters. After a crash
+  a player can see one answer twice. Under the switched-off answer field of a moderator, Studio says
+  that an assignment would let them answer, which is false. Nobody has looked at the lines and at the
+  clickable `[Reply]` in a stock client yet. The [guide](guide/support.md#limits) lists every limit.
 - Model and mob editor (73): only published mobs can be chosen, not those in a draft. Group,
   instance, generation and release are typed by hand, from `instance.list`. The table shows the newest
   published revision of a mob, which a server on an older release may not run. CI does not run
@@ -675,8 +698,8 @@ built. A point leaves this list once it has been seen working on a running netwo
   [game host](architecture/game-host.md#not-yet-covered) lists this, and no open step carries it.
 - Network: a running game cannot ask for a player to be moved to another server (NW-021). Steps 51, 55
   and 56 share the requirement, are marked done, and do not implement it.
-- Dashboards: the staff dashboards of MD-051 and MD-052 are only partly there. Steps 87 and 90 carry
-  what is left.
+- Dashboards: the staff dashboards of MD-051 and MD-052 are only partly there. Live support (87) added
+  the times of support conversations. Step 90 carries what is left.
 - Client checks: resource packs, sounds and listener replacement still need a check with an unmodified
   Java client. A person has to do it.
 - Operations: replication of backups to an S3-compatible destination (CL-042) and metrics export (CL-046)
