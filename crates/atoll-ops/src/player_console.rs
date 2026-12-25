@@ -9,6 +9,7 @@ use atoll_types::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 /// How far the command got when the operation answered.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
@@ -41,6 +42,17 @@ pub(crate) fn queue(
     let (network, target) = (line.network_id, (line.instance_id, line.generation));
     let prepared = line.preview(tx, store, scope, now)?;
     if !admission::on_instance(tx, network, player, target, now)? {
+        // The directory lists a player on the server they are joining. Do not
+        // send its reader back there.
+        if admission::arriving(tx, network, player, target, now)? {
+            // Not `retryable`: on an apply that means an unknown outcome.
+            let mut error = ApiError::new(
+                ErrorCode::Conflict,
+                "The player has not arrived on this instance yet. Try again in a moment",
+            );
+            error.details = json!({"reason": "arriving"});
+            return Err(error.with_guidance("Nothing was queued. Plan again in a moment."));
+        }
         return Err(ApiError::new(
             ErrorCode::Conflict,
             "The player is not on this instance. Find the current one with player.directory",

@@ -95,6 +95,11 @@ impl Proxy {
         Duration::from_millis(self.config.login_timeout_ms)
     }
 
+    /// The part of the login budget that one step may use.
+    pub(super) fn patience(&self) -> Duration {
+        (self.deadline() / 4).min(Duration::from_secs(3))
+    }
+
     pub(super) async fn waiting_room(
         &self,
         profile: &Profile,
@@ -196,7 +201,7 @@ impl Proxy {
         ip: IpAddr,
     ) -> Result<(Target<'a>, Vec<u8>), ProxyError> {
         // Leave time in the initial login budget for another lobby or limbo.
-        let budget = (self.deadline() / 4).min(Duration::from_secs(3));
+        let budget = self.patience();
         timeout(budget, async {
             let mut admission = assignment.admission.take();
             let (link, success, first, proof) = tokio::select! {

@@ -54,8 +54,35 @@ async fn screen_commands_need_the_player_on_the_instance_and_answer_queued() {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict, "{name}");
+        assert!(error.message.contains("has not arrived"), "{error:?}");
+        assert_eq!(error.details["reason"], "arriving", "{error:?}");
+        assert!(!error.retryable, "nothing was queued: {error:?}");
+        let error = staff
+            .preview(name, request(elsewhere.player, extra.clone()))
+            .await
+            .unwrap_err();
         assert!(error.message.contains("player.directory"), "{error:?}");
+        assert!(error.details["reason"].is_null(), "{error:?}");
     }
+
+    // A seat with an unknown arrival counts only while it can be confirmed.
+    seats.uncertain(&claim).unwrap();
+    let arriving = |now| {
+        let target = (replica.replica.parse().unwrap(), replica.generation);
+        host.store
+            .read(|tx| {
+                Ok(admission::arriving(
+                    tx,
+                    f.network,
+                    visitor.player,
+                    target,
+                    now,
+                )?)
+            })
+            .unwrap()
+    };
+    assert!(arriving(Timestamp::now()));
+    assert!(!arriving(claim.expires_at));
 
     seats.confirm(&claim, visitor.epoch).unwrap();
     for (name, extra) in operations {
@@ -64,6 +91,7 @@ async fn screen_commands_need_the_player_on_the_instance_and_answer_queued() {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict, "{name}");
+        assert!(error.message.contains("player.directory"), "{error:?}");
         let answer = staff.change(name, request(visitor.player, extra)).await;
         assert_eq!(answer["state"], "queued", "{name}");
         assert_eq!(answer["instance_id"], replica.replica, "{name}");

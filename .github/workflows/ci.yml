@@ -112,7 +112,7 @@ jobs:
           --all-targets -- -D warnings
       - name: Tests
         run: >-
-          cargo test --locked --workspace
+          cargo test --locked --no-fail-fast --workspace
           --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build
           --exclude atoll-testkit --exclude atoll-proxy --exclude atoll
       - name: Browser WASM
@@ -163,7 +163,7 @@ jobs:
           -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
       - name: Tests
         run: >-
-          cargo test --locked
+          cargo test --locked --no-fail-fast
           -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
       - name: Rustdoc
         env:

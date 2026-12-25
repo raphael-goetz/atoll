@@ -1,7 +1,13 @@
 //! Control the timing of both backend sockets, including the gap between
 //! Start Configuration and the last play packet sent by the client.
 
-use std::{error::Error, net::Ipv4Addr, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    error::Error,
+    net::{Ipv4Addr, SocketAddr},
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use atoll_proxy::{
     Admission, AdmissionPolicy, Backend, DirectoryPublisher, LocalCommands, MojangVerifier,
@@ -429,6 +435,56 @@ impl Network {
         assert_eq!(destination.receive().await?, actions::client_information()?);
         Ok(())
     }
+}
+
+/// Send a login and return before the proxy answers.
+async fn login(address: SocketAddr) -> Result<Peer> {
+    let mut client = Peer::new(TcpStream::connect(address).await?)?;
+    client
+        .send(actions::login_handshake(
+            "localhost",
+            address.port(),
+            PROTOCOL_VERSION,
+        )?)
+        .await?;
+    client
+        .send(actions::login_start(NAME, Profile::offline(NAME).id)?)
+        .await?;
+    Ok(client)
+}
+
+#[tokio::test]
+async fn a_player_who_reconnects_at_once_waits_for_their_old_session() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let address = network.client.socket.peer_addr()?;
+
+        // The old session is still open when the player is back.
+        let mut back = login(address).await?;
+        let early = timeout(Duration::from_millis(200), back.receive()).await;
+        assert!(early.is_err(), "answered while the old session was open");
+        let dialed = timeout(Duration::from_millis(50), network.source.accept()).await;
+        assert!(dialed.is_err(), "a second server connection for one player");
+        drop(std::mem::replace(&mut network.client, back));
+        while network.old.receive().await.is_ok() {}
+        let mut server = Peer::backend(&network.source, 256).await?;
+        server.send(edge::known_packs()?).await?;
+        assert!(matches!(
+            decode_login(&network.client.receive().await?)?,
+            LoginPacket::Success { .. }
+        ));
+
+        // A session that does not end keeps its place. The other login is told.
+        let mut other = login(address).await?;
+        let LoginPacket::Disconnect(reason) = decode_login(&other.receive().await?)? else {
+            return Err("a second session of one player".into());
+        };
+        assert!(reason.contains("previous connection"), "{reason}");
+        network.client.send(actions::login_acknowledged()?).await?;
+        assert_eq!(network.client.receive().await?, edge::known_packs()?);
+        Ok(())
+    })
+    .await?
 }
 
 #[tokio::test]
