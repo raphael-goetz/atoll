@@ -81083,7 +81083,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Staff member, absent when the player did it."
+                "description": "Staff member. Absent for a player's message, and for the release of a\nconversation whose owner's account was erased."
               },
               "to": {
                 "$ref": "#/components/schemas/support.get.Output/$defs/SupportState",
@@ -81547,7 +81547,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Staff member, absent when the player did it."
+                "description": "Staff member. Absent for a player's message, and for the release of a\nconversation whose owner's account was erased."
               },
               "to": {
                 "$ref": "#/components/schemas/support.list.Output/$defs/SupportState",
@@ -81835,6 +81835,10 @@
                 "description": "Whether newer messages follow. Read again to get them.",
                 "type": "boolean"
               },
+              "must_wait": {
+                "description": "Whether further messages are refused because 30 have no answer. A\nstaff reply ends that. An ended conversation has to be opened by staff\nfirst, or a new one starts 14 days after the end.",
+                "type": "boolean"
+              },
               "state": {
                 "$ref": "#/components/schemas/support.mine.Output/$defs/SupportPlayerState",
                 "description": "Where it stands."
@@ -81844,7 +81848,8 @@
               "id",
               "state",
               "messages",
-              "more"
+              "more",
+              "must_wait"
             ],
             "type": "object"
           },
@@ -118742,7 +118747,7 @@
     },
     "/v1/operations/support.close": {
       "post": {
-        "description": "Within 14 days the player's next message opens it again, unassigned. It is deleted 180 days after it ended.",
+        "description": "Within 14 days the player's next message opens it again, unassigned, unless 30 of their messages have no answer: then only staff can. It is deleted 180 days after it ended.",
         "operationId": "support.close",
         "parameters": [
           {
@@ -119881,7 +119886,7 @@
     },
     "/v1/operations/support.resolve": {
       "post": {
-        "description": "Within 14 days the player's next message brings it back to its owner. After that a new one starts.",
+        "description": "Within 14 days the player's next message brings it back to its owner, unless 30 of their messages have no answer. After that a new one starts.",
         "operationId": "support.resolve",
         "parameters": [
           {
@@ -120014,7 +120019,7 @@
     },
     "/v1/operations/support.send": {
       "post": {
-        "description": "Linked players only, including while banned. Continues your conversation, opens it again within 14 days after it ended, or starts a new one. One message per 3 seconds, 20 in 10 minutes and 30 without an answer.",
+        "description": "Linked players only, including while banned. Continues your conversation, opens it again within 14 days after it ended, or starts a new one. One message per 3 seconds, 20 in 10 minutes. After 30 without an answer the next is refused until staff answer, also if the conversation ended. Then staff have to open it first, or a new one starts 14 days after the end.",
         "operationId": "support.send",
         "parameters": [
           {
