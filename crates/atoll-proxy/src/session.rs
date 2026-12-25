@@ -428,7 +428,9 @@ impl<'a> Session<'a> {
                 Ok(Err(error)) => {
                     if request.is_some() {
                         proxy.metrics.switch_failures.increment(1);
-                        if let ProxyError::Restricted(reason) = error {
+                        if let ProxyError::Restricted(reason) = error
+                            && !request.as_ref().is_some_and(Request::evacuates)
+                        {
                             self.play.client.link.send(limbo::status(&reason)?).await?;
                         }
                     }
