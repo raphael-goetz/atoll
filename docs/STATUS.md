@@ -1,6 +1,6 @@
 # Project status
 
-_Last updated 25 December 2026, after midnight. It describes `main`; work on open branches is not included._
+_Last updated 25 December 2026, around noon. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
@@ -18,7 +18,7 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   switched chat on again. `atoll-bots` has `--text-filtering` and `--chat-mode` for such checks. A
   person with a stock client then wrote on such a network in online mode: the messages read as
   written, and one with a masked word came back as `***`.
-- **Discord account linking (88, code on main)**. A player types `/link discord` in the game, gets a
+- **Discord and webhooks (88)**. A player types `/link discord` in the game, gets a
   code and enters it in the `/link` command of the network's own Discord application. Discord signs
   that command, and Atoll links the accounts only after it has
   [checked the signature](architecture/moderation-integrations.md#linking-a-minecraft-player-to-discord).
@@ -27,8 +27,14 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   source and per network. An admin sets it up in Studio under Integrations, see the
   [guide](guide/discord.md#account-linking). The
   [update removes the links](guide/upgrades.md#before-the-upgrade-discord-links-are-dropped) that an
-  earlier version stored. Tests cover it with a signing key of their own. It has not been tried on a
-  running network yet, and never with Discord itself.
+  earlier version stored. Checked on a running network with a signing key of its own: a signed command
+  linked a character, a wrong and a used code got the same refusal after the same quarter second, a
+  second character could not take a linked account, the player and staff each removed a link, and
+  commands with an old timestamp, another key or no signature were refused. The same check saw the
+  notifications: a case opened by `/report` reached a receiver in the Discord format and in Atoll's
+  own, signed and without a player's name or text, and a receiver that answers errors was tried eight
+  times and then listed as failed under Integrations. That closes step 88.
+  [Not tried with Discord itself](#access-and-privacy).
 - **CI runs a fixed Rust version**. Rust 1.101.0 became stable on 24 December. Its Clippy rejects a
   line that 1.100.1 accepts, so the fast checks failed on the push of that day. The workflows run
   1.100.1 now, the version of the merge checks on a developer machine; see
@@ -389,7 +395,7 @@ as not started there, but a large part of their code is on main (see
 | Server distros | 30 benchmarks | 28 dev |
 | Content creation | | 38 furniture, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
-| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main) |
+| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support |
 | Games | | 94 scaffolder |
 | AI workflow | 96 Tern (mob drafts are missing) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
@@ -405,6 +411,9 @@ the problem.
 - **A Discord link proves control of both accounts at one moment.** It does not prove that one person
   owns both, see [what is not proved](guide/discord.md#what-is-not-proved). Do not treat a link as
   proof of identity.
+- **Discord linking was never tried with Discord itself (88).** That needs a real application and a
+  public HTTPS address. The check on a running network signed its commands with a key of its own. The
+  player is not told in the game when a link is made; `/link discord` shows it.
 - **An erased player who came back before 23 December is not masked for the assist.** Since then a
   returning player is marked and the assist sends nothing about a case that names one. Players who
   came back earlier have no mark, and the store cannot tell who they are: their old names in open cases
