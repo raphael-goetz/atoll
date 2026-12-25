@@ -35,6 +35,16 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   own, signed and without a player's name or text, and a receiver that answers errors was tried eight
   times and then listed as failed under Integrations. That closes step 88.
   [Not tried with Discord itself](#access-and-privacy).
+- **A release moves a player once, and a pack is downloaded once (60)**. A player on a lobby that a
+  release replaces now moves to a lobby that already runs the release. Before, the first move could
+  go to a lobby that was replaced next. A pack keeps its ID on every connection, so a client that has
+  it does not fetch it again at the next join. `hud.show`, `hud.clear`, `menu.open` and `menu.close`
+  answer `queued` and refuse a player who is not on that server. When the proxy ends a connection, the
+  player reads a reason and the log names the cause. A second move
+  [is still possible](architecture/content-delivery.md#failure-and-recovery) when the new lobbies are
+  full or refuse the player, in a short gap between two reports, after a crash, or when an operator
+  drains a new lobby. Tests cover it with bots that answer a pack as slowly as a client. A person with
+  a stock client has not repeated a release yet.
 - **The audit duty reads the content history**. `kraken.history.audit` needs the grant `cms.audit`
   alone, and the role `duty.audit` holds it. The history shows who did what and when, with digests,
   and no entry text.
@@ -463,15 +473,15 @@ played.
   message masked, its own included. Fixed on 25 December, see above: the same person then read their
   chat as written.
 - **A release moved the player twice (60).** While the release reached the lobby, the player was moved
-  first to a lobby without the pack and then to one with it. A bot, which answers a pack at once, is
-  moved once. In a test on an open branch, a bot that answers as slowly as a client was moved twice
-  when a second old lobby stood empty. One second after the old lobby stopped, the client left and
-  joined again. Neither log shows who ended that connection, the client's log names no disconnect,
-  and the slow bots stayed connected, so the disconnect is not counted as a defect.
-- **The pack is downloaded again at every join.** Each offer carries a new pack ID, so the client's own
-  cache of server packs never matches.
-- **`hud.show` answers success for a player who has left.** The operation only queues the command; the
-  lobby logs that it refused it.
+  first to a lobby without the pack and then to one with it. Fixed on 25 December for the usual case,
+  see above: a bot that answers as slowly as a client was moved twice before and is moved once now.
+  One second after the old lobby stopped, the client left and joined again. Neither log shows who
+  ended that connection, the client's log names no disconnect, and the slow bots stayed connected, so
+  the disconnect is not counted as a defect.
+- **The pack was downloaded again at every join.** Each offer carried a new pack ID, so the client's
+  own cache of server packs never matched. Fixed on 25 December: the ID stays the same.
+- **`hud.show` answered success for a player who had left.** Fixed on 25 December: the operation
+  answers `queued` and refuses a player who is not on that server.
 - **Seen working:** the platform of the bundled lobby, the required pack, and the HUD on the action bar,
   boss bar, title and sidebar: with German texts a few seconds after a change of language, and on
   24 December at the GUI scales 1 to 4 and Auto.
