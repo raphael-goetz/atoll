@@ -9,7 +9,7 @@ use std::{
 };
 
 use atoll_moderation::support::{PlayerState, PlayerTicket, Start};
-use atoll_types::{ErrorCode, PlayerId, players::SessionEpoch};
+use atoll_types::{ErrorCode, PlayerId, TicketId, players::SessionEpoch};
 use tokio::{
     task::JoinSet,
     time::{sleep, timeout},
@@ -119,6 +119,12 @@ impl Desk {
             self.recent.push_back(now);
         }
         allowed
+    }
+
+    /// Whether `/support` already showed this reply.
+    pub(crate) fn has_shown(&self, ticket: TicketId, seq: u64) -> bool {
+        self.shown
+            .is_some_and(|last| last.ticket == ticket && last.seq >= seq)
     }
 }
 
@@ -260,7 +266,7 @@ pub(super) fn proof(answer: &Answer) -> Option<Shown> {
 #[cfg(test)]
 mod tests {
     use atoll_moderation::support::PlayerMessage;
-    use atoll_types::{TicketId, Timestamp, players::PlayerRef};
+    use atoll_types::{Timestamp, players::PlayerRef};
 
     use super::*;
 
@@ -273,6 +279,22 @@ mod tests {
         }
         assert!(!desk.allow(start + Duration::from_secs(59)));
         assert!(desk.allow(start + MINUTE));
+    }
+
+    #[test]
+    fn a_reply_that_support_showed_is_not_shown_again() {
+        let ticket = TicketId::generate();
+        let mut desk = Desk::default();
+        assert!(!desk.has_shown(ticket, 1));
+        desk.shown = Some(Shown {
+            reader: PlayerRef::generate(),
+            ticket,
+            seq: 4,
+            read: true,
+        });
+        assert!(desk.has_shown(ticket, 4));
+        assert!(!desk.has_shown(ticket, 5));
+        assert!(!desk.has_shown(TicketId::generate(), 4));
     }
 
     #[test]

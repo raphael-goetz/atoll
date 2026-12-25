@@ -1087,11 +1087,7 @@ impl Play<'_> {
             return Ok(());
         }
         // `/support` can have shown it while it was on its way here.
-        let seen = self
-            .support
-            .shown
-            .is_some_and(|last| last.ticket == ticket && last.seq >= message.seq);
-        if !seen {
+        if !self.support.has_shown(ticket, message.seq) {
             let (label, action) = support::frame(german);
             let text = format!("{label}{} ", message.body);
             let line = limbo::suggestion(&text, action, "/support ")?;
