@@ -1788,17 +1788,14 @@ mod tests {
             WAIT,
         )
         .await?;
-        // Somebody in the lobby cannot click it. Clicks before the server has
+        // Somebody in the lobby is not shown it and cannot click it. Clicks before the server has
         // the client loaded do not count, so the bot repeats them.
         let lobby = Bot::connect(engine.local_addr(), BotOptions::named("Lobby")).await?;
         let (_, shared) = commands.runtime.as_ref().context("no menu runtime")?;
         let refusals = || lock(shared).cast.stats().refused;
         let (before, deadline) = (refusals(), Instant::now() + WAIT);
         while refusals() == before {
-            assert!(
-                Instant::now() < deadline,
-                "click from another world counted"
-            );
+            assert!(Instant::now() < deadline, "click from the lobby counted");
             lobby.interact(entity).await?;
             sleep(Duration::from_millis(250)).await;
         }

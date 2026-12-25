@@ -888,3 +888,6 @@ impl RunningEngine {
         Ok((Figures { inner }, receiver))
     }
 }
+
+#[cfg(test)]
+mod tests;
