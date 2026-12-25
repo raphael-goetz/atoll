@@ -108,7 +108,7 @@ pub(crate) fn push_id(name: &str, digest: BlobId, repeat: u32) -> Uuid {
 
 impl HostedRelease {
     /// Resolve the ordered stack with the IDs of a first push. A connection
-    /// that has used one already gets another from [push_id].
+    /// that has used one already gets another, see `PackSession::renew`.
     pub fn delivery(&self, base: &PublicBaseUrl) -> Delivery {
         Delivery {
             release: self.release,

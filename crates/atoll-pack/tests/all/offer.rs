@@ -716,7 +716,8 @@ fn an_unchanged_applied_layer_is_not_pushed_again() {
     session
         .register(release(1), &packs, Phase::Play, NOW, END)
         .unwrap();
-    session.respond(SESSION, release(1), id(1), Loaded, NOW);
+    let actions = session.respond(SESSION, release(1), id(1), Loaded, NOW);
+    assert_eq!(actions, [Activate(release(1))]);
     session.renew(&mut packs);
     let actions = session
         .register(release(2), &packs, Phase::Play, NOW, END)

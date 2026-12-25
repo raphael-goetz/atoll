@@ -26,7 +26,7 @@ use atoll_routing::{
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, NetworkId, PlayerId, Timestamp, moderation::Check, players::SessionEpoch,
+    ApiError, InstanceId, NetworkId, PlayerId, Timestamp, moderation::Check, players::SessionEpoch,
     social::PartyId,
 };
 
