@@ -117,7 +117,7 @@ async fn staff_hear_about_messages_and_no_token_answers_a_player() {
     assert_eq!(refused.code, ErrorCode::Forbidden);
     let notes = json!({"id": id});
     let refused = script.read::<Value>("support.note.list", &notes).await;
-    assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+    assert_eq!(refused.err().unwrap().code, ErrorCode::Forbidden);
     let refused = script.plan("support.reply", &input).await.unwrap_err();
     assert_eq!(refused.code, ErrorCode::Forbidden);
     // A plan of the staff session does not help the token.
