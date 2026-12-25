@@ -121,7 +121,9 @@ impl Request {
 
     /// Allow the avoided replicas after a refusal that waiting may not change.
     /// Returns whether another attempt makes sense. An unavailable destination
-    /// is worth waiting for.
+    /// is worth waiting for. `Restricted` can also mean that access cannot be
+    /// verified now. If that ends between the two attempts, the player may go
+    /// to an old lobby and move once more.
     pub(crate) fn widen(&mut self, refusal: &ProxyError) -> bool {
         if self.avoid.is_empty()
             || !matches!(
