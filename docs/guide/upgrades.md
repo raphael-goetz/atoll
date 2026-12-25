@@ -115,7 +115,9 @@ checkpoint.
 
 The backup runs while the network does, so the files of the local node can be
 newer than the records of the control plane. On the first start the node's
-records of its servers follow the control plane. Worlds and other files in the
+records of its servers follow the control plane: every ended generation goes,
+with its logs, except those that the control plane lists as started. The copy
+in the backup stays. Worlds and other files in the
 `data` folder of a server stay as the backup read them and can be newer. A node
 on another host is not part of the backup. It keeps what it saw last and
 refuses a control plane that went back behind that.
