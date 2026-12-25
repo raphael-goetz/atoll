@@ -696,6 +696,44 @@ fn a_release_holds_a_bounded_number_of_figures() -> Result<(), Box<dyn std::erro
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{Kraken, ListFilter, builtin::in_pack};
+    use atoll_store::Store;
+    use atoll_types::NetworkId;
+
+    let dir = tempfile::tempdir()?;
+    let cms = Kraken::new(Store::open(dir.path())?, NetworkId::generate());
+    let catalog = BindingCatalog::default();
+    let mut payload = example(GUIDE, 2);
+    for field in ["placements", "view_range", "slim", "hidden", "skin"] {
+        payload.as_object_mut().unwrap().remove(field);
+    }
+    let npc: Npc = serde_json::from_value(payload.clone())?;
+    assert!(npc.placements.is_empty());
+
+    for version in 1..=NPC_VERSION {
+        let mut schema = schema(&catalog, NPC);
+        schema.version = version;
+        cms.register_schema(schema)?;
+        let key = format!("hub:guide_{version}").parse()?;
+        cms.create(key, NPC, version, payload.clone())?;
+        assert_eq!(in_pack(NPC, version), version == NPC_VERSION);
+    }
+    let rows = cms.list(&ListFilter::Schema(NPC.into()), 10, None)?.items;
+    let graph = rows.into_iter().map(|row| (row.id, row)).collect();
+    let content = cms.hud_content(&graph, BTreeMap::new())?;
+    let versions: Vec<_> = content
+        .entries
+        .iter()
+        .map(|entry| graph[&entry.id].schema_version)
+        .collect();
+    assert_eq!(versions, [NPC_VERSION]);
+    Ok(())
+}
+
+#[test]
 fn captions_and_dialogue_nodes_use_the_viewers_language() {
     let catalog = BindingCatalog::default();
     let board: Hologram = serde_json::from_value(example(GUIDE, 3)).unwrap();
