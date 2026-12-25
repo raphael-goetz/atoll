@@ -41,7 +41,8 @@ fn focus(_id: &str) {
     }
 }
 
-fn reduced_motion() -> bool {
+/// Whether the person asked the system for less motion.
+pub(crate) fn reduced_motion() -> bool {
     #[cfg(target_arch = "wasm32")]
     if let Some(query) = web_sys::window().and_then(|w| {
         w.match_media("(prefers-reduced-motion: reduce)")
