@@ -485,20 +485,27 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
   apply the rules of `kraken.draft.add`. When a proposal is staged, each entry
   it names must be released or staged in the same draft, so a mob can be
   staged next to its model. Rules that need the content of the named entry
-  are left to the checks of a release: whether a menu background names a
-  bitmap glyph of its font, whether a model has a bone or clip, and whether
-  the drops of items with small stacks stay under the stack limit. The same
-  goes for an entry that was released in another environment only. Such a draft can be staged. Verify
-  mode or the review request then names the problem.
+  are checked later. A review request finds a menu background that names no
+  bitmap glyph of its font. Only Verify mode or `pack.check` names a bone or
+  clip that the model lacks, or drops above the stack limit for items with
+  small stacks. Review and publication do not look for them, so check a mob
+  before you request review. An entry that was released after the draft was
+  opened, or only in another environment, can be named too: a review request
+  adds its current version to the release.
 - **Operate** plans one mutation the model proposes. Applying it ends the
   exchange; Studio continues to staging only after a Draft turn. The operation must be
   visible to the user and allowed on agent surfaces, so credential
   exchanges, `plan.approve` and Tern's own operations are refused. A
   denied operation ends the turn without a repair.
-- **Verify** takes a `draft_id` and runs `pack.check` and
-  `kraken.draft.validate`, the checks of `kraken.review.request` without the
-  request. It returns each problem as a sentence with its entry and field. The
-  findings come from the checks. No model is asked and nothing is spent, but
+- **Verify** takes a `draft_id` and runs two reads: `pack.check` builds the
+  resource pack as a test, and `kraken.draft.validate` runs the checks of
+  `kraken.review.request` without the request. It returns each problem under
+  `findings`, as a sentence with its entry and field. Warnings of a build that
+  succeeded, such as scaled geometry, are `notes`. They are no problems and
+  may be about an entry that was released earlier. The pack check looks at
+  the release the draft was opened on. If the draft names an entry that is
+  not in it, but is released by now, Verify says that bones and clips were not
+  checked. The findings come from the checks. No model is asked and nothing is spent, but
   a provider must be configured, as for every mode. Verify can call only these
   two reads, so it never stages, plans or changes anything.
   `kraken.draft.validate` stops at its first problem, so check again after a

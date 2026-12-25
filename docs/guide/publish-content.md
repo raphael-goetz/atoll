@@ -173,7 +173,8 @@ Tern in Studio can draft the mob for you: choose **Draft**, the kind **Mob**,
 the model from step 3 and the items it may drop, then describe the mob. The
 model entry must be released first. Name a bone or clip in the description if
 the mob should use it. **Verify** in Tern checks a draft before you request
-review and names the entry and field of each problem.
+review and names the entry and field of each problem. Do this for a mob: a
+review request does not notice a wrong bone or clip.
 
 Mobs can also appear by themselves with `spawn_rules`, but only on the
 survival and dev profiles. See [custom mobs](../architecture/mobs.md) for the
