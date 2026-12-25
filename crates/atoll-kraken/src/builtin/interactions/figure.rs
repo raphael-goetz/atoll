@@ -28,6 +28,11 @@ pub const MAX_FIGURES_PER_PLACE: usize = 128;
 pub const MAX_FIGURES: usize = 1024;
 /// Most lines of one hologram.
 pub const MAX_HOLOGRAM_LINES: usize = 16;
+/// Most bytes of the text of one figure for one viewer, as an encoded text
+/// component over all lines. The 128 figures of one place are then at most
+/// 512 KiB per viewer, far below the 64 MiB at which the engine closes a
+/// connection. Markup without visible width counts here and nowhere else.
+pub const MAX_CAPTION_BYTES: usize = 4096;
 /// Most dialogue nodes from the opening to an end, for a placed NPC.
 pub const MAX_DIALOGUE_DEPTH: usize = 16;
 
@@ -207,6 +212,8 @@ impl Hologram {
         for (i, line) in self.lines.iter().enumerate() {
             check.text(line, &format!("/lines/{i}"), LINE)?;
         }
+        // Checks the size over all lines.
+        self.caption(viewer)?;
         if !(16..=1024).contains(&self.line_width) {
             return Err(Problem::new("/line_width", "wrap at 16 to 1024 pixels"));
         }
@@ -304,6 +311,29 @@ pub struct Caption {
     lines: Vec<CompiledText>,
     uses: BTreeSet<String>,
     pixels: Vec<usize>,
+    path: String,
+}
+
+fn check_size(bytes: usize, path: &str) -> Result<(), Problem> {
+    if bytes > MAX_CAPTION_BYTES {
+        return Err(Problem::new(
+            path,
+            "reduce the formatting to 4 KiB for the whole text",
+        ));
+    }
+    Ok(())
+}
+
+/// One text component of all lines.
+fn join(lines: impl IntoIterator<Item = Json>) -> Json {
+    let mut parts = Vec::new();
+    for (i, line) in lines.into_iter().enumerate() {
+        if i > 0 {
+            parts.push(json!({"text": "\n"}));
+        }
+        parts.push(line);
+    }
+    json!({"text": "", "extra": parts})
 }
 
 impl Caption {
@@ -323,6 +353,10 @@ impl Caption {
             .map(|(name, kind)| (name.clone(), Value::Unknown(*kind)))
             .collect();
         let pixels = lines.iter().map(|line| line.pixels(&sample)).collect();
+        // Each line in its longest translation, because a viewer can get
+        // another language for each line.
+        let longest = lines.iter().map(|line| line.longest(&sample));
+        check_size(join(longest).to_string().len(), path)?;
         let uses = lines
             .iter()
             .flat_map(CompiledText::placeholders)
@@ -333,6 +367,7 @@ impl Caption {
             lines,
             uses,
             pixels,
+            path: path.to_owned(),
         })
     }
 
@@ -350,15 +385,16 @@ impl Caption {
         &self.uses
     }
 
-    /// Render for one viewer as a single JSON text component.
+    /// Render for one viewer as a single JSON text component of at most
+    /// [`MAX_CAPTION_BYTES`].
     pub fn render(&self, locale: &str, values: &Values) -> Result<Json, Problem> {
-        let mut parts = Vec::with_capacity(self.lines.len() * 2);
-        for (i, line) in self.lines.iter().enumerate() {
-            if i > 0 {
-                parts.push(json!({"text": "\n"}));
-            }
-            parts.push(line.render(&self.locales, locale, values)?.component);
-        }
-        Ok(json!({"text": "", "extra": parts}))
+        let lines: Vec<_> = self
+            .lines
+            .iter()
+            .map(|line| Ok(line.render(&self.locales, locale, values)?.component))
+            .collect::<Result<_, Problem>>()?;
+        let text = join(lines);
+        check_size(text.to_string().len(), &self.path)?;
+        Ok(text)
     }
 }

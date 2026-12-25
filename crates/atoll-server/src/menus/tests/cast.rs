@@ -253,11 +253,14 @@ async fn figures_that_cannot_be_shown_are_left_out_and_the_rest_appears() -> Res
     let elsewhere = json!({"kind": "template", "template": TemplateId::generate()});
     let map = json!({"kind": "map", "map": "duel"});
     // Entries are placed in the order of their IDs.
-    let mut ids: [ContentId; 5] = std::array::from_fn(|_| ContentId::generate());
+    let mut ids: [ContentId; 6] = std::array::from_fn(|_| ContentId::generate());
     ids.sort();
-    let [unreadable, invalid, other, valid, many] = ids;
+    let [unreadable, heavy, invalid, other, valid, many] = ids;
+    // More than 4 KiB for a client, without any width.
+    let hidden = format!("{}x", "<hover:x></hover>".repeat(481));
     let holograms = BTreeMap::from([
         (unreadable, board("Hello <nobody>", 32, here.clone(), 1)?),
+        (heavy, board(&hidden, 32, here.clone(), 1)?),
         (invalid, board("Too far", 1000, here.clone(), 1)?),
         // Would fill the server if it counted here.
         (other, board("Elsewhere", 32, elsewhere, MAX_FIGURES)?),
@@ -267,7 +270,7 @@ async fn figures_that_cannot_be_shown_are_left_out_and_the_rest_appears() -> Res
     let (cast, events) = Cast::of(&engine, template, BTreeMap::new(), holograms)?;
     assert_eq!(cast.places(valid), 1);
     assert_eq!(cast.places(many), MAX_FIGURES - 1);
-    for left_out in [unreadable, invalid, other] {
+    for left_out in [unreadable, heavy, invalid, other] {
         assert_eq!(cast.places(left_out), 0);
     }
     let mut state = state(Content::default());

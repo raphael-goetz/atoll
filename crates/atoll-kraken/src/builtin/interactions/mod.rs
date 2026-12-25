@@ -24,8 +24,8 @@ pub use action::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use figure::check_places;
 pub use figure::{
-    Caption, HOLOGRAM, Hologram, MAX_DIALOGUE_DEPTH, MAX_FIGURES, MAX_FIGURES_PER_PLACE,
-    MAX_HOLOGRAM_LINES, MAX_PLACEMENTS, Placement, RenderedNode,
+    Caption, HOLOGRAM, Hologram, MAX_CAPTION_BYTES, MAX_DIALOGUE_DEPTH, MAX_FIGURES,
+    MAX_FIGURES_PER_PLACE, MAX_HOLOGRAM_LINES, MAX_PLACEMENTS, Placement, RenderedNode,
 };
 
 /// Paginated inventory menu.
@@ -388,6 +388,7 @@ impl Npc {
             edges: Vec::new(),
         };
         check.text(&self.name, "/name", LABEL)?;
+        self.caption(viewer)?;
         if self.skin.as_ref().is_some_and(|skin| {
             !skin.path.path().ends_with(".png") || skin.path.as_str().len() > 256
         }) {

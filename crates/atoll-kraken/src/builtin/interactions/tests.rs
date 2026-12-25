@@ -737,6 +737,51 @@ fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
 }
 
 #[test]
+fn the_whole_text_of_a_figure_has_a_size_limit() {
+    let catalog = BindingCatalog::default();
+    let (hologram, npc) = (schema(&catalog, HOLOGRAM), schema(&catalog, NPC));
+    let all = |_: &str| true;
+    let text = |markup: &str| json!({"translations": {"en": "Hi", "de": markup}, "packaged": "Hi"});
+    let sign = |lines: Vec<Json>| {
+        let mut sign = example(GUIDE, 3);
+        sign["lines"] = json!(lines);
+        sign
+    };
+    // Takes no room on the screen, so no other limit counts it.
+    let hidden = format!("{}x", "<hover:x></hover>".repeat(481));
+    let error = local(&hologram, &sign(vec![text(&hidden)]), &all).unwrap_err();
+    assert_eq!(error, "/lines");
+    let mut guide = example(GUIDE, 2);
+    guide["name"] = text(&hidden);
+    assert_eq!(local(&npc, &guide, &all).unwrap_err(), "/name");
+    // Each line alone is small enough, all of them are not.
+    let part = text(&format!("{}x", "<hover:x></hover>".repeat(20)));
+    local(&hologram, &sign(vec![part.clone(); 2]), &all).unwrap();
+    assert!(local(&hologram, &sign(vec![part; 16]), &all).is_err());
+
+    let gradient = text("<gradient:gold:red>Willkommen auf dem Server</gradient>");
+    let lines = vec![gradient, text("Hallo <player>"), text("Klicke zum Spielen")];
+    local(&hologram, &sign(lines), &all).unwrap();
+}
+
+#[test]
+fn a_value_that_makes_a_text_too_long_is_refused_when_it_is_rendered() {
+    let types = [("motd".to_owned(), crate::builtin::Kind::Text)].into();
+    let mut board = example(GUIDE, 3);
+    let line = json!({"translations": {}, "packaged": "<motd>"});
+    board["locales"]["required"] = json!([]);
+    board["lines"] = json!(vec![line; 16]);
+    let board: Hologram = serde_json::from_value(board).unwrap();
+    let caption = board.caption(&types).unwrap();
+    let shown = |length: usize| {
+        let values = [("motd".to_owned(), Value::Text("x".repeat(length)))].into();
+        caption.render("en", &values)
+    };
+    assert!(shown(20).unwrap().to_string().len() <= MAX_CAPTION_BYTES);
+    assert_eq!(shown(250).unwrap_err().path, "/lines");
+}
+
+#[test]
 fn captions_and_dialogue_nodes_use_the_viewers_language() {
     let catalog = BindingCatalog::default();
     let board: Hologram = serde_json::from_value(example(GUIDE, 3)).unwrap();

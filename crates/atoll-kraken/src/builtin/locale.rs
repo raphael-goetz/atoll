@@ -236,6 +236,17 @@ impl CompiledText {
             .unwrap_or_default()
     }
 
+    /// The variant with the longest encoded component, with unknown bindings.
+    pub(super) fn longest(&self, sample: &Values) -> serde_json::Value {
+        self.translations
+            .values()
+            .chain([&self.packaged])
+            .filter_map(|(_, template)| template.render(sample).ok())
+            .map(|rendered| rendered.component)
+            .max_by_key(|component| component.to_string().len())
+            .unwrap_or_default()
+    }
+
     pub(super) fn render(
         &self,
         policy: &LocalePolicy,
