@@ -274,6 +274,11 @@ async fn left(edge: &Gateway, bot: Bot) -> Result {
     Ok(())
 }
 
+async fn again(edge: &Gateway, bot: Bot) -> Result<Bot> {
+    left(edge, bot).await?;
+    Ok(edge.connect("Visitor").await?)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_control_plane_loses_and_repeats_nothing() -> Result {
     forwarded(async |server, key| {
@@ -307,6 +312,34 @@ async fn a_lost_control_plane_loses_and_repeats_nothing() -> Result {
             .map(|m| m.body)
             .collect();
         assert_eq!(bodies, ["Help", "While you were cut off"]);
+
+        // Written, but nothing shows that the player saw it. The next login
+        // points to it, until `/support` has shown it.
+        assert_eq!(desk.thread(id)?.messages[1].delivery, Delivery::Delivered);
+        let mut bot = again(&edge, bot).await?;
+        let hint = "[Support] Staff answered you. Write /support to read it.";
+        assert_eq!(until(&mut bot, "Write /support to read").await?, [hint]);
+        bot.command("/support").await?;
+        until(&mut bot, "Staff: While you were cut off").await?;
+        timeout(WAIT, async {
+            while desk.thread(id)?.messages[1].delivery != Delivery::Read {
+                sleep(Duration::from_millis(20)).await;
+            }
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })
+        .await??;
+        let mut bot = again(&edge, bot).await?;
+        let mut hints = vec![];
+        for _ in 0..10 {
+            bot.command("/support").await?;
+            hints.extend(until(&mut bot, "Staff: While you were cut off").await?);
+        }
+        assert!(hints.is_empty(), "{hints:?}");
+        // The proxy refuses the next one itself: nobody else could answer.
+        control.partition.store(true, SeqCst);
+        bot.command("/support").await?;
+        until(&mut bot, "You are writing too fast").await?;
+        control.partition.store(false, SeqCst);
         bot.disconnect().await?;
         edge.stop().await;
         control.stop().await?;
