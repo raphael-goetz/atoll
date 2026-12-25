@@ -3654,6 +3654,11 @@ async fn a_player_and_staff_talk_across_absence_and_a_killed_network() -> Result
     ready.instance(&owner, "allocated").await?;
     settled(&clerk).await?;
 
+    // A moderator assigns, but answering is the duty of a supporter.
+    let refused = send(moderator, "From a moderator").await.unwrap_err();
+    let refused = refused.downcast_ref::<ApiError>().context("no API error")?;
+    assert_eq!(refused.code, ErrorCode::Forbidden);
+
     // Two replies for a player who is away, with a note between them.
     bot.disconnect().await?;
     left(&watch, "Visitor").await?;
