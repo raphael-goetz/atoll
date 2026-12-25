@@ -428,7 +428,7 @@ async fn on_arrival(owner: &Client, name: &str, input: Value) -> Result<Value> {
                 Err(error)
                     if error
                         .downcast_ref::<ApiError>()
-                        .is_some_and(|e| e.retryable) => {}
+                        .is_some_and(|e| e.details["reason"] == "arriving") => {}
                 result => return result,
             }
             sleep(Duration::from_millis(100)).await;

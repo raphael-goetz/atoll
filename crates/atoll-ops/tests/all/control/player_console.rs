@@ -55,13 +55,14 @@ async fn screen_commands_need_the_player_on_the_instance_and_answer_queued() {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict, "{name}");
         assert!(error.message.contains("has not arrived"), "{error:?}");
-        assert!(error.retryable, "{error:?}");
+        assert_eq!(error.details["reason"], "arriving", "{error:?}");
+        assert!(!error.retryable, "nothing was queued: {error:?}");
         let error = staff
             .preview(name, request(elsewhere.player, extra.clone()))
             .await
             .unwrap_err();
         assert!(error.message.contains("player.directory"), "{error:?}");
-        assert!(!error.retryable, "{error:?}");
+        assert!(error.details["reason"].is_null(), "{error:?}");
     }
 
     seats.confirm(&claim, visitor.epoch).unwrap();
