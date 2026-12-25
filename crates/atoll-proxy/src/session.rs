@@ -289,10 +289,14 @@ impl<'a> Session<'a> {
                             }
                             Err(Halt::Ended(error)) => {
                                 let _ = reply.send(Err(SwitchError::Unavailable));
-                                if !matches!(error, ProxyError::Backend) {
-                                    return Err(error);
+                                let recovered = match error {
+                                    ProxyError::Backend => self.recover(false).await,
+                                    error => Err(error),
+                                };
+                                match recovered {
+                                    Err(ProxyError::PackHeld) => self.hold_for_packs().await?,
+                                    recovered => recovered?,
                                 }
-                                self.recover(false).await?;
                                 continue;
                             }
                         }
