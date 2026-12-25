@@ -117,9 +117,9 @@ async fn deliver(remote: Remote, switches: SwitchHandle, queued: Queued) {
 /// nothing shows that they saw it.
 pub(crate) fn remind(edge: &Edge, switches: SwitchHandle, player: PlayerId, epoch: SessionEpoch) {
     let remote = edge.shared.remote.clone();
-    let request = Request::SupportUnread { player, epoch };
     tokio::spawn(async move {
-        if matches!(remote.request::<bool>(request).await, Ok(true)) {
+        let ask = || remote.request::<bool>(Request::SupportUnread { player, epoch });
+        if insist(ask).await == Some(true) {
             switches.unread(player);
         }
     });
@@ -154,17 +154,22 @@ impl Desk {
 
 /// Report shown lines. False if the control plane could not be reached.
 pub(super) async fn acknowledge(remote: &Remote, shown: Shown) -> bool {
-    for _ in 0..3 {
-        if remote
-            .request::<()>(Request::SupportShown(shown))
-            .await
-            .is_ok()
-        {
-            return true;
+    insist(|| remote.request::<()>(Request::SupportShown(shown)))
+        .await
+        .is_some()
+}
+
+/// Ask the control plane up to three times.
+async fn insist<T, E, F: Future<Output = Result<T, E>>>(ask: impl Fn() -> F) -> Option<T> {
+    for attempt in 0..3 {
+        if attempt > 0 {
+            sleep(RETRY).await;
         }
-        sleep(RETRY).await;
+        if let Ok(answer) = ask().await {
+            return Some(answer);
+        }
     }
-    false
+    None
 }
 
 /// Text before a staff reply, and the part that starts an answer.
@@ -249,11 +254,6 @@ fn history(ticket: &PlayerTicket, german: bool) -> String {
         ("Support conversation", "You", "Staff")
     };
     let state = match (ticket.state, german) {
-        (PlayerState::WaitingForStaff, false) => "waiting for staff",
-        (PlayerState::WaitingForStaff, true) => "wartet auf das Team",
-        (PlayerState::WaitingForYou, false) => "waiting for you",
-        (PlayerState::WaitingForYou, true) => "wartet auf dich",
-        (PlayerState::Resolved, false) => "solved. Write /support <message> if it is not",
         (PlayerState::Resolved, false) if ticket.must_wait => {
             "solved. You can write again when the staff open it and answer, or 14 days after its end"
         }
@@ -270,6 +270,11 @@ fn history(ticket: &PlayerTicket, german: bool) -> String {
         (_, true) if ticket.must_wait => {
             "wartet auf das Team. Du kannst wieder schreiben, wenn es antwortet"
         }
+        (PlayerState::WaitingForStaff, false) => "waiting for staff",
+        (PlayerState::WaitingForStaff, true) => "wartet auf das Team",
+        (PlayerState::WaitingForYou, false) => "waiting for you",
+        (PlayerState::WaitingForYou, true) => "wartet auf dich",
+        (PlayerState::Resolved, false) => "solved. Write /support <message> if it is not",
         (PlayerState::Resolved, true) => "gelöst. Schreibe /support <Nachricht>, falls nicht",
         (PlayerState::Closed, false) => "closed. Write /support <message> to continue",
         (PlayerState::Closed, true) => {
@@ -352,12 +357,12 @@ mod tests {
             id: TicketId::generate(),
             state: PlayerState::WaitingForYou,
             more: true,
+            must_wait: true,
             messages,
         };
         let text = history(&ticket, true);
         assert!(text.ends_with("Schreibe noch einmal /support."));
         // The game counts such a character as six bytes.
-            must_wait: true,
         assert!(text.len() * 3 / 2 < 65_535);
         let packet = atoll_wire::limbo::status(&text).unwrap();
         assert!(matches!(
@@ -378,14 +383,14 @@ mod tests {
             id: TicketId::generate(),
             state: PlayerState::WaitingForYou,
             more: false,
+            must_wait: false,
             messages: vec![message(4, false, "Help"), message(5, true, "Where?")],
         };
+        let mut held = ticket.clone();
         let answer = Answer::Status(PlayerRef::generate(), Some(ticket));
         assert_eq!(
-            must_wait: false,
             text(&answer, false),
             "Support conversation: waiting for you\nYou: Help\nStaff: Where?"
-        let mut held = ticket.clone();
         );
         assert_eq!(
             text(&answer, true),
@@ -436,3 +441,26 @@ mod tests {
         deliveries.start(player, count(&shown));
         assert_eq!(deliveries.tasks.len(), 1);
         ended.recv().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_control_plane_is_asked_three_times() {
+        let asked = std::cell::Cell::new(0);
+        let ask = |fails: u32| {
+            let asked = &asked;
+            move || {
+                asked.set(asked.get() + 1);
+                let answer = if asked.get() > fails {
+                    Ok(true)
+                } else {
+                    Err(())
+                };
+                async move { answer }
+            }
+        };
+        assert_eq!(insist(ask(2)).await, Some(true));
+        assert_eq!(asked.replace(0), 3);
+        assert_eq!(insist(ask(3)).await, None);
+        assert_eq!(asked.get(), 3);
+    }
+}
