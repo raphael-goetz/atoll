@@ -32,7 +32,7 @@ use crate::{
     packs::{self, Viewer},
     placement::{ATTEMPTS, PAUSE, RECHECK, Target},
     revoked,
-    routing::Attempt,
+    routing::{Attempt, Standing},
     transport::Peer,
     waiting::Waiting,
 };
@@ -283,8 +283,16 @@ impl<'a> Session<'a> {
                                 let _ = reply.send(Ok(()));
                                 return Ok(());
                             }
-                            Err(error) => {
+                            Err(Halt::Refused(error)) => {
                                 let _ = reply.send(Err(error));
+                                continue;
+                            }
+                            Err(Halt::Ended(error)) => {
+                                let _ = reply.send(Err(SwitchError::Unavailable));
+                                if !matches!(error, ProxyError::Backend) {
+                                    return Err(error);
+                                }
+                                self.recover(false).await?;
                                 continue;
                             }
                         }
@@ -308,9 +316,9 @@ impl<'a> Session<'a> {
     }
 
     async fn prepare_migration(
-        &self,
+        &mut self,
         migration: crate::control::Migration,
-    ) -> Result<Vec<Vec<u8>>, SwitchError> {
+    ) -> Result<Vec<Vec<u8>>, Halt> {
         use crate::sanctions::{Gate, Offer, Operation};
         use atoll_wire::migration::{Cookie, store, transfer};
         let proxy = self.play.proxy;
@@ -322,10 +330,10 @@ impl<'a> Session<'a> {
             .ok_or(SwitchError::Denied)?;
         let member = identity.member().map_err(|_| SwitchError::Stale)?;
         if member.epoch != migration.epoch {
-            return Err(SwitchError::Stale);
+            return Err(SwitchError::Stale.into());
         }
         if !proxy.config.online_mode {
-            return Err(SwitchError::Denied);
+            return Err(SwitchError::Denied.into());
         }
         let gate = Gate::new(Some(identity), None, Check::Transfer);
         identity
@@ -342,6 +350,7 @@ impl<'a> Session<'a> {
             })
             .await
             .map_err(|_| SwitchError::Unavailable)?;
+        self.play.settled().await.map_err(Halt::Ended)?;
         self.play
             .target
             .check()
@@ -519,9 +528,14 @@ impl<'a> Session<'a> {
             assignment.backend.replica.clone(),
             assignment.backend.generation,
         );
-        let prepare = proxy.prepare(assignment, &self.profile, self.ip);
+        // The check can wait for a report. Keep the old world running.
+        let prepare = async {
+            let (target, _) = proxy.prepare(assignment, &self.profile, self.ip).await?;
+            let checked = target.check().await;
+            Ok::<_, ProxyError>((target, checked))
+        };
         let result = match self.play.relay(prepare).await {
-            Ok(Ok((target, _))) => target.check().await.map(|()| target),
+            Ok(Ok((target, checked))) => checked.map(|()| target),
             Ok(Err(ProxyError::Refused(reason))) if request.is_none() => {
                 return self
                     .play
@@ -760,7 +774,36 @@ impl<'a> Session<'a> {
     }
 }
 
+/// Why a migration to another proxy did not start.
+enum Halt {
+    Refused(SwitchError),
+    /// The session itself failed while its world kept running.
+    Ended(ProxyError),
+}
+
+impl From<SwitchError> for Halt {
+    fn from(error: SwitchError) -> Self {
+        Self::Refused(error)
+    }
+}
+
 impl Play<'_> {
+    /// Wait for the current server's next report while its world keeps
+    /// running. Another check then decides.
+    async fn settled(&mut self) -> Result<(), ProxyError> {
+        let deadline = Instant::now() + PAUSE;
+        while Instant::now() < deadline
+            && self
+                .target
+                .server
+                .as_ref()
+                .is_some_and(|server| server.assignment.standing() == Standing::Paused)
+        {
+            self.relay(sleep(RECHECK)).await?;
+        }
+        Ok(())
+    }
+
     /// Say why the proxy ends this connection, so that a player never sees it
     /// just close and the log has a reason. Best effort: the client may be gone.
     async fn farewell(&mut self, error: &ProxyError) {
