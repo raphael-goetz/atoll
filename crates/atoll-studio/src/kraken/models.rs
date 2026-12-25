@@ -389,14 +389,17 @@ fn Workbench(
 }
 
 /// What a person reads before the confirmation: the server's warnings, and for
-/// `mob.clear` how many mobs it last reported.
-fn consequences(plan: &Plan) -> String {
+/// `mob.clear` how many mobs it last reported. The label names the instance.
+fn consequences(order: &Order) -> String {
+    let plan = &order.plan;
     let mut parts = plan.impact.warnings.clone();
     let mobs = &plan.impact.changes["mobs"];
     if let (Some(live), Some(saved)) = (mobs["live"].as_u64(), mobs["saved"].as_u64()) {
         parts.push(format!("Last report: {live} in the world, {saved} saved."));
     }
-    parts.extend(plan.impact.resources.iter().cloned());
+    let instance = order.input["instance_id"].as_str();
+    let others = plan.impact.resources.iter();
+    parts.extend(others.filter(|id| Some(id.as_str()) != instance).cloned());
     if parts.is_empty() {
         "Review the target instance before confirming.".to_owned()
     } else {
@@ -570,7 +573,7 @@ fn PreviewInGame(
             if let Some(message) = done() { p { role: "status", "{message}" } }
             if let Some(order) = planned() {
                 Banner { tone: AlertTone::Warning, title: "Confirm {order.name}: {order.label}",
-                    body: consequences(&order.plan) }
+                    body: consequences(&order) }
                 div { class: "ui-row",
                     Button { id: "ce-order-confirm", label: "Confirm", variant: ButtonVariant::Primary, disabled: pending(), on_press: confirm }
                     Button { id: "ce-order-cancel", label: "Cancel", variant: ButtonVariant::Ghost, disabled: pending(), on_press: move |_| planned.set(None) }
@@ -660,6 +663,24 @@ mod tests {
             label: String::new(),
             open: false,
         }
+    }
+
+    #[test]
+    fn a_confirmation_names_the_instance_once() {
+        let mut order = order("mob.clear");
+        order.input = json!({"instance_id": "ins_a"});
+        order.plan.impact.resources = vec!["ins_a".into(), "other".into()];
+        order.plan.impact.changes = json!({"mobs": {"live": 1, "saved": 0}});
+        assert_eq!(
+            consequences(&order),
+            "Last report: 1 in the world, 0 saved. other"
+        );
+        order.plan.impact.resources.pop();
+        order.plan.impact.changes = Value::Null;
+        assert_eq!(
+            consequences(&order),
+            "Review the target instance before confirming."
+        );
     }
 
     #[test]
