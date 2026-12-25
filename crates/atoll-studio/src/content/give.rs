@@ -40,6 +40,15 @@ fn chosen<'a>(servers: &'a [Server], instance: &str) -> Option<&'a Server> {
     known.or_else(|| servers.first())
 }
 
+/// Why one group does not run the release with the entry.
+#[derive(Clone, Debug, PartialEq)]
+struct Blocked {
+    group: String,
+    environment: String,
+    message: String,
+    retrying: bool,
+}
+
 /// Where the published entry can be tried, or the step before that.
 #[derive(Clone, Debug, PartialEq)]
 enum Found {
@@ -50,12 +59,7 @@ enum Found {
     /// Published, but no server of these groups runs it yet.
     Waiting(String),
     /// Published, but the host could not move these groups to that release.
-    Blocked {
-        groups: String,
-        environment: String,
-        message: String,
-        retrying: bool,
-    },
+    Blocked(Vec<Blocked>),
     /// A published block that no item places.
     NoItem,
 }
@@ -184,27 +188,41 @@ async fn find(
     if containing.is_empty() {
         return Ok(Found::Unpublished(environments));
     }
-    // A group's reason counts only if it is about the release with the entry.
-    let release = |group: &Value| containing.get(&text(&group["content"]["follow"]));
-    let waiting: Vec<&Value> = groups.values().filter(|g| release(g).is_some()).collect();
-    let blocked: Vec<&Value> = waiting
-        .iter()
-        .copied()
-        .filter(|g| g["content"]["blocked"]["release"].as_str() == release(g).map(String::as_str))
-        .collect();
-    let names = |groups: &[&Value]| {
-        let names: Vec<_> = groups.iter().map(|group| text(&group["name"])).collect();
-        names.join(", ")
-    };
-    Ok(match blocked.first() {
-        Some(first) => Found::Blocked {
-            groups: names(&blocked),
-            environment: text(&first["content"]["follow"]),
-            message: text(&first["content"]["blocked"]["message"]),
-            retrying: first["content"]["blocked"]["retrying"] == true,
-        },
-        None => Found::Waiting(names(&waiting)),
+    let (blocked, waiting) = blocked(groups.values(), &containing);
+    Ok(if blocked.is_empty() {
+        Found::Waiting(waiting.join(", "))
+    } else {
+        Found::Blocked(blocked)
     })
+}
+
+/// Groups that cannot get the active release of their environment, and the
+/// names of all groups that should get it. A reason counts only if it is
+/// about that release.
+fn blocked<'a>(
+    groups: impl Iterator<Item = &'a Value>,
+    active: &BTreeMap<String, String>,
+) -> (Vec<Blocked>, Vec<String>) {
+    let mut blocked = Vec::new();
+    let mut names = Vec::new();
+    for group in groups {
+        let environment = text(&group["content"]["follow"]);
+        let Some(release) = active.get(&environment) else {
+            continue;
+        };
+        let name = text(&group["name"]);
+        names.push(name.clone());
+        let reason = &group["content"]["blocked"];
+        if reason["release"] == json!(release) {
+            blocked.push(Blocked {
+                group: name,
+                environment,
+                message: text(&reason["message"]),
+                retrying: reason["retrying"] == true,
+            });
+        }
+    }
+    (blocked, names)
 }
 
 /// The input of `item.deliver` for one stack.
@@ -343,20 +361,8 @@ pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
             Some(Ok(Found::Waiting(groups))) => rsx! {
                 p { "Missing step: this {noun} is published, but no server of {groups} runs that release yet." }
             },
-            Some(Ok(Found::Blocked {
-                groups,
-                environment,
-                message,
-                retrying,
-            })) => rsx! {
-                p { "This {noun} is published, but {groups} cannot run that release. The host says:" }
-                p { class: "ui-field-error", role: "alert", "{message}" }
-                p {
-                    if retrying { "The host tries again by itself. " }
-                    "Check the pack of the release to see which entry is at fault. Correct it and publish again."
-                }
-                Button { label: "Open the pack check", shell_link: true, icon: Glyph::ArrowRight,
-                    href: screen(session.network, environment, "packs") }
+            Some(Ok(Found::Blocked(groups))) => rsx! {
+                Reasons { groups, noun, network: session.network }
             },
             Some(Ok(Found::NoItem)) => rsx! {
                 p { "This block cannot be given: Atoll has no operation that hands out or places a block itself. Choose a custom item under Item, publish both, and the player gets the item that places the block." }
@@ -373,6 +379,30 @@ pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
                         variant: ButtonVariant::Ghost, on_press: move |_| found.restart() }
                 }
             }
+        }
+    }
+}
+
+/// The host's own reason per group. Only some reasons are about the pack.
+#[component]
+fn Reasons(
+    groups: Vec<Blocked>,
+    noun: &'static str,
+    #[props(!optional)] network: Option<NetworkId>,
+) -> Element {
+    let environments: BTreeSet<_> = groups.iter().map(|g| g.environment.clone()).collect();
+    rsx! {
+        for (index, blocked) in groups.into_iter().enumerate() {
+            div { key: "{index}",
+                p { "This {noun} is published, but {blocked.group} cannot run that release. The host says:" }
+                p { class: "ui-field-error", role: "alert", "{blocked.message}" }
+                if blocked.retrying { p { "The host tries again by itself." } }
+            }
+        }
+        p { "If the message is about the pack, the pack check names the entry at fault." }
+        for environment in environments {
+            Button { key: "{environment}", label: "Open the pack check of {environment}", shell_link: true, icon: Glyph::ArrowRight,
+                href: screen(network, environment.clone(), "packs") }
         }
     }
 }

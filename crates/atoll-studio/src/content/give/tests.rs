@@ -58,6 +58,59 @@ fn the_chosen_server_stays_chosen_when_the_list_changes() {
 }
 
 #[test]
+fn every_blocked_group_keeps_its_own_reason_and_none_is_blamed_on_an_entry() {
+    let group = |name: &str, follow: &str, release: &str, message: &str| {
+        json!({"name": name, "content": {"follow": follow, "blocked":
+            {"release": release, "message": message, "retrying": name == "hub"}}})
+    };
+    let undone = "The rollout was rolled back. Call group.content.set again to retry this one";
+    let writable =
+        "The group now has writable worlds. Call group.content.set with accept_replacement";
+    let groups = [
+        group("hub", "dev", "r2", undone),
+        group("survival", "production", "r1", writable),
+        group("old", "dev", "r0", "About an earlier release"),
+        group(
+            "other",
+            "staging",
+            "r2",
+            "Follows an environment without the entry",
+        ),
+        json!({"name": "slow", "content": {"follow": "dev"}}),
+    ];
+    let active = BTreeMap::from([
+        ("dev".to_owned(), "r2".to_owned()),
+        ("production".to_owned(), "r1".to_owned()),
+    ]);
+    let (found, names) = blocked(groups.iter(), &active);
+    assert_eq!(names, ["hub", "survival", "old", "slow"]);
+    let reasons: Vec<_> = found
+        .iter()
+        .map(|b| (b.group.as_str(), b.message.as_str(), b.retrying))
+        .collect();
+    assert_eq!(
+        reasons,
+        [("hub", undone, true), ("survival", writable, false)]
+    );
+
+    let html = dioxus::ssr::render_element(rsx! {
+        Reasons { groups: found, noun: "item", network: None }
+    });
+    for part in [
+        undone,
+        writable,
+        "hub cannot run that release",
+        "survival cannot run that release",
+        "If the message is about the pack",
+        "Open the pack check of dev",
+        "Open the pack check of production",
+    ] {
+        assert!(html.contains(part), "{part} is not in {html}");
+    }
+    assert!(!html.contains("publish again"));
+}
+
+#[test]
 fn the_amount_stays_within_one_stack() {
     assert_eq!(amount(" 8 ", 8), Some(8));
     for refused in ["", "0", "9", "-1", "1.5", "300"] {
