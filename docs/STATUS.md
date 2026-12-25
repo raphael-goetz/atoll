@@ -7,6 +7,16 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 25 December
 
+- **Model and mob editor (73)**. The Models page takes a Blockbench project, shows its bones and plays
+  its clips, and saves it to the asset library. For a published mob it draws the hitboxes on the rig
+  in the pose of the timeline, lists them in numbers, and shows what the entry tells the server to do:
+  health, speed, damage, goals in their order, drops and spawn rules. "Preview in game" spawns the mob
+  on a running server and removes it again, each as a plan that names mob, place, release and server
+  before it is confirmed. A rig that takes its textures from the asset library is drawn with them.
+  With reduced motion a clip moves one step per press. `cargo xtask wasm-traces` runs the pose sampler
+  as WASM and compares it with native code; both recorded traces give the same digest. Checked in a
+  browser on a running test network: a bot player saw the mob appear at the chosen place with its two
+  hitboxes and disappear again. [Limits](#other-limits-and-follow-ups).
 - **Content editor (72)**. In Studio an item, a block or a piece of furniture is edited in a
   [form with checks next to each field](development/content-editors.md) and a 3D preview, drawn by the
   model crate that the server uses. The preview also reads a block or item model in the game's own JSON
@@ -283,8 +293,8 @@ an unmodified Java client, and several do not reach a network started with `atol
 - **Content editors in Studio (72 part, 73 part)**. Items, blocks and furniture have
   [forms with checks next to each field](development/content-editors.md) and a 3D preview. The Models
   page shows the bones of a Blockbench project and plays its animations. A rig can be spawned on a
-  development server from there. The preview was tested with simple shapes only. Hitboxes, mob behaviour
-  and placed furniture are missing.
+  development server from there. Both steps were finished on
+  [25 December](#landed-on-25-december); placed furniture is still missing (step 38).
 - **Tern, first part (96)**. [Tern](architecture/ai.md#tern-the-studio-assistant) answers questions,
   drafts an item, mob or menu, or proposes one change, using a provider with your own key or a local
   model. It acts with the rights of the signed-in user, and nothing applies before that user confirms
@@ -457,7 +467,6 @@ an unmodified Java client, and several do not reach a network started with `atol
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
 | Content creation | | 38 furniture, 48 scenes and cinematics, 50 content hot reload |
-| CMS and Studio | | 73 model and mob editor (code on main) |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support |
 | Games | | 94 scaffolder |
 | AI workflow | 96 Tern (mob drafts are missing) | |
@@ -583,6 +592,12 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Model and mob editor (73): only published mobs can be chosen, not those in a draft. Group,
+  instance, generation and release are typed by hand, from `instance.list`. The table shows the newest
+  published revision of a mob, which a server on an older release may not run. CI does not run
+  `cargo xtask wasm-traces` yet; run it by hand before a change to the sampler is merged. What
+  [Tern](architecture/ai.md#tern-the-studio-assistant) adds to these editors (drafting a mob, a model
+  generated from a brief) belongs to step 96 and is open.
 - Content editor (72): a model in the game's JSON format with another parent than the eight full
   cubes (stairs, `item/generated`, a model of your own library) is not drawn, though it can be
   published; tints, `display` and animated textures are not shown. Nobody has compared the preview
