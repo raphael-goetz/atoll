@@ -10,7 +10,10 @@ use std::{
     time::Duration,
 };
 
-use atoll_routing::{Purpose, seats::RequestId};
+use atoll_routing::{
+    Purpose,
+    seats::{RequestId, SeatError},
+};
 use atoll_types::{Timestamp, moderation::Check};
 use atoll_wire::{
     WireError, limbo, serverbound,
@@ -868,8 +871,10 @@ impl Play<'_> {
                 // The authority reads the same directory, in its own
                 // transaction. Repeating a confirmation has no effect.
                 match server.assignment.seat.confirm(epoch).await {
-                    Err(_) if Instant::now() < deadline => sleep(RECHECK).await,
-                    result => break result?,
+                    Err(SeatError::Ineligible) if Instant::now() < deadline => {
+                        sleep(RECHECK).await;
+                    }
+                    result => break result.map_err(|_| ProxyError::Backend)?,
                 }
             }
             let server = self.target.server.as_mut().ok_or(ProxyError::Backend)?;

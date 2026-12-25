@@ -300,7 +300,9 @@ impl Seat {
         self.end = End::Reconcile;
     }
 
-    pub(super) async fn confirm(&self, epoch: SessionEpoch) -> Result<(), ProxyError> {
+    /// Keep the refusal: only an ineligible destination can become eligible
+    /// again, with the server's next report.
+    pub(super) async fn confirm(&self, epoch: SessionEpoch) -> Result<(), SeatError> {
         let claim = self.claim.clone();
         self.seats
             .request(
@@ -311,7 +313,6 @@ impl Seat {
                 move |authority| authority.confirm(&claim, epoch),
             )
             .await
-            .map_err(|_| ProxyError::Backend)
     }
 
     pub(super) fn established(&mut self) {
@@ -576,6 +577,11 @@ mod tests {
         assert!(proxy.seats.managed() && !seat.managed());
         seat.redeem().await?;
         seat.entering();
+        // A final refusal reaches the caller as such, so it is not repeated.
+        assert_eq!(
+            seat.confirm(SessionEpoch::generate()).await,
+            Err(SeatError::Stale)
+        );
         seat.confirm(member.epoch).await?;
         seat.established();
         session.located_in(true);
