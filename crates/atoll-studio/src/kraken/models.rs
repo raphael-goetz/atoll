@@ -62,7 +62,11 @@ async fn load_mob(cms: Cms, id: String) -> Result<MobEntry, ApiError> {
     let client = (cms.session.client)();
     let path = rig.model.path.to_string();
     let model = match client.asset_bytes(&rig.model.hash.to_string()).await {
-        Ok(bytes) => Upload::from_bytes(path, &bytes),
+        Ok(bytes) => {
+            let bound = rig.textures.iter();
+            let bound = bound.map(|(slot, asset)| (slot.clone(), asset.hash.to_string()));
+            content::project::load(&client, path, &bytes, &bound.collect()).await
+        }
         Err(error) => Upload::Rejected(
             path,
             content::model::Rejected {
@@ -249,7 +253,7 @@ pub(super) fn Models() -> Element {
                 }
             }
             if let Some(loaded) = state.loaded() {
-                Workbench { key: "{loaded.0.digest}", loaded, mob: definition, selected, timeline }
+                Workbench { key: "{loaded.0.look()}", loaded, mob: definition, selected, timeline }
             } else {
                 Placeholder {}
             }

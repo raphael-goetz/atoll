@@ -87,7 +87,7 @@ pub(crate) fn facts(loaded: &Loaded, triangles: &[Triangle]) -> Vec<(String, Str
                     "Missing in the asset library. No pack can be built".to_owned()
                 }
             }
-            (None, _) => "Missing. Embed it in the project".to_owned(),
+            (None, _) => "Missing. Drawn as a checkerboard".to_owned(),
             (Some(_), Some(size)) => format!("{} × {} pixels", size.width, size.height),
             (Some(_), None) => "Size unknown".to_owned(),
         };

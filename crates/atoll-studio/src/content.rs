@@ -8,6 +8,7 @@ pub(crate) mod give;
 mod java;
 pub(crate) mod mob;
 pub(crate) mod model;
+pub(crate) mod project;
 pub(crate) mod raster;
 pub(crate) mod rig;
 pub(crate) mod sample;
@@ -286,7 +287,10 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
             Ok(bytes) if java::is_model(&bytes) => {
                 java::load(Some(&client), path, &bytes, &textures).await
             }
-            Ok(bytes) => Upload::from_bytes(path, &bytes),
+            Ok(bytes) => {
+                let bound = textures.into_iter().map(|(slot, (_, hash))| (slot, hash));
+                project::load(&client, path, &bytes, &bound.collect()).await
+            }
             Err(error) => Upload::Rejected(
                 path,
                 model::Rejected {

@@ -110,10 +110,49 @@ async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior_and_can_be_spaw
     )
     .await;
     let mob = mob.as_str().unwrap().to_owned();
+    // Like the wolf of the guide: the texture is a file of its own.
+    let mut linked: Value =
+        serde_json::from_slice(&crate::content::sample::project().unwrap()).unwrap();
+    linked["textures"] = json!([{"id":"skin","name":"fur.png","relative_path":"textures/fur.png"}]);
+    let mut fur = Vec::new();
+    let mut encoder = png::Encoder::new(&mut fur, 2, 3);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[90; 24]).unwrap();
+    writer.finish().unwrap();
+    let mut files = Vec::new();
+    for (path, used_as, bytes) in [
+        ("demo:textures/fur.png", "texture", fur),
+        (
+            "demo:models/wolf.bbmodel",
+            "blockbench",
+            serde_json::to_vec(&linked).unwrap(),
+        ),
+    ] {
+        let size = bytes.len() as u64;
+        let source = Source::Bytes(Rc::new(bytes));
+        let name = path.rsplit('/').next().unwrap();
+        let receipt = send(&staff, "asset", name, size, &source, |_| {})
+            .await
+            .unwrap();
+        let input = json!({"upload":receipt["upload"],"path":path,"used_as":used_as});
+        let asset = change(&staff, "asset.register", input).await;
+        files.push(json!({"path":asset["path"],"hash":asset["hash"]}));
+    }
+    let rig = add(3, "demo:wolf_rig", "atoll.rig", json!({"model":files[1]})).await;
+    let wolf = add(
+        4,
+        "demo:wolf",
+        "atoll.mob",
+        json!({"model": rig,
+            "stats": {"max_health": 20, "movement_speed": 0.2, "attack_damage": 3},
+            "hitboxes": [{"min": [-0.4, 0, -0.4], "max": [0.4, 0.5, 0.4]}]}),
+    )
+    .await;
     let requested = change(
         &staff,
         "kraken.review.request",
-        json!({"draft_id":draft,"expected":3}),
+        json!({"draft_id":draft,"expected":5}),
     )
     .await;
     let candidate = requested["candidate"].clone();
@@ -135,6 +174,21 @@ async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior_and_can_be_spaw
     ] {
         assert!(html.contains(part), "{part} is not in {html}");
     }
+
+    interact(&mut dom, "ce-mob", wolf.as_str());
+    let html = settle(&mut dom, "the mob with a texture of the library", |html| {
+        html.contains("Pink: 1 hitbox")
+    })
+    .await;
+    for part in ["Texture fur.png", "<td>2 × 3 pixels</td>"] {
+        assert!(html.contains(part), "{part} is not in {html}");
+    }
+    assert!(!html.contains("Embed this texture"));
+    interact(&mut dom, "ce-mob", Some(&mob));
+    let html = settle(&mut dom, "the first mob again", |html| {
+        html.contains("Pink: 2 hitboxes")
+    })
+    .await;
 
     // A refusal is shown in the server's own words.
     let ids = [

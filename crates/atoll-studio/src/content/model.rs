@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_model::{
     AssetHash, BakeProfile, BakedRig, DiagnosticCode, Direction, ElementRotation, ImportError,
-    ImportedModel, JavaModelError, Model, Resolution, TextureSource, bake, import_bbmodel,
+    ImportedModel, JavaModelError, Model, Resolution, Texture, TextureSource, bake, import_bbmodel,
     import_java_model,
     rig::{Affine, LocalPose, Motion, Rig, Sampler},
 };
@@ -48,6 +48,8 @@ pub(crate) struct Loaded {
     pub hashes: BTreeMap<AssetHash, usize>,
     /// BLAKE3 of the uploaded file, comparable with a definition's `model.hash`.
     pub digest: String,
+    /// Findings about the textures of a Blockbench project.
+    notes: Vec<Finding>,
     /// The original file, kept to store it in the asset library.
     pub bytes: std::rc::Rc<Vec<u8>>,
 }
@@ -125,27 +127,115 @@ pub(crate) fn java_textures(
     Ok(import.model.textures.into_iter().map(|t| t.name).collect())
 }
 
+/// What the asset library has for a Blockbench project.
+#[derive(Default)]
+pub(crate) struct Library {
+    /// Images by place in the project's texture table.
+    pub textures: BTreeMap<usize, (AssetHash, Image)>,
+    /// Problems with the textures that the definition binds.
+    pub findings: Vec<Finding>,
+}
+
+/// Import a project and hand out the images it contains.
+fn embedded(
+    bytes: &[u8],
+    mut found: impl FnMut(AssetHash, Image),
+) -> Result<ImportedModel, Rejected> {
+    import_bbmodel(bytes, |source| {
+        let TextureSource::Embedded(png) = source else {
+            return None;
+        };
+        let hash: AssetHash = blake3::hash(png).to_hex().as_str().parse().ok()?;
+        found(hash.clone(), decode_png(png)?);
+        Some(hash)
+    })
+    .map_err(|error| rejected(&error, bytes))
+}
+
+/// The texture table of a project. A texture without a hash is not embedded.
+pub(crate) fn project_textures(bytes: &[u8]) -> Result<Vec<Texture>, Rejected> {
+    Ok(embedded(bytes, |_, _| {})?.model.textures)
+}
+
 impl Loaded {
-    /// Import, bake for the pinned target and build the rig graph.
+    /// Import, bake for the pinned target and build the rig graph. A local
+    /// file has no textures but its own.
     pub(crate) fn from_bbmodel(bytes: &[u8]) -> Result<Self, Rejected> {
+        Self::from_project(bytes, None)
+    }
+
+    /// Import a project with the textures that the library has for it. A
+    /// texture without an image is drawn as a checkerboard.
+    pub(crate) fn from_project(bytes: &[u8], library: Option<&Library>) -> Result<Self, Rejected> {
         let mut images = Vec::new();
         let mut hashes = BTreeMap::new();
-        let import = import_bbmodel(bytes, |source| match source {
-            TextureSource::Embedded(png) => {
-                let hash: AssetHash = blake3::hash(png).to_hex().as_str().parse().ok()?;
-                let image = decode_png(png)?;
+        let mut import = embedded(bytes, |hash, image| {
+            hashes.entry(hash).or_insert_with(|| {
+                images.push(image);
+                images.len() - 1
+            });
+        })?;
+        let cubes = import.model.bones.iter().flat_map(|bone| &bone.cubes);
+        let faces = cubes.flat_map(|cube| cube.faces.values());
+        let used: BTreeSet<usize> = faces.filter_map(|face| face.texture).collect();
+        let mut notes = library.map_or_else(Vec::new, |library| library.findings.clone());
+        let mut drawn = import.model.clone();
+        let textures = import.model.textures.iter_mut().zip(&mut drawn.textures);
+        for (index, (texture, drawn)) in textures.enumerate() {
+            if let Some((hash, image)) = library.and_then(|l| l.textures.get(&index)) {
                 hashes.entry(hash.clone()).or_insert_with(|| {
-                    images.push(image);
+                    images.push(image.clone());
                     images.len() - 1
                 });
-                Some(hash)
+                texture.hash = Some(hash.clone());
+                texture.size = Some(Resolution {
+                    width: image.width,
+                    height: image.height,
+                });
+                drawn.hash = Some(hash.clone());
+            } else if texture.hash.is_none() {
+                let name = if texture.name.is_empty() {
+                    &texture.id
+                } else {
+                    &texture.name
+                };
+                let (severity, message) = if !used.contains(&index) {
+                    (
+                        "info",
+                        format!("The texture {name} is missing, but no side uses it."),
+                    )
+                } else if library.is_some() {
+                    (
+                        "error",
+                        format!(
+                            "The asset library has no texture {name}. No pack can be built with it, so servers will not take a release with this entry."
+                        ),
+                    )
+                } else {
+                    (
+                        "info",
+                        format!(
+                            "The texture {name} is not in this file. The preview draws a checkerboard instead. A pack needs it in the project or in the asset library."
+                        ),
+                    )
+                };
+                notes.push(Finding {
+                    severity,
+                    path: format!("/textures/{index}"),
+                    message,
+                });
+                // The baker needs an address for every texture.
+                let missing = blake3::hash(format!("missing texture {index}").as_bytes());
+                drawn.hash = missing.to_hex().as_str().parse().ok();
             }
-            // Studio holds no external asset map for a local upload.
-            TextureSource::Path(_) => None,
-        })
-        .map_err(|error| rejected(&error, bytes))?;
-        let drawn = import.model.clone();
-        Self::finish(bytes, import, &drawn, images, hashes)
+        }
+        // The notes say more about a texture than the importer can.
+        import.report.diagnostics.retain(|d| {
+            d.code != DiagnosticCode::MissingTexture || !d.path.starts_with("/textures/")
+        });
+        let mut loaded = Self::finish(bytes, import, &drawn, images, hashes)?;
+        loaded.notes = notes;
+        Ok(loaded)
     }
 
     /// Import a Java model JSON with the textures found for its resources.
@@ -221,12 +311,21 @@ impl Loaded {
             images,
             hashes,
             digest: blake3::hash(bytes).to_hex().to_string(),
+            notes: Vec::new(),
             bytes: std::rc::Rc::new(bytes.to_vec()),
         })
     }
 
     pub(crate) fn model(&self) -> &Model {
         &self.import.model
+    }
+
+    /// Differs when the file or one of its textures differs. The same file can
+    /// have other textures in another definition.
+    pub(crate) fn look(&self) -> String {
+        let textures: Vec<_> = self.hashes.keys().map(ToString::to_string).collect();
+        let textures = blake3::hash(textures.join(" ").as_bytes()).to_hex();
+        format!("{}/{textures}", self.digest)
     }
 
     /// Whether the source was a Java model JSON.
@@ -268,7 +367,12 @@ impl Loaded {
             path: d.path.clone(),
             message: d.code.to_string(),
         });
-        import.chain(bake).collect()
+        self.notes
+            .iter()
+            .cloned()
+            .chain(import)
+            .chain(bake)
+            .collect()
     }
 
     /// Triangles for one pose. `Motion::Clip` uses the server's sampler.

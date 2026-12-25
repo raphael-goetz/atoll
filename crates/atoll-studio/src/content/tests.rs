@@ -435,7 +435,10 @@ fn the_text_table_says_what_the_picture_shows() {
     );
     let (label, problems) = rows.last().unwrap();
     assert_eq!(label, "Problems found");
-    assert!(problems.contains("A texture is missing"), "{problems}");
+    assert_eq!(
+        problems,
+        "The texture gone.png is missing, but no side uses it."
+    );
 }
 
 #[test]
@@ -1156,4 +1159,91 @@ fn small_numbers_of_a_mob_do_not_round_to_another_value() {
         super::mob::HitboxTable { mob: Shared::new(mob) }
     });
     assert!(html.contains("<td>0.0625 × 1 × 0.5</td>"), "{html}");
+}
+
+/// The one-cube project with its texture outside the file.
+fn linked() -> Vec<u8> {
+    let mut source = project();
+    source["textures"] =
+        json!([{"id": "skin", "name": "fur.png", "relative_path": "textures/fur.png"}]);
+    serde_json::to_vec(&source).unwrap()
+}
+
+#[test]
+fn a_library_texture_is_drawn_and_replaces_an_embedded_one() {
+    let blue = [20, 40, 200, 255];
+    let library = super::model::Library {
+        textures: std::collections::BTreeMap::from([(
+            0,
+            (
+                "ab".repeat(32).parse().unwrap(),
+                super::model::decode_png(&png(16, 16, blue)).unwrap(),
+            ),
+        )]),
+        findings: Vec::new(),
+    };
+    for bytes in [linked(), serde_json::to_vec(&project()).unwrap()] {
+        let model = Loaded::from_project(&bytes, Some(&library)).unwrap();
+        assert!(model.findings().is_empty(), "{:?}", model.findings());
+        let triangles = model.triangles(Motion::Rest).unwrap();
+        let used = triangles[0].image.unwrap();
+        assert_eq!(model.images[used].rgba[..4], blue);
+        assert!(triangles.iter().all(|t| t.image == Some(used)));
+        assert!(
+            super::facts::facts(&model, &triangles)
+                .iter()
+                .any(|row| row.1 == "16 × 16 pixels")
+        );
+    }
+}
+
+#[test]
+fn a_project_without_its_library_texture_keeps_its_shape() {
+    let library = super::model::Library::default();
+    for (library, severity, words) in [
+        (
+            Some(&library),
+            "error",
+            "The asset library has no texture fur.png",
+        ),
+        (None, "info", "The texture fur.png is not in this file"),
+    ] {
+        let model = Loaded::from_project(&linked(), library).unwrap();
+        let triangles = model.triangles(Motion::Rest).unwrap();
+        assert_eq!(triangles.len(), 12);
+        assert!(triangles.iter().all(|t| t.image.is_none()));
+        let findings = model.findings();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].severity, severity);
+        assert!(findings[0].message.contains(words));
+        assert!(!findings[0].message.contains("Embed"));
+    }
+}
+
+#[test]
+fn a_linked_texture_is_looked_up_where_the_pack_compiler_looks() {
+    let texture = |change: Value| {
+        let mut source = project();
+        source["textures"][0] = change;
+        let bytes = serde_json::to_vec(&source).unwrap();
+        super::model::project_textures(&bytes).unwrap().remove(0)
+    };
+    let paths = |change| super::project::candidates("demo:models/wolf.bbmodel", &texture(change));
+    assert_eq!(
+        paths(json!({"name": "fur.png", "relative_path": "textures/fur.png"})),
+        [
+            "demo:models/textures/fur.png",
+            "demo:textures/fur.png",
+            "demo:textures/textures/fur.png"
+        ]
+    );
+    assert_eq!(
+        paths(json!({"name": "fur.png", "namespace": "other", "folder": "mob"})),
+        ["other:mob/fur.png", "other:textures/mob/fur.png"]
+    );
+    assert_eq!(
+        paths(json!({"name": "other:fur.png"})),
+        ["other:fur.png", "other:textures/fur.png"]
+    );
+    assert!(paths(json!({"name": "Fur Texture"})).is_empty());
 }
