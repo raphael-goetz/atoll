@@ -55,6 +55,10 @@ pub(super) enum Standing {
 }
 
 impl Assignment<'_> {
+    pub(super) fn current(&self) -> bool {
+        self.standing() == Standing::Current
+    }
+
     /// Recheck eligibility against the latest policy and generation at every
     /// forwarding barrier. A check of an existing hold is not a new allocation.
     pub(super) fn standing(&self) -> Standing {

@@ -40,10 +40,14 @@ pub(super) struct Server<'a> {
 }
 
 impl Server<'_> {
+    pub(super) fn current(&self) -> bool {
+        self.assignment.current()
+    }
+
     /// Whether the destination still takes this player. Bridge a short pause
     /// between two of its reports: giving up here costs the player a second
     /// move or the connection.
-    pub(super) async fn current(&self) -> bool {
+    pub(super) async fn settled(&self) -> bool {
         let deadline = Instant::now() + PAUSE;
         loop {
             match self.assignment.standing() {
@@ -78,7 +82,7 @@ impl Target<'_> {
             return Err(ProxyError::Denied);
         }
         if let Some(server) = &self.server
-            && !server.current().await
+            && !server.settled().await
         {
             return Err(ProxyError::Backend);
         }
