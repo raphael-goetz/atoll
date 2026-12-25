@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::{Route, control, live, workspace::Session};
 
-const NEEDED: [&str; 3] = ["item.deliver", "group.list", "instance.list"];
+const NEEDED: [&str; 4] = ["item.deliver", "item.get", "group.list", "instance.list"];
 
 /// A running server whose verified release contains the item.
 #[derive(Clone, Debug, PartialEq)]
@@ -262,7 +262,7 @@ fn outcome(status: &str) -> Option<Answer> {
             Answer::Good("Delivered. The stack is in the first empty inventory slot.".into())
         }
         "offline" => Answer::Refused(
-            "Not delivered. The player is not on this server, or still joins it.".into(),
+            "Not delivered. The player is not on this server or is still joining it.".into(),
         ),
         "inventory_full" => {
             Answer::Refused("Not delivered. The player has no empty inventory slot.".into())
@@ -307,7 +307,7 @@ pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
         },
     ));
     let body = if !allowed {
-        rsx! { p { class: "ui-field-help", "Giving a published {noun} to a player requires content.write and network.read." } }
+        rsx! { p { class: "ui-field-help", "Giving a published {noun} to a player requires content.read, content.write and network.read." } }
     } else if id.is_empty() {
         rsx! { Publish { text: format!("Missing step: save this {noun}, then publish it to dev."), environment: "dev" } }
     } else {
