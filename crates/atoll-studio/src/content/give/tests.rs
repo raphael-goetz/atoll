@@ -61,17 +61,32 @@ fn every_reported_result_has_a_sentence_and_unknown_keeps_waiting() {
 }
 
 #[test]
-fn a_refusal_keeps_the_words_of_the_host_and_only_a_lost_answer_is_uncertain() {
+fn only_an_answer_that_is_lost_or_unreadable_leaves_the_outcome_open() {
+    let after = |code, message: &str, retryable| {
+        let mut error = ApiError::new(code, message);
+        error.retryable = retryable;
+        uncertain(error).message
+    };
     let arriving = "The player has not arrived on this instance yet. Try again in a moment";
-    let mut refusal = ApiError::new(ErrorCode::Conflict, arriving);
-    assert_eq!(uncertain(refusal.clone()).message, arriving);
-    refusal.retryable = true;
-    assert_eq!(uncertain(refusal.clone()).message, arriving);
-    refusal.code = ErrorCode::Unavailable;
-    assert!(
-        uncertain(refusal)
-            .message
-            .contains("The item may have been given.")
+    for (code, message) in [
+        (ErrorCode::Conflict, arriving),
+        (ErrorCode::RateLimited, "Request limit exceeded"),
+        (ErrorCode::InvalidInput, "Use 1 to 8 items"),
+        (ErrorCode::Unauthorized, "Sign in again"),
+    ] {
+        for retryable in [false, true] {
+            assert_eq!(after(code, message, retryable), message);
+        }
+    }
+    let open =
+        " The item may have been given. Look in the player's inventory before you give it again.";
+    assert_eq!(
+        after(ErrorCode::Unavailable, "API connection unavailable", true),
+        format!("API connection unavailable.{open}")
+    );
+    assert_eq!(
+        after(ErrorCode::Internal, "Unexpected API response.", false),
+        format!("Unexpected API response.{open}")
     );
 }
 

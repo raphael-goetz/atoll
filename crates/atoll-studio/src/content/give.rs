@@ -230,11 +230,15 @@ async fn deliver(
     answer.map(|r| r.output).map_err(uncertain)
 }
 
-/// A refused delivery queued nothing. Without a definite answer the item may
-/// be on its way, and a second press would hand out another stack.
+/// Name an apply whose outcome is open: no answer came back, or none that can
+/// be read. The item may be on its way then, and another press would hand out
+/// another stack. Every other code is a refusal that queued nothing.
 fn uncertain(mut error: ApiError) -> ApiError {
-    if error.retryable && error.code != ErrorCode::Conflict {
-        error.message.push_str(" The item may have been given. Look in the player's inventory before you give it again.");
+    if matches!(error.code, ErrorCode::Unavailable | ErrorCode::Internal) {
+        let cause = error.message.trim_end_matches('.');
+        error.message = format!(
+            "{cause}. The item may have been given. Look in the player's inventory before you give it again."
+        );
     }
     error
 }
