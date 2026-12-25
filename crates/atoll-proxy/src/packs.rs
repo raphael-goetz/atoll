@@ -508,8 +508,10 @@ impl Client {
         let delivery = match pin {
             Some(pin) => {
                 let delivery = viewer.config.lookup(pin).await?;
-                if server.is_none_or(|s| !s.current()) {
-                    return Err(ProxyError::Backend);
+                // The client has left its old world, so bridge a short pause.
+                match server {
+                    Some(server) if server.settled().await => {}
+                    _ => return Err(ProxyError::Backend),
                 }
                 gate.verify().await?;
                 delivery
