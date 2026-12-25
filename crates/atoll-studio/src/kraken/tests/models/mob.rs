@@ -166,7 +166,7 @@ async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior_and_can_be_spaw
     let mut dom = page(&base, n);
     let html = choose(&mut dom, &mob).await;
     for part in [
-        "2 bones · 2 clips · 1 embedded textures",
+        "2 bones · 2 clips · 1 texture",
         "<td>Bone head</td><td>0.5 × 0.5 × 0.5</td><td>-0.25, 0, -0.25</td><td>× 2</td>",
         "Clip nod",
         "Wander: walks within 8 blocks of its home",

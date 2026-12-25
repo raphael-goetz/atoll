@@ -226,7 +226,7 @@ pub(super) fn Models() -> Element {
                 p { "Import a .bbmodel with the same importer, baker and sampler as the server. Findings point into the file." }
                 Select { id: "ce-mob", label: "Mob entry", value: choice(), options: mobs,
                     disabled: pending() || planned.read().is_some(),
-                    hint: "Shows a mob of this network on its rig, with its hitboxes.",
+                    hint: "Shows the newest published revision on its rig. A server can run an older one from another release.",
                     on_select: move |id: String| {
                         choice.set(id);
                         timeline.set(Timeline::default());
@@ -241,7 +241,8 @@ pub(super) fn Models() -> Element {
                     },
                     Upload::Loaded(_, loaded) => rsx! {
                         p { role: "status",
-                            {format!("{} bones · {} clips · {} embedded textures", loaded.0.model().bones.len(), loaded.0.model().animations.len(), loaded.0.images.len())}
+                            {[(loaded.0.model().bones.len(), "bone"), (loaded.0.model().animations.len(), "clip"), (loaded.0.images.len(), "texture")]
+                                .map(|(n, one)| content::facts::count(n, one)).join(" · ")}
                         }
                         Findings { findings: findings(&loaded.0, definition.as_ref()) }
                     },
@@ -465,7 +466,7 @@ impl Order {
     }
 }
 
-/// Spawn the released rig or mob on a running dev instance and play the
+/// Spawn the released rig or mob on a running instance and play the
 /// selected clip. `mob` is the ID and the key of the chosen mob entry.
 #[component]
 fn PreviewInGame(
@@ -550,8 +551,8 @@ fn PreviewInGame(
         };
     rsx! {
         Card { title: "Preview in game",
-            tag: rsx! { Tag { label: "Dev server", tone: TagTone::Green } },
-            p { "Spawn a released rig on a running development instance through actor.spawn, then play the timeline's clip. A chosen mob entry appears as a whole mob through mob.spawn, with its health and goals. Use instance.list for the IDs and generation." }
+            tag: rsx! { Tag { label: "Running server", tone: TagTone::Green } },
+            p { "Spawn a released rig on any running instance through actor.spawn, then play the timeline's clip. A chosen mob entry appears as a whole mob through mob.spawn, with its health and goals. Use instance.list for the IDs and generation." }
             div { class: "ce-target",
                 {field("ce-group", "Group ID", t.group.clone(), |t, v| t.group = v)}
                 {field("ce-instance", "Instance ID", t.instance.clone(), |t, v| t.instance = v)}
