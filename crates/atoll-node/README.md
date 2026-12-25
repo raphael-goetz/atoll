@@ -193,13 +193,12 @@ Check sample timestamps for staleness. Heartbeats cannot allocate seats.
 Transition history and terminal outcomes are in `instance.list`.
 
 Each output stream keeps a current log and one rotated file. A new launch
-keeps the previous generation for diagnosis and prunes older confirmed
-exits. The first match after a [restore](#launch-and-recovery) removes the
-previous generation too. Rotation counts and log errors appear in `status.json` and health
-samples. Protect raw child output as private operational data. Structured
-agent events contain
-operation ID, generation, instance, template revision and diagnostic codes.
-Raw child output stays on the node.
+keeps the previous generation for diagnosis and prunes older confirmed exits.
+The first match after a [restore](#launch-and-recovery) removes the previous
+generation too. Rotation counts and log errors appear in `status.json` and
+health samples. Protect raw child output as private operational data.
+Structured agent events contain operation ID, generation, instance, template
+revision and diagnostic codes. Raw child output stays on the node.
 
 ## Verification
 

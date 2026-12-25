@@ -48,8 +48,8 @@ there:
 
 If the message comes back, restore an older generation with `--generation` and
 repeat the steps. If an earlier version ends with `Lobby startup failed`
-instead, start `atoll up` once more. Never delete this file in a folder that was not restored: it
-keeps the node from following an outdated control plane.
+instead, start `atoll up` once more. Never delete this file in a folder that
+was not restored: it keeps the node from following an outdated control plane.
 
 ## Services
 
