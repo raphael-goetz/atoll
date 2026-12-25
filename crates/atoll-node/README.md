@@ -83,7 +83,13 @@ Publish the server executable and UTF-8 TOML containing a `[server]` table
 through the [template workflow](../atoll-control/README.md). The node polls
 the v1 operation API about once per second and retries transient failures
 with a delay of up to 15 seconds. It starts with a full snapshot on every
-restart. A saved cursor fences rollback. During a control outage the node
+restart. A saved cursor fences rollback. A [restore](../../docs/guide/upgrades.md#restore)
+leaves the cursor out and the file `restored` in its place. The node then
+matches its instance records with the first assignments: it removes ended
+generations that control has not started, and records generations that control
+calls started, but for which it has no record, as ended with `monitor_lost`.
+It starts nothing until every process of the restored records has ended, and
+removes the file. During a control outage the node
 keeps established processes running and waits for instructions before
 replacing failed children.
 

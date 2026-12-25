@@ -221,6 +221,12 @@ pub(crate) fn orphan(directory: &Path) -> io::Result<Option<Survivor>> {
     Ok(inspect(directory, false)?.and_then(|status| status.orphan))
 }
 
+/// Record that a generation without any record has ended. Only for a restored
+/// directory, in which no process of that generation was ever started.
+pub(crate) fn lost(directory: &Path, launch: &Launch) -> io::Result<()> {
+    Status::new(launch).finish(directory, MONITOR_LOST)
+}
+
 fn inspect(directory: &Path, release: bool) -> io::Result<Option<Status>> {
     let path = directory.join("status.json");
     let file = match File::open(&path) {
