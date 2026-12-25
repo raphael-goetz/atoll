@@ -113,15 +113,15 @@ impl Host {
             cluster.check(proxy, player, epoch)?;
         }
         let subject = self.reference(session)?;
+        let now = Timestamp::now();
         let Some(body) = body else {
             // The proxy reports what it showed. Reading marks nothing.
             let ticket = self
                 .store
-                .read(|tx| Ok(support::mine(tx, self.network, subject, RECENT)?))
+                .read(|tx| Ok(support::mine(tx, self.network, subject, RECENT, now)?))
                 .map_err(|_| UNAVAILABLE)?;
             return Ok(Answer::Status(subject, ticket));
         };
-        let now = Timestamp::now();
         let result = self.store.write(|tx| {
             let sent = support::send(tx, self.network, subject, key, &body, Via::Game, now)?;
             atoll_auth::AuditLog.access(

@@ -424,6 +424,10 @@ pub struct PlayerTicket {
     pub messages: Vec<PlayerMessage>,
     /// Whether newer messages follow. Read again to get them.
     pub more: bool,
+    /// Whether further messages are refused because 30 have no answer. A
+    /// staff reply ends that. An ended conversation has to be opened by staff
+    /// first, or a new one starts 14 days after the end.
+    pub must_wait: bool,
 }
 
 /// What a player's message did to the conversation.
@@ -822,11 +826,15 @@ pub fn send(
         });
     }
     if let Some(row) = &found
-        && row.value.unanswered >= UNANSWERED
-        && !expired(&row.value, now)
+        && must_wait(&row.value, now)
     {
         return Err(conflict(format!(
-            "You sent {UNANSWERED} messages without an answer. Wait until staff reply"
+            "You sent {UNANSWERED} messages without an answer. {}",
+            if row.value.state.ended() {
+                "You can write again when staff open the conversation and answer, or 14 days after its end"
+            } else {
+                "You can write again when staff answer"
+            }
         )));
     }
     quota(tx, network, player, now)?;
@@ -891,6 +899,11 @@ fn expired(ticket: &Ticket, now: Timestamp) -> bool {
     ticket
         .ended_at
         .is_some_and(|at| now.duration_since(at).is_some_and(|age| age >= REOPEN))
+}
+
+// Whether the player's next message is refused, however slowly they write.
+fn must_wait(ticket: &Ticket, now: Timestamp) -> bool {
+    ticket.unanswered >= UNANSWERED && !expired(ticket, now)
 }
 
 fn others() -> ApiError {
@@ -961,6 +974,17 @@ fn check(
     Ok(row)
 }
 
+// The player's open conversation if it is another one than `ticket`.
+fn newer(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    ticket: &Ticket,
+) -> Result<Option<TicketId>, ApiError> {
+    Ok(current(tx, network, ticket.player)?
+        .filter(|row| row.value.id != ticket.id && !row.value.state.ended())
+        .map(|row| row.value.id))
+}
+
 /// Check a change without making it.
 pub fn inspect(
     tx: &impl ReadTransaction,
@@ -974,17 +998,6 @@ pub fn inspect(
 }
 
 /// Change the state or the owner. `expected_revision` makes this a
-// The player's open conversation if it is another one than `ticket`.
-fn newer(
-    tx: &impl ReadTransaction,
-    network: NetworkId,
-    ticket: &Ticket,
-) -> Result<Option<TicketId>, ApiError> {
-    Ok(current(tx, network, ticket.player)?
-        .filter(|row| row.value.id != ticket.id && !row.value.state.ended())
-        .map(|row| row.value.id))
-}
-
 /// compare-and-set: of two staff who claim at once, one wins.
 pub fn change(
     tx: &mut impl WriteTransaction,
@@ -1212,10 +1225,12 @@ pub fn thread(
             },
         })
         .collect();
+    let superseded = newer(tx, network, &ticket)?.is_some();
     let actions = Action::ALL
         .into_iter()
         .filter(|a| {
             *a != Action::Message
+                && !(*a == Action::Reopen && superseded)
                 && a.next(ticket.state).is_some()
                 && permitted(&ticket, viewer, *a)
         })
@@ -1225,12 +1240,10 @@ pub fn thread(
         actions,
         messages,
         more: after > 0,
-    let superseded = newer(tx, network, &ticket)?.is_some();
     })
 }
 
 /// Record that staff fetched everything up to `seq`.
-                && !(*a == Action::Reopen && superseded)
 pub fn fetched(
     tx: &mut impl WriteTransaction,
     network: NetworkId,
@@ -1330,6 +1343,7 @@ pub fn mine(
     network: NetworkId,
     player: PlayerRef,
     limit: u64,
+    now: Timestamp,
 ) -> Result<Option<PlayerTicket>, ApiError> {
     let Some(ticket) = current(tx, network, player)?.map(|row| row.value) else {
         return Ok(None);
@@ -1355,6 +1369,7 @@ pub fn mine(
         id: ticket.id,
         state: ticket.state.into(),
         more: messages.last().is_some_and(|m| m.seq < ticket.last),
+        must_wait: must_wait(&ticket, now),
         messages,
     }))
 }
@@ -1383,7 +1398,7 @@ pub fn open(
     let (ticket, news) = store.read(|tx| {
         let found = current(tx, network, player)?.map(|row| row.value);
         let news = found.is_some_and(|ticket| ticket.player_read < ticket.last);
-        Ok((mine(tx, network, player, limit)?, news))
+        Ok((mine(tx, network, player, limit, Timestamp::now())?, news))
     })?;
     if let Some(ticket) = &ticket
         && let Some(newest) = ticket.messages.last()

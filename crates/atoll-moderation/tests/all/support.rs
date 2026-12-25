@@ -348,7 +348,15 @@ fn a_long_absence_is_read_in_pages_and_only_what_was_shown_counts() {
     }
     let page = |limit| {
         net.store
-            .read(|tx| Ok(support::mine(tx, net.network, net.player, limit)?))
+            .read(|tx| {
+                Ok(support::mine(
+                    tx,
+                    net.network,
+                    net.player,
+                    limit,
+                    net.at(0),
+                )?)
+            })
             .unwrap()
             .unwrap()
     };
@@ -390,16 +398,35 @@ fn a_player_without_an_answer_stops_after_thirty_messages() {
     for n in 1..30 {
         net.send(key(), "x", n * 60).unwrap();
     }
+    let must_wait = |seconds| {
+        net.store
+            .read(|tx| {
+                let now = net.at(seconds);
+                Ok(support::mine(tx, net.network, net.player, 1, now)?)
+            })
+            .unwrap()
+            .unwrap()
+            .must_wait
+    };
     let refused = net.send(key(), "x", 3_000).unwrap_err();
     assert_eq!(refused.code, ErrorCode::Conflict);
+    assert!(refused.message.ends_with("when staff answer"));
+    assert!(must_wait(3_000));
     assert_eq!(net.ticket(id).last, 30);
     // Ending the conversation does not reset it, a repeated key still works.
     net.step(id, owner, Step::Close, 3_001).unwrap();
-    assert_eq!(code(net.send(key(), "x", 3_010)), ErrorCode::Conflict);
+    let refused = net.send(key(), "x", 3_010).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert!(refused.message.contains("open the conversation and answer"));
+    // What the player reads changes with what `send` accepts.
+    assert!(must_wait(3_000 + REOPEN.as_secs()));
+    assert!(!must_wait(3_001 + REOPEN.as_secs()));
     assert_eq!(net.send(first, "0", 3_020).unwrap().seq, 1);
     net.step(id, owner, Step::Reopen, 3_030).unwrap();
     net.step(id, owner, Step::Claim, 3_031).unwrap();
+    assert!(must_wait(3_031));
     net.reply(id, owner, key(), "Hi", 3_032).unwrap();
+    assert!(!must_wait(3_032));
     net.send(key(), "x", 3_040).unwrap();
 }
 
@@ -531,6 +558,7 @@ fn an_ended_conversation_reopens_for_two_weeks() {
         ErrorCode::Conflict
     );
     net.step(new.ticket, owner, Step::Close, later).unwrap();
+    assert!(offered());
     net.step(id, owner, Step::Reopen, later).unwrap();
     let next = net.send(key(), "Here", later + 5).unwrap();
     assert_eq!((next.ticket, next.start), (id, Start::Continued));
@@ -553,12 +581,11 @@ fn notes_stay_out_of_everything_a_player_reads() {
         .store
         .read(|tx| {
             Ok(serde_json::to_string(&(
-                support::mine(tx, net.network, net.player, 50)?,
+                support::mine(tx, net.network, net.player, 50, net.at(0))?,
                 support::queued(tx, net.network, id, 50)?,
                 privacy::export(tx, net.subject(None))?,
             ))
             .unwrap())
-    assert!(offered());
         })
         .unwrap();
     assert!(seen.contains("first") && seen.contains("second"));
@@ -595,6 +622,9 @@ fn a_player_is_limited_and_sees_plain_states() {
         "a\nb",
         "a§kb",
         "a\u{202e}b",
+        "a\u{200e}b",
+        "a\u{200f}b",
+        "a\u{61c}b",
         "a\u{2066}b",
         "a\u{2028}b",
         &"x".repeat(513),
@@ -604,7 +634,7 @@ fn a_player_is_limited_and_sees_plain_states() {
     net.step(id, lead(), Step::Escalate, 2000).unwrap();
     let mine = net
         .store
-        .read(|tx| Ok(support::mine(tx, net.network, net.player, 5)?))
+        .read(|tx| Ok(support::mine(tx, net.network, net.player, 5, net.at(2000))?))
         .unwrap()
         .unwrap();
     assert_eq!(mine.state, PlayerState::WaitingForStaff);
@@ -625,9 +655,6 @@ fn totals_follow_the_transitions() {
     // Closing what is resolved is not a second end.
     net.step(id, owner, Step::Close, 9_000).unwrap();
     let (counters, _) = net.totals(9_000);
-        "a\u{200e}b",
-        "a\u{200f}b",
-        "a\u{61c}b",
     let measured = |d: &Durations| (d.count, d.total_seconds, d.percentile(50));
     assert_eq!(measured(&counters.first_reply), (1, 100, 300));
     assert_eq!(measured(&counters.resolution), (1, 700, 900));

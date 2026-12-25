@@ -1040,7 +1040,15 @@ async fn staff_claim_answer_note_and_close_a_support_conversation() {
     })
     .await;
     let seen = store
-        .read(|tx| Ok(support::mine(tx, network, player, 10)?))
+        .read(|tx| {
+            Ok(support::mine(
+                tx,
+                network,
+                player,
+                10,
+                atoll_types::Timestamp::now(),
+            )?)
+        })
         .unwrap()
         .unwrap();
     assert_eq!(seen.state, support::PlayerState::WaitingForYou);

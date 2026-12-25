@@ -432,7 +432,7 @@ step!(
     Change,
     |_| Step::Resolve,
     "Mark a support conversation as solved",
-    "Within 14 days the player's next message brings it back to its owner. After that a new one starts."
+    "Within 14 days the player's next message brings it back to its owner, unless 30 of their messages have no answer. After that a new one starts."
 );
 step!(
     Close,
@@ -441,7 +441,7 @@ step!(
     Change,
     |_| Step::Close,
     "Close a support conversation",
-    "Within 14 days the player's next message opens it again, unassigned. It is deleted 180 days after it ended."
+    "Within 14 days the player's next message opens it again, unassigned, unless 30 of their messages have no answer: then only staff can. It is deleted 180 days after it ended."
 );
 step!(
     Reopen,
@@ -654,7 +654,7 @@ impl Operation for SendMessage {
     type Output = Sent;
     const NAME: &'static str = "support.send";
     const SUMMARY: &'static str = "Write to the network's staff";
-    const DESCRIPTION: &'static str = "Linked players only, including while banned. Continues your conversation, opens it again within 14 days after it ended, or starts a new one. One message per 3 seconds, 20 in 10 minutes and 30 without an answer.";
+    const DESCRIPTION: &'static str = "Linked players only, including while banned. Continues your conversation, opens it again within 14 days after it ended, or starts a new one. One message per 3 seconds, 20 in 10 minutes. After 30 without an answer the next is refused until staff answer, also if the conversation ended. Then staff have to open it first, or a new one starts 14 days after the end.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = "social.write";
     const IDEMPOTENT: bool = true;

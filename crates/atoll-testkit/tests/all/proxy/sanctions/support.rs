@@ -373,6 +373,17 @@ async fn a_player_nobody_answers_hears_why_the_next_message_is_refused() -> Resu
         until(&mut bot, "You wrote 30 messages without an answer").await?;
         let id = desk.only()?;
         assert_eq!(desk.thread(id)?.messages.len(), 30);
+        bot.command("/support").await?;
+        until(&mut bot, "waiting for staff. You can write again when").await?;
+        // Ending it unanswered does not invite the player to write either.
+        desk.step(id, Step::Close)?;
+        bot.command("/support").await?;
+        until(
+            &mut bot,
+            "closed. You can write again when the staff open it",
+        )
+        .await?;
+        desk.step(id, Step::Reopen)?;
         desk.step(id, Step::Claim)?;
         desk.reply(id, "Here now")?;
         until(&mut bot, "Here now").await?;

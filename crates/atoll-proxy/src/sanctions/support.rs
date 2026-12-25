@@ -188,10 +188,11 @@ pub(super) fn text(answer: &Answer, german: bool) -> String {
             "Deine Nachricht ist beim Team. Deine Unterhaltung ist wieder offen.".into()
         }
         (Answer::Unanswered, false) => {
-            "Not sent. You wrote 30 messages without an answer. Wait until the staff reply.".into()
+            "Not sent. You wrote 30 messages without an answer. Write /support to see when you can write again."
+                .into()
         }
         (Answer::Unanswered, true) => {
-            "Nicht gesendet. Du hast 30 Nachrichten ohne Antwort geschrieben. Warte, bis das Team antwortet."
+            "Nicht gesendet. Du hast 30 Nachrichten ohne Antwort geschrieben. Schreibe /support, um zu sehen, wann du wieder schreiben kannst."
                 .into()
         }
         (Answer::Refused(ErrorCode::RateLimited), false) => {
@@ -253,6 +254,22 @@ fn history(ticket: &PlayerTicket, german: bool) -> String {
 /// What showing this answer proves to staff, if anything.
 pub(super) fn proof(answer: &Answer) -> Option<Shown> {
     let Answer::Status(reader, Some(ticket)) = answer else {
+        (PlayerState::Resolved, false) if ticket.must_wait => {
+            "solved. You can write again when the staff open it and answer, or 14 days after its end"
+        }
+        (PlayerState::Resolved, true) if ticket.must_wait => {
+            "gelöst. Du kannst wieder schreiben, wenn das Team sie öffnet und antwortet, oder 14 Tage nach ihrem Ende"
+        }
+        (PlayerState::Closed, false) if ticket.must_wait => {
+            "closed. You can write again when the staff open it and answer, or 14 days after its end"
+        }
+        (PlayerState::Closed, true) if ticket.must_wait => {
+            "geschlossen. Du kannst wieder schreiben, wenn das Team sie öffnet und antwortet, oder 14 Tage nach ihrem Ende"
+        }
+        (_, false) if ticket.must_wait => "waiting for staff. You can write again when they answer",
+        (_, true) if ticket.must_wait => {
+            "wartet auf das Team. Du kannst wieder schreiben, wenn es antwortet"
+        }
         return None;
     };
     Some(Shown {
@@ -340,6 +357,7 @@ mod tests {
         };
         let answer = Answer::Status(PlayerRef::generate(), Some(ticket));
         assert_eq!(
+            must_wait: true,
             text(&answer, false),
             "Support conversation: waiting for you\nYou: Help\nStaff: Where?"
         );
@@ -352,3 +370,22 @@ mod tests {
         assert!(proof(&Answer::Sent(Start::Opened)).is_none());
     }
 }
+            must_wait: false,
+        let mut held = ticket.clone();
+
+        // No state invites a player to write who would be refused.
+        held.must_wait = true;
+        for state in [
+            PlayerState::WaitingForStaff,
+            PlayerState::WaitingForYou,
+            PlayerState::Resolved,
+            PlayerState::Closed,
+        ] {
+            held.state = state;
+            let text = history(&held, false);
+            assert!(text.contains("You can write again when"), "{text}");
+            assert!(!text.contains("Write /support") && !text.contains("for you"));
+            let text = history(&held, true);
+            assert!(text.contains("Du kannst wieder schreiben, wenn"), "{text}");
+            assert!(!text.contains("Schreibe /support") && !text.contains("auf dich"));
+        }
