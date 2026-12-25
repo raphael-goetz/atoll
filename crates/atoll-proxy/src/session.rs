@@ -401,7 +401,7 @@ impl<'a> Session<'a> {
         self.play.client.link.send(limbo::status(message)?).await
     }
 
-    async fn move_to(&mut self, request: Option<Request>) -> Result<(), ProxyError> {
+    async fn move_to(&mut self, mut request: Option<Request>) -> Result<(), ProxyError> {
         let proxy = self.play.proxy;
         let started = Instant::now();
         if request.is_none() {
@@ -433,66 +433,71 @@ impl<'a> Session<'a> {
                 Ok(Ok(())) => {}
             }
         }
-        let mut route = proxy.route_request(self.profile.id, &self.host, Purpose::StaffMove);
-        let action = if let Some(ref directed) = request {
-            if let Err(failure) = directed.check(&proxy.switches, None) {
-                Self::report(request, Err(failure));
+        let follow = request.as_ref().and_then(|r| r.follow);
+        let assignment = loop {
+            let mut route = proxy.route_request(self.profile.id, &self.host, Purpose::StaffMove);
+            let action = if let Some(ref directed) = request {
+                if let Err(failure) = directed.check(&proxy.switches, None) {
+                    Self::report(request, Err(failure));
+                    return Ok(());
+                }
+                directed.apply(&mut route)
+            } else if let Some(waiting) = &self.play.waiting {
+                waiting.apply(&mut route)
+            } else {
+                route = route.fallback();
+                Check::Fallback
+            };
+            let source = self
+                .play
+                .target
+                .server
+                .as_ref()
+                .map(|s| s.assignment.backend.endpoint);
+            let failed = if request.is_none() {
+                self.recent.as_slice()
+            } else {
+                &[]
+            };
+            let attempt = Attempt {
+                id: request
+                    .as_ref()
+                    .map(|r| r.id)
+                    .or_else(|| self.play.waiting.as_ref().and_then(Waiting::offer))
+                    .unwrap_or_else(RequestId::generate),
+                registration: &self.registration,
+                action,
+                source,
+                failed,
+                grant: None,
+            };
+            if let Some(offer) = follow
+                && !self
+                    .play
+                    .allowed_follow(offer, route.instance.as_deref())
+                    .await
+            {
+                Self::report(request, Err(SwitchError::Stale));
                 return Ok(());
             }
-            directed.apply(&mut route)
-        } else if let Some(waiting) = &self.play.waiting {
-            waiting.apply(&mut route)
-        } else {
-            route = route.fallback();
-            Check::Fallback
-        };
-        let source = self
-            .play
-            .target
-            .server
-            .as_ref()
-            .map(|s| s.assignment.backend.endpoint);
-        let failed = if request.is_none() {
-            self.recent.as_slice()
-        } else {
-            &[]
-        };
-        let attempt = Attempt {
-            id: request
-                .as_ref()
-                .map(|r| r.id)
-                .or_else(|| self.play.waiting.as_ref().and_then(Waiting::offer))
-                .unwrap_or_else(RequestId::generate),
-            registration: &self.registration,
-            action,
-            source,
-            failed,
-            grant: None,
-        };
-        let follow = request.as_ref().and_then(|r| r.follow);
-        if let Some(offer) = follow
-            && !self
-                .play
-                .allowed_follow(offer, route.instance.as_deref())
-                .await
-        {
-            Self::report(request, Err(SwitchError::Stale));
-            return Ok(());
-        }
-        let assignment = match self.play.relay(proxy.assign(route, attempt)).await {
-            Ok(Ok(assignment)) => assignment,
-            Ok(Err(error)) => {
-                if request.is_none() {
-                    self.recent.clear();
+            match self.play.relay(proxy.assign(route, attempt)).await {
+                Ok(Ok(assignment)) => break assignment,
+                Ok(Err(error)) => {
+                    if request.as_mut().is_some_and(|r| r.widen(&error)) {
+                        continue;
+                    }
+                    if request.is_none() {
+                        self.recent.clear();
+                    }
+                    return self.reject_move(request, error).await;
                 }
-                return self.reject_move(request, error).await;
-            }
-            Err(error) => {
-                Self::report(request, Err(SwitchError::Unavailable));
-                if matches!(error, ProxyError::Backend) {
-                    return self.recover(false).await;
+                Err(error) => {
+                    Self::report(request, Err(SwitchError::Unavailable));
+                    if matches!(error, ProxyError::Backend) {
+                        return self.recover(false).await;
+                    }
+                    return Err(error);
                 }
-                return Err(error);
             }
         };
         if let Some(ref directed) = request
@@ -604,7 +609,10 @@ impl<'a> Session<'a> {
         tracing::debug!("Destination preparation failed, preserving current session");
         let failure = match error {
             ProxyError::Restricted(reason) => {
-                self.play.client.link.send(limbo::status(&reason)?).await?;
+                // A drain repeats every second, and the player asked for nothing.
+                if !request.as_ref().is_some_and(Request::evacuates) {
+                    self.play.client.link.send(limbo::status(&reason)?).await?;
+                }
                 SwitchError::Denied
             }
             ProxyError::Denied => SwitchError::Denied,

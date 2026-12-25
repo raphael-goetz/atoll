@@ -114,6 +114,28 @@ impl Request {
         action
     }
 
+    /// Whether the player moves only because their server is being replaced.
+    pub(crate) fn evacuates(&self) -> bool {
+        self.drain_source.is_some()
+    }
+
+    /// Allow the avoided replicas after a refusal that waiting may not change.
+    /// Returns whether another attempt makes sense. An unavailable destination
+    /// is worth waiting for.
+    pub(crate) fn widen(&mut self, refusal: &ProxyError) -> bool {
+        if self.avoid.is_empty()
+            || !matches!(
+                refusal,
+                ProxyError::Full | ProxyError::Denied | ProxyError::Restricted(_)
+            )
+        {
+            return false;
+        }
+        self.avoid.clear();
+        self.id = RequestId::generate();
+        true
+    }
+
     pub(crate) fn check(
         &self,
         handle: &SwitchHandle,

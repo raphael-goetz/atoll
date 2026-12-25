@@ -4,8 +4,8 @@
 use std::{error::Error, net::Ipv4Addr, pin::Pin, sync::Arc, time::Duration};
 
 use atoll_proxy::{
-    Backend, DirectoryPublisher, LocalCommands, MojangVerifier, Profile, Proxy, ProxyConfig,
-    ResolvedPlayers, Snapshot, SwitchError, SwitchHandle,
+    Admission, AdmissionPolicy, Backend, DirectoryPublisher, LocalCommands, MojangVerifier,
+    Profile, Proxy, ProxyConfig, ResolvedPlayers, Snapshot, SwitchError, SwitchHandle,
 };
 use atoll_routing::{
     CompiledPolicy, Conditions, Purpose, Rule, RuleSet, Selection, seats::RequestId,
@@ -22,6 +22,7 @@ use atoll_wire::{
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
+    sync::watch,
     task::{AbortHandle, JoinHandle},
     time::timeout,
 };
@@ -43,6 +44,24 @@ impl LocalCommands for Builds {
         Box::pin(async move {
             let rest = command.strip_prefix("build ")?;
             Some(format!("{player} {rest}"))
+        })
+    }
+}
+
+/// Refuses one server to everybody and lets `open` decide about the others.
+struct Doors {
+    open: watch::Sender<bool>,
+    refused: &'static str,
+}
+
+impl AdmissionPolicy for Doors {
+    fn subscribe<'a>(&'a self, _: uuid::Uuid, backend: &'a Backend) -> Admission<'a> {
+        Box::pin(async move {
+            if backend.replica == self.refused {
+                watch::channel(false).1
+            } else {
+                self.open.subscribe()
+            }
         })
     }
 }
@@ -301,7 +320,11 @@ impl Drop for Network {
 
 impl Network {
     async fn start() -> Result<Self> {
-        let mut network = Self::entering(ProxyConfig::default().login_timeout_ms).await?;
+        Self::playing(None).await
+    }
+
+    async fn playing(doors: Option<Arc<Doors>>) -> Result<Self> {
+        let mut network = Self::entering(ProxyConfig::default().login_timeout_ms, doors).await?;
         let Self { client, old, .. } = &mut network;
         client.send(actions::known_packs()?).await?;
         assert_eq!(old.receive().await?, actions::client_information()?);
@@ -311,7 +334,7 @@ impl Network {
     }
 
     /// Stop before the client answers the first configuration request.
-    async fn entering(login_timeout_ms: u64) -> Result<Self> {
+    async fn entering(login_timeout_ms: u64, doors: Option<Arc<Doors>>) -> Result<Self> {
         let listen = (Ipv4Addr::LOCALHOST, 0);
         let edge_listener = TcpListener::bind(listen).await?;
         let address = edge_listener.local_addr()?;
@@ -341,6 +364,10 @@ impl Network {
         )
         .await?
         .with_local_commands(Arc::new(Builds));
+        let proxy = match doors {
+            Some(doors) => proxy.with_policy(doors),
+            None => proxy,
+        };
         let switches = proxy.switches();
         let listener = tokio::spawn(proxy.serve(edge_listener)).abort_handle();
         let mut client = Peer::new(TcpStream::connect(address).await?)?;
@@ -561,6 +588,43 @@ async fn login_for_a_drained_virtual_host_enters_limbo_without_dialing() -> Resu
     .await?
 }
 
+#[tokio::test]
+async fn a_player_the_new_lobby_refuses_leaves_a_drained_one_for_another_old_one() -> Result {
+    timeout(DEADLINE, async {
+        let doors = Doors {
+            open: watch::Sender::new(true),
+            refused: "new",
+        };
+        let mut network = Network::playing(Some(Arc::new(doors))).await?;
+        let new = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let lobby = |name: &str, endpoint| Backend {
+            routing_group: "hub".into(),
+            connections: Some(0),
+            ..Backend::ready(name, 1, endpoint, 5)
+        };
+        network.directory.replace(Snapshot::new(
+            2,
+            vec![
+                Backend {
+                    draining: true,
+                    ..lobby("source", network.source.local_addr()?)
+                },
+                lobby("target", network.target.local_addr()?),
+                Backend {
+                    release: Some("new".into()),
+                    ..lobby("new", new.local_addr()?)
+                },
+            ],
+        )?)?;
+        let mut destination = Peer::backend(&network.target, 0).await?;
+        network.transfer(&mut destination).await?;
+        network.client.send(actions::chat_ack(1)?).await?;
+        assert_eq!(destination.receive().await?, actions::chat_ack(1)?);
+        Ok(())
+    })
+    .await?
+}
+
 /// Collects the log of this test's thread, which also runs the proxy.
 #[derive(Clone, Default)]
 struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
@@ -641,7 +705,7 @@ async fn a_join_that_takes_too_long_ends_with_a_reason() -> Result {
     let _guard = log.collect();
     timeout(DEADLINE, async {
         // The client never answers the first configuration request.
-        let mut network = Network::entering(1_500).await?;
+        let mut network = Network::entering(1_500, None).await?;
         loop {
             match decode_config(&network.client.receive().await?)? {
                 // The proxy asks whether the client still follows. It does not.

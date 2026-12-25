@@ -257,4 +257,56 @@ mod tests {
         assert_eq!(handle.evacuate(&Snapshot::new(3, vec![])?), 0);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn a_refused_player_may_go_to_an_old_lobby_but_waits_for_an_unavailable_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ProxyError::{Backend as Unavailable, Denied, Full, Restricted};
+
+        let source = backend("a", true, true);
+        let snapshot = Snapshot::new(
+            1,
+            vec![
+                source.clone(),
+                backend("b", false, true),
+                Backend {
+                    release: Some("new".into()),
+                    connections: Some(0),
+                    ..backend("next", false, true)
+                },
+            ],
+        )?;
+        for refusal in [Full, Denied, Restricted("No hub for you".into())] {
+            let handle = SwitchHandle::default();
+            let mut session = handle.register(&Profile::offline("Lobby"))?;
+            let claim = Claim {
+                placement: None,
+                reservation: ReservationId::generate(),
+                target: source.candidate().target(),
+                member: session.member()?,
+                role: Role::Participant,
+                expires_at: atoll_types::Timestamp::now(),
+            };
+            session.confirm(Some(&claim));
+            assert_eq!(handle.evacuate(&snapshot), 1);
+            let mut request = session.requests.try_recv()?;
+            assert!(request.evacuates());
+            let excluded = |request: &Request| {
+                let mut route = RouteRequest::default();
+                request.apply(&mut route);
+                route.excluded
+            };
+            assert_eq!(excluded(&request), ["b"]);
+            let id = request.id;
+            assert!(!request.widen(&Unavailable));
+            assert_eq!(request.id, id);
+            assert!(request.widen(&refusal));
+            // The authority binds an ID to its first attempt.
+            assert_ne!(request.id, id);
+            assert!(excluded(&request).is_empty());
+            // One more attempt, not an endless series.
+            assert!(!request.widen(&refusal));
+        }
+        Ok(())
+    }
 }
