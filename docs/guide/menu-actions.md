@@ -9,7 +9,8 @@ works inside is described in [HUD and menu runtime](../architecture/hud-menu-run
 ## Set it up
 
 1. In Studio, open the content explorer of Kraken CMS and install the pack
-   schemas, the menu and NPC schemas, and the game, kit and network schemas.
+   schemas, the menu, NPC and hologram schemas, and the game, kit and network
+   schemas.
 2. Create a network settings entry. Its `routes` give each destination a
    name: `{"routes": {"arcade": "grp_…"}}`. The group ID is in the group
    list.
