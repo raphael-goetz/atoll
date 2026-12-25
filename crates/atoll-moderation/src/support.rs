@@ -952,13 +952,10 @@ fn check(
         return Err(conflict("This staff member already owns the conversation"));
     }
     if step == Step::Reopen
-        && let Some(newer) = current(tx, network, ticket.player)?
-        && newer.value.id != id
-        && !newer.value.state.ended()
+        && let Some(newer) = newer(tx, network, ticket)?
     {
         return Err(conflict(format!(
-            "The player has a newer open conversation, {}",
-            newer.value.id
+            "The player has a newer open conversation, {newer}"
         )));
     }
     Ok(row)
@@ -977,6 +974,17 @@ pub fn inspect(
 }
 
 /// Change the state or the owner. `expected_revision` makes this a
+// The player's open conversation if it is another one than `ticket`.
+fn newer(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    ticket: &Ticket,
+) -> Result<Option<TicketId>, ApiError> {
+    Ok(current(tx, network, ticket.player)?
+        .filter(|row| row.value.id != ticket.id && !row.value.state.ended())
+        .map(|row| row.value.id))
+}
+
 /// compare-and-set: of two staff who claim at once, one wins.
 pub fn change(
     tx: &mut impl WriteTransaction,
@@ -1217,10 +1225,12 @@ pub fn thread(
         actions,
         messages,
         more: after > 0,
+    let superseded = newer(tx, network, &ticket)?.is_some();
     })
 }
 
 /// Record that staff fetched everything up to `seq`.
+                && !(*a == Action::Reopen && superseded)
 pub fn fetched(
     tx: &mut impl WriteTransaction,
     network: NetworkId,

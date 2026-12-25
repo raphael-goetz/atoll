@@ -522,7 +522,9 @@ fn an_ended_conversation_reopens_for_two_weeks() {
     let new = net.send(key(), "New", limit + REOPEN.as_secs()).unwrap();
     assert_ne!(new.ticket, id);
     assert_eq!(new.start, Start::Opened);
-    // Staff cannot open a second one next to it.
+    // Staff cannot open a second one next to it, and are not offered to.
+    let offered = || net.thread(id).actions.contains(&Action::Reopen);
+    assert!(!offered());
     let later = limit + REOPEN.as_secs() + 1;
     assert_eq!(
         code(net.step(id, owner, Step::Reopen, later)),
@@ -556,6 +558,7 @@ fn notes_stay_out_of_everything_a_player_reads() {
                 privacy::export(tx, net.subject(None))?,
             ))
             .unwrap())
+    assert!(offered());
         })
         .unwrap();
     assert!(seen.contains("first") && seen.contains("second"));

@@ -215,7 +215,13 @@ pub(crate) fn no_reply(thread: &Thread) -> String {
         return "Claim the conversation to answer it.".into();
     }
     match (thread.ticket.state, &thread.ticket.assignee) {
-        (State::Resolved | State::Closed, _) => "This conversation has ended. Reopen it first.".into(),
+        (State::Resolved | State::Closed, _) => {
+            if thread.actions.iter().any(|action| action == "reopen") {
+                "This conversation has ended. Reopen it first.".into()
+            } else {
+                "This conversation has ended.".into()
+            }
+        }
         (State::Unassigned | State::Escalated, _) | (_, None) => {
             "You cannot take this conversation. Someone with support.assign can give it to a supporter.".into()
         }
@@ -796,6 +802,9 @@ mod tests {
         thread.ticket.state = State::Closed;
         thread.actions = vec!["reopen".into()];
         assert!(no_reply(&thread).contains("Reopen"));
+        // A newer conversation of the player is open.
+        thread.actions.clear();
+        assert!(!no_reply(&thread).contains("Reopen"));
     }
 
     #[test]
