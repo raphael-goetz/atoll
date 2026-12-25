@@ -7,12 +7,15 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 25 December
 
-- **NPCs, holograms and dialogues are merged (49)**. A release places non-player characters with a
-  skin from its own pack and floating text in lobbies and match maps. A click opens a dialogue on the
-  client's own dialog screen, in the player's language; a reply can lead on, open a menu, send a game
-  event, move the player or run an operation that the network approved. A game may show and remove
-  such figures in its own match. A check on a running network is still owed, so the roadmap row stays
-  open. [Limits](#other-limits-and-follow-ups).
+- **NPCs, holograms and dialogues (49)**. A release places non-player characters with a skin from its
+  own pack and floating text in lobbies and match maps. A click opens a dialogue on the client's own
+  dialog screen, in the player's language; a reply can lead on, open a menu, send a game event, move
+  the player or run an operation that the network approved. A game may show and remove such figures
+  in its own match. On a running network two bots, one with English and one with German, saw the NPC
+  with its skin and the hologram in their own language and read the dialogue in it. A reply that
+  scales a server group answered "This action is not enabled on this network." before the approval
+  and "Done." after it, and the server started. That closes step 49. A person with a stock client has
+  not looked at an NPC yet. [Limits](#other-limits-and-follow-ups).
 - **A player who is still arriving, and a player who reconnects at once (60)**. `menu.open`,
   `menu.close`, `hud.show` and `hud.clear` answer a conflict with `reason: "arriving"` in its details
   while the player's client still loads the world. Nothing is queued then, and the caller plans again a
@@ -424,7 +427,7 @@ as not started there, but a large part of their code is on main (see
 | Area | In progress | Not started |
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
-| Content creation | | 38 furniture, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | | 38 furniture, 48 scenes and cinematics, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support |
 | Games | | 94 scaffolder |
