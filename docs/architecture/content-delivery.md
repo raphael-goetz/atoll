@@ -158,7 +158,19 @@ reports the release assigned to the lifetime as `content_release` and the
 one a running server verified as `runtime.release`. Routing uses the
 assigned release while a heartbeat is outstanding, so players are not moved
 at a phase change. The proxy also waits up to a second for the next heartbeat
-before it gives up on a server that a player is just entering.
+before it gives up on a lobby that a player is just entering. Game servers get
+no such wait.
+
+During a rollout the proxy moves players off an old lobby to one with another
+release. It compares releases and does not know which one is the target, so a
+player can need one move more than necessary when:
+
+- the new lobby has no current report for a moment, for example just after its
+  first player arrived,
+- an operator drains a lobby that already runs the new release,
+- a new lobby crashes and its players fall back to an old one,
+- the new lobbies are full or refuse the player,
+- the rollout changes the template but not the release.
 
 ## Distro
 

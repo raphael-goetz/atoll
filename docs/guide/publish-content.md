@@ -39,8 +39,9 @@ about eight seconds after the publication, and the old one as `stopped`.
 Connected players move over without a disconnect. They get an offer only if
 the pack changed; new players get it when they join. A player on a replaced
 lobby moves to one that already runs the release, also when another old lobby
-is emptier. Only when the new ones are full does an old lobby take the player,
-who then moves again when that one is replaced. A client keeps a pack it has
+is emptier. An old lobby takes the player when the new ones are full, refuse
+the player or are not ready at that moment. The player then moves again when
+that lobby is replaced. A client keeps a pack it has
 downloaded and does not fetch it again when the player comes back. A release with
 server-side content only, such as messages, needs no pack.
 
