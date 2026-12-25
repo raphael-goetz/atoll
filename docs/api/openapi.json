@@ -63390,7 +63390,117 @@
         "type": "object"
       },
       "moderation.support.summary.Output": {
-        "description": "Case and appeal totals of one network.",
+        "$defs": {
+          "ConversationSummary": {
+            "description": "Totals of the support conversations of one network. Medians and\npercentiles are upper bounds of fixed buckets.",
+            "properties": {
+              "assigned": {
+                "description": "Open conversations with an owner.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ended": {
+                "description": "Resolved and closed conversations that are still stored.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "first_reply": {
+                "$ref": "#/components/schemas/moderation.support.summary.Output/$defs/SupportDurations",
+                "description": "Time to the first staff reply."
+              },
+              "median_first_reply_seconds": {
+                "description": "Median time to the first staff reply, in seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "median_resolution_seconds": {
+                "description": "Median time to the end of a conversation, in seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "oldest_waiting_seconds": {
+                "description": "How long the longest waiting player has waited, in seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "p90_first_reply_seconds": {
+                "description": "90 percent of first replies took at most this many seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "p90_resolution_seconds": {
+                "description": "90 percent of conversations ended within this many seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "resolution": {
+                "$ref": "#/components/schemas/moderation.support.summary.Output/$defs/SupportDurations",
+                "description": "Time from the first message, or a reopening, to the end."
+              },
+              "unassigned": {
+                "description": "Conversations nobody owns, escalated ones included.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "unassigned",
+              "assigned",
+              "ended",
+              "oldest_waiting_seconds",
+              "median_first_reply_seconds",
+              "p90_first_reply_seconds",
+              "median_resolution_seconds",
+              "p90_resolution_seconds",
+              "first_reply",
+              "resolution"
+            ],
+            "type": "object"
+          },
+          "SupportDurations": {
+            "description": "Durations as numbers that can be updated one at a time.",
+            "properties": {
+              "buckets": {
+                "description": "How many fell into each bucket of 1, 5, 15 and 30 minutes, 1, 4 and\n12 hours, 1, 3, 7 and 30 days, and longer.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 12,
+                "minItems": 12,
+                "type": "array"
+              },
+              "count": {
+                "description": "How many were measured.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total_seconds": {
+                "description": "Their sum in seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "count",
+              "total_seconds",
+              "buckets"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Case, appeal and conversation totals of one network.",
         "properties": {
           "appeals_lifted": {
             "description": "Appeals that lifted the sanction.",
@@ -63421,6 +63531,10 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "conversations": {
+            "$ref": "#/components/schemas/moderation.support.summary.Output/$defs/ConversationSummary",
+            "description": "Live support conversations."
           },
           "high_priority": {
             "description": "Unresolved cases at high priority.",
@@ -63491,7 +63605,8 @@
           "oldest_appeal_seconds",
           "appeals_upheld",
           "appeals_reduced",
-          "appeals_lifted"
+          "appeals_lifted",
+          "conversations"
         ],
         "title": "SupportSummary",
         "type": "object"
@@ -80357,6 +80472,2150 @@
           "invite"
         ],
         "title": "SocialReceipt",
+        "type": "object"
+      },
+      "support.assign.Input": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "assignee": {
+            "$ref": "#/components/schemas/support.assign.Input/$defs/AccountId",
+            "description": "Active staff account with support.respond in this network."
+          },
+          "expected_revision": {
+            "description": "The revision you read. A newer one refuses the change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.assign.Input/$defs/TicketId"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision",
+          "assignee"
+        ],
+        "title": "SupportAssignInput",
+        "type": "object"
+      },
+      "support.assign.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SupportState": {
+            "description": "Where a conversation stands.",
+            "oneOf": [
+              {
+                "const": "unassigned",
+                "description": "Nobody owns it.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "A staff member owns it and has not answered yet.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_player",
+                "description": "Staff answered and wait for the player.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_staff",
+                "description": "The player wrote and waits for the owner.",
+                "type": "string"
+              },
+              {
+                "const": "escalated",
+                "description": "Waits for someone who may assign conversations.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Staff consider it solved. The player can still answer.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "Ended.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "What a change left behind.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/support.assign.Output/$defs/AccountId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.assign.Output/$defs/TicketId"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/support.assign.Output/$defs/SupportState"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "state",
+          "assignee"
+        ],
+        "title": "SupportReceipt",
+        "type": "object"
+      },
+      "support.claim.Input": {
+        "$defs": {
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "description": "The revision you read. A newer one refuses the change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.claim.Input/$defs/TicketId"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision"
+        ],
+        "title": "SupportChangeInput",
+        "type": "object"
+      },
+      "support.claim.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SupportState": {
+            "description": "Where a conversation stands.",
+            "oneOf": [
+              {
+                "const": "unassigned",
+                "description": "Nobody owns it.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "A staff member owns it and has not answered yet.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_player",
+                "description": "Staff answered and wait for the player.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_staff",
+                "description": "The player wrote and waits for the owner.",
+                "type": "string"
+              },
+              {
+                "const": "escalated",
+                "description": "Waits for someone who may assign conversations.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Staff consider it solved. The player can still answer.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "Ended.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "What a change left behind.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/support.claim.Output/$defs/AccountId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.claim.Output/$defs/TicketId"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/support.claim.Output/$defs/SupportState"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "state",
+          "assignee"
+        ],
+        "title": "SupportReceipt",
+        "type": "object"
+      },
+      "support.close.Input": {
+        "$defs": {
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "description": "The revision you read. A newer one refuses the change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.close.Input/$defs/TicketId"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision"
+        ],
+        "title": "SupportChangeInput",
+        "type": "object"
+      },
+      "support.close.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SupportState": {
+            "description": "Where a conversation stands.",
+            "oneOf": [
+              {
+                "const": "unassigned",
+                "description": "Nobody owns it.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "A staff member owns it and has not answered yet.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_player",
+                "description": "Staff answered and wait for the player.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_staff",
+                "description": "The player wrote and waits for the owner.",
+                "type": "string"
+              },
+              {
+                "const": "escalated",
+                "description": "Waits for someone who may assign conversations.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Staff consider it solved. The player can still answer.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "Ended.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "What a change left behind.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/support.close.Output/$defs/AccountId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.close.Output/$defs/TicketId"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/support.close.Output/$defs/SupportState"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "state",
+          "assignee"
+        ],
+        "title": "SupportReceipt",
+        "type": "object"
+      },
+      "support.escalate.Input": {
+        "$defs": {
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "description": "The revision you read. A newer one refuses the change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.escalate.Input/$defs/TicketId"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision"
+        ],
+        "title": "SupportChangeInput",
+        "type": "object"
+      },
+      "support.escalate.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SupportState": {
+            "description": "Where a conversation stands.",
+            "oneOf": [
+              {
+                "const": "unassigned",
+                "description": "Nobody owns it.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "A staff member owns it and has not answered yet.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_player",
+                "description": "Staff answered and wait for the player.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_staff",
+                "description": "The player wrote and waits for the owner.",
+                "type": "string"
+              },
+              {
+                "const": "escalated",
+                "description": "Waits for someone who may assign conversations.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Staff consider it solved. The player can still answer.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "Ended.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "What a change left behind.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/support.escalate.Output/$defs/AccountId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.escalate.Output/$defs/TicketId"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/support.escalate.Output/$defs/SupportState"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "state",
+          "assignee"
+        ],
+        "title": "SupportReceipt",
+        "type": "object"
+      },
+      "support.get.Input": {
+        "$defs": {
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "before": {
+            "default": null,
+            "description": "Return messages before this sequence number instead of the newest.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.get.Input/$defs/TicketId"
+          },
+          "limit": {
+            "format": "uint16",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "limit"
+        ],
+        "title": "Lookup",
+        "type": "object"
+      },
+      "support.get.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SupportAction": {
+            "description": "What moves a conversation from one [State] to another.",
+            "oneOf": [
+              {
+                "const": "claim",
+                "description": "Take it yourself.",
+                "type": "string"
+              },
+              {
+                "const": "assign",
+                "description": "Give it to a staff member.",
+                "type": "string"
+              },
+              {
+                "const": "release",
+                "description": "Give it back to the unassigned ones.",
+                "type": "string"
+              },
+              {
+                "const": "wait_player",
+                "description": "Mark that the player has to act.",
+                "type": "string"
+              },
+              {
+                "const": "wait_staff",
+                "description": "Mark that staff have to act.",
+                "type": "string"
+              },
+              {
+                "const": "escalate",
+                "description": "Hand it to those who may assign.",
+                "type": "string"
+              },
+              {
+                "const": "resolve",
+                "description": "Mark it as solved.",
+                "type": "string"
+              },
+              {
+                "const": "close",
+                "description": "End it.",
+                "type": "string"
+              },
+              {
+                "const": "reopen",
+                "description": "Open an ended one again.",
+                "type": "string"
+              },
+              {
+                "const": "reply",
+                "description": "Staff answer the player.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "The player writes.",
+                "type": "string"
+              }
+            ]
+          },
+          "SupportAuthor": {
+            "description": "Who wrote a message.",
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The player.",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "description": "This staff member.",
+                "properties": {
+                  "staff": {
+                    "$ref": "#/components/schemas/support.get.Output/$defs/AccountId"
+                  }
+                },
+                "required": [
+                  "staff"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SupportChange": {
+            "description": "One step in a conversation's history.",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/SupportAction",
+                "description": "What happened."
+              },
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.get.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Owner afterwards."
+              },
+              "at": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/Timestamp",
+                "description": "Commit time."
+              },
+              "by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.get.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Staff member, absent when the player did it."
+              },
+              "to": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/SupportState",
+                "description": "State afterwards."
+              }
+            },
+            "required": [
+              "at",
+              "by",
+              "action",
+              "to",
+              "assignee"
+            ],
+            "type": "object"
+          },
+          "SupportDelivery": {
+            "description": "How far a message has come.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Stored, not shown to the recipient yet.",
+                "type": "string"
+              },
+              {
+                "const": "delivered",
+                "description": "Shown to the player, or fetched by staff.",
+                "type": "string"
+              },
+              {
+                "const": "read",
+                "description": "The player opened the conversation or answered.",
+                "type": "string"
+              }
+            ]
+          },
+          "SupportMessage": {
+            "description": "A message as staff see it.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/Timestamp",
+                "description": "Commit time."
+              },
+              "body": {
+                "description": "Literal text. Render as plain text.",
+                "type": "string"
+              },
+              "delivery": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/SupportDelivery",
+                "description": "How far it has come."
+              },
+              "from": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/SupportAuthor",
+                "description": "Author."
+              },
+              "seq": {
+                "description": "Position in the conversation, without gaps.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "via": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/SupportVia",
+                "description": "How it was sent."
+              }
+            },
+            "required": [
+              "seq",
+              "at",
+              "from",
+              "body",
+              "via",
+              "delivery"
+            ],
+            "type": "object"
+          },
+          "SupportState": {
+            "description": "Where a conversation stands.",
+            "oneOf": [
+              {
+                "const": "unassigned",
+                "description": "Nobody owns it.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "A staff member owns it and has not answered yet.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_player",
+                "description": "Staff answered and wait for the player.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_staff",
+                "description": "The player wrote and waits for the owner.",
+                "type": "string"
+              },
+              {
+                "const": "escalated",
+                "description": "Waits for someone who may assign conversations.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Staff consider it solved. The player can still answer.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "Ended.",
+                "type": "string"
+              }
+            ]
+          },
+          "SupportTicket": {
+            "description": "One conversation as staff see it, without its messages and notes.",
+            "properties": {
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.get.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Owner. An ended conversation keeps its last one."
+              },
+              "ended_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.get.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When it was resolved or closed."
+              },
+              "first_reply_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.get.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "First staff reply."
+              },
+              "history": {
+                "description": "The newest changes, oldest first.",
+                "items": {
+                  "$ref": "#/components/schemas/support.get.Output/$defs/SupportChange"
+                },
+                "type": "array"
+              },
+              "id": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/TicketId",
+                "description": "Stable reference."
+              },
+              "last": {
+                "description": "Sequence number of the newest message.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "opened_at": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/Timestamp",
+                "description": "First message."
+              },
+              "player": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/PlayerRef",
+                "description": "Whose conversation this is."
+              },
+              "player_delivered": {
+                "description": "Everything up to here has reached the player.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "player_read": {
+                "description": "Everything up to here was read by the player.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "revision": {
+                "description": "Increases when the state or the owner changes. Supply it with a change.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "staff_delivered": {
+                "description": "Everything up to here was fetched by staff.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "started_at": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/Timestamp",
+                "description": "First message, or the latest reopening."
+              },
+              "state": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/SupportState",
+                "description": "Where it stands."
+              },
+              "unanswered": {
+                "description": "Player messages since the last staff reply.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "updated_at": {
+                "$ref": "#/components/schemas/support.get.Output/$defs/Timestamp",
+                "description": "Latest message or change."
+              },
+              "waiting_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.get.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Since when the player waits for an answer."
+              }
+            },
+            "required": [
+              "id",
+              "player",
+              "revision",
+              "state",
+              "assignee",
+              "opened_at",
+              "started_at",
+              "updated_at",
+              "first_reply_at",
+              "ended_at",
+              "waiting_since",
+              "last",
+              "unanswered",
+              "player_delivered",
+              "player_read",
+              "staff_delivered",
+              "history"
+            ],
+            "type": "object"
+          },
+          "SupportVia": {
+            "description": "How a message was sent.",
+            "oneOf": [
+              {
+                "const": "game",
+                "description": "The `/support` command.",
+                "type": "string"
+              },
+              {
+                "const": "web",
+                "description": "The web: the player's session or Studio.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A page of a conversation for staff.",
+        "properties": {
+          "actions": {
+            "description": "What you can do with it now.",
+            "items": {
+              "$ref": "#/components/schemas/support.get.Output/$defs/SupportAction"
+            },
+            "type": "array"
+          },
+          "messages": {
+            "description": "Messages in order.",
+            "items": {
+              "$ref": "#/components/schemas/support.get.Output/$defs/SupportMessage"
+            },
+            "type": "array"
+          },
+          "more": {
+            "description": "Whether older messages exist.",
+            "type": "boolean"
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/support.get.Output/$defs/SupportTicket",
+            "description": "The conversation."
+          }
+        },
+        "required": [
+          "ticket",
+          "actions",
+          "messages",
+          "more"
+        ],
+        "title": "SupportThread",
+        "type": "object"
+      },
+      "support.list.Input": {
+        "$defs": {
+          "SupportFilter": {
+            "oneOf": [
+              {
+                "const": "open",
+                "description": "Every conversation that has not ended.",
+                "type": "string"
+              },
+              {
+                "const": "mine",
+                "description": "Open ones you own.",
+                "type": "string"
+              },
+              {
+                "const": "unassigned",
+                "description": "Those nobody owns, escalated ones included.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_staff",
+                "description": "Those in which a player waits for an answer.",
+                "type": "string"
+              },
+              {
+                "const": "ended",
+                "description": "Resolved and closed ones.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "format": "uint16",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "show": {
+            "$ref": "#/components/schemas/support.list.Input/$defs/SupportFilter",
+            "default": "open",
+            "description": "Which conversations to return."
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "title": "Inbox",
+        "type": "object"
+      },
+      "support.list.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SupportAction": {
+            "description": "What moves a conversation from one [State] to another.",
+            "oneOf": [
+              {
+                "const": "claim",
+                "description": "Take it yourself.",
+                "type": "string"
+              },
+              {
+                "const": "assign",
+                "description": "Give it to a staff member.",
+                "type": "string"
+              },
+              {
+                "const": "release",
+                "description": "Give it back to the unassigned ones.",
+                "type": "string"
+              },
+              {
+                "const": "wait_player",
+                "description": "Mark that the player has to act.",
+                "type": "string"
+              },
+              {
+                "const": "wait_staff",
+                "description": "Mark that staff have to act.",
+                "type": "string"
+              },
+              {
+                "const": "escalate",
+                "description": "Hand it to those who may assign.",
+                "type": "string"
+              },
+              {
+                "const": "resolve",
+                "description": "Mark it as solved.",
+                "type": "string"
+              },
+              {
+                "const": "close",
+                "description": "End it.",
+                "type": "string"
+              },
+              {
+                "const": "reopen",
+                "description": "Open an ended one again.",
+                "type": "string"
+              },
+              {
+                "const": "reply",
+                "description": "Staff answer the player.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "The player writes.",
+                "type": "string"
+              }
+            ]
+          },
+          "SupportChange": {
+            "description": "One step in a conversation's history.",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/support.list.Output/$defs/SupportAction",
+                "description": "What happened."
+              },
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.list.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Owner afterwards."
+              },
+              "at": {
+                "$ref": "#/components/schemas/support.list.Output/$defs/Timestamp",
+                "description": "Commit time."
+              },
+              "by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.list.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Staff member, absent when the player did it."
+              },
+              "to": {
+                "$ref": "#/components/schemas/support.list.Output/$defs/SupportState",
+                "description": "State afterwards."
+              }
+            },
+            "required": [
+              "at",
+              "by",
+              "action",
+              "to",
+              "assignee"
+            ],
+            "type": "object"
+          },
+          "SupportState": {
+            "description": "Where a conversation stands.",
+            "oneOf": [
+              {
+                "const": "unassigned",
+                "description": "Nobody owns it.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "A staff member owns it and has not answered yet.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_player",
+                "description": "Staff answered and wait for the player.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_staff",
+                "description": "The player wrote and waits for the owner.",
+                "type": "string"
+              },
+              {
+                "const": "escalated",
+                "description": "Waits for someone who may assign conversations.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Staff consider it solved. The player can still answer.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "Ended.",
+                "type": "string"
+              }
+            ]
+          },
+          "SupportTicket": {
+            "description": "One conversation as staff see it, without its messages and notes.",
+            "properties": {
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.list.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Owner. An ended conversation keeps its last one."
+              },
+              "ended_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When it was resolved or closed."
+              },
+              "first_reply_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "First staff reply."
+              },
+              "history": {
+                "description": "The newest changes, oldest first.",
+                "items": {
+                  "$ref": "#/components/schemas/support.list.Output/$defs/SupportChange"
+                },
+                "type": "array"
+              },
+              "id": {
+                "$ref": "#/components/schemas/support.list.Output/$defs/TicketId",
+                "description": "Stable reference."
+              },
+              "last": {
+                "description": "Sequence number of the newest message.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "opened_at": {
+                "$ref": "#/components/schemas/support.list.Output/$defs/Timestamp",
+                "description": "First message."
+              },
+              "player": {
+                "$ref": "#/components/schemas/support.list.Output/$defs/PlayerRef",
+                "description": "Whose conversation this is."
+              },
+              "player_delivered": {
+                "description": "Everything up to here has reached the player.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "player_read": {
+                "description": "Everything up to here was read by the player.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "revision": {
+                "description": "Increases when the state or the owner changes. Supply it with a change.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "staff_delivered": {
+                "description": "Everything up to here was fetched by staff.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "started_at": {
+                "$ref": "#/components/schemas/support.list.Output/$defs/Timestamp",
+                "description": "First message, or the latest reopening."
+              },
+              "state": {
+                "$ref": "#/components/schemas/support.list.Output/$defs/SupportState",
+                "description": "Where it stands."
+              },
+              "unanswered": {
+                "description": "Player messages since the last staff reply.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "updated_at": {
+                "$ref": "#/components/schemas/support.list.Output/$defs/Timestamp",
+                "description": "Latest message or change."
+              },
+              "waiting_since": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/support.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Since when the player waits for an answer."
+              }
+            },
+            "required": [
+              "id",
+              "player",
+              "revision",
+              "state",
+              "assignee",
+              "opened_at",
+              "started_at",
+              "updated_at",
+              "first_reply_at",
+              "ended_at",
+              "waiting_since",
+              "last",
+              "unanswered",
+              "player_delivered",
+              "player_read",
+              "staff_delivered",
+              "history"
+            ],
+            "type": "object"
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/support.list.Output/$defs/SupportTicket"
+        },
+        "title": "Array_of_SupportTicket",
+        "type": "array"
+      },
+      "support.mine.Input": {
+        "additionalProperties": false,
+        "title": "MineInput",
+        "type": "object"
+      },
+      "support.mine.Output": {
+        "$defs": {
+          "SupportPlayerMessage": {
+            "description": "A message as the player sees it, without the staff member's identity.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/support.mine.Output/$defs/Timestamp",
+                "description": "Commit time."
+              },
+              "body": {
+                "description": "Literal text. Render as plain text.",
+                "type": "string"
+              },
+              "seq": {
+                "description": "Position in the conversation.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "staff": {
+                "description": "Whether staff wrote it. Otherwise it is the player's own.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "seq",
+              "at",
+              "staff",
+              "body"
+            ],
+            "type": "object"
+          },
+          "SupportPlayerState": {
+            "description": "A conversation's state in the words a player needs. It does not say who\nowns the conversation or that it was escalated.",
+            "oneOf": [
+              {
+                "const": "waiting_for_staff",
+                "description": "Staff have to act.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_for_you",
+                "description": "The player has to act.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Staff consider it solved.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "Ended.",
+                "type": "string"
+              }
+            ]
+          },
+          "SupportPlayerTicket": {
+            "description": "The player's own conversation.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/support.mine.Output/$defs/TicketId",
+                "description": "Reference to quote."
+              },
+              "messages": {
+                "description": "The newest messages in order. If older staff replies are unread, the\npage starts at the oldest of them instead.",
+                "items": {
+                  "$ref": "#/components/schemas/support.mine.Output/$defs/SupportPlayerMessage"
+                },
+                "type": "array"
+              },
+              "more": {
+                "description": "Whether newer messages follow. Read again to get them.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/components/schemas/support.mine.Output/$defs/SupportPlayerState",
+                "description": "Where it stands."
+              }
+            },
+            "required": [
+              "id",
+              "state",
+              "messages",
+              "more"
+            ],
+            "type": "object"
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/support.mine.Output/$defs/SupportPlayerTicket"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Nullable_SupportPlayerTicket"
+      },
+      "support.note.add.Input": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "description": "Plain text without line breaks, at most 2000 characters.",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.note.add.Input/$defs/TicketId"
+          },
+          "key": {
+            "$ref": "#/components/schemas/support.note.add.Input/$defs/OperationId",
+            "description": "Chosen by you, new for every note. The same key again changes nothing."
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "body"
+        ],
+        "title": "SupportNoteInput",
+        "type": "object"
+      },
+      "support.note.add.Output": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Receipt of a stored note.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/support.note.add.Output/$defs/TicketId"
+          },
+          "note": {
+            "$ref": "#/components/schemas/support.note.add.Output/$defs/OperationId"
+          }
+        },
+        "required": [
+          "id",
+          "note"
+        ],
+        "title": "SupportNoteReceipt",
+        "type": "object"
+      },
+      "support.note.list.Input": {
+        "$defs": {
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/support.note.list.Input/$defs/TicketId"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "NoteLookup",
+        "type": "object"
+      },
+      "support.note.list.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SupportNote": {
+            "description": "A private staff note. Never part of anything a player reads.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/support.note.list.Output/$defs/Timestamp",
+                "description": "Commit time."
+              },
+              "body": {
+                "description": "Literal text. Render as plain text.",
+                "type": "string"
+              },
+              "by": {
+                "$ref": "#/components/schemas/support.note.list.Output/$defs/AccountId",
+                "description": "Author."
+              },
+              "id": {
+                "$ref": "#/components/schemas/support.note.list.Output/$defs/OperationId",
+                "description": "The key its author chose."
+              }
+            },
+            "required": [
+              "id",
+              "at",
+              "by",
+              "body"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/support.note.list.Output/$defs/SupportNote"
+        },
+        "title": "Array_of_SupportNote",
+        "type": "array"
+      },
+      "support.release.Input": {
+        "$defs": {
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "description": "The revision you read. A newer one refuses the change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.release.Input/$defs/TicketId"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision"
+        ],
+        "title": "SupportChangeInput",
+        "type": "object"
+      },
+      "support.release.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SupportState": {
+            "description": "Where a conversation stands.",
+            "oneOf": [
+              {
+                "const": "unassigned",
+                "description": "Nobody owns it.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "A staff member owns it and has not answered yet.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_player",
+                "description": "Staff answered and wait for the player.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_staff",
+                "description": "The player wrote and waits for the owner.",
+                "type": "string"
+              },
+              {
+                "const": "escalated",
+                "description": "Waits for someone who may assign conversations.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Staff consider it solved. The player can still answer.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "Ended.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "What a change left behind.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/support.release.Output/$defs/AccountId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.release.Output/$defs/TicketId"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/support.release.Output/$defs/SupportState"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "state",
+          "assignee"
+        ],
+        "title": "SupportReceipt",
+        "type": "object"
+      },
+      "support.reopen.Input": {
+        "$defs": {
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "description": "The revision you read. A newer one refuses the change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.reopen.Input/$defs/TicketId"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision"
+        ],
+        "title": "SupportChangeInput",
+        "type": "object"
+      },
+      "support.reopen.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SupportState": {
+            "description": "Where a conversation stands.",
+            "oneOf": [
+              {
+                "const": "unassigned",
+                "description": "Nobody owns it.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "A staff member owns it and has not answered yet.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_player",
+                "description": "Staff answered and wait for the player.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_staff",
+                "description": "The player wrote and waits for the owner.",
+                "type": "string"
+              },
+              {
+                "const": "escalated",
+                "description": "Waits for someone who may assign conversations.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Staff consider it solved. The player can still answer.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "Ended.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "What a change left behind.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/support.reopen.Output/$defs/AccountId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.reopen.Output/$defs/TicketId"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/support.reopen.Output/$defs/SupportState"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "state",
+          "assignee"
+        ],
+        "title": "SupportReceipt",
+        "type": "object"
+      },
+      "support.reply.Input": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "description": "Plain text without line breaks, at most 1024 characters.",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.reply.Input/$defs/TicketId"
+          },
+          "key": {
+            "$ref": "#/components/schemas/support.reply.Input/$defs/OperationId",
+            "description": "Chosen by you, new for every message. The same key again returns the\nfirst result and sends nothing."
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "body"
+        ],
+        "title": "SupportReplyInput",
+        "type": "object"
+      },
+      "support.reply.Output": {
+        "$defs": {
+          "SupportStart": {
+            "description": "What a player's message did to the conversation.",
+            "oneOf": [
+              {
+                "const": "opened",
+                "description": "A new conversation began.",
+                "type": "string"
+              },
+              {
+                "const": "continued",
+                "description": "The open conversation goes on.",
+                "type": "string"
+              },
+              {
+                "const": "reopened",
+                "description": "An ended conversation is open again.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Receipt of a stored message.",
+        "properties": {
+          "seq": {
+            "description": "Its position.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start": {
+            "$ref": "#/components/schemas/support.reply.Output/$defs/SupportStart",
+            "description": "What it did. A repeated send reports `continued`."
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/support.reply.Output/$defs/TicketId",
+            "description": "Conversation it belongs to."
+          }
+        },
+        "required": [
+          "ticket",
+          "seq",
+          "start"
+        ],
+        "title": "SupportSent",
+        "type": "object"
+      },
+      "support.resolve.Input": {
+        "$defs": {
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "description": "The revision you read. A newer one refuses the change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.resolve.Input/$defs/TicketId"
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision"
+        ],
+        "title": "SupportChangeInput",
+        "type": "object"
+      },
+      "support.resolve.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SupportState": {
+            "description": "Where a conversation stands.",
+            "oneOf": [
+              {
+                "const": "unassigned",
+                "description": "Nobody owns it.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "A staff member owns it and has not answered yet.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_player",
+                "description": "Staff answered and wait for the player.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_staff",
+                "description": "The player wrote and waits for the owner.",
+                "type": "string"
+              },
+              {
+                "const": "escalated",
+                "description": "Waits for someone who may assign conversations.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Staff consider it solved. The player can still answer.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "Ended.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "What a change left behind.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/support.resolve.Output/$defs/AccountId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.resolve.Output/$defs/TicketId"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/support.resolve.Output/$defs/SupportState"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "state",
+          "assignee"
+        ],
+        "title": "SupportReceipt",
+        "type": "object"
+      },
+      "support.send.Input": {
+        "$defs": {
+          "OperationId": {
+            "pattern": "^op_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "description": "Plain text without line breaks, at most 512 characters.",
+            "type": "string"
+          },
+          "key": {
+            "$ref": "#/components/schemas/support.send.Input/$defs/OperationId",
+            "description": "Chosen by you, new for every message. The same key again returns the\nfirst result and sends nothing."
+          }
+        },
+        "required": [
+          "key",
+          "body"
+        ],
+        "title": "SupportSendInput",
+        "type": "object"
+      },
+      "support.send.Output": {
+        "$defs": {
+          "SupportStart": {
+            "description": "What a player's message did to the conversation.",
+            "oneOf": [
+              {
+                "const": "opened",
+                "description": "A new conversation began.",
+                "type": "string"
+              },
+              {
+                "const": "continued",
+                "description": "The open conversation goes on.",
+                "type": "string"
+              },
+              {
+                "const": "reopened",
+                "description": "An ended conversation is open again.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Receipt of a stored message.",
+        "properties": {
+          "seq": {
+            "description": "Its position.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start": {
+            "$ref": "#/components/schemas/support.send.Output/$defs/SupportStart",
+            "description": "What it did. A repeated send reports `continued`."
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/support.send.Output/$defs/TicketId",
+            "description": "Conversation it belongs to."
+          }
+        },
+        "required": [
+          "ticket",
+          "seq",
+          "start"
+        ],
+        "title": "SupportSent",
+        "type": "object"
+      },
+      "support.wait.Input": {
+        "$defs": {
+          "SupportWaitFor": {
+            "oneOf": [
+              {
+                "const": "player",
+                "description": "The player has to act.",
+                "type": "string"
+              },
+              {
+                "const": "staff",
+                "description": "Staff have to act.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "description": "The revision you read. A newer one refuses the change.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.wait.Input/$defs/TicketId"
+          },
+          "waiting_for": {
+            "$ref": "#/components/schemas/support.wait.Input/$defs/SupportWaitFor",
+            "description": "Who has to act."
+          }
+        },
+        "required": [
+          "id",
+          "expected_revision",
+          "waiting_for"
+        ],
+        "title": "SupportWaitInput",
+        "type": "object"
+      },
+      "support.wait.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SupportState": {
+            "description": "Where a conversation stands.",
+            "oneOf": [
+              {
+                "const": "unassigned",
+                "description": "Nobody owns it.",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "description": "A staff member owns it and has not answered yet.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_player",
+                "description": "Staff answered and wait for the player.",
+                "type": "string"
+              },
+              {
+                "const": "waiting_staff",
+                "description": "The player wrote and waits for the owner.",
+                "type": "string"
+              },
+              {
+                "const": "escalated",
+                "description": "Waits for someone who may assign conversations.",
+                "type": "string"
+              },
+              {
+                "const": "resolved",
+                "description": "Staff consider it solved. The player can still answer.",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "description": "Ended.",
+                "type": "string"
+              }
+            ]
+          },
+          "TicketId": {
+            "pattern": "^tkt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "What a change left behind.",
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/support.wait.Output/$defs/AccountId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/support.wait.Output/$defs/TicketId"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/support.wait.Output/$defs/SupportState"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "state",
+          "assignee"
+        ],
+        "title": "SupportReceipt",
         "type": "object"
       },
       "system.info.Input": {
@@ -107968,7 +110227,7 @@
     },
     "/v1/operations/moderation.support.summary": {
       "post": {
-        "description": "Returns counts by state, unresolved and resolution ages in seconds, case outcomes and appeal outcomes of the network. Numbers only, no text or identities.",
+        "description": "Returns counts by state, unresolved and resolution ages in seconds, case outcomes and appeal outcomes of the network, and how long support conversations waited for a first reply and for their end. Numbers only, no text or identities.",
         "operationId": "moderation.support.summary",
         "parameters": [
           {
@@ -108041,7 +110300,7 @@
             "session": []
           }
         ],
-        "summary": "Count cases and appeals for the support dashboard",
+        "summary": "Count cases, appeals and support conversations",
         "x-capability": "moderation.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -116210,6 +118469,1810 @@
         "summary": "Update your social preferences and presence visibility",
         "x-capability": "social.write",
         "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.assign": {
+      "post": {
+        "description": "Works on unassigned, owned and escalated conversations. The new owner needs support.respond in this network.",
+        "operationId": "support.assign",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/support.assign.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/support.assign.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Give a support conversation to a staff member",
+        "x-capability": "support.assign",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.claim": {
+      "post": {
+        "description": "Of two staff members who claim at once, one wins. The other gets a conflict that names the winner. An escalated conversation needs support.assign.",
+        "operationId": "support.claim",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/support.claim.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/support.claim.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Take an unassigned support conversation",
+        "x-capability": "support.respond",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.close": {
+      "post": {
+        "description": "Within 14 days the player's next message opens it again, unassigned. It is deleted 180 days after it ended.",
+        "operationId": "support.close",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/support.close.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/support.close.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Close a support conversation",
+        "x-capability": "support.respond",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.escalate": {
+      "post": {
+        "description": "Removes the owner. The owner needs support.respond for this, everyone else support.assign. Only someone with support.assign can take or assign an escalated conversation.",
+        "operationId": "support.escalate",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/support.escalate.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/support.escalate.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Escalate a support conversation",
+        "x-capability": "support.read",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.get": {
+      "post": {
+        "description": "Returns the state, its history and the messages in order. Fetching it from a staff session marks the player's messages as delivered to staff. API tokens, agents and the assistant get every message without its text, which needs a staff session. Staff notes are not included.",
+        "operationId": "support.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/support.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/support.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read one support conversation",
+        "x-capability": "support.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.list": {
+      "post": {
+        "description": "Those with a waiting player come first, the longest wait on top. Returns states and owners, no messages. Subscribe to it to hear about every change.",
+        "operationId": "support.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/support.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/support.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List support conversations",
+        "x-capability": "support.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.mine": {
+      "post": {
+        "description": "Linked players only, including while banned. Returns the state and the newest messages, at most 50, and marks them as read. If older staff replies are unread it starts at the oldest of them and says whether more follow. Never shows staff identities or notes.",
+        "operationId": "support.mine",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/support.mine.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/support.mine.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read your own support conversation",
+        "x-capability": "social.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.note.add": {
+      "post": {
+        "description": "Needs a staff session. Players never see notes. They are stored apart from the messages and no player operation can read them.",
+        "operationId": "support.note.add",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/support.note.add.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/support.note.add.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Add a private staff note to a support conversation",
+        "x-capability": "support.notes",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.note.list": {
+      "post": {
+        "description": "Needs a staff session. Private to staff, oldest first. Never repeat a note to the player.",
+        "operationId": "support.note.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/support.note.list.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/support.note.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read the staff notes of a support conversation",
+        "x-capability": "support.notes",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.release": {
+      "post": {
+        "description": "The conversation becomes unassigned. Only its owner or someone with support.assign can do this.",
+        "operationId": "support.release",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/support.release.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/support.release.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Give a support conversation back",
+        "x-capability": "support.respond",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.reopen": {
+      "post": {
+        "description": "It becomes unassigned. Refused while the player has a newer open conversation.",
+        "operationId": "support.reopen",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/support.reopen.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/support.reopen.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Open an ended support conversation again",
+        "x-capability": "support.respond",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.reply": {
+      "post": {
+        "description": "Needs a staff session: API tokens, agents and the assistant are refused. Only the owner of the conversation can answer. The reply waits until the player is online on any proxy or opens the conversation on the web.",
+        "operationId": "support.reply",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/support.reply.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/support.reply.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Answer the player",
+        "x-capability": "support.respond",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.resolve": {
+      "post": {
+        "description": "Within 14 days the player's next message brings it back to its owner. After that a new one starts.",
+        "operationId": "support.resolve",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/support.resolve.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/support.resolve.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Mark a support conversation as solved",
+        "x-capability": "support.respond",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.send": {
+      "post": {
+        "description": "Linked players only, including while banned. Continues your conversation, opens it again within 14 days after it ended, or starts a new one. One message per 3 seconds, 20 in 10 minutes and 30 without an answer.",
+        "operationId": "support.send",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/support.send.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/support.send.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Write to the network's staff",
+        "x-capability": "social.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.wait": {
+      "post": {
+        "description": "A reply and a player's message set this on their own. Use it when something else decides, for example a check you still have to do.",
+        "operationId": "support.wait",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/support.wait.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/support.wait.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Set who has to act in a support conversation",
+        "x-capability": "support.respond",
+        "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
         "x-version": 1
