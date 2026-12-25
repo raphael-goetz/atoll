@@ -981,3 +981,31 @@ fn a_rescaled_java_element_reaches_the_sides_of_its_block() {
         assert!((max[1] - min[1] - 1.).abs() < 1e-9);
     }
 }
+
+#[test]
+fn with_reduced_motion_the_clip_moves_only_when_pressed() {
+    let start = Timeline {
+        clip: "bob".into(),
+        ..Timeline::default()
+    };
+    let mut timeline = start.clone();
+    timeline.press(true);
+    let pressed = timeline.time_ms;
+    assert!(pressed > 0 && !timeline.playing);
+    for _ in 0..20 {
+        assert!(!timeline.tick(true));
+    }
+    assert_eq!(timeline.time_ms, pressed);
+    timeline.press(true);
+    assert_eq!(timeline.time_ms, 2 * pressed);
+
+    // Without the preference the clock moves a playing clip, and it stops
+    // when the preference is turned on meanwhile.
+    let mut timeline = start;
+    assert!(!timeline.tick(false));
+    timeline.press(false);
+    assert!(timeline.tick(false) && timeline.time_ms > 0);
+    assert!(!timeline.tick(true));
+    timeline.press(false);
+    assert!(!timeline.tick(false));
+}

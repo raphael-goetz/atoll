@@ -12,6 +12,8 @@ mod render;
 mod tests;
 mod viewport;
 
+pub(super) use camera::reduced_motion;
+
 use std::{collections::BTreeMap, rc::Rc};
 
 use atoll_client::Client;

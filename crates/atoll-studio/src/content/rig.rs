@@ -5,6 +5,8 @@ use atoll_model::rig::{Affine, Easing, Motion, Sampler};
 use atoll_ui::{Button, ButtonVariant, Choice, Glyph, Select, Slider, SliderValue, Switch};
 use dioxus::prelude::*;
 
+use crate::maps::reduced_motion;
+
 use super::{
     Shared,
     model::{Loaded, Playhead, Triangle},
@@ -33,6 +35,38 @@ impl Default for Timeline {
             blend: String::new(),
             weight: 50,
         }
+    }
+}
+
+/// Clock step of a playing clip, in milliseconds.
+const TICK_MS: i32 = 50;
+/// How far one press moves the clip when the person asked for less motion.
+const PRESS_MS: i32 = 100;
+
+impl Timeline {
+    /// The primary button. With reduced motion the clip never runs: every
+    /// press shows the next pose.
+    pub(crate) fn press(&mut self, reduced: bool) {
+        if reduced {
+            self.playing = false;
+            self.time_ms = self.time_ms.saturating_add(PRESS_MS);
+        } else {
+            self.playing = !self.playing;
+        }
+    }
+
+    /// The clock. Returns whether the pose changed. The preference can change
+    /// while a clip plays, so it counts here too.
+    #[cfg_attr(
+        not(any(test, target_arch = "wasm32")),
+        allow(dead_code, reason = "the native binary only serves the WASM app")
+    )]
+    pub(crate) fn tick(&mut self, reduced: bool) -> bool {
+        let runs = self.playing && !reduced;
+        if runs {
+            self.time_ms = self.time_ms.saturating_add(TICK_MS);
+        }
+        runs
     }
 }
 
@@ -174,12 +208,19 @@ pub(crate) fn TimelineControls(loaded: Shared<Loaded>, timeline: Signal<Timeline
     #[cfg(target_arch = "wasm32")]
     use_future(move || async move {
         loop {
-            gloo_timers::future::TimeoutFuture::new(50).await;
-            if timeline.peek().playing {
-                timeline.write().time_ms += 50;
+            gloo_timers::future::TimeoutFuture::new(TICK_MS as u32).await;
+            let mut next = timeline.peek().clone();
+            if next.tick(reduced_motion()) {
+                timeline.set(next);
             }
         }
     });
+    let reduced = reduced_motion();
+    let (label, icon) = match (reduced, state.playing) {
+        (true, _) => ("Next step", Glyph::ArrowRight),
+        (false, true) => ("Pause", Glyph::Pause),
+        (false, false) => ("Play", Glyph::Play),
+    };
     rsx! {
         section { class: "ce-timeline", aria_label: "Animation timeline",
             h3 { "Timeline" }
@@ -189,12 +230,14 @@ pub(crate) fn TimelineControls(loaded: Shared<Loaded>, timeline: Signal<Timeline
             div { class: "ui-row",
                 Select { id: "ce-clip", label: "Clip", value: state.clip.clone(), options,
                     on_select: move |name: String| { let mut t = timeline.write(); t.clip = name; t.time_ms = 0; } }
-                Button { label: if state.playing { "Pause" } else { "Play" },
-                    icon: if state.playing { Glyph::Pause } else { Glyph::Play },
+                Button { id: "ce-play", label, icon,
                     variant: ButtonVariant::Primary, disabled: state.clip.is_empty(),
-                    on_press: move |_| { let mut t = timeline.write(); t.playing = !t.playing; } }
+                    on_press: move |_| timeline.write().press(reduced_motion()) }
                 Switch { id: "ce-loop", label: "Loop", checked: state.looping,
                     on_toggle: move |on: bool| timeline.write().looping = on }
+            }
+            if reduced {
+                p { class: "ui-field-help", "Your system asks for less motion, so the clip moves only when you press Next step or drag the time." }
             }
             Slider { id: "ce-scrub", label: "Time (ms)", min: 0, max: length.max(1), step: 10,
                 disabled: state.clip.is_empty(),
