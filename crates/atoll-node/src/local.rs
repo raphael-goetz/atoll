@@ -341,15 +341,19 @@ impl Processes {
         }
         for work in assignments.iter().filter(begun) {
             let directory = self.directory(work);
+            let record = directory.join("launch.json");
+            if !record.try_exists()? {
+                // Removed while the backup read the folder.
+                fs::create_dir_all(&directory)?;
+                publish(&record, &launch(work, std::env::current_exe()?, config))?;
+            }
             if let Some(status) = monitor::status(&directory)? {
                 if status.exit.is_some() && work.assignment.intent == Intent::Run {
                     monitor::lost(&directory, status)?;
                 }
                 continue;
             }
-            fs::create_dir_all(&directory)?;
             let launch = launch(work, std::env::current_exe()?, config);
-            publish(&directory.join("launch.json"), &launch)?;
             monitor::lost(&directory, Status::new(&launch))?;
         }
         if settled {
@@ -621,6 +625,11 @@ mod tests {
 
         processes.restored = true;
         fs::write(processes.root.join(RESTORED), "backup")?;
+        // A prune can remove the launch record while the backup reads.
+        for work in &assignments {
+            fs::remove_file(processes.directory(work).join("launch.json"))?;
+            assert!(processes.status(work).is_err());
+        }
         processes.reconcile(&assignments, &config)?;
         assert_eq!(
             exit(&processes, &running)?.as_deref(),
