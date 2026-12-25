@@ -600,7 +600,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         .read()
         .as_ref()
         .and_then(|status| status.as_ref().ok().and_then(usage_view));
-    let mut run = move |text: String, mut input: Value| {
+    let mut run = move |text: String, scope: String, mut input: Value| {
         // The answer to a turn and the result of an apply both move the flow.
         // Running them at once would mix two proposals.
         if pending() || applying() {
@@ -621,7 +621,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         input["turn_id"] = json!(id);
         turn.set(Some((id, sender.clone())));
         running.set(Some(AssistantRun {
-            scope: scope_view(&input),
+            scope,
             step: step_view(&Value::Null, verifying),
             cancelling: false,
         }));
@@ -690,11 +690,14 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
             }
         }
         prompt.set(String::new());
-        run(text, input);
+        run(text, scope_view(&input), input);
     };
     let check = move |(id, name): (String, String)| {
+        // The host finds the environment through the draft.
+        let scope = scope_view(&json!({"mode": "verify", "environment": environment()}));
         run(
             format!("Check {name}"),
+            format!("{scope} · {name}"),
             json!({"mode": "verify", "draft_id": id}),
         );
     };

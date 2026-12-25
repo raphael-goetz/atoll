@@ -513,7 +513,8 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
 
 A caller that gives a turn its own `turn_id` can follow and cancel it. Studio
 does: it shows whether Tern asks the provider, checks the answer or prepares
-the plan, with the mode, kind and environment the request was sent with, and
+the plan, with the mode, kind and environment the request was sent with, for
+a check also the name of the draft, and
 a **Cancel** button. A cancelled turn returns no proposal and no plan, so
 nothing can be staged from it. If the provider had the request already, its
 reservation stays charged and counts under `uncertain_micros`, the same rule

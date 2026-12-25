@@ -1605,6 +1605,9 @@ async fn the_drawer_checks_a_draft_and_leaves_it_alone() {
     settle(&mut dom, "the open drafts", |html| html.contains("Blades")).await;
     interact(&mut dom, "tern-draft", opened["draft_id"].as_str());
     interact(&mut dom, "tern-check", None);
+    // Before the host was asked: the page says what it checks.
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("Verify · dev · Blades"), "{html}");
     let html = settle(&mut dom, "the findings", |html| {
         html.contains("problem in Blades") || html.contains("problems in Blades")
     })
