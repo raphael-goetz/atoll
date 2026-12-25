@@ -179,9 +179,11 @@ impl Instance {
             && transition.generation == a.generation
             && transition.node_id == a.node_id
             && transition.phase == self.phase
-            // A server that gets its first player or loses its last changes
-            // its phase, but keeps taking players. The sample that found it
-            // ready stays true until the next one, which follows at once.
+            // Within one generation, a server becomes ready once and then only
+            // changes between ready and allocated, with its first and last
+            // player. It takes players throughout. A sample in which it was
+            // ready therefore counts until the next one or the end of its
+            // lease, also if control acknowledged the server only afterwards.
             && (at >= transition.at
                 || (matches!(self.phase, Phase::Ready | Phase::Allocated) && health.ready))
             && !self.phase.terminal()
@@ -678,6 +680,8 @@ mod tests {
         };
         // The next heartbeat has not arrived yet.
         assert!(enter(Phase::Allocated, true));
+        // Its last player left, or control has only now acknowledged the start.
+        assert!(!enter(Phase::Starting, true));
         assert!(enter(Phase::Ready, true));
         // An older sample never proves a server that was not ready in it.
         assert!(!enter(Phase::Ready, false));
