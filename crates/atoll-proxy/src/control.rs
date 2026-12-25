@@ -17,7 +17,10 @@ use atoll_types::{
     players::{PlayerRef, SessionEpoch},
     social::{MoveOutcome, MoveRequest, MoveTarget},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::timeout,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -572,6 +575,39 @@ impl SwitchHandle {
                 "Switch unavailable"
             },
         )
+    }
+
+    /// Register a new login. A player whose client reconnects at once can be
+    /// faster than the end of their own old session, so wait `patience` for
+    /// it. One profile never has two sessions.
+    pub(crate) async fn admit(
+        &self,
+        profile: &Profile,
+        patience: Duration,
+    ) -> Result<Registration, ProxyError> {
+        let admitted = async {
+            loop {
+                let ending = self
+                    .sessions()
+                    .active
+                    .get(&profile.id)
+                    .map(|entry| entry.fence.subscribe());
+                if let Some(mut ending) = ending {
+                    // The channel closes when the old session unregisters.
+                    while ending.changed().await.is_ok() {}
+                }
+                match self.register(profile) {
+                    // Another login of this profile was faster.
+                    Err(_) if !self.sessions().draining => {}
+                    result => return result,
+                }
+            }
+        };
+        timeout(patience, admitted).await.unwrap_or_else(|_| {
+            Err(ProxyError::Refused(
+                "Your previous connection is still open. Wait a moment and reconnect.".into(),
+            ))
+        })
     }
 
     pub(crate) fn register(&self, profile: &Profile) -> Result<Registration, ProxyError> {

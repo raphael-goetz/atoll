@@ -424,7 +424,7 @@ impl Proxy {
         };
         let prepared = async {
             self.check_authority().await?;
-            let mut registration = self.switches.register(&profile)?;
+            let mut registration = self.switches.admit(&profile, self.patience()).await?;
             if let Some(edge) = &self.sanctions {
                 let transfer = matches!(intent, Intent::Transfer(_));
                 // No cookie is requested or trusted before online proof.
