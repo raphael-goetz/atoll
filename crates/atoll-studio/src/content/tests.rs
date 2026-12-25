@@ -485,6 +485,14 @@ fn marked(change: impl Fn(&mut Value)) -> Loaded {
 /// Colors in the four quarters of a frame that looks straight at one side,
 /// and the shade of that side.
 fn quarters(model: &Loaded, side: &str) -> ([[u8; 4]; 4], f64) {
+    quarters_of(model, model.triangles(Motion::Rest).unwrap(), side)
+}
+
+fn quarters_of(
+    model: &Loaded,
+    mut triangles: Vec<super::model::Triangle>,
+    side: &str,
+) -> ([[u8; 4]; 4], f64) {
     // North is -Z and east is +X. The upper edge of the picture is up, north
     // when seen from above and south when seen from below.
     let (yaw, pitch, axis, plane) = match side {
@@ -502,7 +510,6 @@ fn quarters(model: &Loaded, side: &str) -> ([[u8; 4]; 4], f64) {
         target: [0., 0.5, 0.],
         fov: 40.,
     };
-    let mut triangles = model.triangles(Motion::Rest).unwrap();
     if model.is_java() {
         // A Java block spans 0 to 16. Look at its center as well.
         for point in triangles.iter_mut().flat_map(|t| &mut t.positions) {
@@ -670,8 +677,10 @@ fn every_side_of_a_java_model_shows_its_own_texture_upright_and_not_mirrored() {
         (java(json!({"parent": "minecraft:block/cube"})), upright),
         (full(json!({})), upright),
         (full(json!({"rotation": 90})), [3, 0, 1, 2]),
+        (full(json!({"rotation": 180})), [2, 3, 0, 1]),
         (full(json!({"rotation": 270})), [1, 2, 3, 0]),
         (full(json!({"uv": [16, 0, 0, 16]})), [1, 0, 3, 2]),
+        (full(json!({"uv": [0, 16, 16, 0]})), [3, 2, 1, 0]),
     ] {
         for side in SIDES {
             expect(&model, side, order);
@@ -924,6 +933,50 @@ fn a_rescaled_element_reaches_the_sides_of_its_block_again() {
         let (min, max) = bounds(&model.triangles(Motion::Rest).unwrap());
         for axis in [0, 2] {
             assert!((min[axis] + half).abs() < 1e-9 && (max[axis] - half).abs() < 1e-9);
+        }
+        assert!((max[1] - min[1] - 1.).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn a_turned_java_block_shows_the_right_side_the_right_way_up() {
+    let model = java(json!({"parent": "minecraft:block/cube"}));
+    // Seen side, the side of the model that is there and its quarters from
+    // the top left, clockwise.
+    let cases: [((u8, u8), &str, &str, [usize; 4]); 7] = [
+        ((0, 1), "east", "north", [0, 1, 2, 3]),
+        ((0, 1), "south", "east", [0, 1, 2, 3]),
+        // The top turns clockwise with the block, seen from above.
+        ((0, 1), "up", "up", [3, 0, 1, 2]),
+        ((1, 0), "down", "north", [2, 3, 0, 1]),
+        ((1, 0), "south", "down", [0, 1, 2, 3]),
+        ((1, 0), "north", "up", [2, 3, 0, 1]),
+        // Seen from the east, up went to the north, on the right.
+        ((1, 0), "east", "east", [3, 0, 1, 2]),
+    ];
+    for (turns, seen_from, source, order) in cases {
+        let mut triangles = model.triangles(Motion::Rest).unwrap();
+        super::block::turn(&model, &mut triangles, turns);
+        let (seen, light) = quarters_of(&model, triangles, seen_from);
+        let index = SIDES.iter().position(|s| *s == source).unwrap();
+        let expected = order.map(|quarter| {
+            let [r, g, b, a] = mark(index, quarter);
+            let lit = |c: u8| (f64::from(c) * light).round() as u8;
+            [lit(r), lit(g), lit(b), a]
+        });
+        assert_eq!(seen, expected, "{turns:?} seen from {seen_from}");
+    }
+}
+
+#[test]
+fn a_rescaled_java_element_reaches_the_sides_of_its_block() {
+    for (rescale, half) in [(false, 0.5 * 0.5_f64.sqrt()), (true, 0.5)] {
+        let model = java(json!({"elements": [{"from": [0, 0, 8], "to": [16, 16, 8],
+            "rotation": {"origin": [8, 8, 8], "axis": "y", "angle": 45, "rescale": rescale},
+            "faces": {"south": {"texture": "#south"}}}]}));
+        let (min, max) = bounds(&model.triangles(Motion::Rest).unwrap());
+        for axis in [0, 2] {
+            assert!((min[axis] - 0.5 + half).abs() < 1e-9 && (max[axis] - 0.5 - half).abs() < 1e-9);
         }
         assert!((max[1] - min[1] - 1.).abs() < 1e-9);
     }
