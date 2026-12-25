@@ -187,6 +187,10 @@ One map or server template holds at most 128 NPCs and holograms, counted over
 all entries of a release. All places of a release together hold at most 1024.
 Validation refuses a release with more.
 
+The whole text of a hologram, and the name of an NPC, take at most 4 KiB as
+the client gets them. For a hologram each line counts in its longest language.
+Formatting counts as well: a gradient takes about 28 bytes for each letter.
+
 All schemas reuse [viewer bindings, required locales and packaged fallback
 text](kraken-presentations.md). Titles, names and labels fit one line of
 64 UTF-16 units and 270 estimated pixels. Dialogue uses the message budget.

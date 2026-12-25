@@ -403,6 +403,7 @@ new release replaces the server, so nothing of an old release can be clicked.
 | NPCs and holograms per map or template, over a release | 128 |
 | Places of all NPCs and holograms of a release | 1024 |
 | Lines per hologram, units per line | 16, 256 |
+| Text of a hologram or nameplate, encoded for the client | 4 KiB |
 | Dialogue nodes, replies per node | 64, 8 |
 | Nodes from the opening to an end, for a placed NPC | 16 |
 | View range in blocks | 4 to 128 |
