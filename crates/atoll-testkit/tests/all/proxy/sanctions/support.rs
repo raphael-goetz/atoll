@@ -347,3 +347,41 @@ async fn a_lost_control_plane_loses_and_repeats_nothing() -> Result {
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_nobody_answers_hears_why_the_next_message_is_refused() -> Result {
+    forwarded(async |server, key| {
+        let dir = tempfile::tempdir()?;
+        let (control, [config]) = Control::start::<1>(dir.path()).await?;
+        let desk = Desk::new(&control, config.network);
+        let edge = Gateway::start(config, &key, vec![route("lobby", server)]).await?;
+        let mut bot = edge.connect("Visitor").await?;
+        let (player, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+        // Thirty messages over half an hour, slow enough for every other limit.
+        for minute in (1..=30).rev() {
+            let at = Timestamp::now()
+                .checked_sub(Duration::from_secs(minute * 60))
+                .ok_or("time")?;
+            let key = OperationId::generate();
+            control.store.write(|tx| {
+                let via = support::Via::Game;
+                support::send(tx, desk.network, player, key, "Hello?", via, at)?;
+                Ok(())
+            })?;
+        }
+        bot.command("/support Anyone?").await?;
+        until(&mut bot, "You wrote 30 messages without an answer").await?;
+        let id = desk.only()?;
+        assert_eq!(desk.thread(id)?.messages.len(), 30);
+        desk.step(id, Step::Claim)?;
+        desk.reply(id, "Here now")?;
+        until(&mut bot, "Here now").await?;
+        bot.command("/support Thank you").await?;
+        until(&mut bot, "Your message was sent to the staff").await?;
+        bot.disconnect().await?;
+        edge.stop().await;
+        control.stop().await?;
+        Ok(())
+    })
+    .await
+}
