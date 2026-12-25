@@ -81,7 +81,7 @@ impl Desk {
 
     /// Wait until every reply is acknowledged.
     async fn delivered(&self, id: TicketId) -> Result<Vec<StaffMessage>> {
-        Ok(timeout(WAIT, async {
+        timeout(WAIT, async {
             loop {
                 let messages = self.thread(id)?.messages;
                 let open =
@@ -92,7 +92,7 @@ impl Desk {
                 sleep(Duration::from_millis(20)).await;
             }
         })
-        .await??)
+        .await?
     }
 }
 
@@ -113,7 +113,8 @@ async fn until(bot: &mut Bot, expected: &str) -> Result<Vec<String>> {
         },
         WAIT,
     )
-    .await?;
+    .await
+    .map_err(|error| format!("waiting for {expected:?} after {lines:?}: {error}"))?;
     Ok(lines)
 }
 
@@ -174,13 +175,7 @@ async fn support_reaches_a_muted_player_across_transfers_and_absence() -> Result
     // Replies to a player who left wait, and arrive on another proxy.
     desk.delivered(id).await?;
     let uuid = bot.uuid();
-    bot.disconnect().await?;
-    timeout(WAIT, async {
-        while edge.switches.identity(uuid).is_some() {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
+    left(&edge, bot).await?;
     desk.reply(id, "Found one")?;
     desk.note(id, "NOTE two")?;
     desk.reply(id, "Found two")?;
@@ -209,6 +204,8 @@ async fn support_reaches_a_muted_player_across_transfers_and_absence() -> Result
     })
     .await??;
     desk.step(id, Step::Close)?;
+    // The player's last message can still be too recent for another one.
+    sleep(support::SPACING).await;
     bot.command("/support It is back").await?;
     until(&mut bot, "Your conversation is open again").await?;
     let messages = desk.thread(id)?.messages;
@@ -262,6 +259,18 @@ async fn support_reaches_a_muted_player_across_transfers_and_absence() -> Result
     edge.stop().await;
     away.stop().await;
     control.stop().await?;
+    Ok(())
+}
+
+async fn left(edge: &Gateway, bot: Bot) -> Result {
+    let uuid = bot.uuid();
+    bot.disconnect().await?;
+    timeout(WAIT, async {
+        while edge.switches.identity(uuid).is_some() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
     Ok(())
 }
 
