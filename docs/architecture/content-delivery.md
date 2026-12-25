@@ -157,7 +157,8 @@ The instance status (`instance.list`, and so the CLI, MCP and Studio)
 reports the release assigned to the lifetime as `content_release` and the
 one a running server verified as `runtime.release`. Routing uses the
 assigned release while a heartbeat is outstanding, so players are not moved
-at a phase change.
+at a phase change. The proxy also waits up to a second for the next heartbeat
+before it gives up on a server that a player is just entering.
 
 ## Distro
 

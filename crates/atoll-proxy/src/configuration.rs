@@ -175,7 +175,7 @@ impl Client {
         loop {
             let waiting = self.packs.as_deref().is_some_and(Viewer::waiting);
             if !waiting && let Some(packet) = finish.take() {
-                if !server.current() {
+                if !server.current().await {
                     return Err(ProxyError::Backend);
                 }
                 gate.verify().await?;
@@ -202,7 +202,7 @@ impl Client {
                         match self.state.observe(&packet, false)? {
                             ClientPacket::Finish => return Err(WireError::Invalid("early configuration acknowledgement").into()),
                             ClientPacket::PackResponse { uuid, status } => {
-                                if waiting && !server.current() {
+                                if waiting && !server.current().await {
                                     return Err(ProxyError::Backend);
                                 }
                                 self.pack_response(uuid, status, None, false).await?;
@@ -232,7 +232,7 @@ impl Client {
                 _ if finish.is_some() => return Err(ProxyError::Backend),
                 BackendPacket::KnownPacks => exchange.ask()?,
                 BackendPacket::Finish => {
-                    if !server.current() || exchange.outstanding || exchange.early.is_some() {
+                    if !server.current().await || exchange.outstanding || exchange.early.is_some() {
                         return Err(ProxyError::Backend);
                     }
                     // Keep the entire precomputed registry tail intact while
@@ -258,7 +258,7 @@ impl Client {
         // Once Finish has been sent the client will be in play after its ACK,
         // even if the backend goes away before reading that ACK.
         let ack = self.finish(Some(server)).await?;
-        if !server.current() {
+        if !server.current().await {
             return Err(ProxyError::Backend);
         }
         gate.verify().await?;
@@ -302,7 +302,7 @@ impl Client {
                 }
             }
         };
-        if !server.current() {
+        if !server.current().await {
             return Err(ProxyError::Backend);
         }
         if let Some(session) = self.state.chat_session() {

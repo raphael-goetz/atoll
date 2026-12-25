@@ -359,9 +359,11 @@ impl Proxy {
             .packs
             .as_ref()
             .map_or(Duration::ZERO, |packs| packs.timeout);
-        let session = tokio::time::timeout_at(started + limit + extra, configure)
+        let deadline = started + limit + extra;
+        let mut session = tokio::time::timeout_at(deadline, configure)
             .await
             .map_err(|_| ProxyError::Timeout)??;
+        session.begin(deadline).await?;
         self.online.fetch_add(1, Relaxed);
         let _online = Online(&self.online);
         self.metrics.joined(started.elapsed());

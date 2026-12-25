@@ -18,7 +18,7 @@ use atoll_wire::{
 };
 use tokio::{
     sync::mpsc,
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use uuid::Uuid;
 
@@ -27,7 +27,7 @@ use crate::{
     configuration::Client,
     control::{Registration, Request},
     packs::{self, Viewer},
-    placement::{ATTEMPTS, Target},
+    placement::{ATTEMPTS, PAUSE, RECHECK, Target},
     revoked,
     routing::Attempt,
     transport::Peer,
@@ -139,20 +139,36 @@ impl<'a> Session<'a> {
         session
             .play
             .join_chat(&session.registration, &session.profile)?;
-        match session
-            .play
-            .enter(&mut session.registration, &session.host)
-            .await
-        {
-            Err(ProxyError::Backend) => session.recover(true).await?,
-            Ok(()) => session.confirm(),
-            Err(error) => return Err(error),
-        }
         Ok(session)
+    }
+
+    /// Bring the player into the first world, or into a fallback.
+    pub(super) async fn begin(&mut self, deadline: Instant) -> Result<(), ProxyError> {
+        let entered = timeout_at(deadline, async {
+            match self.play.enter(&mut self.registration, &self.host).await {
+                Err(ProxyError::Backend) => self.recover(true).await,
+                Ok(()) => {
+                    self.confirm();
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        })
+        .await
+        .unwrap_or(Err(ProxyError::Timeout));
+        if let Err(error) = &entered {
+            self.play.farewell(error).await;
+        }
+        entered
     }
 
     pub(super) async fn run(mut self) -> Result<(), ProxyError> {
         let result = self.monitored().await;
+        if let Err(error) = &result
+            && !self.migrating
+        {
+            self.play.farewell(error).await;
+        }
         if self.migrating {
             // Closing both TCP halves immediately can reset a client still
             // acknowledging chunks before it reads Transfer or Disconnect.
@@ -728,6 +744,30 @@ impl<'a> Session<'a> {
 }
 
 impl Play<'_> {
+    /// Say why the proxy ends this connection, so that a player never sees it
+    /// just close and the log has a reason. Best effort: the client may be gone.
+    async fn farewell(&mut self, error: &ProxyError) {
+        // The client left, or whoever denied access has sent the reason.
+        if matches!(
+            error,
+            ProxyError::Io(_) | ProxyError::Wire(WireError::Io(_)) | ProxyError::Denied
+        ) {
+            return;
+        }
+        tracing::warn!(%error, "Proxy ends a player's connection");
+        let german = self.client.state.locale().starts_with("de_");
+        let reason = match error {
+            ProxyError::Restricted(reason) => reason.as_str(),
+            _ if german => "Die Verbindung zum Server ist abgebrochen. Bitte verbinde dich erneut.",
+            _ => "The connection to the server was interrupted. Reconnect to continue.",
+        };
+        let _ = timeout(Duration::from_millis(250), async {
+            self.client.link.before_disconnect().await?;
+            self.disconnect(reason).await
+        })
+        .await;
+    }
+
     fn departing(&mut self) {
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.departing();
@@ -811,13 +851,19 @@ impl Play<'_> {
                     .await?
                     .map_err(|_| ProxyError::Backend)?;
             }
-            self.target.check().await?;
+            let epoch = registration.member()?.epoch;
+            let deadline = Instant::now() + PAUSE;
+            loop {
+                self.target.check().await?;
+                let server = self.target.server.as_ref().ok_or(ProxyError::Backend)?;
+                // The authority reads the same directory, in its own
+                // transaction. Repeating a confirmation has no effect.
+                match server.assignment.seat.confirm(epoch).await {
+                    Err(_) if Instant::now() < deadline => sleep(RECHECK).await,
+                    result => break result?,
+                }
+            }
             let server = self.target.server.as_mut().ok_or(ProxyError::Backend)?;
-            server
-                .assignment
-                .seat
-                .confirm(registration.member()?.epoch)
-                .await?;
             if let Some(proof) = proof {
                 proof.commit().await.map_err(|_| ProxyError::Backend)?;
             }

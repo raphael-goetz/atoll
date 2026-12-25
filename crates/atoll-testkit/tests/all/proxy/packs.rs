@@ -433,6 +433,61 @@ async fn required_failures_and_silence_never_reach_the_world() -> Result {
     .await
 }
 
+// A managed server changes its phase when the first player connects. Until its
+// next heartbeat the directory shows it as not ready, which can be the moment
+// in which a slow client has loaded the pack.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_destination_between_two_reports_keeps_the_player_who_loaded_its_pack() -> Result {
+    forwarded(async |first, key| {
+        let root = tempfile::tempdir()?;
+        let second = forwarded_engine(
+            &root.path().join("second"),
+            &key,
+            Ipv4Addr::LOCALHOST.into(),
+        )
+        .await?;
+        let store = Store::open(root.path().join("catalog"))?;
+        let a = publish_base(&store, true)?;
+        let b = publish(&store, true, "updated", None)?;
+        let view = |ready| {
+            vec![
+                backend("first", first, a),
+                Backend {
+                    ready,
+                    ..backend("second", &second, b)
+                },
+            ]
+        };
+        let (edge, mut directory, _) =
+            serve(key, &store, view(true), Default::default(), WAIT).await?;
+        let options = script("Patient", vec![vec![Status::Loaded], vec![]]);
+        let mut bot = Bot::connect(edge.addr, options).await?;
+        let old = push(&mut bot, false).await?;
+        // Both lobbies are equal. Start on the first one.
+        if first.online_players().is_empty() {
+            return Err("the player started on the other server".into());
+        }
+        gate(first, &bot, |g| g.base_usable(a)).await?;
+        let id = bot.uuid();
+        let (moved, watched) =
+            tokio::join!(timeout(WAIT, edge.switches.switch(id, "second")), async {
+                pop(&mut bot, false, old.uuid).await?;
+                let next = push(&mut bot, false).await?;
+                directory.replace(Snapshot::new(2, view(false))?)?;
+                bot.respond_pack(next.uuid, Status::Loaded).await?;
+                sleep(Duration::from_millis(300)).await;
+                directory.replace(Snapshot::new(3, view(true))?)?;
+                switched(&mut bot, &second).await
+            });
+        moved??;
+        watched?;
+        assert!(first.online_players().is_empty());
+        bot.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn switches_preserve_the_base_and_replace_only_the_changed_suffix() -> Result {
     forwarded(async |first, key| {

@@ -41,35 +41,54 @@ pub(super) struct Assignment<'a> {
     request: RouteRequest,
 }
 
+/// How a held seat stands in the newest directory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Standing {
+    /// The destination takes this player.
+    Current,
+    /// The same process lifetime, momentarily not ready. A server changes its
+    /// lifecycle phase when its first player connects, and until its next
+    /// heartbeat the directory has no matching observation of it.
+    Paused,
+    /// Expired, replaced, closed or no longer allowed.
+    Gone,
+}
+
 impl Assignment<'_> {
     /// Recheck eligibility against the latest policy and generation at every
     /// forwarding barrier. A check of an existing hold is not a new allocation.
-    pub(super) fn current(&self) -> bool {
+    pub(super) fn standing(&self) -> Standing {
         if self.seat.expired() {
-            return false;
+            return Standing::Gone;
         }
         let old = &self.backend;
         let view = self.proxy.directory.snapshot();
-        view.backends().iter().any(|b| {
-            if b.replica != old.replica
-                || b.generation != old.generation
-                || b.endpoint != old.endpoint
-                || b.group != old.group
-                || b.instance != old.instance
-                || b.routing_group != old.routing_group
-                || b.lobby != old.lobby
-                || b.release != old.release
-                || b.phase != old.phase
-                || b.includes_local != old.includes_local
-                || b.hosted != old.hosted
+        let same = view.backends().iter().find(|b| {
+            b.replica == old.replica
+                && b.generation == old.generation
+                && b.endpoint == old.endpoint
+                && b.group == old.group
+                && b.instance == old.instance
+                && b.routing_group == old.routing_group
+                && b.lobby == old.lobby
+                && b.release == old.release
+                && b.phase == old.phase
+                && b.includes_local == old.includes_local
+                && b.hosted == old.hosted
+        });
+        // A heartbeat can count this reservation's own connection during
+        // world load. It cannot grant an extra seat or prove our arrival.
+        match same {
+            Some(b)
+                if view
+                    .policy
+                    .allows_held(&self.request, &b.candidate(), now()) =>
             {
-                return false;
+                Standing::Current
             }
-            // A heartbeat can count this reservation's own connection during
-            // world load. It cannot grant an extra seat or prove our arrival.
-            view.policy
-                .allows_held(&self.request, &b.candidate(), now())
-        })
+            Some(b) if !b.ready && !b.draining && !b.failed && !b.blocked => Standing::Paused,
+            _ => Standing::Gone,
+        }
     }
 }
 
