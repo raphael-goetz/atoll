@@ -266,12 +266,17 @@ where
         Ok(preview)
     }
 
-    fn apply(&self, ctx: &Context, _: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
-        ctx.service::<Decision<I::Output>>()?
+    fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
+        let output = ctx
+            .service::<Decision<I::Output>>()?
             .0
             .get()
             .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Missing control decision"))?
-            .commit(tx)
+            .commit(tx)?;
+        if Self::NAME == crate::environments::CREATE {
+            crate::environments::created(tx, crate::encode(input)?)?;
+        }
+        Ok(output)
     }
 }
 
@@ -365,10 +370,10 @@ contracts! {
         Actor<actors::Remove> => "actor.remove", crate::instances::CONSOLE_GRANT, Write, "Queue removal of the actor and all its displays on this generation";
         crate::mob_live::Request<crate::mob_live::Spawn> => "mob.spawn", crate::instances::CONSOLE_GRANT, Write, "Queue a released mob with its health, goals and hitboxes at a position on a running instance";
         crate::mob_live::Request<crate::mob_live::Clear> => "mob.clear", crate::instances::CONSOLE_GRANT, Destructive, "Queue the final removal of all mobs, or of one kind, without drops on this generation";
-        crate::hud_live::Request<crate::hud_live::Show> => "hud.show", crate::instances::CONSOLE_GRANT, Write, "Queue a released HUD for an online player on a running instance under a caller-selected slot";
-        crate::hud_live::Request<crate::hud_live::Clear> => "hud.clear", crate::instances::CONSOLE_GRANT, Write, "Queue removal of one or all HUDs shown with hud.show for an online player";
-        crate::menu_live::Request<crate::menu_live::Open> => "menu.open", crate::instances::CONSOLE_GRANT, Write, "Queue opening a released menu page for an online player on a running instance";
-        crate::menu_live::Request<crate::menu_live::Close> => "menu.close", crate::instances::CONSOLE_GRANT, Write, "Queue closing the menu an online player has open";
+        crate::hud_live::Request<crate::hud_live::Show> => "hud.show", crate::instances::CONSOLE_GRANT, Write, "Queue a released HUD for an online player on a running instance under a caller-selected slot. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
+        crate::hud_live::Request<crate::hud_live::Clear> => "hud.clear", crate::instances::CONSOLE_GRANT, Write, "Queue removal of one or all HUDs shown with hud.show for an online player. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
+        crate::menu_live::Request<crate::menu_live::Open> => "menu.open", crate::instances::CONSOLE_GRANT, Write, "Queue opening a released menu page for an online player on a running instance. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
+        crate::menu_live::Request<crate::menu_live::Close> => "menu.close", crate::instances::CONSOLE_GRANT, Write, "Queue closing the menu an online player has open. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
         domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
         domain::Heartbeat => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
         domain::ReportResults => NODE_RESULTS, NODE_REPORT, Write, "Store sealed game round records of this node's arena assignment once per key";

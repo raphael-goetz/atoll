@@ -110,8 +110,43 @@ atoll up --data-dir /var/lib/atoll/control-restored
 `--verify-only` decrypts and checks a generation without writing anything.
 Restore refuses a non-empty target, a missing or wrong recovery key, and any
 object or file whose digest does not match; it names each problem and leaves
-the target empty again. Every persistent world is rebuilt from its
+the target empty again. The one exception is `node/dev/cursor.json`: restore
+leaves this file out without checking it, while `--verify-only` still names a
+damaged one. Every persistent world is rebuilt from its
 checkpoint.
+
+The backup runs while the network does, so the files of the local node can be
+newer than the records of the control plane. On the first start the node's
+records of its servers follow the control plane: every ended generation goes,
+with its logs, except those that the control plane lists as started. The copy
+in the backup stays. Worlds and other files in the `data` folder of a server
+stay as the backup read them and can be newer. A node on another host is not
+part of the backup. It keeps what it saw last and refuses a control plane that
+went back behind that.
+
+A restored network starts without running servers. `atoll up` starts the lobby
+again. Other servers that ran at the time of the backup usually become
+`failed`, and nothing replaces them by itself. The same holds for a server
+that had used up its restarts. Look for them with `instance.list`, and run
+`group.reconcile` once for each group that has one:
+
+```sh
+atoll ops call instance.list --input '{"network_id":"<network>"}'
+atoll ops call group.reconcile --plan \
+  --input '{"network_id":"<network>","group_id":"<group>"}'
+```
+
+Apply each plan.
+
+If an earlier version starts the restored folder first, it leaves the file
+`node/dev/restored` in place. The first start of a newer version then removes
+the old generations as described above, and starts no server until those that
+still run have ended.
+
+Earlier versions could end the start of a restored installation with
+`Local node repeatedly exited` and "inconsistent assignment, identity or
+resource reservation". See
+[Troubleshooting](troubleshooting.md#a-restored-installation-does-not-start).
 
 Writes after the newest generation are lost, so the interval bounds the
 recovery point: 15 minutes meets the provisional limit. The automated
@@ -123,15 +158,26 @@ recovery time.
 
 ## Upgrade
 
-### Before the upgrade: Discord integrations need their own account
+### Before the upgrade: Discord links are dropped
 
-The roles `supporter` and `moderator` no longer hold `discord.link`, and
-neither do tokens that such accounts issued. Signed-in sessions, the owner's
-included, can no longer confirm a link. If your Discord integration used one of
-these, every confirmation is refused after the upgrade. Create an account for
-the integration, assign it the role `integration.discord` without a scope and
-issue a new token from it, as described in
-[who may confirm a link](../architecture/moderation-integrations.md#who-may-confirm-a-link).
+Links between a Minecraft player and a Discord account that an earlier version
+stored never proved who owns the Discord account. The first start of this
+version deletes them and their open codes. Players link again with
+`/link discord` after you [set up Discord](discord.md). The previous version
+refuses a store that this version has started with, so going back means
+restoring the backup taken before the update.
+
+The operations `discord.link.request`, `discord.link.confirm` and
+`discord.link.remove` and the grant `discord.link` no longer exist. The role
+`integration.discord` holds no Discord grant any more; remove it from accounts
+and revoke tokens that were issued only for it. A custom role that names
+`discord.link` keeps its other grants and can be assigned and removed as before.
+Webhooks to Discord keep working and need no change.
+
+If you build your own host program with an external verifier that uses the
+provider name `discord`, its links stay as they are, but it can no longer add new
+ones: only the signed command does. Remove such links with `player.unlink` if you
+do not trust them.
 
 ### After the upgrade: roles reach support conversations
 
@@ -182,10 +228,12 @@ after the save. A provider at a public address keeps working.
 ### After the upgrade: add the second menu schema
 
 This concerns networks that installed the menu and NPC schemas with an earlier
-version. In Studio, choose **Install menu and NPC schemas** in the content
-explorer of Kraken CMS again, or run `kraken.schema.install_interactions`. It
-adds version 2 next to version 1. Nothing else changes: menus and NPCs of
-version 1 stay valid and keep working, and Tern can draft menus again.
+version. In Studio, choose **Install built-in types** in the content
+explorer of Kraken CMS, or run `kraken.schema.install_interactions`. It
+adds version 2 of `atoll.menu` and version 3 of `atoll.npc` next to the
+earlier versions, and the new schema `atoll.hologram`. Entries of earlier
+versions stay valid, menus of version 1 keep working, and Tern can draft menus
+again.
 
 New menus use version 2. A menu of version 1 cannot name an operation, move a
 player to another group or give a kit with the built-in roles. To bring one to
@@ -193,17 +241,32 @@ version 2, call `kraken.draft.patch` in a draft with `"version": 2`, with your
 edits or with `"edits": []`, then submit and publish the draft. The fields stay
 the same.
 
-Bringing a menu or NPC to version 2 has two consequences, because a release that is brought
-back must keep every entry's schema version:
+Bringing a menu to version 2 or an NPC to version 3 has two consequences,
+because a release that is brought back must keep every entry's schema version:
 
 - `kraken.release.restore` refuses a whole earlier release that holds the
-  entry in version 1 ("restore would change the deployed schema version").
+  entry in an earlier version ("restore would change the deployed schema version").
   Restore the other entries by naming their IDs in `entries`, or correct the
-  menu in a draft and publish that. If one of the two releases carries its own
+  entry in a draft and publish that. If one of the two releases carries its own
   build, only the draft is left.
 - `kraken.rollout.schedule` refuses the release that moves the entry, because
   it could not go back by itself. Publish that release directly, and use
   guarded rollouts again for the ones after it.
+
+### After the upgrade: add NPCs with a place and holograms
+
+A network of `atoll up` gets version 3 of `atoll.npc` and the new schema
+`atoll.hologram` at the next start. In another network, install the built-in
+types again, as above. NPCs of earlier versions stay
+valid and are not shown, because they have no place. To show one, bring it to
+version 3 with `kraken.draft.patch` and add `placements`. The two consequences
+above hold for this step as well. In version 3 a skin must be 64 by 64 pixels.
+
+An operation approved with `menu.actions.approve` can now be started from a
+menu slot, an NPC, a reply in its dialogue and a hologram. This includes the
+approvals given before the upgrade. Look through them with
+`menu.actions.list` and take back with `menu.actions.revoke` what players
+should not start there.
 
 ### Store versions and migrations
 
@@ -220,7 +283,11 @@ Every store migration declares how to go back:
 | `rollback` | The old version could read the changed data, but it refuses a store that records a migration it does not know. Until that is fixed, go back as for `requires_restore`. |
 | `requires_restore` | Restore the backup taken in step 2 with the old version, then start it. |
 
-This version contains no store migration, so neither case applies to it.
+This version contains one store migration:
+
+| Migration | Declaration | Effect |
+| --- | --- | --- |
+| `discord.drop-unverified-links` | `requires_restore` | Deletes the [unverified Discord links](#before-the-upgrade-discord-links-are-dropped). |
 
 Persistent worlds follow the same rule: a rollout that changes a world
 irreversibly needs the checkpoint recorded before the upgrade to go back.

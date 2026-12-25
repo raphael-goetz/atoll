@@ -17,7 +17,8 @@ author filters. Promoted pins keep the author of the exact published edit
 when its draft is retained. In the tree use Up and Down to move, Home and End to jump,
 Left and Right to fold or enter a group, and Enter to open the selection.
 
-A reviewer can install the five [presentation schemas](kraken-presentations.md).
+The network of `atoll up` has every built-in type. In another network a
+reviewer chooses **Install built-in types** once.
 For a custom type, open **Schema designer** and enter a schema ID such as
 `game.quest`. To evolve a family, select its latest version in the explorer
 and choose **Evolve schema**.
@@ -73,6 +74,9 @@ result before saving. A changed authoring parent requires a fresh draft.
    Kraken has no per-field environment override layer. Promotion submits a
    locked destination draft with the same snapshot digest. Review it and
    publish separately under the destination policy.
+   Under **Releases** → **Change review policy** a publisher sets how many
+   approvals the environment needs. The environment list shows every
+   environment of the network, including those from `environment.create`.
 6. Monitor desired, downloaded, staged and active generations and any last
    rejection in **Consumer delivery**. A missing acknowledgement stays
    unknown. Pause and resume updates while inspecting a row. For canaries,

@@ -1,11 +1,11 @@
 use atoll_types::{ApiError, ContentId, ErrorCode};
 
 use super::{
-    BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, GAME, Game, HUD,
-    INTERACTION_VERSION, ITEM, KIT, Kit, MAP, MENU, MESSAGE, MOB, MOTD, Map, Menu, Message, Motd,
-    NETWORK_SETTINGS, NPC, NetworkSettings, Npc, Problem, REWARD, RIG, Rendered, Reward,
-    SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, ServerList, Sidebar, SidebarPreview, TAB_LIST,
-    TabList, VERSION, Values,
+    BLOCK, BindingCatalog, CompiledMessage, CompiledSidebar, FONT, GAME, Game, HOLOGRAM, HUD,
+    Hologram, INTERACTION_VERSION, ITEM, KIT, Kit, MAP, MENU, MESSAGE, MOB, MOTD, Map, Menu,
+    Message, Motd, NETWORK_SETTINGS, NPC, NPC_VERSION, NetworkSettings, Npc, Problem, REWARD, RIG,
+    Rendered, Reward, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, ServerList, Sidebar,
+    SidebarPreview, TAB_LIST, TabList, VERSION, Values,
 };
 use crate::{
     Result,
@@ -65,8 +65,11 @@ impl Compiler {
         self.register::<Reward>(REWARD, VERSION, Boundary::NextMatch)?;
         for version in VERSION..=INTERACTION_VERSION {
             self.register::<Menu>(MENU, version, Boundary::Live)?;
+        }
+        for version in VERSION..=NPC_VERSION {
             self.register::<Npc>(NPC, version, Boundary::Live)?;
         }
+        self.register::<Hologram>(HOLOGRAM, VERSION, Boundary::Live)?;
         self.register::<atoll_content::Item>(ITEM, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Block>(BLOCK, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Font>(FONT, VERSION, Boundary::PackReady)?;

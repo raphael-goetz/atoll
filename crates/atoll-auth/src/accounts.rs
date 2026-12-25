@@ -380,7 +380,7 @@ impl Change<AssignRole> for Service {
         );
         if input.role == roles::DISCORD_INTEGRATION && !input.remove {
             result.impact.warnings.push(
-                "integration.discord is for the account that issues the integration's token, not for staff.".into(),
+                "integration.discord is retired and holds no Discord grant. Players link with a signed interaction, set up with discord.configure.".into(),
             );
         }
         Ok(result)

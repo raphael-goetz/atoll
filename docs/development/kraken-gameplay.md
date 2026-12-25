@@ -15,6 +15,7 @@ submitted candidate.
 | `atoll.reward` | `Reward` | [Bounded player grants](kraken-equipment.md#a-weekend-cup-reward) |
 | `atoll.menu` | `Menu` | [Two-page game selector](kraken-interactions.md#menu) |
 | `atoll.npc` | `Npc` | [Harbor guide and typed replies](kraken-interactions.md#npc) |
+| `atoll.hologram` | `Hologram` | [Sign in two languages](kraken-interactions.md#hologram) |
 
 ## Provision a network
 

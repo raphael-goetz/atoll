@@ -246,7 +246,7 @@ contains `release` (a typed release ID) and optional `target` (defaults to
 | --- | --- | --- |
 | `pack.publish` | `content.publish` | Plan and apply a selection. The reviewed ZIPs become public together. Manifest and registry bytes remain private. |
 | `pack.list` | `content.read` | Pass `{}` for published packs grouped by release and target in this scope. |
-| `pack.delivery` | `content.read` | Pass a selection for ordered URLs, lengths, BLAKE3 digests, Java SHA-1 hashes, dependencies, required flags and fresh per-push UUIDs. |
+| `pack.delivery` | `content.read` | Pass a selection for ordered URLs, lengths, BLAKE3 digests, Java SHA-1 hashes, dependencies, required flags and push UUIDs, which stay the same for the same layer. |
 
 Java clients fetch `GET /packs/{digest}.zip` without credentials. A digest
 is 64 lowercase hexadecimal digits. Only published ZIPs resolve. Responses

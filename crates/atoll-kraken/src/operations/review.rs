@@ -1,6 +1,10 @@
 use super::*;
-use crate::{Candidate, ReleaseKind, ReviewDecision, publish};
-use atoll_types::ReleaseId;
+use crate::{
+    Candidate, ReleaseKind, ReviewDecision,
+    distribution::{rollout, settle},
+    publish,
+};
+use atoll_types::{ReleaseId, Timestamp};
 
 /// Inspect the edit version and resolve its complete release graph.
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -172,7 +176,7 @@ pub(super) fn prepare_submission(
             "entries": effects(tx, n, &proposal)?,
         }),
     );
-    if promotion && env.name == "production" {
+    if promotion && env.protected() {
         impact.approvals.push("ops.production".into());
     }
     let id = item.id;
@@ -256,6 +260,10 @@ pub struct Publish {
     draft_id: DraftId,
     #[schemars(with = "String")]
     candidate: BlobId,
+    /// Publish to every consumer at once although the guarded rollout of this
+    /// draft expired. Only accepted for such a draft.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    drop_guard: bool,
 }
 
 /// Receipt for a committed publication. Read the immutable manifest separately.
@@ -299,15 +307,25 @@ impl Change for Publish {
             .warnings
             .push("Consumers activate this generation at their next safe boundary.".into());
         impact.recovery = vec!["Review a forward restore and publish a new generation.".into()];
-        if item.environment == "production" || !retirements.is_empty() {
+        if release::environment(tx, n, &item.environment)?.protected() || !retirements.is_empty() {
             impact.approvals.push("ops.production".into());
         }
         let name = item.environment.clone();
         let routes = release_routes(cms, &proposal.manifest)?;
-        let gate = crate::distribution::rollout::Policy::load(tx, &(n, name.clone()))?;
+        let scope = (n, name.clone());
+        let gate = rollout::Policy::load(tx, &scope)?;
+        let mut current = gate.clone();
+        settle::expire(tx, &scope, &mut current, Timestamp::now())?;
+        if rollout::check_guard(&current, item.id, self.drop_guard)? {
+            impact.warnings.push(
+                "The guarded rollout of this draft expired. This publication reaches every consumer at once, without a canary and without automatic recovery."
+                    .into(),
+            );
+        }
+        let drop_guard = self.drop_guard;
         Ok(
             Prepared::new(json!((&item, &proposal, rows, gate)), impact, move |tx| {
-                publish::commit(tx, n, &item, &proposal, actor.account)?;
+                publish::commit(tx, n, &item, &proposal, actor.account, drop_guard)?;
                 let m = &proposal.manifest;
                 Ok(Publication {
                     release_id: m.release,

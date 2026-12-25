@@ -19,7 +19,7 @@ use crate::{
     Budget, Capability, Effect, KitSlot, Loadout, MAX_PLACEMENTS, MAX_ROUND_STATS, Placement,
     Refusal, RoundOutcome, RoundResult,
     bindings::atoll::game::{
-        blocks, host, kits, messages, positions, results, scores, stats, teleport, timers,
+        blocks, figures, host, kits, messages, positions, results, scores, stats, teleport, timers,
         types::{self, BlockPos, HostError, Vec3},
     },
 };
@@ -333,6 +333,27 @@ impl blocks::Host for MatchState {
             pos: [pos.x, pos.y, pos.z],
             state,
         })
+    }
+}
+
+impl MatchState {
+    fn figure(&mut self, entry: String, shown: bool) -> Result<(), HostError> {
+        self.call(Some(Capability::Figures))?;
+        let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        if !(1..=64).contains(&entry.len()) || !entry.bytes().all(id) {
+            return Err(HostError::InvalidArgument);
+        }
+        self.effect(Effect::Figure { entry, shown })
+    }
+}
+
+impl figures::Host for MatchState {
+    fn show(&mut self, entry: String) -> Result<(), HostError> {
+        self.figure(entry, true)
+    }
+
+    fn remove(&mut self, entry: String) -> Result<(), HostError> {
+        self.figure(entry, false)
     }
 }
 

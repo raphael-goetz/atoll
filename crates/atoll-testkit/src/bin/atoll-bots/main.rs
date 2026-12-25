@@ -21,7 +21,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
+use atoll_testkit::{Bot, BotError, BotEvent, BotOptions, ChatMode, PackStore};
 use atoll_wire::packs::Status;
 use script::{Action, Line, Tail};
 use serde_json::{Value, json};
@@ -40,13 +40,19 @@ Options (defaults in brackets):
   --host ADDR          Java address of the proxy [127.0.0.1:25565]
   --names LIST         player names, separated by commas
   --commands FILE      file with one command per line, followed as it grows
+  --locale TAG         language of the clients, such as de_de [en_us]
   --packs ANSWER       accept or decline resource packs [decline]
+  --pack-delay MS      time from accepting a pack to reporting it as loaded [0]
+  --load-delay MS      time from entering a world to reporting it as loaded [0]
   --stay SECS          leave and end after this time [until `quit`]
+  --text-filtering     ask for filtered text, as many real clients do [off]
+  --chat-mode MODE     chat visibility: enabled, commands or hidden [enabled]
 
 Commands:
   <name|all> say TEXT | command TEXT | look YAW PITCH | walk DX DZ | jump
   <name|all> click SLOT [left|right|shift] | close | hotbar 0-8 | use
-  <name|all> attack ENTITY | respawn | leave | join
+  <name|all> attack ENTITY | interact ENTITY | answer NUMBER | respawn | leave | join
+  <name|all> chat-mode enabled|commands|hidden
   wait SECS
   quit
 ";
@@ -71,19 +77,31 @@ struct Args {
     names: Vec<String>,
     commands: PathBuf,
     accept: bool,
+    locale: String,
+    pack_delay: Duration,
+    load_delay: Duration,
     stay: Option<Duration>,
+    text_filtering: bool,
+    chat_mode: ChatMode,
 }
 
 impl Args {
     fn parse() -> Result<Self> {
         let mut host = "127.0.0.1:25565".to_owned();
         let (mut names, mut commands) = (Vec::new(), None);
-        let (mut accept, mut stay) = (false, None);
+        let (mut accept, mut stay, mut text_filtering) = (false, None, false);
+        let (mut pack_delay, mut load_delay) = (Duration::ZERO, Duration::ZERO);
+        let mut chat_mode = ChatMode::Enabled;
+        let mut locale = "en_us".to_owned();
         let mut input = std::env::args().skip(1);
         while let Some(flag) = input.next() {
             if flag == "--help" || flag == "-h" {
                 print!("{HELP}");
                 std::process::exit(0);
+            }
+            if flag == "--text-filtering" {
+                text_filtering = true;
+                continue;
             }
             let value = input
                 .next()
@@ -98,6 +116,13 @@ impl Args {
                         "decline" => false,
                         _ => bail!("--packs takes accept or decline"),
                     }
+                }
+                "--locale" => locale = value,
+                "--pack-delay" => pack_delay = delay(&flag, &value)?,
+                "--load-delay" => load_delay = delay(&flag, &value)?,
+                "--chat-mode" => {
+                    chat_mode = script::chat_mode(&value)
+                        .context("--chat-mode takes enabled, commands or hidden")?;
                 }
                 "--stay" => {
                     let seconds = value.parse::<f64>().context("--stay takes seconds")?;
@@ -127,9 +152,23 @@ impl Args {
             names,
             commands: commands.context("--commands is missing, see --help")?,
             accept,
+            locale,
+            pack_delay,
+            load_delay,
             stay,
+            text_filtering,
+            chat_mode,
         })
     }
+}
+
+/// A delay in milliseconds, at most a minute.
+fn delay(flag: &str, value: &str) -> Result<Duration> {
+    let time = value
+        .parse()
+        .with_context(|| format!("{flag} takes milliseconds"))?;
+    ensure!(time <= 60_000, "{flag} takes at most 60000 milliseconds");
+    Ok(Duration::from_millis(time))
 }
 
 /// Print one event line in UTC. A closed output must not stop the bots.
@@ -161,6 +200,7 @@ fn offline_uuid(name: &str) -> Uuid {
 
 /// A connected bot and the task that prints what it sees.
 struct Live {
+    name: String,
     bot: Bot,
     view: Arc<Mutex<View>>,
     reader: JoinHandle<()>,
@@ -178,6 +218,13 @@ struct Note {
 struct House {
     host: String,
     accept: bool,
+    locale: String,
+    pack_delay: Duration,
+    load_delay: Duration,
+    /// Packs each bot has downloaded, kept while it is away.
+    stores: HashMap<String, PackStore>,
+    text_filtering: bool,
+    chat_mode: ChatMode,
     seats: BTreeMap<String, Option<(u64, Live)>>,
     /// Names of the bots by profile ID.
     names: HashMap<Uuid, String>,
@@ -242,6 +289,16 @@ impl House {
         Self {
             host: args.host.clone(),
             accept: args.accept,
+            locale: args.locale.clone(),
+            pack_delay: args.pack_delay,
+            load_delay: args.load_delay,
+            stores: args
+                .names
+                .iter()
+                .map(|name| (name.clone(), PackStore::default()))
+                .collect(),
+            text_filtering: args.text_filtering,
+            chat_mode: args.chat_mode,
             seats: args.names.iter().map(|name| (name.clone(), None)).collect(),
             names: args
                 .names
@@ -290,11 +347,18 @@ impl House {
             vec![Status::Declined]
         };
         let options = BotOptions {
-            connect_timeout: CONNECT,
+            connect_timeout: CONNECT + self.pack_delay + self.load_delay,
             pack_responses: vec![answer; PACKS],
+            pack_delay: self.pack_delay,
+            load_delay: self.load_delay,
+            pack_store: self.stores.get(name).cloned(),
             observe_sounds: true,
+            observe_chunks: true,
             lenient: true,
             auto_respawn: false,
+            locale: self.locale.clone(),
+            text_filtering: self.text_filtering,
+            chat_mode: self.chat_mode,
             ..BotOptions::named(name)
         };
         let mut bot = Bot::connect(address, options).await?;
@@ -311,6 +375,7 @@ impl House {
             self.note.clone(),
         ));
         Ok(Live {
+            name: name.to_owned(),
             bot,
             view,
             reader,
@@ -463,6 +528,7 @@ impl Live {
         match action {
             Action::Say(text) => self.bot.chat(text).await?,
             Action::Command(text) => self.bot.command(text).await?,
+            Action::ChatMode(mode) => self.bot.set_chat_mode(*mode).await?,
             Action::Look(yaw, pitch) => {
                 self.bot.look(*yaw, *pitch).await?;
                 let mut view = lock(&self.view);
@@ -490,6 +556,12 @@ impl Live {
                 let (yaw, pitch) = self.facing();
                 self.bot.use_item_facing(0, self.uses, yaw, pitch).await?;
             }
+            Action::Interact(entity) => self.bot.interact(*entity).await?,
+            Action::Answer(number) => {
+                let id = lock(&self.view).button(*number);
+                let id = id.context("no such button on an open dialogue")?;
+                self.bot.answer_dialog(&id).await?;
+            }
             Action::Attack(entity) => self.bot.attack(*entity).await?,
             Action::Respawn => {
                 ensure!(lock(&self.view).dead, "the bot is not dead");
@@ -514,6 +586,9 @@ impl Live {
             );
             self.bot.step(position, yaw, pitch, ground).await?;
             expected = position;
+            if ground && let Some((kind, data)) = lock(&self.view).stand(position) {
+                emit(&self.name, kind, &data);
+            }
         }
         Ok(())
     }

@@ -9,8 +9,8 @@ use std::{
 };
 
 use atoll_game_sdk::{
-    BlockPos, GameEvent, HostError, MatchInfo, Player, PlayerId, RawGame, RoundOutcome, Vec3, blocks, host,
-    messages, scores, teleport, timers,
+    BlockPos, GameEvent, HostError, MatchInfo, Player, PlayerId, RawGame, RoundOutcome, Vec3,
+    blocks, figures, host, messages, scores, teleport, timers,
 };
 
 thread_local! {
@@ -117,6 +117,8 @@ impl RawGame for Fixture {
                     ),
                     ("block", _) => blocks::set_block(BlockPos { x: 3, y: -61, z: 3 }, 1),
                     ("finish", _) => host::finish_round(RoundOutcome::Finished),
+                    ("show", _) => figures::show(&signal.payload),
+                    ("remove", _) => figures::remove(&signal.payload),
                     ("stale", _) => messages::send(9_999, "nobody"),
                     _ => Ok(()),
                 };

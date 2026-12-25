@@ -1,9 +1,11 @@
 //! What one bot sees, as printable events.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use atoll_testkit::{BotEvent, InteractionChange};
 use atoll_wire::{
+    blocks::ChunkColumn,
+    figures::{FigureData, FigurePacket},
     hud::HudPacket,
     menus::{WindowPacket, WindowStack},
     player::PlayerPacket,
@@ -50,12 +52,42 @@ pub(crate) struct View {
     overlay: bool,
     bars: HashMap<Uuid, String>,
     players: HashMap<i32, Uuid>,
+    /// NPCs and holograms in view, by entity ID.
+    figures: HashMap<i32, Figure>,
+    /// Custom click IDs of the open dialogue's buttons.
+    buttons: Vec<String>,
     /// Boxes of one spawn that are still arriving, with their positions.
     arriving: Vec<(i32, [f64; 3])>,
     /// Boxes of each visible mob.
     mobs: Vec<Vec<i32>>,
     /// On the death screen.
     pub(crate) dead: bool,
+    /// Chunk packets of this world as received.
+    chunks: HashMap<[i32; 2], Arc<[u8]>>,
+    /// Blocks that changed after their chunk arrived.
+    changes: HashMap<[i32; 3], u16>,
+    /// Last printed state under the feet. Empty while a line is due.
+    ground: Option<u16>,
+}
+
+/// Chunks farther from a new one are forgotten.
+const KEEP: i32 = 32;
+
+/// Lowest layer of a vanilla dimension.
+fn bottom(dimension: &str) -> Option<i32> {
+    match dimension {
+        "minecraft:overworld" => Some(-64),
+        "minecraft:the_nether" | "minecraft:the_end" => Some(0),
+        _ => None,
+    }
+}
+
+struct Figure {
+    npc: bool,
+    position: [f64; 3],
+    skin: Option<String>,
+    /// Entity that takes the clicks of a hologram.
+    click: Option<i32>,
 }
 
 #[derive(Default)]
@@ -138,6 +170,71 @@ impl View {
         Some(window)
     }
 
+    /// Custom click ID of a button of the open dialogue, counted from zero.
+    /// The client closes the screen on a press.
+    pub(crate) fn button(&mut self, number: usize) -> Option<String> {
+        let id = self.buttons.get(number).cloned()?;
+        self.buttons.clear();
+        Some(id)
+    }
+
+    fn figure(&mut self, packet: FigurePacket, lines: &mut Vec<Line>) {
+        match packet {
+            FigurePacket::Spawned {
+                entity,
+                kind,
+                position,
+                ..
+            } => {
+                let figure = Figure {
+                    npc: kind == "mannequin",
+                    position: round(position),
+                    skin: None,
+                    click: None,
+                };
+                self.figures.insert(entity, figure);
+            }
+            // Both appear in a line once their text is known.
+            FigurePacket::Data { entity, data } => {
+                let Some(figure) = self.figures.get_mut(&entity) else {
+                    return;
+                };
+                let FigureData { name, text, skin } = data;
+                if let Some(skin) = skin {
+                    figure.skin = skin;
+                }
+                if let Some(name) = name.filter(|_| figure.npc) {
+                    lines.push((
+                        "npc",
+                        json!({
+                            "entity": entity, "name": name, "position": figure.position,
+                            "skin": figure.skin,
+                        }),
+                    ));
+                }
+                if let Some(text) = text {
+                    let shown: Vec<&str> = text.split('\n').collect();
+                    lines.push((
+                        "hologram",
+                        json!({"entity": figure.click, "lines": shown, "position": figure.position}),
+                    ));
+                }
+            }
+            FigurePacket::Dialog(screen) => {
+                let labels: Vec<&String> = screen.buttons.iter().map(|(label, _)| label).collect();
+                lines.push((
+                    "dialogue",
+                    json!({"title": screen.title, "text": screen.text, "answers": labels}),
+                ));
+                self.buttons = screen.buttons.into_iter().map(|(_, id)| id).collect();
+            }
+            FigurePacket::DialogClosed => {
+                self.buttons.clear();
+                lines.push(("dialogue", json!({"closed": true})));
+            }
+        }
+    }
+
     fn who(&self, uuid: Uuid) -> Value {
         self.names
             .get(&uuid)
@@ -149,6 +246,59 @@ impl View {
             "entity": self.entity, "dimension": self.dimension,
             "gamemode": self.mode.map(mode_name), "position": round(self.position),
         })
+    }
+
+    /// The bot stands at a new position after its own movement.
+    pub(crate) fn stand(&mut self, position: [f64; 3]) -> Option<Line> {
+        self.position = position;
+        self.ground()
+    }
+
+    /// The block under the feet, if it is another one than in the last line
+    /// or if the server moved the bot. Nothing before its chunk arrived.
+    fn ground(&mut self) -> Option<Line> {
+        if !self.joined || self.switching {
+            return None;
+        }
+        let [x, y, z] = self.position;
+        // As in the game, the block just below the feet carries the player.
+        let below = [x, y - 0.2, z].map(|value| value.floor() as i32);
+        let state = self.block(below)?;
+        if self.ground.replace(state) == Some(state) {
+            return None;
+        }
+        let block = atoll_pumpkin::block_name(state).filter(|name| !name.ends_with("air"));
+        Some(("ground", json!({"position": below, "block": block})))
+    }
+
+    fn block(&self, at: [i32; 3]) -> Option<u16> {
+        if let Some(state) = self.changes.get(&at) {
+            return Some(*state);
+        }
+        let [x, y, z] = at;
+        let packet = self.chunks.get(&[x.div_euclid(16), z.div_euclid(16)])?;
+        // The packet ID takes one byte.
+        let column = ChunkColumn::decode(packet.get(1..)?).ok()?;
+        let local = |value: i32| value.rem_euclid(16) as usize;
+        let bottom = bottom(self.dimension.as_deref()?)?;
+        // Below and above the world is nothing.
+        Some(column.get(local(x), y, local(z), bottom).unwrap_or(0))
+    }
+
+    fn chunk(&mut self, position: [i32; 2], packet: Arc<[u8]>) {
+        let near =
+            |[x, z]: [i32; 2]| (x - position[0]).abs() <= KEEP && (z - position[1]).abs() <= KEEP;
+        self.chunks.retain(|at, _| near(*at));
+        self.changes.retain(|[x, _, z], _| {
+            let at = [x.div_euclid(16), z.div_euclid(16)];
+            at != position && near(at)
+        });
+        self.chunks.insert(position, packet);
+    }
+
+    fn under_feet(&self, chunk: [i32; 2]) -> bool {
+        let [x, _, z] = self.position;
+        chunk == [x, z].map(|value| (value.floor() as i32).div_euclid(16))
     }
 
     /// Take one observation and return the lines to print for it.
@@ -163,7 +313,12 @@ impl View {
         }
         match event {
             BotEvent::Interaction(InteractionChange::Spawned(id, position)) => {
-                self.arriving.push((id, position));
+                // The box of a hologram has the ID after its text. All other
+                // boxes belong to mobs.
+                match self.figures.get_mut(&(id - 1)) {
+                    Some(figure) if !figure.npc => figure.click = Some(id),
+                    _ => self.arriving.push((id, position)),
+                }
             }
             BotEvent::Player(packet) => self.player(packet, &mut lines),
             BotEvent::GameMode(mode) => self.mode(mode.into(), &mut lines),
@@ -193,11 +348,15 @@ impl View {
                     }
                     lines.push(("moved", data));
                 }
+                self.ground = None;
+                lines.extend(self.ground());
             }
             BotEvent::Reconfigured { .. } => {
                 self.switching = false;
                 self.changed = false;
                 lines.push(("switched", self.place()));
+                self.ground = None;
+                lines.extend(self.ground());
             }
             BotEvent::Chat { sender, text } => {
                 let sender = sender.map(|uuid| self.who(uuid));
@@ -217,10 +376,24 @@ impl View {
                     "prompt": pack.prompt, "in_play": in_play, "answer": self.packs,
                 }),
             )),
+            BotEvent::PackDownload { uuid, hash } => {
+                lines.push(("download", json!({"id": uuid, "sha1": hash})));
+            }
             BotEvent::PackPop { uuid, .. } => lines.push(("pack", json!({"removed": uuid}))),
             BotEvent::Heard(packet) => lines.push(("sound", sound(packet))),
+            BotEvent::Chunk { position, packet } => {
+                self.chunk(position, packet);
+                if self.under_feet(position) {
+                    lines.extend(self.ground());
+                }
+            }
+            BotEvent::BlocksChanged { states, .. } => {
+                self.changes.extend(states);
+                lines.extend(self.ground());
+            }
             BotEvent::Hud(packet) => self.hud(packet, &mut lines),
             BotEvent::Window(packet) => self.window(packet, &mut lines),
+            BotEvent::Figure(packet) => self.figure(packet, &mut lines),
             BotEvent::EntitySpawned {
                 entity_id,
                 uuid,
@@ -234,6 +407,18 @@ impl View {
             }
             BotEvent::EntitiesRemoved(ids) => {
                 for id in ids {
+                    if let Some(figure) = self.figures.remove(&id) {
+                        let (kind, id) = if figure.npc {
+                            ("npc", Some(id))
+                        } else {
+                            ("hologram", figure.click)
+                        };
+                        let position = figure.position;
+                        lines.push((
+                            kind,
+                            json!({"entity": id, "position": position, "removed": true}),
+                        ));
+                    }
                     if let Some(uuid) = self.players.remove(&id) {
                         lines.push(("gone", json!({"entity": id, "player": self.who(uuid)})));
                     }
@@ -288,10 +473,13 @@ impl View {
                 self.window = None;
                 self.windows.clear();
                 self.players.clear();
+                self.figures.clear();
+                self.buttons.clear();
                 self.mobs.clear();
                 self.actionbar = None;
                 self.bars.clear();
                 self.dead = false;
+                self.leave_world();
             }
             PlayerPacket::Respawn {
                 dimension,
@@ -300,6 +488,7 @@ impl View {
                 self.changed |= self.dimension.as_ref() != Some(&dimension);
                 self.dimension = Some(dimension);
                 self.dead = false;
+                self.leave_world();
                 self.mode(game_mode, lines);
             }
             PlayerPacket::Health { health, food } => {
@@ -311,6 +500,12 @@ impl View {
             PlayerPacket::Death(message) => self.died(Some(message), lines),
             PlayerPacket::Overlay(_) => self.overlay = true,
         }
+    }
+
+    fn leave_world(&mut self) {
+        self.chunks.clear();
+        self.changes.clear();
+        self.ground = None;
     }
 
     // Health zero and the death screen announce one death. The message may
@@ -478,6 +673,35 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_block_under_the_feet_prints_once() {
+        let mut view = View::new(HashMap::new(), "decline");
+        let change = |at, state| BotEvent::BlocksChanged {
+            section: false,
+            states: vec![(at, state)],
+        };
+        kinds(&mut view, login(1));
+        // Unknown terrain prints nothing.
+        assert_eq!(kinds(&mut view, here()), ["joined"]);
+        let (lines, _) = view.observe(change([0, 63, 0], 1));
+        assert_eq!(
+            lines[0],
+            ("ground", json!({"position": [0, 63, 0], "block": "stone"}))
+        );
+        assert!(kinds(&mut view, change([0, 63, 0], 1)).is_empty());
+        assert!(kinds(&mut view, change([1, 63, 0], 0)).is_empty());
+        assert_eq!(kinds(&mut view, here()), ["moved", "ground"]);
+        let line = view.stand([1.5, 64.0, 0.5]);
+        assert_eq!(line.map(|line| line.1["block"].clone()), Some(Value::Null));
+        // Another server knows other blocks.
+        kinds(&mut view, login(2));
+        kinds(&mut view, here());
+        assert_eq!(
+            kinds(&mut view, BotEvent::Reconfigured { entity_id: 2 }),
+            ["switched"]
+        );
+    }
+
+    #[test]
     fn a_mob_is_one_line_when_it_appears_and_one_when_it_goes() {
         let mut view = View::new(HashMap::new(), "decline");
         for id in [7, 8, 11] {
@@ -572,6 +796,64 @@ mod tests {
         let close = BotEvent::Window(WindowPacket::Close(3));
         assert_eq!(kinds(&mut view, close), ["closed"]);
         assert_eq!(view.window, None);
+    }
+
+    #[test]
+    fn figures_print_their_text_and_dialogues_keep_their_buttons() {
+        let mut view = View::new(HashMap::new(), "accept");
+        let spawned = |entity, kind| {
+            BotEvent::Figure(FigurePacket::Spawned {
+                entity,
+                kind,
+                position: [1.0, 64.0, 2.0],
+                yaw: 0.0,
+            })
+        };
+        let data = |entity, data| BotEvent::Figure(FigurePacket::Data { entity, data });
+        assert!(kinds(&mut view, spawned(5, "mannequin")).is_empty());
+        assert!(kinds(&mut view, spawned(6, "text_display")).is_empty());
+        let look = FigureData {
+            skin: Some(Some("atoll:npc/ab".into())),
+            ..FigureData::default()
+        };
+        assert!(kinds(&mut view, data(5, look)).is_empty());
+        let name = FigureData {
+            name: Some("Guide".into()),
+            ..FigureData::default()
+        };
+        let (lines, _) = view.observe(data(5, name));
+        assert_eq!(
+            lines,
+            [(
+                "npc",
+                json!({"entity": 5, "name": "Guide", "position": [1.0, 64.0, 2.0],
+                    "skin": "atoll:npc/ab"})
+            )]
+        );
+        let click = InteractionChange::Spawned(7, [1.0, 64.0, 2.0]);
+        assert!(kinds(&mut view, BotEvent::Interaction(click)).is_empty());
+        let text = FigureData {
+            text: Some("One\nTwo".into()),
+            ..FigureData::default()
+        };
+        let (lines, _) = view.observe(data(6, text));
+        assert_eq!(lines[0].0, "hologram");
+        assert_eq!(lines[0].1["lines"], json!(["One", "Two"]));
+        assert_eq!(lines[0].1["entity"], 7);
+
+        let screen = atoll_wire::figures::DialogScreen {
+            title: "Guide".into(),
+            text: "Hello".into(),
+            buttons: vec![("Yes".into(), "a:0".into()), ("No".into(), "a:1".into())],
+        };
+        let (lines, _) = view.observe(BotEvent::Figure(FigurePacket::Dialog(screen)));
+        assert_eq!(lines[0].1["answers"], json!(["Yes", "No"]));
+        assert_eq!(view.button(1).as_deref(), Some("a:1"));
+        assert_eq!(view.button(1), None);
+        assert_eq!(
+            kinds(&mut view, BotEvent::EntitiesRemoved(vec![5, 6])),
+            ["npc", "hologram"]
+        );
     }
 
     #[test]

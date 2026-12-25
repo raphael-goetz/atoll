@@ -1,0 +1,471 @@
+//! Placed `atoll.npc` and `atoll.hologram` entries of the pinned release: who
+//! sees which text, dialogues, and the way from a click to its action.
+
+use std::collections::{BTreeMap, HashMap};
+
+use anyhow::{Context, Result, anyhow, bail};
+use atoll_content::{ContentId, SoundPlacement, rich_text::Values};
+use atoll_control::DIRECT_CLICK;
+use atoll_kraken::{
+    builtin::{BindingCatalog, Caption, Hologram, Npc, Placement, Problem, Scope},
+    client::View,
+};
+use atoll_node::ArenaMap;
+use atoll_pumpkin::{
+    Body, Dialogue, DialogueToken, FigureContent, FigureError, FigureEvent, FigureId, FigureSpec,
+    Figures, Menus, RunningEngine,
+};
+use atoll_types::{PlayerId, ReleaseId, TemplateId, Timestamp};
+use tokio::sync::mpsc;
+use tracing::{debug, warn};
+
+use super::{Signal, Source, State, affected, bindings};
+
+/// Blocks per pixel of a text display.
+const PIXEL: f32 = 0.025;
+/// Pixels per line of text.
+const LINE: f32 = 10.;
+/// Bounds for the width of a clickable box, which is as deep as it is wide.
+const WIDTH: (f32, f32) = (0.5, 2.5);
+
+/// Where this server stands, for entries that name a place.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Site<'a> {
+    pub(crate) template: Option<TemplateId>,
+    pub(crate) map: Option<&'a ArenaMap>,
+}
+
+enum Role {
+    Npc(Npc),
+    Hologram(Hologram),
+}
+
+struct Member {
+    role: Role,
+    caption: Caption,
+}
+
+/// What a player reads on a figure, and what it was rendered with.
+struct Reading {
+    locale: String,
+    values: Values,
+}
+
+/// An open dialogue screen.
+struct Talk {
+    token: DialogueToken,
+    /// The place the player talks at. The same NPC can stand elsewhere too.
+    figure: FigureId,
+    npc: ContentId,
+    node: usize,
+}
+
+/// Every NPC and hologram of the release that has a place this server can have.
+#[derive(Default)]
+pub(super) struct Cast {
+    figures: Option<Figures>,
+    members: BTreeMap<ContentId, Member>,
+    shown: BTreeMap<FigureId, ContentId>,
+    readings: BTreeMap<(PlayerId, FigureId), Reading>,
+    talks: HashMap<PlayerId, Talk>,
+}
+
+fn problem(problem: Problem) -> anyhow::Error {
+    anyhow!("{}: {}", problem.path, problem.message)
+}
+
+/// Read the placed entries of the release and show them. Without any the
+/// server pays nothing.
+pub(super) fn install(
+    engine: &RunningEngine,
+    view: &View,
+    release: ReleaseId,
+    site: Site<'_>,
+) -> Result<(Cast, Option<mpsc::UnboundedReceiver<FigureEvent>>)> {
+    let npcs = view
+        .iter::<Npc>()
+        .filter(|(_, npc)| !npc.placements.is_empty())
+        .map(|(id, npc)| (id, Role::Npc(npc.clone())));
+    let holograms = view
+        .iter::<Hologram>()
+        .filter(|(_, hologram)| !hologram.placements.is_empty())
+        .map(|(id, hologram)| (id, Role::Hologram(hologram.clone())));
+    let roles: BTreeMap<_, _> = npcs.chain(holograms).collect();
+    if roles.is_empty() {
+        return Ok((Cast::default(), None));
+    }
+    let content = FigureContent {
+        template: site.template,
+        release: Some(release),
+    };
+    let (figures, events) = engine
+        .install_figures(content)
+        .context("installing NPCs and holograms")?;
+    Ok((Cast::new(figures, roles, site), Some(events)))
+}
+
+impl Cast {
+    /// Place the entries. One that cannot be shown is left out and logged: a
+    /// release must not keep a server from starting.
+    fn new(figures: Figures, roles: BTreeMap<ContentId, Role>, site: Site<'_>) -> Self {
+        let catalog = BindingCatalog::default();
+        let types = catalog.types(Scope::Viewer);
+        let mut cast = Self::default();
+        let (mut maps, mut templates) = (false, false);
+        for (id, role) in roles {
+            let caption = match &role {
+                Role::Npc(npc) => npc.caption(types),
+                Role::Hologram(hologram) => hologram.caption(types),
+            };
+            let caption = match caption.map_err(problem) {
+                Ok(caption) => caption,
+                Err(error) => {
+                    warn!(entry = %id, error = format!("{error:#}"), "NPC or hologram without a readable text left out");
+                    continue;
+                }
+            };
+            let mut refused = None;
+            for placement in role.placements() {
+                match &placement.place {
+                    SoundPlacement::Map { .. } => maps = true,
+                    SoundPlacement::Template { template } => {
+                        templates = true;
+                        // This server never becomes another template.
+                        if site.template != Some(*template) {
+                            continue;
+                        }
+                    }
+                }
+                match figures.show(role.spec(&caption, placement)) {
+                    Ok(figure) => {
+                        cast.shown.insert(figure, id);
+                    }
+                    Err(error) => {
+                        refused.get_or_insert((0_usize, error)).0 += 1;
+                    }
+                }
+            }
+            if let Some((places, error)) = refused {
+                warn!(entry = %id, places, %error, "NPC or hologram not shown at some of its places");
+            }
+            cast.members.insert(id, Member { role, caption });
+        }
+        if templates && site.template.is_none() {
+            warn!(
+                "Server template unknown. NPCs and holograms placed on a server template do not appear"
+            );
+        }
+        if let Some(map) = site.map
+            && maps
+            && map.id.is_none()
+        {
+            warn!(
+                revision = %map.revision,
+                "Permanent ID of the assigned map unknown. NPCs and holograms placed on a map ID do not appear"
+            );
+        }
+        cast.figures = Some(figures);
+        cast
+    }
+
+    /// Lets a game show and hide figures by content ID in its match's world.
+    pub(super) fn switch(&self) -> Option<crate::games::FigureSwitch> {
+        let figures = self.figures.clone()?;
+        let mut entries: BTreeMap<ContentId, Vec<FigureId>> = BTreeMap::new();
+        for (figure, entry) in &self.shown {
+            entries.entry(*entry).or_default().push(*figure);
+        }
+        Some(Box::new(move |world, entry, shown| {
+            let entry = entry.parse().ok().and_then(|id| entries.get(&id));
+            entry.is_some_and(|placed| {
+                placed.iter().for_each(|figure| {
+                    figures.switch(*figure, world, shown);
+                });
+                true
+            })
+        }))
+    }
+
+    fn figures(&self) -> Result<&Figures> {
+        self.figures.as_ref().context("no figures on this server")
+    }
+}
+
+impl Role {
+    fn placements(&self) -> &[Placement] {
+        match self {
+            Self::Npc(npc) => &npc.placements,
+            Self::Hologram(hologram) => &hologram.placements,
+        }
+    }
+
+    fn spec(&self, caption: &Caption, placement: &Placement) -> FigureSpec {
+        let (body, view_range, hidden) = match self {
+            Self::Npc(npc) => (
+                Body::Character {
+                    skin: npc.skin.as_ref().map(atoll_content::Npc::texture),
+                    slim: npc.slim,
+                },
+                npc.view_range,
+                npc.hidden,
+            ),
+            Self::Hologram(hologram) => (
+                Body::Text {
+                    line_width: hologram.line_width,
+                    follow_viewer: hologram.follow_viewer,
+                    clickable: hologram.on_click.is_some().then(|| {
+                        let (width, lines) = caption.extent(hologram.line_width);
+                        let width = (width as f32 * PIXEL).clamp(WIDTH.0, WIDTH.1);
+                        (width, lines as f32 * LINE * PIXEL)
+                    }),
+                },
+                hologram.view_range,
+                hologram.hidden,
+            ),
+        };
+        FigureSpec {
+            body,
+            place: placement.place.clone(),
+            world: placement.world.clone(),
+            position: placement.position,
+            yaw: placement.yaw,
+            view_range: view_range.into(),
+            hidden,
+        }
+    }
+}
+
+/// A player can leave or walk away between an event and its answer.
+fn gone(result: Result<(), FigureError>) -> Result<()> {
+    match result {
+        Err(FigureError::NotShown) => Ok(()),
+        other => Ok(other?),
+    }
+}
+
+impl State {
+    /// Handle one event of an NPC or hologram. A click runs the same way as a
+    /// click on a menu slot, with the same checks.
+    pub(super) fn figure(&mut self, menus: &Menus, event: FigureEvent) -> Result<Option<Signal>> {
+        match event {
+            FigureEvent::Paired(player, figure) => {
+                let locale = menus.viewer(player).ok().and_then(|viewer| viewer.locale);
+                self.read_out(menus, player, figure, locale)?;
+            }
+            FigureEvent::Unpaired(player, figure) => {
+                self.cast.readings.remove(&(player, figure));
+                if (self.cast.talks.get(&player)).is_some_and(|talk| talk.figure == figure) {
+                    self.cast.talks.remove(&player);
+                }
+            }
+            FigureEvent::Clicked(player, figure) => {
+                if !menus.admit(player) {
+                    return Ok(None);
+                }
+                let id = *self
+                    .cast
+                    .shown
+                    .get(&figure)
+                    .context("figure not in the active release")?;
+                let member = self.cast.members.get(&id).context("no such figure")?;
+                let action = match &member.role {
+                    Role::Npc(npc) => npc.on_click.clone(),
+                    Role::Hologram(hologram) => hologram.on_click.clone(),
+                };
+                if let Some(action) = action {
+                    let source = Source {
+                        entry: id,
+                        page: 0,
+                        slot: DIRECT_CLICK,
+                        window: false,
+                    };
+                    return self.act(menus, player, action, source);
+                }
+                if matches!(member.role, Role::Npc(_)) {
+                    self.talk(menus, player, figure, id, 0)?;
+                }
+            }
+            FigureEvent::Answered(player, figure, token, choice) => {
+                if !menus.admit(player) {
+                    return Ok(None);
+                }
+                let talk = self
+                    .cast
+                    .talks
+                    .remove(&player)
+                    .filter(|talk| talk.token == token)
+                    .context("no such dialogue open")?;
+                let Some(Role::Npc(npc)) = self.cast.members.get(&talk.npc).map(|m| &m.role) else {
+                    bail!("NPC not in the active release");
+                };
+                if let Some(next) = npc.next(talk.node, choice) {
+                    self.talk(menus, player, figure, talk.npc, next)?;
+                    return Ok(None);
+                }
+                let action = npc
+                    .dialogue
+                    .get(talk.node)
+                    .and_then(|node| node.choices.get(choice))
+                    .and_then(|choice| choice.action.clone())
+                    .context("reply not bound at this revision")?;
+                let source = Source {
+                    entry: talk.npc,
+                    page: u8::try_from(talk.node)?,
+                    slot: u8::try_from(choice)?,
+                    window: false,
+                };
+                return self.act(menus, player, action, source);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Open one node of an NPC's dialogue in the player's language.
+    fn talk(
+        &mut self,
+        menus: &Menus,
+        player: PlayerId,
+        figure: FigureId,
+        id: ContentId,
+        node: usize,
+    ) -> Result<()> {
+        let viewer = menus.viewer(player)?;
+        let locale = viewer.locale.clone().unwrap_or_else(|| "en".into());
+        let values = bindings(viewer, Timestamp::now(), player, self);
+        let Some(Role::Npc(npc)) = self.cast.members.get(&id).map(|member| &member.role) else {
+            bail!("NPC not in the active release");
+        };
+        let page = npc.render_node(node, &locale, &values).map_err(problem)?;
+        let dialogue = Dialogue {
+            title: page.title,
+            text: page.text,
+            choices: page.choices,
+        };
+        let token = match self
+            .cast
+            .figures()?
+            .open_dialogue(player, figure, &dialogue)
+        {
+            Err(FigureError::NotShown) => {
+                debug!("NPC left before its dialogue opened");
+                return Ok(());
+            }
+            result => result?,
+        };
+        let talk = Talk {
+            token,
+            figure,
+            npc: id,
+            node,
+        };
+        self.cast.talks.insert(player, talk);
+        Ok(())
+    }
+
+    /// Render the text of a figure for one player.
+    fn read_out(
+        &mut self,
+        menus: &Menus,
+        player: PlayerId,
+        figure: FigureId,
+        locale: Option<String>,
+    ) -> Result<()> {
+        let Ok(viewer) = menus.viewer(player) else {
+            return Ok(());
+        };
+        let locale = locale.unwrap_or_else(|| "en".into());
+        let values = bindings(viewer, Timestamp::now(), player, self);
+        let member = self
+            .cast
+            .shown
+            .get(&figure)
+            .and_then(|id| self.cast.members.get(id))
+            .context("figure not in the active release")?;
+        let text = member.caption.render(&locale, &values).map_err(problem);
+        // Also after an error, so one bad value is reported once.
+        self.cast
+            .readings
+            .insert((player, figure), Reading { locale, values });
+        gone(self.cast.figures()?.set_text(player, figure, &text?))
+    }
+
+    /// Update every text whose values or language changed.
+    pub(super) fn refresh_cast(&mut self, menus: &Menus) {
+        let mut current: HashMap<PlayerId, (String, Values)> = HashMap::new();
+        let mut due = Vec::new();
+        for (key, reading) in &self.cast.readings {
+            let (player, figure) = *key;
+            if let std::collections::hash_map::Entry::Vacant(entry) = current.entry(player) {
+                let Ok(viewer) = menus.viewer(player) else {
+                    continue;
+                };
+                let locale = viewer.locale.clone().unwrap_or_else(|| "en".into());
+                entry.insert((locale, bindings(viewer, Timestamp::now(), player, self)));
+            }
+            let member = self
+                .cast
+                .shown
+                .get(&figure)
+                .and_then(|id| self.cast.members.get(id));
+            if let (Some((locale, values)), Some(member)) = (current.get(&player), member)
+                && (*locale != reading.locale
+                    || affected(Some(member.caption.uses()), &reading.values, values))
+            {
+                due.push((player, figure, locale.clone()));
+            }
+        }
+        for (player, figure, locale) in due {
+            if let Err(error) = self.read_out(menus, player, figure, Some(locale)) {
+                warn!(error = format!("{error:#}"), "figure text not refreshed");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Cast {
+    /// Show these entries as the release would.
+    pub(super) fn of(
+        engine: &RunningEngine,
+        template: TemplateId,
+        npcs: BTreeMap<ContentId, Npc>,
+        holograms: BTreeMap<ContentId, Hologram>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<FigureEvent>)> {
+        let content = FigureContent {
+            template: Some(template),
+            release: None,
+        };
+        let (figures, events) = engine.install_figures(content)?;
+        let npcs = npcs.into_iter().map(|(id, npc)| (id, Role::Npc(npc)));
+        let holograms = holograms
+            .into_iter()
+            .map(|(id, hologram)| (id, Role::Hologram(hologram)));
+        let site = Site {
+            template: Some(template),
+            map: None,
+        };
+        let cast = Self::new(figures, npcs.chain(holograms).collect(), site);
+        Ok((cast, events))
+    }
+
+    /// Withdraw every place of one entry.
+    pub(super) fn withdraw(&self, id: ContentId) {
+        for (figure, _) in self.shown.iter().filter(|(_, entry)| **entry == id) {
+            if let Some(figures) = &self.figures {
+                figures.remove(*figure);
+            }
+        }
+    }
+
+    /// How many places of one entry this server took.
+    pub(super) fn places(&self, id: ContentId) -> usize {
+        self.shown.values().filter(|entry| **entry == id).count()
+    }
+
+    pub(super) fn stats(&self) -> atoll_pumpkin::FigureStats {
+        self.figures
+            .as_ref()
+            .map(Figures::stats)
+            .unwrap_or_default()
+    }
+}

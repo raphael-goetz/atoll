@@ -37,7 +37,12 @@ pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
             .create(&data)
             .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot create data directory"))?;
     }
-    let store = Store::open(data)?;
+    prepare(Store::open(data)?)
+}
+
+/// Bring an opened store up to date. Every command that opens one does this
+/// first, and it refuses a store that a newer version has migrated.
+pub(super) fn prepare(store: Store) -> Result<Store, ApiError> {
     // Resume or run store migrations before anything reads the data.
     store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;
     atoll_ops::assistant::charge_lost_requests(&store)?;

@@ -15,6 +15,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::{Cms, View};
+use atoll_ui::Switch;
 use confirm::{Action, Confirm};
 pub(super) use consumers::Consumers;
 use transfer::Transfer;
@@ -44,10 +45,22 @@ struct Settings {
     review: Policy,
 }
 
-#[derive(Clone, Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq)]
 struct Policy {
     required_approvals: u16,
     exclude_author: bool,
+}
+
+impl Policy {
+    fn text(&self) -> String {
+        match (self.required_approvals, self.exclude_author) {
+            (0, _) => "No votes required for staff drafts".into(),
+            (1, true) => "1 independent approval".into(),
+            (1, false) => "1 approval".into(),
+            (n, true) => format!("{n} independent approvals"),
+            (n, false) => format!("{n} approvals"),
+        }
+    }
 }
 
 impl Environment {
@@ -63,17 +76,6 @@ impl Environment {
             ));
         }
         Ok(env)
-    }
-
-    fn policy(&self) -> String {
-        let policy = &self.settings.review;
-        match (policy.required_approvals, policy.exclude_author) {
-            (0, _) => "No votes required for staff drafts".into(),
-            (1, true) => "1 independent approval".into(),
-            (1, false) => "1 approval".into(),
-            (n, true) => format!("{n} independent approvals"),
-            (n, false) => format!("{n} approvals"),
-        }
     }
 
     fn summary(&self) -> Element {
@@ -95,7 +97,7 @@ impl Environment {
                 }
                 p { "Runtime " code { "{self.settings.target}" } }
                 p { "Capabilities · {capabilities}" }
-                p { {self.policy()} }
+                p { "Review policy · " {self.settings.review.text()} }
             }
         }
     }
@@ -146,6 +148,47 @@ struct Gate {
     rejections: usize,
     halted: bool,
     restored: Option<String>,
+    #[serde(default)]
+    completes_at: Option<Timestamp>,
+    #[serde(default)]
+    completed: Option<Completed>,
+    #[serde(default)]
+    expired: Vec<String>,
+}
+
+impl Gate {
+    /// A guard of this draft expired before its publication.
+    fn lost(&self, draft: &str) -> bool {
+        self.expired.iter().any(|known| known == draft)
+    }
+}
+
+/// A guard that ended by itself or was cancelled.
+#[derive(Clone, Deserialize, PartialEq)]
+struct Completed {
+    generation: u64,
+    reason: String,
+    at: Timestamp,
+}
+
+impl Completed {
+    fn text(&self) -> String {
+        let reason = match self.reason.as_str() {
+            "accepted" => "the canary runs the release and nobody rejected it, so everyone gets it",
+            "rejected" => "consumers rejected the release, so the previous one is back",
+            "not_tried" => "no canary activated the release, so the previous one is back",
+            "no_consumer" => {
+                "no server or proxy follows this environment, so the previous release is back"
+            }
+            "not_published" => "the approved candidate was not published in time",
+            "cancelled" => "the release was withdrawn before its start",
+            other => other,
+        };
+        format!(
+            "The guard on generation {} ended at {}: {reason}.",
+            self.generation, self.at
+        )
+    }
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
@@ -314,6 +357,9 @@ fn Workspace(draft: String, on_change: EventHandler<String>) -> Element {
                 div { class: "k-stack",
                     {env.summary()}
                     GateDetails { env: env.clone(), gate: board.gate.clone(), on_change }
+                    if cms.can("environment.configure") {
+                        PolicyForm { key: "{env.settings_version}", env: env.clone(), on_change }
+                    }
                 }
             }
         }
@@ -372,6 +418,9 @@ fn Publish(
     }
 }
 
+/// How a guard ends without a decision by a person.
+const GUARD_TIMES: &str = "After 30 minutes without a decision, everyone receives the release only if at least one consumer of these groups activated it and none rejected it. Otherwise Kraken withdraws it. If no proxy or other content consumer ever connected to this environment, Kraken withdraws it after 30 seconds. Servers of groups that follow it do not count.";
+
 #[component]
 fn GuardForm(env: Environment, candidate: String, on_change: EventHandler<String>) -> Element {
     let mut groups = use_signal(String::new);
@@ -401,6 +450,7 @@ fn GuardForm(env: Environment, candidate: String, on_change: EventHandler<String
             summary { "Set up guarded rollout" }
             div { class: "k-stack",
                 p { "Schedule before publishing. Kraken will restore the previous release as a new generation if enough distinct consumers reject this candidate." }
+                p { {GUARD_TIMES} }
                 TextField { id: "kraken-guard-groups", label: "Consumer groups", value: groups(),
                     hint: "Separate groups with commas. Leave blank for everyone.",
                     error: invalid_groups.then(|| "Use up to 100 group IDs without spaces.".to_owned()),
@@ -426,19 +476,60 @@ fn GuardForm(env: Environment, candidate: String, on_change: EventHandler<String
     }
 }
 
+/// Change how many people have to agree before a publication.
+#[component]
+fn PolicyForm(env: Environment, on_change: EventHandler<String>) -> Element {
+    let current = env.settings.review.clone();
+    let mut approvals = use_signal(|| current.required_approvals.to_string());
+    let mut independent = use_signal(|| current.exclude_author);
+    let required = approvals().parse::<u16>().ok().filter(|count| *count <= 16);
+    let next = required.map(|required_approvals| Policy {
+        required_approvals,
+        exclude_author: independent(),
+    });
+    rsx! {
+        details { class: "ui-disclosure",
+            summary { "Change review policy" }
+            div { class: "k-stack",
+                TextField { id: "kraken-policy-approvals", label: "Required approvals",
+                    value: approvals(), kind: TextKind::Number, required: true,
+                    hint: "Use 0 to let one person publish alone.",
+                    error: required.is_none().then(|| "Enter a whole number from 0 to 16.".to_owned()),
+                    on_edit: move |value| approvals.set(value) }
+                Switch { id: "kraken-policy-author", label: "Authors cannot approve their own changes",
+                    checked: independent(), on_toggle: move |value| independent.set(value) }
+                if let Some(review) = next.filter(|next| *next != current) {
+                    Confirm { target: env.clone(),
+                        action: Action::Policy { version: env.settings_version, review },
+                        on_done: move |_| on_change.call("Review policy changed. Submit open drafts again.".into()) }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) -> Element {
     let Some(plan) = &gate.plan else {
-        return rsx! { p { class: "ui-field-help", "No rollout guard" } };
+        return rsx! {
+            p { class: "ui-field-help", "No rollout guard" }
+            if let Some(end) = &gate.completed { p { class: "ui-field-help", {end.text()} } }
+        };
     };
     let pending = plan.generation > env.generation;
     let blocked = gate.halted && env.generation <= plan.generation;
-    let action = if pending {
-        "Cancel guard"
+    let early = plan
+        .start_at
+        .as_ref()
+        .is_some_and(|at| *at > Timestamp::now());
+    let (action, effect) = if pending {
+        ("Cancel guard", "cancel")
     } else if gate.halted {
-        "Resume delivery"
+        ("Resume delivery", "deliver")
+    } else if early {
+        ("Withdraw release", "withdraw")
     } else {
-        "Expand rollout"
+        ("Expand rollout", "deliver")
     };
     rsx! {
         div { class: "ui-stack",
@@ -449,12 +540,15 @@ fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) ->
             }
             p { "Generation {plan.generation} · {gate.rejections} rejections" }
             p { {plan.audience()} }
+            if let Some(at) = &gate.completes_at {
+                p { class: "ui-field-help", "Ends by itself at {at} without a decision." }
+            }
             if let Some(baseline) = &gate.baseline { p { "Baseline " code { "{baseline}" } } }
             if let Some(restored) = &gate.restored { p { "Recovered to " code { "{restored}" } } }
             if blocked {
                 p { "Publish a verified replacement before resuming delivery." }
             } else {
-                Confirm { action: Action::Finish { generation: plan.generation, label: action, gate: gate.clone() }, target: env,
+                Confirm { action: Action::Finish { generation: plan.generation, label: action, effect, gate: gate.clone() }, target: env,
                     on_done: move |_| on_change.call("Rollout guard removed.".into()) }
             }
         }

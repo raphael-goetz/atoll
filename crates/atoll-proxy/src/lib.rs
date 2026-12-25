@@ -9,6 +9,7 @@ mod chat;
 mod commands;
 mod config;
 mod configuration;
+pub mod content;
 mod control;
 mod directory;
 mod forwarding;
@@ -46,7 +47,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::watch,
     task::JoinSet,
-    time::{Instant, timeout},
+    time::{Instant, timeout_at},
 };
 use uuid::Uuid;
 
@@ -86,7 +87,7 @@ pub enum ProxyError {
     #[error("backend unavailable")]
     Backend,
     /// A configured release could not be offered safely.
-    #[error("pack release unavailable")]
+    #[error("published pack unavailable")]
     PackUnavailable,
     /// A live required pack failed and the viewer must leave the world.
     #[error("pack replacement failed")]
@@ -163,6 +164,7 @@ pub struct Proxy {
     verifier: Arc<dyn SessionVerifier>,
     policy: Option<Arc<dyn AdmissionPolicy>>,
     packs: Option<Arc<packs::PackConfig>>,
+    content: Option<content::LiveContent>,
     sanctions: Option<sanctions::Edge>,
     chat: Option<Arc<chat::Hub>>,
     rsa: Option<RsaKeys>,
@@ -213,6 +215,7 @@ impl Proxy {
             verifier,
             policy: None,
             packs: None,
+            content: None,
             sanctions: None,
             chat: None,
             rsa,
@@ -347,10 +350,9 @@ impl Proxy {
         let started = Instant::now();
         let client = Link::new(socket, Side::Client, &self.metrics.client)?;
         let limit = Duration::from_millis(self.config.login_timeout_ms);
-        let Some(configure) = timeout(limit, self.login(client, ip))
-            .await
-            .map_err(|_| ProxyError::Timeout)??
-        else {
+        // Waiting for the end of an old session moves this deadline.
+        let deadline = watch::Sender::new(started + limit);
+        let Some(configure) = within(&deadline, self.login(client, ip, &deadline)).await?? else {
             return Ok(());
         };
         // Only authenticated, admitted clients can spend the additional
@@ -359,9 +361,11 @@ impl Proxy {
             .packs
             .as_ref()
             .map_or(Duration::ZERO, |packs| packs.timeout);
-        let session = tokio::time::timeout_at(started + limit + extra, configure)
+        let deadline = *deadline.borrow() + extra;
+        let mut session = timeout_at(deadline, configure)
             .await
             .map_err(|_| ProxyError::Timeout)??;
+        session.begin(deadline).await?;
         self.online.fetch_add(1, Relaxed);
         let _online = Online(&self.online);
         self.metrics.joined(started.elapsed());
@@ -377,21 +381,28 @@ impl Proxy {
         &'a self,
         mut client: Link,
         ip: IpAddr,
+        deadline: &watch::Sender<Instant>,
     ) -> Result<Option<impl Future<Output = Result<Session<'a>, ProxyError>>>, ProxyError> {
         let (intent, mut host) = edge::handshake_with_host(&client.receive().await?)?;
         match intent {
             Intent::Status => {
                 client.transition(Phase::Status)?;
                 let packet = client.receive().await?;
-                client
-                    .send(edge::status_response(
+                let online = self
+                    .cluster_counts()
+                    .map_or_else(|| self.online.load(Relaxed), sanctions::Counts::total);
+                edge::status_request(&packet)?;
+                // Content never decides whether there is an answer.
+                let response = match self.content_status(online) {
+                    Some(answer) => answer.to_vec(),
+                    None => edge::status_response(
                         &packet,
                         &self.config.motd,
-                        self.cluster_counts()
-                            .map_or_else(|| self.online.load(Relaxed), sanctions::Counts::total),
+                        online,
                         self.config.max_players,
-                    )?)
-                    .await?;
+                    )?,
+                };
+                client.send(response).await?;
                 let ping = client.receive().await?;
                 client.send(edge::pong(&ping)?).await?;
                 return Ok(None);
@@ -416,7 +427,10 @@ impl Proxy {
         };
         let prepared = async {
             self.check_authority().await?;
-            let mut registration = self.switches.register(&profile)?;
+            let mut registration = self
+                .switches
+                .admit(&profile, self.patience(), deadline)
+                .await?;
             if let Some(edge) = &self.sanctions {
                 let transfer = matches!(intent, Intent::Transfer(_));
                 // No cookie is requested or trusted before online proof.
@@ -534,6 +548,22 @@ impl Proxy {
         }
         client.encrypt(&keys)?;
         Ok(profile)
+    }
+}
+
+/// Run `work` until a deadline that it may move itself.
+async fn within<T>(
+    deadline: &watch::Sender<Instant>,
+    work: impl Future<Output = T>,
+) -> Result<T, ProxyError> {
+    tokio::pin!(work);
+    loop {
+        let at = *deadline.borrow();
+        match timeout_at(at, &mut work).await {
+            Ok(output) => return Ok(output),
+            Err(_) if *deadline.borrow() > at => {}
+            Err(_) => return Err(ProxyError::Timeout),
+        }
     }
 }
 

@@ -71,7 +71,7 @@ Kraken owns authored definitions. Live capacity, player progress, sanctions and 
 | External agent to control plane | Model Context Protocol (MCP) tools, resources and prompts via `atoll-mcp` and rmcp. Local clients use authenticated profiles over standard input and output. |
 | Control, node and child | Scoped node tokens authorize assignments and reports over the same API. A child authenticates its local registration, reports its generation, release, players, tick rate and memory, and acknowledges drain, save and stop. |
 | Player, proxy and backend | Java Edition 26.4.1, protocol 779, with Velocity modern forwarding on backend login. The initial resource-pack format is 104 ([ADR-0003](../adr/0003-minecraft-versions.md)). |
-| Kraken, consumers and players | Ordered WebSocket snapshots and changes with acknowledgements. HTTP serves immutable artifacts by digest. Minecraft pack responses carry a per-push UUID. |
+| Kraken, consumers and players | Ordered WebSocket snapshots and changes with acknowledgements. HTTP serves immutable artifacts by digest. Minecraft pack responses carry the UUID of the pushed layer, unique on the connection. |
 | Game and host | Rust guests use `atoll-game-sdk` and versioned WIT imports. Only granted host functions are available. |
 
 The operation and trust contracts are in [ADR-0005](../adr/0005-operation-registry.md), [ADR-0010](../adr/0010-proxy-and-admission.md), [ADR-0011](../adr/0011-ai-clients.md) and [ADR-0013](../adr/0013-security-and-privacy.md). Server registration and acknowledgements follow [docs/requirements/cloud.md](../requirements/cloud.md), CL-008–018.
