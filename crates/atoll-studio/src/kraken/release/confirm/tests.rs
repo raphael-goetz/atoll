@@ -171,6 +171,9 @@ fn guarded_release_displays_the_exact_candidate_and_automatic_recovery_scope() {
                 candidate: Some("candidate-digest".into()),
                 baseline: Some("previous".into()),
                 restored: None,
+                completes_at: None,
+                completed: None,
+                expired: Vec::new(),
                 rejections: 0,
                 halted: false,
                 plan: Some(Schedule {
@@ -203,4 +206,78 @@ fn guarded_release_displays_the_exact_candidate_and_automatic_recovery_scope() {
     ] {
         assert!(html.contains(expected), "{expected} missing from {html}");
     }
+}
+
+#[test]
+fn an_expired_guard_is_dropped_only_by_a_labelled_decision() {
+    let publish = |expired: &[&str]| Action::Publish {
+        draft: "draft".into(),
+        candidate: "candidate".into(),
+        gate: Gate {
+            generation: 4,
+            plan: None,
+            candidate: None,
+            baseline: None,
+            rejections: 0,
+            halted: false,
+            restored: None,
+            completes_at: None,
+            completed: None,
+            expired: expired.iter().map(|id| (*id).to_owned()).collect(),
+        },
+    };
+    let ordinary = publish(&["another"]);
+    assert_eq!(
+        ordinary.input("dev"),
+        json!({"draft_id":"draft","candidate":"candidate"})
+    );
+    let dropped = publish(&["draft"]);
+    assert_eq!(dropped.input("dev")["drop_guard"], true);
+    assert_eq!(dropped.label("dev"), "Publish without guard to dev");
+}
+
+#[test]
+fn a_finish_sends_the_effect_of_its_button() {
+    let gate: Gate = serde_json::from_value(json!({
+        "generation":2, "plan":null, "candidate":null, "baseline":null,
+        "rejections":0, "halted":false, "restored":null
+    }))
+    .unwrap();
+    let action = Action::Finish {
+        generation: 2,
+        label: "Withdraw release",
+        effect: "withdraw",
+        gate,
+    };
+    assert_eq!(
+        action.input("dev"),
+        json!({"environment":"dev","generation":2,"effect":"withdraw"})
+    );
+    let mut dom = VirtualDom::new_with_props(|action: Action| action.description(), action);
+    dom.rebuild_in_place();
+    assert!(dioxus::ssr::render(&dom).contains("withdraws it"));
+}
+
+#[test]
+fn a_policy_change_binds_the_reviewed_settings_version() {
+    let mut review = promotion();
+    let policy = Policy {
+        required_approvals: 2,
+        exclude_author: true,
+    };
+    review.request.action = Action::Policy {
+        version: 2,
+        review: policy.clone(),
+    };
+    assert_eq!(
+        review.request.action.input("production"),
+        json!({"environment":"production","expected_version":2,
+            "required_approvals":2,"exclude_author":true})
+    );
+    review.plan.impact.changes = json!({"environment":"production","after":policy});
+    assert!(review.request.matches(&review.plan));
+    let receipt = json!({"name":"production","settings":{"review":policy}});
+    assert!(review.confirms(&receipt));
+    review.plan.impact.changes["after"]["required_approvals"] = json!(0);
+    assert!(!review.request.matches(&review.plan));
 }

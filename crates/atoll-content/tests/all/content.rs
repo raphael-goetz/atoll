@@ -94,12 +94,7 @@ fn release() -> ContentSet {
                 json!({"title":title,"columns":9,"rows":3,"background":glyph,
                 "slots":[{"item":id(1),"index":0,"action":"lobby.visit.v1"}]}),
             ),
-            entry(
-                10,
-                "npc",
-                json!({"model":id(4), "display_name":title,
-                "dialogue":[[{"text":"Hello"}]], "on_interact":"lobby.open.v1"}),
-            ),
+            entry(10, "npc", json!({"skin":model, "slim":true})),
             entry(
                 11,
                 "scene",
@@ -172,10 +167,10 @@ fn all_kinds_round_trip_with_typed_forward_and_reverse_edges() {
         graph.dependents(id(1)).collect::<Vec<_>>(),
         [id(2), id(5), id(9)]
     );
-    assert_eq!(graph.dependents(id(4)).collect::<Vec<_>>(), [id(5), id(10)]);
+    assert_eq!(graph.dependents(id(4)).collect::<Vec<_>>(), [id(5)]);
     assert_eq!(
         graph.dependents(id(7)).collect::<Vec<_>>(),
-        [id(1), id(8), id(9), id(10), id(11)]
+        [id(1), id(8), id(9), id(11)]
     );
     assert_eq!(graph.nodes[&id(2)].assets.len(), 2);
     assert_eq!(graph.nodes[&id(11)].references[0].expected, Kind::Npc);
@@ -342,10 +337,7 @@ fn actor_geometry_stats_spawn_rules_and_text_point_to_bad_fields() {
             "/entries/4/definition/data/spawn_rules/0/max_light",
             json!(6),
         ),
-        (
-            "/entries/9/definition/data/dialogue/0/0/translate",
-            json!("hello"),
-        ),
+        ("/entries/8/definition/data/title/0/text", json!("hello")),
     ];
     for (path, value) in &changes {
         *json.pointer_mut(path).unwrap() = value.clone();
@@ -357,7 +349,7 @@ fn actor_geometry_stats_spawn_rules_and_text_point_to_bad_fields() {
     assert_diagnostic(
         &set,
         DiagnosticCode::InvalidRange,
-        "/entries/9/definition/data/dialogue/0/0",
+        "/entries/8/definition/data/title/0",
     );
 }
 

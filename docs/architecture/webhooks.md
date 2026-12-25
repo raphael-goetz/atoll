@@ -134,7 +134,7 @@ installs the audit sink. A custom registry must install its transactional
 sink with `Registry::enable_webhook_worker` before starting jobs. No broker or
 external scheduler is required.
 
-Use the same authenticated scope as the source. Kraken releases and sanctions
+Use the same authenticated scope as the source. Content releases and sanctions
 use the exact network scope. Map releases use the scope of the publishing
 operation. The server records the creating principal as owner. A grant in
 one scope gives no access to another scope's subscriptions or history.
@@ -248,8 +248,9 @@ History includes attempt time, status, latency, redacted excerpt and error
 class. A missing status means the worker recorded no HTTP response.
 
 Any 2xx status succeeds. Other outcomes retry after five seconds, doubling
-each time, with up to 25 percent added jitter and a five-minute cap. The
-budget is eight attempts or 24 hours from occurrence, whichever comes first.
+each time, with up to 25 percent added jitter and a five-minute cap. If a 429
+answer names seconds in `Retry-After`, that delivery waits at least that long, up
+to the same cap; other deliveries to the destination go on. The budget is eight attempts or 24 hours from occurrence, whichever comes first.
 Exhaustion records a persistent failure and emits `webhook.delivery.failed`
 in the audit log and outbox. Three consecutive exhausted deliveries pause
 the destination and emit `webhook.destination.paused`. A paused destination

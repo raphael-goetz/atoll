@@ -47,13 +47,12 @@ pub trait Audience {
     }
 }
 
-/// Recipient-specific display policy applied after the network filter.
+/// Whether a recipient takes part in a route. The network filter has already
+/// run and decides the text for everybody, so no preference changes it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Preference {
-    /// Receive the filtered representation.
+    /// Receive the approved representation.
     Receive,
-    /// Always mask this message, even if the network permits it.
-    Mask,
     /// Suppress delivery.
     Hide,
 }
@@ -375,18 +374,15 @@ fn send(
         if !seen.insert(recipient) {
             continue;
         }
-        let display = match preference(audience, sender, recipient, route) {
-            Preference::Hide => continue,
-            Preference::Mask => masked(),
-            Preference::Receive => display.clone(),
-        };
-        if audience.remote(recipient) {
+        if preference(audience, sender, recipient, route) == Preference::Hide
+            || audience.remote(recipient)
+        {
             continue;
         }
         let delivery = Delivery {
             id: result.record.id,
             recipient,
-            display,
+            display: display.clone(),
         };
         if !deliver(&delivery) {
             failed = true;

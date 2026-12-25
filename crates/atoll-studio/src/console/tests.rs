@@ -214,6 +214,21 @@ fn review_rejects_retargeting_disconnection_changed_input_and_conflicts() {
 }
 
 #[test]
+fn only_a_failed_answer_leaves_the_outcome_of_an_apply_open() {
+    for (code, uncertain) in [(ErrorCode::Conflict, false), (ErrorCode::Unavailable, true)] {
+        let mut run = planned();
+        let request = run
+            .begin(Action::Apply, &descriptor(), &scope(), true)
+            .unwrap();
+        let mut error = ApiError::new(code, "Not now");
+        error.retryable = true;
+        run.finish(request, Err(error));
+        let message = run.error.unwrap();
+        assert_eq!(message.contains("uncertain"), uncertain, "{message}");
+    }
+}
+
+#[test]
 fn review_names_the_server_effect_and_keeps_confirmation_separate() {
     let html = render(|| {
         let run = use_signal(planned);

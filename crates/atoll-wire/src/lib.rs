@@ -16,6 +16,7 @@ pub mod chat;
 pub mod edge;
 pub mod effects;
 pub mod exchange;
+pub mod figures;
 mod frame;
 pub mod hud;
 pub mod items;

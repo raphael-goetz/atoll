@@ -36,7 +36,7 @@ impl Play<'_> {
 
     pub(super) fn located(&self) {
         if let Some(seat) = &self.chat {
-            seat.settings(self.client.state.chat_settings());
+            seat.settings(self.client.state.full_chat());
             seat.located(
                 self.target
                     .server

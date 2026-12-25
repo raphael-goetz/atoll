@@ -59,6 +59,10 @@ pub enum Command {
     ConfirmLink,
     /// Remove this character's staff link.
     RemoveLink,
+    /// Get a code that links a Discord account, or see the current link.
+    LinkDiscord,
+    /// Remove this character's Discord link and any open code.
+    RemoveDiscord,
 }
 
 /// Player-controlled preferences. This deliberately excludes staff concealment.
@@ -253,7 +257,9 @@ fn change(
         | Command::Lookup(_)
         | Command::Link(_)
         | Command::ConfirmLink
-        | Command::RemoveLink => {
+        | Command::RemoveLink
+        | Command::LinkDiscord
+        | Command::RemoveDiscord => {
             return Err(unavailable());
         }
     }))
@@ -304,6 +310,14 @@ impl Authenticator {
             Command::RemoveLink => self.store.write(|tx| {
                 actor(tx, session)?;
                 Ok(super::console::remove_link(tx, subject)?)
+            }),
+            Command::LinkDiscord => self.store.write(|tx| {
+                actor(tx, session)?;
+                Ok(super::discord::issue(tx, subject, Timestamp::now())?)
+            }),
+            Command::RemoveDiscord => self.store.write(|tx| {
+                actor(tx, session)?;
+                Ok(super::discord::remove(tx, subject)?)
             }),
             _ => self.store.write(|tx| {
                 let player = actor(tx, session)?;

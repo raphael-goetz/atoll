@@ -17,7 +17,10 @@ use atoll_types::{
     players::{PlayerRef, SessionEpoch},
     social::{MoveOutcome, MoveRequest, MoveTarget},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    time::timeout,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -87,6 +90,8 @@ pub(crate) struct Request {
     action: Check,
     instance: Option<String>,
     group: Option<String>,
+    /// Replicas that would soon move the player again.
+    avoid: Vec<String>,
     guard: Option<Guard>,
     pub(crate) reply: oneshot::Sender<Result<(), SwitchError>>,
 }
@@ -96,6 +101,7 @@ impl Request {
     pub(crate) fn apply(&self, route: &mut RouteRequest) -> Check {
         route.instance.clone_from(&self.instance);
         route.group.clone_from(&self.group);
+        route.excluded.extend_from_slice(&self.avoid);
         let action =
             if self.guard.is_some() && self.action == Check::QuickJoin && route.party_size > 1 {
                 Check::PartyMove
@@ -109,6 +115,30 @@ impl Request {
             _ => Purpose::StaffMove,
         };
         action
+    }
+
+    /// Whether the player moves only because their server is being replaced.
+    pub(crate) fn evacuates(&self) -> bool {
+        self.drain_source.is_some()
+    }
+
+    /// Allow the avoided replicas after a refusal that waiting may not change.
+    /// Returns whether another attempt makes sense. An unavailable destination
+    /// is worth waiting for. `Restricted` can also mean that access cannot be
+    /// verified now. If that ends between the two attempts, the player may go
+    /// to an old lobby and move once more.
+    pub(crate) fn widen(&mut self, refusal: &ProxyError) -> bool {
+        if self.avoid.is_empty()
+            || !matches!(
+                refusal,
+                ProxyError::Full | ProxyError::Denied | ProxyError::Restricted(_)
+            )
+        {
+            return false;
+        }
+        self.avoid.clear();
+        self.id = RequestId::generate();
+        true
     }
 
     pub(crate) fn check(
@@ -258,6 +288,7 @@ impl SwitchHandle {
             .send
             .try_send(Request {
                 drain_source: None,
+                avoid: Vec::new(),
                 migration: None,
                 follow: Some(follow),
                 id: RequestId::generate(),
@@ -395,6 +426,7 @@ impl SwitchHandle {
                 .send
                 .try_send(Request {
                     drain_source: None,
+                    avoid: Vec::new(),
                     migration: Some(Migration {
                         destination,
                         epoch,
@@ -489,6 +521,7 @@ impl SwitchHandle {
             .send
             .try_send(Request {
                 drain_source: None,
+                avoid: Vec::new(),
                 migration: None,
                 follow: None,
                 id,
@@ -542,6 +575,45 @@ impl SwitchHandle {
                 "Switch unavailable"
             },
         )
+    }
+
+    /// Register a new login. A player whose client reconnects at once can be
+    /// faster than the end of their own old session, so wait `patience` for
+    /// it. One profile never has two sessions. The time spent here is added to
+    /// `deadline`, because the later steps of a login count on theirs.
+    pub(crate) async fn admit(
+        &self,
+        profile: &Profile,
+        patience: Duration,
+        deadline: &watch::Sender<tokio::time::Instant>,
+    ) -> Result<Registration, ProxyError> {
+        let (started, planned) = (Instant::now(), *deadline.borrow());
+        deadline.send_replace(planned + patience);
+        let admitted = async {
+            loop {
+                let ending = self
+                    .sessions()
+                    .active
+                    .get(&profile.id)
+                    .map(|entry| entry.fence.subscribe());
+                if let Some(mut ending) = ending {
+                    // The channel closes when the old session unregisters.
+                    while ending.changed().await.is_ok() {}
+                }
+                match self.register(profile) {
+                    // Another login of this profile was faster.
+                    Err(_) if !self.sessions().draining => {}
+                    result => return result,
+                }
+            }
+        };
+        let result = timeout(patience, admitted).await.unwrap_or_else(|_| {
+            Err(ProxyError::Refused(
+                "Your previous connection is still open. Wait a moment and reconnect.".into(),
+            ))
+        });
+        deadline.send_replace(planned + started.elapsed());
+        result
     }
 
     pub(crate) fn register(&self, profile: &Profile) -> Result<Registration, ProxyError> {
@@ -795,6 +867,28 @@ mod tests {
         assert!(handle.tell(profile.id, "next".into()));
         drop(session);
         assert!(!handle.tell(profile.id, "gone".into()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn waiting_for_the_old_session_costs_a_login_no_time()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let handle = SwitchHandle::default();
+        let profile = Profile::offline("Visitor");
+        let old = handle.register(&profile)?;
+        let started = tokio::time::Instant::now();
+        let held = Duration::from_millis(100);
+        // The login limit ends before the old session does.
+        let limit = started + held / 2;
+        let deadline = watch::Sender::new(limit);
+        let login = handle.admit(&profile, Duration::from_secs(60), &deadline);
+        let (admitted, ()) = tokio::join!(crate::within(&deadline, login), async {
+            tokio::time::sleep(held).await;
+            drop(old);
+        });
+        admitted??;
+        let extended = *deadline.borrow() - limit;
+        assert!(extended >= held && extended <= started.elapsed());
         Ok(())
     }
 

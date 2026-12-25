@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 
 use super::{
-    ACTIONS, BINDINGS, GAME, GROUPS, Game, INTERACTION_VERSION, KIT, Kit, MAP, MENU, Map, Menu,
-    NETWORK_SETTINGS, NPC, NetworkSettings, Npc, Problem, REWARD, Reward, VERSION,
+    ACTIONS, BINDINGS, GAME, GROUPS, Game, HOLOGRAM, Hologram, INTERACTION_VERSION, KIT, Kit, MAP,
+    MENU, Map, Menu, NETWORK_SETTINGS, NPC, NPC_VERSION, NetworkSettings, Npc, Problem, REWARD,
+    Reward, VERSION,
 };
 use crate::{Dependency, Schema, canonical_json};
 
@@ -60,7 +61,7 @@ pub(super) fn decode<T: DeserializeOwned>(payload: &Json) -> Result<T, Problem> 
 pub(crate) fn supported(id: &str) -> bool {
     matches!(
         id,
-        GAME | MAP | KIT | REWARD | NETWORK_SETTINGS | MENU | NPC
+        GAME | MAP | KIT | REWARD | NETWORK_SETTINGS | MENU | NPC | HOLOGRAM
     )
 }
 
@@ -144,6 +145,11 @@ pub(crate) fn local(
             &catalog(schema, BINDINGS)?,
             allows,
         ),
+        HOLOGRAM => decode::<Hologram>(payload)?.validate(
+            &catalog(schema, ACTIONS)?,
+            &catalog(schema, BINDINGS)?,
+            allows,
+        ),
         _ => Err(Problem::new(
             "/schema",
             "select a gameplay or network definition",
@@ -155,7 +161,8 @@ pub(crate) fn local(
 /// of every earlier one stay valid.
 fn newest(schema: &str) -> u32 {
     match schema {
-        MENU | NPC => INTERACTION_VERSION,
+        MENU => INTERACTION_VERSION,
+        NPC => NPC_VERSION,
         _ => VERSION,
     }
 }
@@ -184,6 +191,7 @@ fn resolved(
         REWARD => decode::<Reward>(payload)?.check_resolved(targets),
         MENU => decode::<Menu>(payload)?.check_resolved(targets),
         NPC => decode::<Npc>(payload)?.check_resolved(targets),
+        HOLOGRAM => decode::<Hologram>(payload)?.check_resolved(targets),
         _ => Ok(()),
     }
 }
@@ -257,7 +265,7 @@ mod native {
             resolved(&row.schema, &target.payload, &row.dependencies, &targets)
                 .map_err(|problem| problem.api(row.id))?;
         }
-        Ok(())
+        crate::builtin::check_places(&targets).map_err(|(id, problem)| problem.api(id))
     }
 }
 

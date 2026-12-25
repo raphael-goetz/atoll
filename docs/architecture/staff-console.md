@@ -76,7 +76,8 @@ builds with its rights. Links from before that sentence existed still serve
 for observing. `/build` refuses them until the same character has confirmed a
 new code. The player can end the link at any time with
 `/link remove`, which also ends a running observation. Staff with
-`players.links` can use `player.unlink`.
+`players.links` can use `player.unlink`. Players link a Discord account with
+`/link discord`, which is [a separate link](moderation-integrations.md#linking-a-minecraft-player-to-discord).
 
 ### Who carries out the steps
 

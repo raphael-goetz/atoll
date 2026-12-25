@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use atoll_testkit::ChatMode;
 use atoll_wire::menus::ClickMode;
 
 /// Bytes read from the file at once.
@@ -20,6 +21,7 @@ const MAX_WALK: f64 = 256.0;
 pub(crate) enum Action {
     Say(String),
     Command(String),
+    ChatMode(ChatMode),
     Look(f32, f32),
     Walk(f64, f64),
     Jump,
@@ -28,6 +30,8 @@ pub(crate) enum Action {
     Hotbar(i16),
     Use,
     Attack(i32),
+    Interact(i32),
+    Answer(usize),
     Respawn,
     Leave,
     Join,
@@ -52,6 +56,16 @@ fn finite(text: Option<&str>, what: &str) -> Result<f64, String> {
         .is_finite()
         .then_some(value)
         .ok_or_else(|| format!("{what} is not finite"))
+}
+
+/// Read a chat visibility, for the option and the command.
+pub(crate) fn chat_mode(text: &str) -> Option<ChatMode> {
+    match text {
+        "enabled" => Some(ChatMode::Enabled),
+        "commands" => Some(ChatMode::Commands),
+        "hidden" => Some(ChatMode::Hidden),
+        _ => None,
+    }
 }
 
 /// Read one line. Blank lines and lines that start with `#` give none.
@@ -82,6 +96,12 @@ pub(crate) fn parse(line: &str) -> Result<Option<Line>, String> {
         "command" => Action::Command(text.into()),
         _ => {
             let action = match verb {
+                "chat-mode" => Action::ChatMode(
+                    words
+                        .next()
+                        .and_then(chat_mode)
+                        .ok_or("chat-mode takes enabled, commands or hidden")?,
+                ),
                 "look" => {
                     let yaw = finite(words.next(), "yaw")? as f32;
                     let pitch = finite(words.next(), "pitch")? as f32;
@@ -115,6 +135,8 @@ pub(crate) fn parse(line: &str) -> Result<Option<Line>, String> {
                     Action::Hotbar(slot)
                 }
                 "attack" => Action::Attack(number(words.next(), "the entity ID")?),
+                "interact" => Action::Interact(number(words.next(), "the entity ID")?),
+                "answer" => Action::Answer(number(words.next(), "the button")?),
                 "jump" => Action::Jump,
                 "close" => Action::Close,
                 "use" => Action::Use,
@@ -217,6 +239,12 @@ mod tests {
             parse("A click 4 shift"),
             bot("A", Action::Click(4, 0, ClickMode::QuickMove))
         );
+        assert_eq!(parse("A interact 12"), bot("A", Action::Interact(12)));
+        assert_eq!(parse("A answer 1"), bot("A", Action::Answer(1)));
+        assert_eq!(
+            parse("A chat-mode commands"),
+            bot("A", Action::ChatMode(ChatMode::Commands))
+        );
         assert_eq!(parse("A hotbar 8"), bot("A", Action::Hotbar(8)));
     }
 
@@ -233,6 +261,8 @@ mod tests {
             "A click x",
             "A click 1 middle",
             "A hotbar 9",
+            "A chat-mode",
+            "A chat-mode off",
             "A jump twice",
             "wait",
             "wait -1",

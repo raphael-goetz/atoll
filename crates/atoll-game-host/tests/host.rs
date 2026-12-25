@@ -87,6 +87,35 @@ fn lifecycle_callbacks_arrive_in_order() -> Result {
 }
 
 #[test]
+fn a_game_shows_and_removes_figures_by_content_id() -> Result {
+    let bytes = fs::read(fixtures()?.first)?;
+    let host = host()?;
+    let manifest = GameManifest::new("fixture", "1").with_capability(Capability::Figures);
+    host.activate(manifest, &bytes)?;
+    let mut game = host.create_match(1, 0, "fixture")?;
+    let entry = "cnt_01J00000000000000000000001";
+    game.signal("show", entry);
+    game.signal("remove", entry);
+    game.signal("show", "../guide");
+    let figure = |shown| Effect::Figure {
+        entry: entry.into(),
+        shown,
+    };
+    let effects: Vec<_> = game
+        .take_effects()
+        .into_iter()
+        .filter(|effect| matches!(effect, Effect::Figure { .. }))
+        .collect();
+    assert_eq!(effects, [figure(true), figure(false)]);
+    assert!(
+        game.log()
+            .iter()
+            .any(|line| line == "show invalid-argument")
+    );
+    Ok(())
+}
+
+#[test]
 fn a_capability_the_manifest_did_not_request_is_refused() -> Result {
     let bytes = fs::read(fixtures()?.first)?;
     let host = host()?;
@@ -100,12 +129,14 @@ fn a_capability_the_manifest_did_not_request_is_refused() -> Result {
     game.signal("teleport", "");
     game.signal("block", "");
     game.signal("stale", "");
+    game.signal("show", "cnt_01J00000000000000000000001");
     let log = game.log();
     for line in [
         "score refused: denied",
         "timer refused: denied",
         "teleport denied",
         "block denied",
+        "show denied",
         "stale invalid-handle",
     ] {
         assert!(
@@ -120,7 +151,8 @@ fn a_capability_the_manifest_did_not_request_is_refused() -> Result {
             Capability::Teleport,
             Capability::Blocks,
             Capability::Timers,
-            Capability::Scores
+            Capability::Scores,
+            Capability::Figures
         ])
     );
     let effects = game.take_effects();

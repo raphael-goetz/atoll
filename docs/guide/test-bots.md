@@ -32,12 +32,34 @@ Lines already in the file run too, so start with an empty file. A file that
 got shorter is read from its start again. Lines run one after another: a walk
 or a `wait` holds up the lines after it.
 
+`--locale TAG` sets the language of all bots, `en_us` by default. Start the tool
+twice with different names to compare two languages.
+
 `--packs accept` answers resource pack offers as loaded, without downloading
 them; the default is `decline`. The packs of published content are required,
 so a bot that declines one while it joins or changes servers is disconnected.
-Use `accept` on a network with such a pack. `--stay SECS` ends the run after that time.
-The bots also leave on `quit`, Ctrl-C and SIGTERM. The exit code is 0 unless
+Use `accept` on a network with such a pack.
+
+A bot answers at once. A Minecraft client needs seconds to download and apply
+a pack, and more to show the next world. `--pack-delay MS` accepts a pack at
+once and reports it as loaded after this time, and `--load-delay MS` does the
+same for the world after each join and switch. Use both to test a rollout as
+a player sees it, for example with `--packs accept --pack-delay 5000
+--load-delay 2000`. The proxy waits 20 seconds for a pack and then ends the
+connection.
+
+`--stay SECS` ends the run after that time. The bots also leave on `quit`, Ctrl-C and SIGTERM. The exit code is 0 unless
 no bot could join.
+
+`--text-filtering` makes every bot of the run ask for filtered text. A real
+client does that when the profanity filter of its Microsoft account is on. The
+bots must read the same chat with and without it, see
+[Troubleshooting](troubleshooting.md#masked-chat).
+
+`--chat-mode MODE` sets the chat visibility from a client's options for every
+bot: `enabled` (the default), `commands` or `hidden`. With the last two, a
+server sends no player chat to the bot, only system messages. The bot does not
+hide anything itself, so a `chat` line shows that the server sent it.
 
 ## Commands
 
@@ -45,6 +67,7 @@ no bot could join.
 |---|---|
 | `NAME say TEXT` | Send a chat message. |
 | `NAME command TEXT` | Run a command, written without the slash. |
+| `NAME chat-mode MODE` | Change the chat visibility, until the bot leaves. The modes are those of `--chat-mode`. |
 | `NAME look YAW PITCH` | Turn to these angles in degrees. |
 | `NAME walk DX DZ` | Walk this far at walking speed, at most 256 blocks. |
 | `NAME jump` | Jump on the spot. |
@@ -53,6 +76,8 @@ no bot could join.
 | `NAME hotbar 0-8` | Select a hotbar slot. |
 | `NAME use` | Use the held item, without a target block. |
 | `NAME attack ENTITY` | Attack an entity by its ID, see `seen` and `mob`. For a mob, first turn to it with `look`: the view decides which box is hit. |
+| `NAME interact ENTITY` | Use an NPC or hologram by its ID, see `npc` and `hologram`. Look at it first. |
+| `NAME answer NUMBER` | Press a button of the open dialogue, counted from 0. |
 | `NAME respawn` | Leave the death screen. |
 | `NAME leave`, `NAME join` | Disconnect, or connect again to `--host`. |
 | `wait SECS` | Pause the file. |
@@ -62,7 +87,7 @@ no bot could join.
 bot that is not connected. Empty lines and lines that start with `#` are
 skipped.
 
-A bot does not know the blocks around it. `walk` keeps its height and goes in
+A bot does not avoid the blocks around it. `walk` keeps its height and goes in
 a straight line, so use it on level, open ground. The server corrects a bot
 that walks into a wall, which ends the walk with an `error`. Bots do not fall
 and are not pushed by hits.
@@ -86,17 +111,33 @@ Text is plain, without colors.
 | `actionbar`, `title`, `bossbar` | Text on the screen. Repeats are left out. |
 | `window` | Contents of a window or the inventory: ID, kind, title, filled slots. |
 | `slot` | One slot changed later. |
+| `npc` | The name of an NPC, with its entity ID, position and the skin's texture in the pack, or null for the default look. With `removed` it left view. |
+| `hologram` | The lines of a floating text, with its position and the entity ID to click, or null if it has no action. With `removed` it left view. |
+| `dialogue` | A dialogue opened, with title, text and the labels of its buttons. With `closed` the server closed it. |
 | `closed` | The server closed the window. |
 | `gamemode`, `health`, `died` | The bot's own state. |
 | `camera` | The entity the bot looks through; `own` is true for itself. |
+| `ground` | The block just below the feet and its position; `block` is null for air. Printed after the server placed the bot, and when a walk or a change leads to another kind of block. |
 | `seen`, `gone` | A player entered or left view, with its entity ID. |
 | `mob` | A custom mob, or another actor with hitboxes, entered view: the entity IDs of its boxes and the position of the first one. Needs `--packs accept`. |
 | `mob_gone` | It died, was removed or left view, with the same IDs. |
 | `pack` | A resource pack offer with the answer given, or a removal. |
+| `download` | An accepted pack that this bot did not have yet. A client keeps packs by ID and hash, also after it left. |
 | `sound` | A sound started, with its name, volume slider and position, or the entity it follows. With `stopped`, sounds of this name and slider ended; null means all. |
 | `kicked` | The server ended the connection, with its reason. |
 | `left` | The bot disconnected. |
 | `error` | A line that could not be read or done. The name is `-` if it belongs to no bot. |
+
+## Check the floor
+
+Bots do not fall, so a missing floor shows only in the `ground` line. On a
+fresh `atoll up` network it names the platform that every lobby without a map
+has, and `Player1 walk 6 0` leads off its edge:
+
+```text
+Player1 ground {"position":[0,63,0],"block":"stone"}
+Player1 ground {"position":[5,63,0],"block":null}
+```
 
 ## Check published content
 
@@ -142,7 +183,17 @@ client reported the pack as loaded, so this check needs `--packs accept`:
 This sound follows the player, so the line names the bot's own `entity`. A
 sound at a fixed place has a `position` instead.
 
+An NPC and its dialogue. The first line has the entity ID for the click. The
+bot has to stand near the NPC and look at it:
+
+```sh
+echo 'Player1 look 0 0' >> commands.txt
+echo 'Player1 interact 1042' >> commands.txt
+echo 'Player1 answer 1' >> commands.txt
+```
+
 The tool does not print item cooldowns, what the server did with a use or a
-click, block changes, sidebars, or entities other than players. It never
-downloads the pack, so it cannot tell whether a model, texture or recording is
-right. Check those with a Minecraft client.
+click, block changes away from the bot's feet, sidebars, or entities other
+than players, mobs, NPCs and holograms. It never downloads the pack, so it
+cannot tell whether a model,
+texture or recording is right. Check those with a Minecraft client.

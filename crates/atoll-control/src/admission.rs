@@ -26,7 +26,7 @@ use atoll_routing::{
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, NetworkId, PlayerId, Timestamp, moderation::Check, players::SessionEpoch,
+    ApiError, InstanceId, NetworkId, PlayerId, Timestamp, moderation::Check, players::SessionEpoch,
     social::PartyId,
 };
 
@@ -54,6 +54,66 @@ pub(crate) fn inspect(
     now: Timestamp,
 ) -> Result<Inspection, ApiError> {
     Ok(load(tx, network)?.inspect(now))
+}
+
+/// Whether this player has a confirmed seat on this process lifetime. A player
+/// on the way there does not have one yet.
+pub fn on_instance(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerId,
+    (instance, generation): (InstanceId, u64),
+    now: Timestamp,
+) -> Result<bool, ApiError> {
+    seated(
+        tx,
+        network,
+        player,
+        (instance, generation),
+        now,
+        |_, status| status == Status::Occupied,
+    )
+}
+
+/// Whether this player is on the way to this process lifetime. The player
+/// directory lists the destination already before the server confirms them.
+pub fn arriving(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerId,
+    target: (InstanceId, u64),
+    now: Timestamp,
+) -> Result<bool, ApiError> {
+    seated(
+        tx,
+        network,
+        player,
+        target,
+        now,
+        |claim, status| match status {
+            Status::Held | Status::Redeemed => true,
+            // Past its deadline this seat can never be confirmed.
+            Status::Uncertain => now < claim.expires_at,
+            _ => false,
+        },
+    )
+}
+
+fn seated(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerId,
+    (instance, generation): (InstanceId, u64),
+    now: Timestamp,
+    wanted: impl Fn(&Claim, Status) -> bool,
+) -> Result<bool, ApiError> {
+    let replica = instance.to_string();
+    Ok(load(tx, network)?.claims(now).any(|(claim, status)| {
+        wanted(claim, status)
+            && claim.member.player == player
+            && claim.target.generation == generation
+            && claim.target.replica == replica
+    }))
 }
 
 pub(crate) fn pressure(

@@ -337,6 +337,23 @@ async fn a_guarded_rollout_holds_back_following_groups_until_it_is_widened() {
     hub.finish_rollout(3).unwrap();
     pass(&host).await;
     assert_eq!(serving().await, 2);
+
+    // A gate that nobody tried ends by itself and moves nobody either.
+    publish(5, "undecided");
+    let mut controller = atoll_kraken::distribution::Controller::new();
+    for (minutes, ends) in [(0, 0), (30, 1)] {
+        let uptime = std::time::Duration::from_secs(minutes * 60);
+        let ended = controller
+            .pass(&host.store, uptime, atoll_types::Timestamp::now())
+            .unwrap();
+        assert_eq!(ended.len(), ends);
+        pass(&host).await;
+        assert_eq!(serving().await, 2);
+    }
+    // The groups still follow the next release.
+    next_release(&host.store, f.network);
+    pass(&host).await;
+    assert_eq!(serving().await, 3);
 }
 
 #[tokio::test]
