@@ -18,6 +18,17 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   switched chat on again. `atoll-bots` has `--text-filtering` and `--chat-mode` for such checks. A
   person with a stock client then wrote on such a network in online mode: the messages read as
   written, and one with a masked word came back as `***`.
+- **Discord account linking (88, code on main)**. A player types `/link discord` in the game, gets a
+  code and enters it in the `/link` command of the network's own Discord application. Discord signs
+  that command, and Atoll links the accounts only after it has
+  [checked the signature](architecture/moderation-integrations.md#linking-a-minecraft-player-to-discord).
+  No grant and no token confirms a link any more, and the operations `discord.link.request`,
+  `discord.link.confirm` and `discord.link.remove` are gone. Attempts are limited per account, per
+  source and per network. An admin sets it up in Studio under Integrations, see the
+  [guide](guide/discord.md#account-linking). The
+  [update removes the links](guide/upgrades.md#before-the-upgrade-discord-links-are-dropped) that an
+  earlier version stored. Tests cover it with a signing key of their own. It has not been tried on a
+  running network yet, and never with Discord itself.
 - **CI runs a fixed Rust version**. Rust 1.101.0 became stable on 24 December. Its Clippy rejects a
   line that 1.100.1 accepts, so the fast checks failed on the push of that day. The workflows run
   1.100.1 now, the version of the merge checks on a developer machine; see
@@ -96,9 +107,10 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   before any model is asked while the menu schema is missing, the content explorer has a button that
   installs it, and the staged menu opens in the entry editor. Mob drafts are not built yet, so step 96
   stays open. No test used a real provider or a real key.
-- **Discord links and webhook addresses (88 part)**. Only an API token of the Discord integration may
-  [confirm a link](architecture/moderation-integrations.md#who-may-confirm-a-link); the supporter and
-  moderator roles lost that grant. Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
+- **Discord links and webhook addresses (88 part)**. The supporter and moderator roles lost the grant
+  to confirm a Discord link. Since 25 December
+  [no grant confirms one](architecture/moderation-integrations.md#linking-a-minecraft-player-to-discord).
+  Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
   and shown as scheme and host only, and `webhook.update` keeps what it leaves out. Both changes need a
   step [before the upgrade](guide/upgrades.md).
 - **Test bots**. `atoll-bots` puts players on a network started with `atoll up --offline-dev` and
@@ -212,7 +224,7 @@ an unmodified Java client, and several do not reach a network started with `atol
   [webhook destination](architecture/moderation-integrations.md) can post new and escalated cases and
   appeals to Discord without names or texts. The optional assist scores and summarizes a case for staff
   and never sanctions. Studio has number-only boards for support and players. Linking a Discord account
-  is not usable yet, and live support conversations do not exist.
+  was not usable then, and live support conversations do not exist.
 - **Game SDK (92)**. A game is one Rust type with lifecycle methods, built on the
   [SDK](../crates/atoll-game-sdk/README.md) with teams, kits, objectives, cooldowns, statistics and
   results. A two-team example plays a full round in the tests.
@@ -390,10 +402,8 @@ the problem.
 
 ### Access and privacy
 
-- **A Discord link does not prove who owns the Discord account.** `discord.link.confirm` takes the
-  account ID as given. Staff sessions can no longer call it; only an API token of the integration can.
-  Whoever holds such a token and learns a player's code can still bind any Discord account to that
-  player. No installation can issue a code yet, so nobody can use this today. Do not treat a link as
+- **A Discord link proves control of both accounts at one moment.** It does not prove that one person
+  owns both, see [what is not proved](guide/discord.md#what-is-not-proved). Do not treat a link as
   proof of identity.
 - **An erased player who came back before 23 December is not masked for the assist.** Since then a
   returning player is marked and the assist sends nothing about a case that names one. Players who
@@ -439,9 +449,12 @@ played.
 - **Chat arrived as `***` for many accounts (83).** A client that asks for filtered text got every
   message masked, its own included. Fixed on 25 December, see above: the same person then read their
   chat as written.
-- **A release can disconnect a player (60).** While the release reached the lobby, the player was moved
-  twice, first to a lobby without the pack, and lost the connection in the second the old lobby stopped.
-  A bot, which answers a pack at once, is moved once and stays connected. The cause is not known yet.
+- **A release moved the player twice (60).** While the release reached the lobby, the player was moved
+  first to a lobby without the pack and then to one with it. A bot, which answers a pack at once, is
+  moved once. In a test on an open branch, a bot that answers as slowly as a client was moved twice
+  when a second old lobby stood empty. One second after the old lobby stopped, the client left and
+  joined again. Neither log shows who ended that connection, the client's log names no disconnect,
+  and the slow bots stayed connected, so the disconnect is not counted as a defect.
 - **The pack is downloaded again at every join.** Each offer carries a new pack ID, so the client's own
   cache of server packs never matches.
 - **`hud.show` answers success for a player who has left.** The operation only queues the command; the
@@ -476,9 +489,9 @@ built. A point leaves this list once it has been seen working on a running netwo
   terrain, and a map can now be [edited in the game](guide/building.md), but the whole way from an
   import to a published map release has not been tried on a running network.
 - **Game builds cannot be published (54, 91).** No operation brings a game to an arena.
-- **Players have no web session (55, 84, 85, 88).** Appeals and reports over the web, friends and parties
-  outside the game and Discord linking need one, and no route creates it. In the game, `/appeal`,
-  `/report` and the social commands work.
+- **Players have no web session (55, 84, 85).** Appeals and reports over the web and friends and
+  parties outside the game need one, and no route creates it. In the game, `/appeal`, `/report` and the
+  social commands work. Discord linking needs none since 25 December.
 - **Some content types were installed and not tried (66).** `atoll up` installs every built-in content
   type at each start. A MOTD, a kit and a network settings entry were published on a running network;
   games, maps and rewards were not. Scenes (48) have no schema to install.

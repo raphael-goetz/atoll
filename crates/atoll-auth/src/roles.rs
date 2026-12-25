@@ -17,8 +17,18 @@ use atoll_types::{ApiError, ErrorCode};
 const CUSTOM: Table<str, Role> = Table::new("auth.roles", 1);
 const NAMES: Table<(), BTreeSet<String>> = Table::new("auth.role_names", 1);
 
-/// Built-in role of the account behind the Discord integration's API token.
+/// Retired. Its account issued the API token that confirmed Discord links
+/// before a signed interaction proved them. Existing assignments still name it.
 pub(crate) const DISCORD_INTEGRATION: &str = "integration.discord";
+
+/// Grants that no operation asks for any more. Put a grant here in the change
+/// that removes its last operation, and never use the name again: custom roles
+/// stored before may still hold it. Nobody holds a retired grant, so without
+/// this such a role could be neither assigned nor taken away.
+const RETIRED: &[&str] = &[
+    // Confirmed Discord links before a signed interaction proved them.
+    "discord.link",
+];
 
 static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     let mut roles = BTreeMap::new();
@@ -78,10 +88,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("duty.identity", &["players.read", "players.identity"]);
     add("duty.links", &["players.read", "players.links"]);
     add("duty.social", &["social.inspect", "social.moderate"]);
-    // Not a staff role: for the account that issues the API token of the
-    // network's own Discord integration. Whoever may confirm a code can bind
-    // any Discord account to its player, so no staff duty carries this grant.
-    add(DISCORD_INTEGRATION, &["discord.link"]);
+    add(DISCORD_INTEGRATION, &[]);
     add(
         "builder",
         &[
@@ -132,6 +139,8 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "webhooks.read",
             "webhooks.manage",
             "webhooks.replay",
+            // Names the application whose signature proves a Discord account.
+            "discord.manage",
             // Taking and checking backups is routine administration.
             // Changing where they go or deleting generations is not.
             "backups.read",
@@ -193,10 +202,13 @@ pub(crate) fn role(state: &impl ReadTransaction, name: &str) -> Result<Role, Api
     if let Some(role) = BUILTINS.get(name) {
         return Ok(role.clone());
     }
-    state
+    let mut role = state
         .get(CUSTOM, name)?
         .map(|r| r.value)
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown role"))
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown role"))?;
+    role.capabilities
+        .retain(|grant| !RETIRED.contains(&grant.as_str()));
+    Ok(role)
 }
 
 fn valid_segment(segment: &str) -> bool {
@@ -362,6 +374,9 @@ mod tests {
         );
         let stale: Vec<_> = excused.difference(&used).collect();
         assert!(stale.is_empty(), "excused but unused: {stale:?}");
+        for grant in RETIRED {
+            assert!(!granted.contains(grant) && !used.contains(grant), "{grant}");
+        }
     }
 
     #[test]
@@ -382,22 +397,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_integration_role_and_the_delegating_owner_confirm_discord_links() {
-        // The owner keeps the grant because role.assign and token.create only
-        // hand on what the acting account holds.
+    fn nobody_confirms_discord_links_and_only_admins_name_the_application() {
         for (&name, role) in BUILTINS.iter() {
+            assert!(!role.capabilities.contains("discord.link"), "{name}");
             assert_eq!(
-                role.capabilities.contains("discord.link"),
-                ["integration.discord", "owner"].contains(&name),
+                role.capabilities.contains("discord.manage"),
+                ["admin", "owner"].contains(&name),
                 "{name}"
             );
         }
-        // Beyond the grants every role has, the integration can do nothing else.
-        let extra: Vec<_> = BUILTINS["integration.discord"]
-            .capabilities
-            .difference(&BUILTINS["viewer"].capabilities)
-            .collect();
-        assert_eq!(extra, ["discord.link"]);
+        assert_eq!(
+            BUILTINS[DISCORD_INTEGRATION].capabilities,
+            BUILTINS["viewer"].capabilities
+        );
     }
 
     #[test]

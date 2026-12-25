@@ -1,36 +1,16 @@
-//! Discord links and AI moderation assist annotations.
+//! AI moderation assist annotations.
 //!
-//! A Discord link is the subject's own data: export shows it, erasure
-//! removes it and open codes, and retention purges expired codes. Model
-//! annotations are derived from a case about the subject: export shows them
+//! Model annotations are derived from a case about the subject: export shows them
 //! without staff identities and without the summary, which retells reports of
 //! other people. An annotation made from preserved chat shows only that it
 //! exists, because the export needs no evidence duty. Erasure removes them,
 //! those of cases redacted for a reporter too (see `cases`), and retention
 //! removes those older than `policy.annotations` or whose case is gone.
 
-use atoll_ops::{assist, discord};
-use serde_json::{Value, json};
+use atoll_ops::assist;
+use serde_json::Value;
 
 use super::Source;
-
-pub(super) fn discord() -> Source {
-    Source {
-        name: "discord",
-        tables: discord::TABLES,
-        discover: |tx, who| discord::discover(tx, who.subject.network, who.reference),
-        export: |tx, who, _| {
-            Ok(discord::link(tx, who.subject.network, who.reference)?.map(|link| json!(link)))
-        },
-        redact: |_, link| Ok(link),
-        erase: |tx, who, _, _| {
-            discord::erase(tx, who.subject.network, who.reference)?;
-            Ok(())
-        },
-        preview: |tx, limits| discord::expired_codes(tx, limits.now),
-        retain: |tx, limits| discord::purge_expired(tx, limits.now),
-    }
-}
 
 pub(super) fn annotations() -> Source {
     Source {
@@ -73,6 +53,8 @@ mod tests {
     use atoll_store::{Storage, Store};
     use atoll_types::{AccountId, CaseId, NetworkId, Timestamp, players::PlayerRef};
 
+    use serde_json::json;
+
     use super::*;
     use crate::{
         players::Subject,
@@ -102,7 +84,7 @@ mod tests {
     }
 
     #[test]
-    fn discord_links_and_annotations_are_exported_and_erased() {
+    fn annotations_are_exported_and_erased() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let network = NetworkId::generate();
@@ -118,15 +100,6 @@ mod tests {
         let now = Timestamp::now();
         store
             .write(|tx| {
-                let issued = discord::issue(tx, network, reference, now)?;
-                discord::redeem(
-                    tx,
-                    network,
-                    &issued.code,
-                    reference,
-                    "123456789012345678",
-                    now,
-                )?;
                 let filed = cases::report(
                     tx,
                     network,
@@ -146,29 +119,26 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let (discord, annotations) = (discord(), annotations());
+        let annotations = annotations();
         let exported = store
             .read(|tx| {
                 let limits = Retention::load(tx, now)?;
-                assert!((discord.discover)(tx, who)?);
                 assert!((annotations.discover)(tx, who)?);
-                let link = (discord.export)(tx, who, &limits)?.unwrap();
                 let rows = (annotations.export)(tx, who, &limits)?.unwrap();
-                Ok((link, (annotations.redact)(who, rows)?))
+                Ok((annotations.redact)(who, rows)?)
             })
             .unwrap();
-        assert_eq!(exported.0["discord_user"], "123456789012345678");
-        assert_eq!(exported.1.as_array().unwrap().len(), 2);
-        assert_eq!(exported.1[0]["score"], 40);
-        assert_eq!(exported.1[0]["labels"], json!(["spam"]));
+        assert_eq!(exported.as_array().unwrap().len(), 2);
+        assert_eq!(exported[0]["score"], 40);
+        assert_eq!(exported[0]["labels"], json!(["spam"]));
         // Made from preserved chat: only that it exists.
-        let row = exported.1[1].as_object().unwrap();
+        let row = exported[1].as_object().unwrap();
         // Another crate may enable serde_json's preserve_order.
         let mut fields: Vec<_> = row.keys().map(String::as_str).collect();
         fields.sort_unstable();
         assert_eq!(fields, ["accepted", "advisory", "at", "evidence", "model"]);
         // A summary retells what other people reported.
-        let text = exported.1.to_string();
+        let text = exported.to_string();
         for private in ["staff-marker", "Repeated adverts", "Second run"] {
             assert!(!text.contains(private), "{private}: {text}");
         }
@@ -177,13 +147,11 @@ mod tests {
             .write(|tx| {
                 let limits = Retention::load(tx, now)?;
                 (annotations.erase)(tx, who, &limits, JobId::generate())?;
-                (discord.erase)(tx, who, &limits, JobId::generate())?;
                 Ok(())
             })
             .unwrap();
         store
             .read(|tx| {
-                assert!(!(discord.discover)(tx, who)?);
                 assert!(!(annotations.discover)(tx, who)?);
                 Ok(())
             })
@@ -248,35 +216,5 @@ mod tests {
             .unwrap();
         // An unresolved case is kept as it is until it is resolved.
         assert_eq!([redacted, open, other].map(count), [0, 1, 1]);
-    }
-
-    #[test]
-    fn retention_purges_expired_codes() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let network = NetworkId::generate();
-        let then = Timestamp::now();
-        store
-            .write(|tx| {
-                discord::issue(tx, network, PlayerRef::generate(), then)?;
-                Ok(())
-            })
-            .unwrap();
-        let later = then.checked_add(discord::CODE_LIFETIME).unwrap();
-        let source = discord();
-        let pending = store
-            .read(|tx| {
-                let limits = Retention::load(tx, later)?;
-                Ok((source.preview)(tx, &limits)?)
-            })
-            .unwrap();
-        assert_eq!(pending, 1);
-        let swept = store
-            .write(|tx| {
-                let limits = Retention::load(tx, later)?;
-                Ok((source.retain)(tx, &limits)?)
-            })
-            .unwrap();
-        assert_eq!(swept, 1);
     }
 }
