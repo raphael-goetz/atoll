@@ -249,7 +249,8 @@ human confirmation. The built-in roles developer and admin have
 `network.write`, so they can approve when they also hold the operation's
 grant.
 
-**An approval opens the operation to every player who can open the menu.** It
+**An approval opens the operation to every player who can open the menu or
+click the NPC, the reply in its dialogue or the hologram that names it.** It
 cannot be limited to some players until ranks can set permission nodes.
 
 ```json
@@ -275,7 +276,7 @@ counts the runs of all players of the network. For operations with the grant
 `instance.console` it is normally 10. Both are kept in memory and
 start again with the control plane. `menu.actions.list` shows all approvals and
 `menu.actions.revoke` removes one from the next click on. An approval stays
-until it is revoked and holds for every menu of the network.
+until it is revoked and holds for every menu, NPC and hologram of the network.
 
 - The operation runs as the principal `menu-actions:<network ID>` in the scope
   of the network, with the one grant that the approval names and no other.
@@ -352,10 +353,12 @@ shows its own translation.
 
 A server shows the [`atoll.npc` and `atoll.hologram`
 entries](../development/kraken-interactions.md#npc) of its release that are
-placed on its server template or on a permanent map it runs, to the players in
-that world and within `view_range`. The engine part is
-`crates/atoll-pumpkin/src/figures.rs`, the content part
-`crates/atoll-server/src/menus/cast.rs`.
+placed on its server template or on the map of one of its matches, to the
+players in that world and within `view_range`. A map is named by its permanent
+ID, or by its map name if the match was created from a map without an ID. An
+entry that cannot be shown is logged and left out, and the server starts with
+the rest. The engine part is `crates/atoll-pumpkin/src/figures.rs`, the content
+part `crates/atoll-server/src/menus/cast.rs`.
 
 - **NPC.** The client's own player-like display entity (`mannequin`), with a
   nameplate in the viewer's language. The skin is an image in the release's
@@ -375,9 +378,15 @@ that world and within `view_range`. The engine part is
 
 A click passes the checks of [hitboxes](actor-runtime.md): the player was shown the
 figure, is alive and not a spectator, stands in the same world, and looks at it
-within reach. After that a click on a figure and a reply in a dialogue run like
-a click on a menu slot, with the same allowance, permission nodes, approvals,
-waiting times and refusals. For the control plane the entry stands in place of
+within reach. As for actors, walls do not stop a click: the server does not
+check whether a block stands between the player and the figure. A reply in a
+dialogue is refused from a dead player or a spectator, but the distance is not
+checked again. A player who walks away can answer the open screen once, as
+long as they are within `view_range`.
+
+After that a click on a figure and a reply in a dialogue run like a click on a
+menu slot, with the same allowance, permission nodes, approvals, waiting times
+and refusals. For the control plane the entry stands in place of
 the menu. A reply is named by its node and position, and the slot 255 means the
 figure itself. A click that arrives after the figure is gone has no effect. A
 new release replaces the server, so nothing of an old release can be clicked.
@@ -386,6 +395,7 @@ new release replaces the server, so nothing of an old release can be clicked.
 | --- | --- |
 | Places per entry | 16 |
 | NPCs and holograms per map or template, over a release | 128 |
+| Places of all NPCs and holograms of a release | 1024 |
 | Lines per hologram, units per line | 16, 256 |
 | Dialogue nodes, replies per node | 64, 8 |
 | Nodes from the opening to an end, for a placed NPC | 16 |

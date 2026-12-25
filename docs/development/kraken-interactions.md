@@ -184,7 +184,8 @@ release that have a place on its map.
 ## Limits per place
 
 One map or server template holds at most 128 NPCs and holograms, counted over
-all entries of a release. Validation refuses a release with more.
+all entries of a release. All places of a release together hold at most 1024.
+Validation refuses a release with more.
 
 All schemas reuse [viewer bindings, required locales and packaged fallback
 text](kraken-presentations.md). Titles, names and labels fit one line of
