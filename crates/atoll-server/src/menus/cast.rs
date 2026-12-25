@@ -58,7 +58,7 @@ struct Talk {
     node: usize,
 }
 
-/// Every NPC and hologram of the release that has a place.
+/// Every NPC and hologram of the release that has a place this server can have.
 #[derive(Default)]
 pub(super) struct Cast {
     figures: Option<Figures>,
@@ -99,11 +99,13 @@ pub(super) fn install(
     let (figures, events) = engine
         .install_figures(content)
         .context("installing NPCs and holograms")?;
-    Ok((Cast::new(figures, roles, site)?, Some(events)))
+    Ok((Cast::new(figures, roles, site), Some(events)))
 }
 
 impl Cast {
-    fn new(figures: Figures, roles: BTreeMap<ContentId, Role>, site: Site<'_>) -> Result<Self> {
+    /// Place the entries. One that cannot be shown is left out and logged: a
+    /// release must not keep a server from starting.
+    fn new(figures: Figures, roles: BTreeMap<ContentId, Role>, site: Site<'_>) -> Self {
         let catalog = BindingCatalog::default();
         let types = catalog.types(Scope::Viewer);
         let mut cast = Self::default();
@@ -112,19 +114,37 @@ impl Cast {
             let caption = match &role {
                 Role::Npc(npc) => npc.caption(types),
                 Role::Hologram(hologram) => hologram.caption(types),
-            }
-            .map_err(problem)
-            .with_context(|| format!("reading {id}"))?;
-            for placement in role.placements() {
-                match placement.place {
-                    SoundPlacement::Map { .. } => maps = true,
-                    SoundPlacement::Template { .. } => templates = true,
+            };
+            let caption = match caption.map_err(problem) {
+                Ok(caption) => caption,
+                Err(error) => {
+                    warn!(entry = %id, error = format!("{error:#}"), "NPC or hologram without a readable text left out");
+                    continue;
                 }
-                let spec = role.spec(&caption, placement);
-                let figure = figures
-                    .show(spec)
-                    .with_context(|| format!("placing {id}"))?;
-                cast.shown.insert(figure, id);
+            };
+            let mut refused = None;
+            for placement in role.placements() {
+                match &placement.place {
+                    SoundPlacement::Map { .. } => maps = true,
+                    SoundPlacement::Template { template } => {
+                        templates = true;
+                        // This server never becomes another template.
+                        if site.template != Some(*template) {
+                            continue;
+                        }
+                    }
+                }
+                match figures.show(role.spec(&caption, placement)) {
+                    Ok(figure) => {
+                        cast.shown.insert(figure, id);
+                    }
+                    Err(error) => {
+                        refused.get_or_insert((0_usize, error)).0 += 1;
+                    }
+                }
+            }
+            if let Some((places, error)) = refused {
+                warn!(entry = %id, places, %error, "NPC or hologram not shown at some of its places");
             }
             cast.members.insert(id, Member { role, caption });
         }
@@ -143,7 +163,7 @@ impl Cast {
             );
         }
         cast.figures = Some(figures);
-        Ok(cast)
+        cast
     }
 
     /// Lets a game show and hide figures by content ID in its match's world.
@@ -422,7 +442,7 @@ impl Cast {
             template: Some(template),
             map: None,
         };
-        let cast = Self::new(figures, npcs.chain(holograms).collect(), site)?;
+        let cast = Self::new(figures, npcs.chain(holograms).collect(), site);
         Ok((cast, events))
     }
 
@@ -433,6 +453,11 @@ impl Cast {
                 figures.remove(*figure);
             }
         }
+    }
+
+    /// How many places of one entry this server took.
+    pub(super) fn places(&self, id: ContentId) -> usize {
+        self.shown.values().filter(|entry| **entry == id).count()
     }
 
     pub(super) fn stats(&self) -> atoll_pumpkin::FigureStats {

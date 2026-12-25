@@ -1,5 +1,7 @@
 //! NPCs, holograms and dialogues in front of protocol bots.
 
+use atoll_kraken::builtin::Hologram;
+use atoll_pumpkin::MAX_FIGURES;
 use atoll_types::TemplateId;
 use atoll_wire::figures::{DialogScreen, FigurePacket};
 
@@ -221,6 +223,61 @@ async fn figures_speak_the_viewers_language_and_clicks_pass_the_menu_checks() ->
 
     viewer.disconnect().await?;
     denied.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+/// A release must never keep a server from starting, also one that was
+/// published before validation knew every limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn figures_that_cannot_be_shown_are_left_out_and_the_rest_appears() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = engine(dir.path()).await?;
+    let probe = Bot::connect(engine.local_addr(), BotOptions::named("Probe")).await?;
+    let [x, y, z] = probe.position();
+    probe.disconnect().await?;
+    online(&engine, 0).await;
+
+    let template = TemplateId::generate();
+    let board = |text: &str, view_range: u16, place: Json, places: usize| -> Result<Hologram> {
+        Ok(serde_json::from_value(json!({
+            "locales": {"network_default": "en", "required": [], "fallbacks": {}},
+            "lines": [{"translations": {}, "packaged": text}], "view_range": view_range,
+            "placements": vec![json!({"place": place, "position": [x, y, z + 2.]}); places]
+        }))?)
+    };
+    let here = json!({"kind": "template", "template": template});
+    let elsewhere = json!({"kind": "template", "template": TemplateId::generate()});
+    let map = json!({"kind": "map", "map": "duel"});
+    // Entries are placed in the order of their IDs.
+    let mut ids: [ContentId; 5] = std::array::from_fn(|_| ContentId::generate());
+    ids.sort();
+    let [unreadable, invalid, other, valid, many] = ids;
+    let holograms = BTreeMap::from([
+        (unreadable, board("Hello <nobody>", 32, here.clone(), 1)?),
+        (invalid, board("Too far", 1000, here.clone(), 1)?),
+        // Would fill the server if it counted here.
+        (other, board("Elsewhere", 32, elsewhere, MAX_FIGURES)?),
+        (valid, board("Welcome", 32, here, 1)?),
+        (many, board("Match", 32, map, MAX_FIGURES + 1)?),
+    ]);
+    let (cast, events) = Cast::of(&engine, template, BTreeMap::new(), holograms)?;
+    assert_eq!(cast.places(valid), 1);
+    assert_eq!(cast.places(many), MAX_FIGURES - 1);
+    for left_out in [unreadable, invalid, other] {
+        assert_eq!(cast.places(left_out), 0);
+    }
+    let mut state = state(Content::default());
+    state.cast = cast;
+    let _commands = start(&engine, state, None, Some(events));
+
+    let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+    bot.wait_for(
+        |e| matches!(e, BotEvent::Figure(FigurePacket::Data { data, .. }) if data.text.as_deref() == Some("Welcome")),
+        WAIT,
+    )
+    .await?;
+    bot.disconnect().await?;
     engine.shutdown().await?;
     Ok(())
 }
