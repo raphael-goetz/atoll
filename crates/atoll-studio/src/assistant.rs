@@ -299,14 +299,16 @@ fn MobChoices(
             details { class: "ui-disclosure",
                 summary { "Drops · {chosen} chosen" }
                 p { class: "ui-caption", "Tern sends the ID of each item you tick to the provider." }
-                for item in drops.iter().take(DROPS_SHOWN).cloned() {
-                    Checkbox { key: "{item.id}", id: "tern-drop-{item.id}", label: item.label.clone(),
-                        checked: items.read().contains(&item.id),
-                        on_toggle: move |on| {
-                            let mut items = items.write();
-                            items.retain(|id| *id != item.id);
-                            if on { items.push(item.id.clone()); }
-                        } }
+                div { role: "group", aria_label: "Items the mob may drop",
+                    for item in drops.iter().take(DROPS_SHOWN).cloned() {
+                        Checkbox { key: "{item.id}", id: "tern-drop-{item.id}", label: item.label.clone(),
+                            checked: items.read().contains(&item.id),
+                            on_toggle: move |on| {
+                                let mut items = items.write();
+                                items.retain(|id| *id != item.id);
+                                if on { items.push(item.id.clone()); }
+                            } }
+                    }
                 }
                 if drops.len() > DROPS_SHOWN {
                     p { class: "ui-caption", "Only the first {DROPS_SHOWN} items are listed." }
