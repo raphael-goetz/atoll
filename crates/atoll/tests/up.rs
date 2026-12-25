@@ -3301,8 +3301,13 @@ async fn a_backup_with_newer_node_files_restores_and_starts() -> Result<()> {
     let root = tempfile::tempdir()?;
     let data = root.path().join("control");
     let password = bootstrap(&data, true).await?;
-    let (network, ready) = Network::start(&data, true).await?;
-    network.shutdown().await?;
+    let (mut network, ready) = Network::start(&data, true).await?;
+    // The host dies, so the store still calls the lobby ready.
+    let owned = tree(&processes(), network.pid());
+    network.0.kill().await?;
+    timeout(WAIT, async { while confirm_exit(&owned).await.is_err() {} })
+        .await
+        .context("waiting for the servers of the dead host")?;
 
     let cursor = data.join("node/dev/cursor.json");
     let seen: u64 = serde_json::from_slice(&fs::read(&cursor)?)?;
@@ -3316,6 +3321,12 @@ async fn a_backup_with_newer_node_files_restores_and_starts() -> Result<()> {
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u64>().ok())
         .max()
         .context("no generation")?;
+    // It ended by itself, for a reason that asks for no replacement.
+    let receipt = instance.join(last.to_string()).join("status.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+    ensure!(!record["exit"].is_null(), "the lobby still runs");
+    record["exit"] = json!("forced_stop");
+    fs::write(&receipt, serde_json::to_vec(&record)?)?;
     let newer = instance.join((last + 1).to_string());
     fs::create_dir(&newer)?;
     for name in ["launch.json", "status.json"] {

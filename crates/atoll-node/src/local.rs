@@ -8,7 +8,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-use atoll_control::{Phase, Work};
+use atoll_control::{Intent, Phase, Work};
 use atoll_types::InstanceId;
 use serde::Serialize;
 
@@ -314,6 +314,10 @@ impl Processes {
     /// directory both are signs of a double assignment and stay refused.
     /// Here only a process that may still run keeps its record, and nothing
     /// new starts until it has ended.
+    ///
+    /// A server that control wants to run can have ended for any reason after
+    /// the snapshot. Control never heard of it, and to the restored network
+    /// it was lost like all others.
     pub(super) fn reconcile(&mut self, assignments: &[Work], config: &Config) -> Result<(), Error> {
         if !self.restored {
             return Ok(());
@@ -337,13 +341,16 @@ impl Processes {
         }
         for work in assignments.iter().filter(begun) {
             let directory = self.directory(work);
-            if monitor::status(&directory)?.is_some() {
+            if let Some(status) = monitor::status(&directory)? {
+                if status.exit.is_some() && work.assignment.intent == Intent::Run {
+                    monitor::lost(&directory, status)?;
+                }
                 continue;
             }
             fs::create_dir_all(&directory)?;
             let launch = launch(work, std::env::current_exe()?, config);
             publish(&directory.join("launch.json"), &launch)?;
-            monitor::lost(&directory, &launch)?;
+            monitor::lost(&directory, Status::new(&launch))?;
         }
         if settled {
             fs::remove_file(self.root.join(RESTORED))?;
@@ -540,7 +547,7 @@ mod tests {
         fs::create_dir_all(&directory)?;
         let record = launch(&newer, executable.clone(), &config);
         publish(&directory.join("launch.json"), &record)?;
-        monitor::lost(&directory, &record)?;
+        monitor::lost(&directory, Status::new(&record))?;
         drop((processes, lease));
 
         // Without a restore both are refused, as signs of a double assignment.
@@ -559,7 +566,7 @@ mod tests {
         let live = directory.with_file_name("7");
         fs::create_dir_all(&live)?;
         publish(&live.join("launch.json"), &running)?;
-        monitor::lost(&live, &running)?;
+        monitor::lost(&live, Status::new(&running))?;
         let mut status: Value = serde_json::from_slice(&fs::read(live.join("status.json"))?)?;
         status["exit"] = Value::Null;
         fs::write(live.join("status.json"), serde_json::to_vec(&status)?)?;
@@ -580,6 +587,49 @@ mod tests {
         fs::create_dir_all(&directory)?;
         processes.start(&again, executable, &config)?;
         settle(&mut processes)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_server_that_ended_during_the_backup_is_lost_and_not_failed() -> Outcome {
+        let (root, config) = node()?;
+        let (mut processes, _lease) = Processes::open(root.path(), "control", &config)?;
+        let mut running = work()?;
+        running.phase = Phase::Ready;
+        // Control had asked this one to stop, so its own reason counts.
+        let mut stopping = work()?;
+        stopping.phase = Phase::Saving;
+        stopping.assignment.intent = Intent::Drain;
+        let assignments = [running.clone(), stopping.clone()];
+        for work in &assignments {
+            let directory = processes.directory(work);
+            fs::create_dir_all(&directory)?;
+            let record = launch(work, std::env::current_exe()?, &config);
+            publish(&directory.join("launch.json"), &record)?;
+            let mut status = Status::new(&record);
+            status.exit = Some("graceful_stop".into());
+            publish(&directory.join("status.json"), &status)?;
+        }
+        let exit = |processes: &Processes, work: &Work| {
+            Outcome::Ok(processes.status(work)?.and_then(|status| status.exit))
+        };
+        processes.reconcile(&assignments, &config)?;
+        assert_eq!(
+            exit(&processes, &running)?.as_deref(),
+            Some("graceful_stop")
+        );
+
+        processes.restored = true;
+        fs::write(processes.root.join(RESTORED), "backup")?;
+        processes.reconcile(&assignments, &config)?;
+        assert_eq!(
+            exit(&processes, &running)?.as_deref(),
+            Some(monitor::MONITOR_LOST)
+        );
+        assert_eq!(
+            exit(&processes, &stopping)?.as_deref(),
+            Some("graceful_stop")
+        );
         Ok(())
     }
 

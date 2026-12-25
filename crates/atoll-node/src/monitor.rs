@@ -99,7 +99,7 @@ pub(crate) struct Status {
 }
 
 impl Status {
-    fn new(launch: &Launch) -> Self {
+    pub(crate) fn new(launch: &Launch) -> Self {
         Self {
             monitor_pid: process::id(),
             pid: None,
@@ -221,10 +221,10 @@ pub(crate) fn orphan(directory: &Path) -> io::Result<Option<Survivor>> {
     Ok(inspect(directory, false)?.and_then(|status| status.orphan))
 }
 
-/// Record that a generation without any record has ended. Only for a restored
-/// directory, in which no process of that generation was ever started.
-pub(crate) fn lost(directory: &Path, launch: &Launch) -> io::Result<()> {
-    Status::new(launch).finish(directory, MONITOR_LOST)
+/// Record that a generation has ended with its monitor. Only for a restored
+/// directory, and only if no process of that generation can still run.
+pub(crate) fn lost(directory: &Path, mut status: Status) -> io::Result<()> {
+    status.finish(directory, MONITOR_LOST)
 }
 
 fn inspect(directory: &Path, release: bool) -> io::Result<Option<Status>> {
