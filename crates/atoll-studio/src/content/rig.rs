@@ -205,17 +205,24 @@ pub(crate) fn TimelineControls(loaded: Shared<Loaded>, timeline: Signal<Timeline
             .filter(|c| c.name != state.clip)
             .map(|c| Choice::new(&c.name, &c.name)),
     );
+    let reduced = use_signal(reduced_motion);
     #[cfg(target_arch = "wasm32")]
     use_future(move || async move {
+        let mut reduced = reduced;
         loop {
             gloo_timers::future::TimeoutFuture::new(TICK_MS as u32).await;
+            // The setting can change while the page is open.
+            let now = reduced_motion();
+            if *reduced.peek() != now {
+                reduced.set(now);
+            }
             let mut next = timeline.peek().clone();
-            if next.tick(reduced_motion()) {
+            if next.tick(now) {
                 timeline.set(next);
             }
         }
     });
-    let reduced = reduced_motion();
+    let reduced = reduced();
     let (label, icon) = match (reduced, state.playing) {
         (true, _) => ("Next step", Glyph::ArrowRight),
         (false, true) => ("Pause", Glyph::Pause),
