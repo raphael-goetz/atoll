@@ -1,15 +1,11 @@
-use std::{
-    collections::VecDeque,
-    task::{Context, Poll, Waker},
-    time::Duration,
-};
+use std::{collections::VecDeque, time::Duration};
 
 use atoll_observe::Counter;
 use atoll_wire::{
     ChunkCache, FrameReader, FrameWriter, RelayFrame, WireError, exchange::SessionKeys, serverbound,
 };
 use tokio::{
-    io::{BufReader, ReadBuf},
+    io::BufReader,
     net::{
         TcpStream,
         tcp::{OwnedReadHalf, OwnedWriteHalf},
@@ -152,18 +148,6 @@ impl Link {
             }
             _ => Err(WireError::Invalid("out-of-order state transition").into()),
         }
-    }
-
-    /// Whether the peer closed its connection. Reads nothing: a byte that is
-    /// waiting stays for the next [`Self::receive`].
-    pub(crate) fn gone(&mut self) -> bool {
-        let socket: &TcpStream = self.input.stream.get_ref().get_ref().as_ref();
-        let mut byte = [0];
-        let mut context = Context::from_waker(Waker::noop());
-        matches!(
-            socket.poll_peek(&mut context, &mut ReadBuf::new(&mut byte)),
-            Poll::Ready(Ok(0) | Err(_))
-        )
     }
 
     pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
