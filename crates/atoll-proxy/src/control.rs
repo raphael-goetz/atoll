@@ -18,7 +18,7 @@ use atoll_types::{
     social::{MoveOutcome, MoveRequest, MoveTarget},
 };
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::timeout,
 };
 use uuid::Uuid;
@@ -579,12 +579,16 @@ impl SwitchHandle {
 
     /// Register a new login. A player whose client reconnects at once can be
     /// faster than the end of their own old session, so wait `patience` for
-    /// it. One profile never has two sessions.
+    /// it. One profile never has two sessions. The time spent here is added to
+    /// `deadline`, because the later steps of a login count on theirs.
     pub(crate) async fn admit(
         &self,
         profile: &Profile,
         patience: Duration,
+        deadline: &watch::Sender<tokio::time::Instant>,
     ) -> Result<Registration, ProxyError> {
+        let (started, planned) = (Instant::now(), *deadline.borrow());
+        deadline.send_replace(planned + patience);
         let admitted = async {
             loop {
                 let ending = self
@@ -603,11 +607,13 @@ impl SwitchHandle {
                 }
             }
         };
-        timeout(patience, admitted).await.unwrap_or_else(|_| {
+        let result = timeout(patience, admitted).await.unwrap_or_else(|_| {
             Err(ProxyError::Refused(
                 "Your previous connection is still open. Wait a moment and reconnect.".into(),
             ))
-        })
+        });
+        deadline.send_replace(planned + started.elapsed());
+        result
     }
 
     pub(crate) fn register(&self, profile: &Profile) -> Result<Registration, ProxyError> {
@@ -861,6 +867,28 @@ mod tests {
         assert!(handle.tell(profile.id, "next".into()));
         drop(session);
         assert!(!handle.tell(profile.id, "gone".into()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn waiting_for_the_old_session_costs_a_login_no_time()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let handle = SwitchHandle::default();
+        let profile = Profile::offline("Visitor");
+        let old = handle.register(&profile)?;
+        let started = tokio::time::Instant::now();
+        let held = Duration::from_millis(100);
+        // The login limit ends before the old session does.
+        let limit = started + held / 2;
+        let deadline = watch::Sender::new(limit);
+        let login = handle.admit(&profile, Duration::from_secs(60), &deadline);
+        let (admitted, ()) = tokio::join!(crate::within(&deadline, login), async {
+            tokio::time::sleep(held).await;
+            drop(old);
+        });
+        admitted??;
+        let extended = *deadline.borrow() - limit;
+        assert!(extended >= held && extended <= started.elapsed());
         Ok(())
     }
 
