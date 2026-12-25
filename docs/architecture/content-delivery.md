@@ -79,6 +79,10 @@ to the candidate when `kraken.rollout.finish` widens it. A gate that restored
 its baseline moves nobody, because the restored release has the content the
 servers already run.
 
+A gate that nobody decides about [ends by itself](../development/kraken-history.md).
+If a canary consumer activated the release and none rejected it, the groups
+move to it. Otherwise Kraken publishes the baseline again and the groups stay.
+
 **Limit:** in this version a game server is never part of a canary, also when
 the gate lists consumer groups. Canary consumers are other subscribers of the
 environment. To try a release on servers first, pin it on one group with
@@ -153,7 +157,20 @@ The instance status (`instance.list`, and so the CLI, MCP and Studio)
 reports the release assigned to the lifetime as `content_release` and the
 one a running server verified as `runtime.release`. Routing uses the
 assigned release while a heartbeat is outstanding, so players are not moved
-at a phase change.
+at a phase change. The proxy also waits up to a second for the next heartbeat
+before it gives up on a lobby that a player is just entering. Game servers get
+no such wait.
+
+During a rollout the proxy moves players off an old lobby to one with another
+release. It compares releases and does not know which one is the target, so a
+player can need one move more than necessary when:
+
+- the new lobby has no current report for a moment, for example just after its
+  first player arrived,
+- an operator drains a lobby that already runs the new release,
+- a new lobby crashes and its players fall back to an old one,
+- the new lobbies are full or refuse the player,
+- the rollout changes the template but not the release.
 
 ## Distro
 

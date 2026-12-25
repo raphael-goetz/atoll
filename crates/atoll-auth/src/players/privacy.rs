@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use super::console::{STAFF_CODES, withdraw_offer};
 pub(crate) use super::links::verify_request;
 use super::{
-    EXTERNAL, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES, PROFILES, REFERENCES,
-    SESSIONS, STAFF_LINKS, Subject,
+    DISCORD_CODES, EXTERNAL, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES, PROFILES,
+    REFERENCES, SESSIONS, STAFF_LINKS, Subject,
 };
 use crate::{conflict, invalid};
 
@@ -80,7 +80,14 @@ impl Default for PrivacyRegistry {
         Self {
             // Observations are keyed by the player reference, which the
             // profile source removes. They have to go first.
-            sources: vec![observations(), profiles(), sessions(), links(), pending()],
+            sources: vec![
+                observations(),
+                profiles(),
+                sessions(),
+                links(),
+                pending(),
+                discord_codes(),
+            ],
         }
     }
 }
@@ -233,6 +240,9 @@ fn expired(
         record(subject, prune_sessions(&mut row.value, cutoff))
     })?;
     tx.visit(PENDING, |subject, row| {
+        record(subject, usize::from(row.value.expires_at <= now))
+    })?;
+    tx.visit(DISCORD_CODES, |subject, row| {
         record(subject, usize::from(row.value.expires_at <= now))
     })?;
     tx.visit(LINKED_SESSIONS, |subject, row| {
@@ -533,6 +543,35 @@ fn links() -> PrivacySource {
     }
 }
 
+// Open codes for a Discord link. The code itself is not stored.
+fn discord_codes() -> PrivacySource {
+    PrivacySource {
+        table: DISCORD_CODES.name,
+        related: &[],
+        discover: |tx, subject| Ok(tx.get(DISCORD_CODES, &subject)?.is_some()),
+        export: |tx, subject, _, now| {
+            Ok(tx
+                .get(DISCORD_CODES, &subject)?
+                .filter(|row| row.value.expires_at > now)
+                .map(|row| json!({ "expires_at": row.value.expires_at })))
+        },
+        redact: |_, data| Ok(data),
+        erase: |tx, subject| {
+            tx.delete(DISCORD_CODES, &subject, None)?;
+            Ok(())
+        },
+        retain: |tx, subject, _, now| {
+            if tx
+                .get(DISCORD_CODES, &subject)?
+                .is_some_and(|row| row.value.expires_at <= now)
+            {
+                tx.delete(DISCORD_CODES, &subject, None)?;
+            }
+            Ok(())
+        },
+    }
+}
+
 fn pending() -> PrivacySource {
     PrivacySource {
         table: PENDING.name,
@@ -666,6 +705,10 @@ mod tests {
             verifier: [42; 32],
             staff: None,
         };
+        let code = super::super::discord::Code {
+            digest: [43; 32],
+            expires_at: pending.expires_at,
+        };
         // Finished at once: it has no snapshot to go back to.
         let (mut observation, _) = Observation::start(
             observe::Mode::Spectate,
@@ -684,6 +727,7 @@ mod tests {
                 tx.put(LINKS, &subject, &vec![link.clone()], Some(0))?;
                 tx.put(EXTERNAL, &external_key, &subject.player, Some(0))?;
                 tx.put(PENDING, &subject, &pending, Some(0))?;
+                tx.put(DISCORD_CODES, &subject, &code, Some(0))?;
                 let reference = tx.get(PROFILES, &subject)?.unwrap().value.reference;
                 observe::save(tx, subject.network, reference, &observation)?;
                 Ok(reference)
@@ -710,7 +754,7 @@ mod tests {
                 assert_eq!(filtered[SESSIONS.name].as_array().unwrap().len(), 1);
                 assert!(!json!(filtered).to_string().contains("First"));
                 assert!(!filtered.contains_key(PENDING.name));
-                assert_eq!(preview(tx, cutoff, pending.expires_at)?, 5);
+                assert_eq!(preview(tx, cutoff, pending.expires_at)?, 6);
                 assert_eq!(data[observe::TABLE]["mode"], "spectate");
                 assert_eq!(data[LINKS.name][0]["account"]["subject"], "verified");
                 assert_eq!(
@@ -718,6 +762,10 @@ mod tests {
                     json!({
                         "provider": "second", "expires_at": pending.expires_at,
                     })
+                );
+                assert_eq!(
+                    data[DISCORD_CODES.name],
+                    json!({ "expires_at": code.expires_at })
                 );
                 let encoded = json!(data).to_string();
                 for hidden in [
@@ -741,7 +789,7 @@ mod tests {
 
         store
             .write(|tx| {
-                assert_eq!(retain(tx, cutoff, pending.expires_at)?, 5);
+                assert_eq!(retain(tx, cutoff, pending.expires_at)?, 6);
                 assert!(observe::load(tx, subject.network, reference)?.is_none());
                 assert_eq!(preview(tx, cutoff, pending.expires_at)?, 0);
                 let profile = tx.get(PROFILES, &subject)?.unwrap().value;
@@ -757,8 +805,10 @@ mod tests {
                     subject.player
                 );
                 assert!(tx.get(PENDING, &subject)?.is_none());
-                // Exercise erasure with a pending confirmation still present.
+                assert!(tx.get(DISCORD_CODES, &subject)?.is_none());
+                // Exercise erasure with a pending confirmation and a code.
                 tx.put(PENDING, &subject, &pending, Some(0))?;
+                tx.put(DISCORD_CODES, &subject, &code, Some(0))?;
                 observe::save(tx, subject.network, reference, &observation)?;
                 registry.erase(tx, subject)?;
                 registry.erase(tx, subject)?;

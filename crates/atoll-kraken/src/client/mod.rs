@@ -231,6 +231,12 @@ impl Client {
         self.runtime.view()
     }
 
+    /// The newest verified and compiled snapshot, with authored keys. It can be
+    /// ahead of [Self::view] until the host activates it.
+    pub fn snapshot(&self) -> Option<&Snapshot> {
+        self.staged.as_deref()
+    }
+
     /// Offer the pending release's packs to a session.
     pub fn offer(&self, session: Uuid) -> Option<PackReceipt> {
         self.runtime.offer(session)

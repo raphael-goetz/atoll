@@ -316,9 +316,17 @@ pub(super) fn claim(
         .map_err(Into::into)
 }
 
+/// Longest pause between two attempts, whoever asks for it.
+pub(super) const MAX_DELAY: Duration = Duration::from_secs(300);
+
+/// Wait at least as long as a rate-limited receiver asked for, up to the cap.
+fn pause(backoff: Duration, retry_after: Option<Duration>) -> Duration {
+    backoff.max(retry_after.unwrap_or_default().min(MAX_DELAY))
+}
+
 pub(super) fn backoff(attempt: u8, jitter: u8) -> Duration {
     let millis = 5_000_u64 << attempt.saturating_sub(1).min(6);
-    Duration::from_millis((millis + millis * u64::from(jitter) / 1020).min(300_000))
+    Duration::from_millis(millis + millis * u64::from(jitter) / 1020).min(MAX_DELAY)
 }
 
 fn complete(
@@ -361,7 +369,10 @@ fn complete(
                     .checked_add(MAX_AGE)
                     .ok_or_else(internal)?;
                 let due = now
-                    .checked_add(backoff(delivery.cycle_attempts, jitter))
+                    .checked_add(pause(
+                        backoff(delivery.cycle_attempts, jitter),
+                        result.retry_after,
+                    ))
                     .ok_or_else(internal)?
                     .min(deadline);
                 delivery.status = Status::Queued;
@@ -418,6 +429,7 @@ pub(super) async fn deliver(
             latency_ms: 0,
             excerpt: String::new(),
             error: Some("signing_key".into()),
+            retry_after: None,
         });
     let store = store.clone();
     spawn_blocking(move || complete(&store, &*audit, work, result, Timestamp::now().max(now)))

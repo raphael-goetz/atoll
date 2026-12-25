@@ -8,7 +8,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-use atoll_control::{Phase, Work};
+use atoll_control::{Intent, Phase, Work};
 use atoll_types::InstanceId;
 use serde::Serialize;
 
@@ -34,7 +34,13 @@ pub(super) struct Processes {
     helpers: BTreeMap<Key, Child>,
     retiring: bool,
     cursor: u64,
+    /// Whether the records come from a backup and were not matched with the
+    /// assignments yet. See [`Processes::reconcile`].
+    restored: bool,
 }
+
+/// Written by a restore, next to the instance directories.
+const RESTORED: &str = "restored";
 
 pub(super) fn publish(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let parent = path
@@ -87,32 +93,16 @@ impl Processes {
         } else {
             0
         };
-        let instances = root.join("instances");
-        fs::create_dir_all(&instances)?;
+        fs::create_dir_all(root.join("instances"))?;
         let mut active = BTreeSet::new();
-        for entry in fs::read_dir(instances)? {
-            let instance = entry?;
-            let Ok(id) = instance.file_name().to_string_lossy().parse::<InstanceId>() else {
-                continue;
-            };
-            if !instance.file_type()?.is_dir() {
-                return Err(Error::Assignment);
-            }
-            for child in fs::read_dir(instance.path())? {
-                let child = child?;
-                let Ok(generation) = child.file_name().to_string_lossy().parse::<u64>() else {
-                    continue;
-                };
-                if !child.file_type()?.is_dir() {
-                    return Err(Error::Assignment);
-                }
-                if child.path().join("launch.json").try_exists()?
-                    && monitor::status(&child.path())?.is_none_or(|status| status.exit.is_none())
-                {
-                    active.insert((id, generation));
-                }
+        for (key, directory) in generations(&root)? {
+            if directory.join("launch.json").try_exists()?
+                && monitor::status(&directory)?.is_none_or(|status| status.exit.is_none())
+            {
+                active.insert(key);
             }
         }
+        let restored = root.join(RESTORED).try_exists()?;
         Ok((
             Self {
                 root,
@@ -120,6 +110,7 @@ impl Processes {
                 helpers: BTreeMap::new(),
                 retiring: false,
                 cursor,
+                restored,
             },
             lease,
         ))
@@ -193,25 +184,10 @@ impl Processes {
         executable: PathBuf,
         config: &Config,
     ) -> Result<(), Error> {
-        let a = &work.assignment;
-        let key = (a.id, a.generation);
+        let key = (work.assignment.id, work.assignment.generation);
         let directory = self.path(key);
         self.prune(key)?;
-        let launch = Launch {
-            instance: a.id,
-            template: Some(a.template_id),
-            map: work.map_id,
-            generation: a.generation,
-            port: a.port,
-            requirements: Some((&work.manifest).into()),
-            executable,
-            startup: work.manifest.resources.startup,
-            steady: work.manifest.resources.steady,
-            grace_ms: config.supervision.grace_ms,
-            startup_ms: config.supervision.startup_ms,
-            log_bytes: config.supervision.log_bytes,
-            cgroup_root: config.cgroup_root.clone(),
-        };
+        let launch = launch(work, executable, config);
         let record = directory.join("launch.json");
         if !record.try_exists()? {
             publish(&record, &launch)?;
@@ -329,8 +305,67 @@ impl Processes {
         }))
     }
 
+    /// Match the records of a restored directory with the assignments, once.
+    ///
+    /// The backup read them after its store snapshot, so they can be ahead of
+    /// what control knows. Control then assigns the same generation again, on
+    /// another port or with another revision, and an instance that it calls
+    /// started can have lost its record to later restarts. In any other
+    /// directory both are signs of a double assignment and stay refused.
+    /// Here only a process that may still run keeps its record, and nothing
+    /// new starts until it has ended.
+    ///
+    /// A server that control wants to run can have ended for any reason after
+    /// the snapshot. Control never heard of it, and to the restored network
+    /// it was lost like all others.
+    pub(super) fn reconcile(&mut self, assignments: &[Work], config: &Config) -> Result<(), Error> {
+        if !self.restored {
+            return Ok(());
+        }
+        let begun = |work: &&Work| !matches!(work.phase, Phase::Assigned | Phase::Preparing);
+        let started: BTreeSet<_> = assignments
+            .iter()
+            .filter(begun)
+            .map(|w| (w.assignment.id, w.assignment.generation))
+            .collect();
+        let mut settled = true;
+        for (key, directory) in generations(&self.root)? {
+            match monitor::status(&directory)? {
+                Some(status) if status.exit.is_none() => settled = false,
+                Some(_) if started.contains(&key) => {}
+                _ => {
+                    fs::remove_dir_all(&directory)?;
+                    self.active.remove(&key);
+                }
+            }
+        }
+        for work in assignments.iter().filter(begun) {
+            let directory = self.directory(work);
+            let record = directory.join("launch.json");
+            if !record.try_exists()? {
+                // Removed while the backup read the folder.
+                fs::create_dir_all(&directory)?;
+                publish(&record, &launch(work, std::env::current_exe()?, config))?;
+            }
+            if let Some(status) = monitor::status(&directory)? {
+                if status.exit.is_some() && work.assignment.intent == Intent::Run {
+                    monitor::lost(&directory, status)?;
+                }
+                continue;
+            }
+            let launch = launch(work, std::env::current_exe()?, config);
+            monitor::lost(&directory, Status::new(&launch))?;
+        }
+        if settled {
+            fs::remove_file(self.root.join(RESTORED))?;
+            File::open(&self.root)?.sync_all()?;
+            self.restored = false;
+        }
+        Ok(())
+    }
+
     pub(super) fn retiring(&self) -> bool {
-        self.retiring
+        self.retiring || self.restored
     }
 
     /// Reconcile local claims before permitting a replacement, including an
@@ -353,6 +388,50 @@ impl Processes {
         }
         Ok(self.retiring)
     }
+}
+
+fn launch(work: &Work, executable: PathBuf, config: &Config) -> Launch {
+    let a = &work.assignment;
+    Launch {
+        instance: a.id,
+        template: Some(a.template_id),
+        map: work.map_id,
+        generation: a.generation,
+        port: a.port,
+        requirements: Some((&work.manifest).into()),
+        executable,
+        startup: work.manifest.resources.startup,
+        steady: work.manifest.resources.steady,
+        grace_ms: config.supervision.grace_ms,
+        startup_ms: config.supervision.startup_ms,
+        log_bytes: config.supervision.log_bytes,
+        cgroup_root: config.cgroup_root.clone(),
+    }
+}
+
+/// Every generation directory under an environment root.
+fn generations(root: &Path) -> Result<Vec<(Key, PathBuf)>, Error> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(root.join("instances"))? {
+        let instance = entry?;
+        let Ok(id) = instance.file_name().to_string_lossy().parse::<InstanceId>() else {
+            continue;
+        };
+        if !instance.file_type()?.is_dir() {
+            return Err(Error::Assignment);
+        }
+        for child in fs::read_dir(instance.path())? {
+            let child = child?;
+            let Ok(generation) = child.file_name().to_string_lossy().parse::<u64>() else {
+                continue;
+            };
+            if !child.file_type()?.is_dir() {
+                return Err(Error::Assignment);
+            }
+            found.push(((id, generation), child.path()));
+        }
+    }
+    Ok(found)
 }
 
 /// Find generations under an environment root whose server outlived its
@@ -432,8 +511,7 @@ mod tests {
         processes.reap()
     }
 
-    #[test]
-    fn a_node_upgrade_repeats_the_launch_it_already_recorded() -> Outcome {
+    fn node() -> Outcome<(tempfile::TempDir, Config)> {
         let root = tempfile::tempdir()?;
         #[cfg(unix)]
         {
@@ -449,6 +527,124 @@ mod tests {
             cgroup_root: None,
             supervision: crate::Policy::default(),
         };
+        Ok((root, config))
+    }
+
+    #[test]
+    fn a_restored_node_follows_control_where_its_records_are_newer() -> Outcome {
+        let (root, config) = node()?;
+        let executable = std::env::current_exe()?;
+        // Before the disaster, this instance reached generation 2 on another
+        // port after the backup had read the store.
+        let mut newer = work()?;
+        newer.assignment.generation = 2;
+        newer.phase = Phase::Preparing;
+        let mut again = newer.clone();
+        again.assignment.port += 1;
+        // Control saw this one ready. Its record was replaced meanwhile.
+        let mut started = work()?;
+        started.phase = Phase::Ready;
+        let assignments = [again.clone(), started.clone()];
+
+        let (processes, lease) = Processes::open(root.path(), "control", &config)?;
+        let directory = processes.directory(&newer);
+        fs::create_dir_all(&directory)?;
+        let record = launch(&newer, executable.clone(), &config);
+        publish(&directory.join("launch.json"), &record)?;
+        monitor::lost(&directory, Status::new(&record))?;
+        drop((processes, lease));
+
+        // Without a restore both are refused, as signs of a double assignment.
+        let (mut processes, lease) = Processes::open(root.path(), "control", &config)?;
+        processes.reconcile(&assignments, &config)?;
+        assert!(matches!(processes.status(&again), Err(Error::Assignment)));
+        assert!(processes.status(&started)?.is_none());
+        assert!(matches!(processes.stop(&started), Err(Error::Assignment)));
+        drop((processes, lease));
+
+        let marker = root.path().join("dev").join(RESTORED);
+        fs::write(&marker, "backup")?;
+        // A live monitor keeps its record, and the question stays open.
+        let mut running = record.clone();
+        running.generation = 7;
+        let live = directory.with_file_name("7");
+        fs::create_dir_all(&live)?;
+        publish(&live.join("launch.json"), &running)?;
+        monitor::lost(&live, Status::new(&running))?;
+        let mut status: Value = serde_json::from_slice(&fs::read(live.join("status.json"))?)?;
+        status["exit"] = Value::Null;
+        fs::write(live.join("status.json"), serde_json::to_vec(&status)?)?;
+        let held = File::create(live.join("monitor.lock"))?;
+        held.try_lock()?;
+
+        let (mut processes, _lease) = Processes::open(root.path(), "control", &config)?;
+        processes.reconcile(&assignments, &config)?;
+        assert!(marker.exists() && live.exists() && processes.retiring());
+        fs::remove_dir_all(&live)?;
+        drop(held);
+        processes.reconcile(&assignments, &config)?;
+        assert!(!marker.exists() && !processes.retiring());
+        assert!(!directory.exists());
+        assert!(processes.status(&again)?.is_none());
+        let ended = processes.status(&started)?.ok_or("no receipt")?;
+        assert_eq!(ended.exit.as_deref(), Some(monitor::MONITOR_LOST));
+        fs::create_dir_all(&directory)?;
+        processes.start(&again, executable, &config)?;
+        settle(&mut processes)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_server_that_ended_during_the_backup_is_lost_and_not_failed() -> Outcome {
+        let (root, config) = node()?;
+        let (mut processes, _lease) = Processes::open(root.path(), "control", &config)?;
+        let mut running = work()?;
+        running.phase = Phase::Ready;
+        // Control had asked this one to stop, so its own reason counts.
+        let mut stopping = work()?;
+        stopping.phase = Phase::Saving;
+        stopping.assignment.intent = Intent::Drain;
+        let assignments = [running.clone(), stopping.clone()];
+        for work in &assignments {
+            let directory = processes.directory(work);
+            fs::create_dir_all(&directory)?;
+            let record = launch(work, std::env::current_exe()?, &config);
+            publish(&directory.join("launch.json"), &record)?;
+            let mut status = Status::new(&record);
+            status.exit = Some("graceful_stop".into());
+            publish(&directory.join("status.json"), &status)?;
+        }
+        let exit = |processes: &Processes, work: &Work| {
+            Outcome::Ok(processes.status(work)?.and_then(|status| status.exit))
+        };
+        processes.reconcile(&assignments, &config)?;
+        assert_eq!(
+            exit(&processes, &running)?.as_deref(),
+            Some("graceful_stop")
+        );
+
+        processes.restored = true;
+        fs::write(processes.root.join(RESTORED), "backup")?;
+        // A prune can remove the launch record while the backup reads.
+        for work in &assignments {
+            fs::remove_file(processes.directory(work).join("launch.json"))?;
+            assert!(processes.status(work).is_err());
+        }
+        processes.reconcile(&assignments, &config)?;
+        assert_eq!(
+            exit(&processes, &running)?.as_deref(),
+            Some(monitor::MONITOR_LOST)
+        );
+        assert_eq!(
+            exit(&processes, &stopping)?.as_deref(),
+            Some("graceful_stop")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_node_upgrade_repeats_the_launch_it_already_recorded() -> Outcome {
+        let (root, config) = node()?;
         let (mut processes, _lease) = Processes::open(root.path(), "control", &config)?;
         let work = work()?;
         let directory = processes.directory(&work);

@@ -31,7 +31,13 @@ pub(super) enum Action {
     Finish {
         generation: u64,
         label: &'static str,
+        /// What the pressed button promises. The operation refuses another effect.
+        effect: &'static str,
         gate: Gate,
+    },
+    Policy {
+        version: u64,
+        review: Policy,
     },
 }
 
@@ -41,7 +47,7 @@ impl Action {
             Self::Publish { .. } => ("Publication", "Approved draft", "Publish"),
             Self::Promote { .. } => ("Promotion", "Source release", "Submit promotion"),
             Self::Restore { .. } => ("Restore", "Source release", "Submit restore"),
-            Self::Schedule { .. } | Self::Finish { .. } => return rsx! {},
+            Self::Schedule { .. } | Self::Finish { .. } | Self::Policy { .. } => return rsx! {},
         };
         rsx! {
             Stepper { label, current: if confirming { 2 } else { 1 },
@@ -56,16 +62,21 @@ impl Action {
             Self::Restore { .. } => "release.restore",
             Self::Schedule { .. } => "rollout.schedule",
             Self::Finish { .. } => "rollout.finish",
+            Self::Policy { .. } => "environment.configure",
         }
     }
 
     fn label(&self, target: &str) -> String {
         match self {
+            Self::Publish { draft, gate, .. } if gate.lost(draft) => {
+                format!("Publish without guard to {target}")
+            }
             Self::Publish { .. } => format!("Publish to {target}"),
             Self::Promote { .. } => format!("Submit promotion to {target}"),
             Self::Restore { .. } => format!("Submit restore for {target}"),
             Self::Schedule { .. } => format!("Schedule guard for {target}"),
             Self::Finish { label, .. } => format!("{label} for {target}"),
+            Self::Policy { .. } => format!("Change review policy of {target}"),
         }
     }
 
@@ -76,14 +87,23 @@ impl Action {
             Self::Restore { .. } => "Review restore",
             Self::Schedule { .. } => "Review guard",
             Self::Finish { .. } => "Review rollout change",
+            Self::Policy { .. } => "Review policy change",
         }
     }
 
     fn input(&self, environment: &str) -> Value {
         match self {
             Self::Publish {
-                draft, candidate, ..
-            } => json!({"draft_id":draft,"candidate":candidate}),
+                draft,
+                candidate,
+                gate,
+            } => {
+                let mut input = json!({"draft_id":draft,"candidate":candidate});
+                if gate.lost(draft) {
+                    input["drop_guard"] = json!(true);
+                }
+                input
+            }
             Self::Promote { release, .. } => {
                 json!({"release_id":release,"environment":environment})
             }
@@ -104,9 +124,13 @@ impl Action {
                 "plan":{"generation":schedule.generation,"groups":schedule.groups,
                     "reject_at":schedule.reject_at,"start_at":schedule.start_at}
             }),
-            Self::Finish { generation, .. } => {
-                json!({"environment":environment,"generation":generation})
-            }
+            Self::Finish {
+                generation, effect, ..
+            } => json!({"environment":environment,"generation":generation,"effect":effect}),
+            Self::Policy { version, review } => json!({
+                "environment":environment,"expected_version":version,
+                "required_approvals":review.required_approvals,"exclude_author":review.exclude_author
+            }),
         }
     }
 
@@ -121,6 +145,8 @@ impl Action {
                 p { "Candidate " code { "{candidate}" } }
                 if let Some(schedule) = gate.plan.as_ref().filter(|p| p.generation > gate.generation) {
                     p { "Delivery · " {schedule.audience()} }
+                } else if gate.lost(draft) {
+                    p { class: "ui-field-error", "The guard of this draft expired. Schedule it again, or publish to every consumer at once." }
                 } else if gate.plan.is_some() && gate.restored.is_none() {
                     p { "The existing guard will hold delivery. Finish that rollout separately to resume updates." }
                 } else {
@@ -145,19 +171,28 @@ impl Action {
                 p { "Candidate " code { "{candidate}" } }
                 p { {schedule.audience()} }
                 p { "Authorize automatic recovery to the current release if the threshold is reached." }
+                p { {GUARD_TIMES} }
             },
             Self::Finish {
-                generation, gate, ..
+                generation,
+                effect,
+                gate,
+                ..
             } => rsx! {
                 p { "Remove the guard on generation {generation}." }
                 if let Some(schedule) = &gate.plan {
                     p { "Current guard · " {schedule.audience()} }
                 }
-                if *generation > gate.generation {
+                if *effect == "cancel" {
                     p { "The unpublished candidate will no longer have an automatic recovery rule." }
+                } else if *effect == "withdraw" {
+                    p { "The release has not started. This withdraws it and publishes the baseline again." }
                 } else {
                     p { "All eligible groups can receive the current release." }
                 }
+            },
+            Self::Policy { review, .. } => rsx! {
+                p { "New review policy: " {review.text()} }
             },
         }
     }
@@ -177,8 +212,10 @@ impl Request {
         let plan = cms.plan(self.action.operation(), input).await?;
         // Gate impacts only include generation. Check the settings shown to
         // the operator against the version captured while preparing the plan.
-        if matches!(self.action, Action::Schedule { .. } | Action::Finish { .. })
-            && Environment::load(cms, &self.target.name).await? != self.target
+        if matches!(
+            self.action,
+            Action::Schedule { .. } | Action::Finish { .. } | Action::Policy { .. }
+        ) && Environment::load(cms, &self.target.name).await? != self.target
         {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
@@ -245,6 +282,10 @@ impl Request {
                     && changes["candidate"] == *candidate
                     && changes["baseline"] == json!(self.target.active);
             }
+            Action::Policy { review, .. } => {
+                return changes["environment"] == self.target.name
+                    && changes["after"] == json!(review);
+            }
             Action::Finish { .. } => {
                 return changes["environment"] == self.target.name
                     && changes["generation"] == self.target.generation
@@ -297,6 +338,10 @@ impl Review {
     }
 
     fn confirms(&self, receipt: &Value) -> bool {
+        if let Action::Policy { review, .. } = &self.request.action {
+            return receipt["name"] == self.request.target.name
+                && receipt["settings"]["review"] == json!(review);
+        }
         if receipt["environment"] != self.request.target.name {
             return false;
         }
@@ -311,7 +356,10 @@ impl Review {
             Action::Promote { .. } | Action::Restore { .. } => {
                 receipt["draft_id"].is_string() && receipt["candidate"].is_string()
             }
-            Action::Schedule { .. } | Action::Finish { .. } => receipt == changes,
+            Action::Schedule { .. } => receipt == changes,
+            // A withdrawn release adds the generation that restores the baseline.
+            Action::Finish { .. } => receipt["plan"].is_null(),
+            Action::Policy { .. } => false,
         }
     }
 }

@@ -1,9 +1,120 @@
 # Project status
 
-_Last updated 23 December 2026, morning. It describes `main`; work on open branches is not included._
+_Last updated 25 December 2026, in the afternoon. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
+
+## Landed on 25 December
+
+- **A server takes players while its first one arrives or its last one leaves (86)**. Routing treated
+  a server as offline from that change until its next heartbeat, so a join, a move or a staff member
+  who started to spectate could be refused in that moment. The last sample that found the server ready
+  now stays valid across the change, for 30 seconds at most, as before. The test with a spectating
+  staff member failed in four to five of ten runs alone on a developer machine and passed in 15 of 15
+  with the change.
+- **A restored installation starts when its node was ahead of the database (97)**. A backup copies the
+  database first and reads the node's files after it. A server that changed its phase in between left
+  the node ahead of the control plane, and the restored node refused every start with "inconsistent
+  assignment, identity or resource reservation". `atoll restore` now leaves the node's cursor out and
+  marks the folder; on its first start the node matches its records of servers with the control plane
+  once, before it starts anything. Worlds and other files in a server's `data` folder are not touched.
+  Backups that exist already restore the same way. On a developer machine the restore drill failed in
+  ten of ten runs alone before the change and passed in 15 of 15 after it. On a running test network
+  with two groups and a published NPC, a restore 87 seconds after the backup started in 8 seconds, and
+  a bot joined and saw the NPC and the hologram of the restored release.
+  [What stays to do by hand](#data-loss-and-recovery).
+- **NPCs, holograms and dialogues (49)**. A release places non-player characters with a skin from its
+  own pack and floating text in lobbies and match maps. A click opens a dialogue on the client's own
+  dialog screen, in the player's language; a reply can lead on, open a menu, send a game event, move
+  the player or run an operation that the network approved. A game may show and remove such figures
+  in its own match. On a running network two bots, one with English and one with German, saw the NPC
+  with its skin and the hologram in their own language and read the dialogue in it. A reply that
+  scales a server group answered "This action is not enabled on this network." before the approval
+  and "Done." after it, and the server started. That closes step 49. A person with a stock client has
+  not looked at an NPC yet. [Limits](#other-limits-and-follow-ups).
+- **A player who is still arriving, and a player who reconnects at once (60)**. `menu.open`,
+  `menu.close`, `hud.show` and `hud.clear` answer a conflict with `reason: "arriving"` in its details
+  while the player's client still loads the world. Nothing is queued then, and the caller plans again a
+  moment later. Before, the answer was "not on this instance" although `player.directory` already
+  listed the player there. A login now waits for the previous session of the same account to end: a
+  quarter of the login limit, at most three seconds. Before, it was refused at once with "Access
+  denied". One account never has two sessions, and a new login never replaces a live one. Two tests
+  that failed in CI showed both; CI now reports every failing test program of a push. On a running
+  network `hud.show` answered "arriving" for the six seconds that a slow bot took to load the world
+  and `queued` after that, and five rounds of leaving and joining again at once all joined.
+  [Limits](#other-limits-and-follow-ups).
+- **Chat reads as written for every client (83)**. A client that asks for filtered text got every
+  message as `***`, its own included. Stock clients copy that flag from the profanity filter of the
+  player's Microsoft account. The flag
+  [masks nothing any more](architecture/chat.md#text-filtering-requested-by-the-client): the network's
+  own filter has already run on every message, for everybody. Three bots checked it on a network
+  started with `atoll up`. One that asks for filtered text and one that does not read the same lines.
+  With a `mask` rule for a word on the default filter, both got `***` for a message with that word, and
+  the message as written once the rule was removed. A bot with chat hidden got no player chat until it
+  switched chat on again. `atoll-bots` has `--text-filtering` and `--chat-mode` for such checks. A
+  person with a stock client then wrote on such a network in online mode: the messages read as
+  written, and one with a masked word came back as `***`.
+- **Discord and webhooks (88)**. A player types `/link discord` in the game, gets a
+  code and enters it in the `/link` command of the network's own Discord application. Discord signs
+  that command, and Atoll links the accounts only after it has
+  [checked the signature](architecture/moderation-integrations.md#linking-a-minecraft-player-to-discord).
+  No grant and no token confirms a link any more, and the operations `discord.link.request`,
+  `discord.link.confirm` and `discord.link.remove` are gone. Attempts are limited per account, per
+  source and per network. An admin sets it up in Studio under Integrations, see the
+  [guide](guide/discord.md#account-linking). The
+  [update removes the links](guide/upgrades.md#before-the-upgrade-discord-links-are-dropped) that an
+  earlier version stored. Checked on a running network with a signing key of its own: a signed command
+  linked a character, a wrong and a used code got the same refusal after the same quarter second, a
+  second character could not take a linked account, the player and staff each removed a link, and
+  commands with an old timestamp, another key or no signature were refused. The same check saw the
+  notifications: a case opened by `/report` reached a receiver in the Discord format and in Atoll's
+  own, signed and without a player's name or text, and a receiver that answers errors was tried eight
+  times and then listed as failed under Integrations. That closes step 88.
+  [Not tried with Discord itself](#access-and-privacy).
+- **A release moves a player once, and a pack is downloaded once (60)**. A player on a lobby that a
+  release replaces now moves to a lobby that already runs the release. Before, the first move could
+  go to a lobby that was replaced next. A pack keeps its ID on every connection, so a client that has
+  it does not fetch it again at the next join. `hud.show`, `hud.clear`, `menu.open` and `menu.close`
+  answer `queued` and refuse a player who is not on that server. When the proxy ends a connection, the
+  player reads a reason and the log names the cause. A second move
+  [is still possible](architecture/content-delivery.md#failure-and-recovery) when the new lobbies are
+  full or refuse the player, in a short gap between two reports, after a crash, or when an operator
+  drains a new lobby. Tests cover it with bots that answer a pack as slowly as a client. On a running
+  network with two lobbies, two such bots went through two releases: each moved once per release,
+  stayed connected, fetched each pack once and fetched nothing at the next join. A person with a
+  stock client has not repeated a release yet.
+- **The audit duty reads the content history**. `kraken.history.audit` needs the grant `cms.audit`
+  alone, and the role `duty.audit` holds it. The history shows who did what and when, with digests,
+  and no entry text.
+- **CI runs a fixed Rust version**. Rust 1.101.0 became stable on 24 December. Its Clippy rejects a
+  line that 1.100.1 accepts, so the fast checks failed on the push of that day. The workflows run
+  1.100.1 now, the version of the merge checks on a developer machine; see
+  [the CI page](development/ci.md#rust-version).
+
+## Landed on 24 December
+
+- **Published content reaches the proxy (63, 64, 65)**. The proxy of a network started with `atoll up`
+  follows the content releases of its environment, as the lobby does. On such a network a `MOTD` entry
+  was published, and two seconds later the server list showed its two lines with the number of players
+  filled in, without a restart; `kraken.consumer.list` named the proxy with the new release as active.
+  `atoll up` installs every built-in content type at each start, 20 at the moment, and
+  `kraken.schema.install_builtins` had nothing to add. The owner read the last five rows of
+  `kraken.history.audit` in a network session. That operation needs the grant `cms.audit`, which owners,
+  admins and since 25 December the audit duty hold, and which no token, agent or linked in-game
+  character can get. Also new, covered by
+  tests and not looked at on a running network: a `Server list` entry and a restore in the server list,
+  an environment that takes content as soon as `environment.create` has made it,
+  `kraken.environment.list` and `kraken.environment.configure`, and a guarded rollout that ends by itself
+  when nobody decides about it.
+- **Fonts and HUD (39)**. A person with a stock Java client saw a published HUD on the action bar, the
+  boss bar, the title and the sidebar, each line with its icon from a bitmap font. Nothing overlapped
+  or was cut off at the GUI scales 1, 2, 3, 4 and Auto (24 December), and the texts were German a few
+  seconds after the client's language changed (23 December). That was the check the step still needed.
+- **The bundled lobby has a floor**. Players start on a stone platform of 9 by 9 blocks, and a player
+  who walks off it is put back without damage. A person saw both with a stock Java client on
+  23 December. A player who lands on ground more than 32 blocks below the spawn is also brought back,
+  and a lobby that an operator deploys cannot have a map yet.
 
 ## Landed on 23 December
 
@@ -55,9 +166,10 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   before any model is asked while the menu schema is missing, the content explorer has a button that
   installs it, and the staged menu opens in the entry editor. Mob drafts are not built yet, so step 96
   stays open. No test used a real provider or a real key.
-- **Discord links and webhook addresses (88 part)**. Only an API token of the Discord integration may
-  [confirm a link](architecture/moderation-integrations.md#who-may-confirm-a-link); the supporter and
-  moderator roles lost that grant. Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
+- **Discord links and webhook addresses (88 part)**. The supporter and moderator roles lost the grant
+  to confirm a Discord link. Since 25 December
+  [no grant confirms one](architecture/moderation-integrations.md#linking-a-minecraft-player-to-discord).
+  Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
   and shown as scheme and host only, and `webhook.update` keeps what it leaves out. Both changes need a
   step [before the upgrade](guide/upgrades.md).
 - **Test bots**. `atoll-bots` puts players on a network started with `atoll up --offline-dev` and
@@ -171,7 +283,7 @@ an unmodified Java client, and several do not reach a network started with `atol
   [webhook destination](architecture/moderation-integrations.md) can post new and escalated cases and
   appeals to Discord without names or texts. The optional assist scores and summarizes a case for staff
   and never sanctions. Studio has number-only boards for support and players. Linking a Discord account
-  is not usable yet, and live support conversations do not exist.
+  was not usable then, and live support conversations do not exist.
 - **Game SDK (92)**. A game is one Rust type with lifecycle methods, built on the
   [SDK](../crates/atoll-game-sdk/README.md) with teams, kits, objectives, cooldowns, statistics and
   results. A two-team example plays a full round in the tests.
@@ -334,9 +446,9 @@ as not started there, but a large part of their code is on main (see
 | Area | In progress | Not started |
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
-| Content creation | 39 fonts and HUD | 38 furniture, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | | 38 furniture, 48 scenes and cinematics, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
-| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main) |
+| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support |
 | Games | | 94 scaffolder |
 | AI workflow | 96 Tern (mob drafts are missing) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
@@ -349,11 +461,12 @@ the problem.
 
 ### Access and privacy
 
-- **A Discord link does not prove who owns the Discord account.** `discord.link.confirm` takes the
-  account ID as given. Staff sessions can no longer call it; only an API token of the integration can.
-  Whoever holds such a token and learns a player's code can still bind any Discord account to that
-  player. No installation can issue a code yet, so nobody can use this today. Do not treat a link as
+- **A Discord link proves control of both accounts at one moment.** It does not prove that one person
+  owns both, see [what is not proved](guide/discord.md#what-is-not-proved). Do not treat a link as
   proof of identity.
+- **Discord linking was never tried with Discord itself (88).** That needs a real application and a
+  public HTTPS address. The check on a running network signed its commands with a key of its own. The
+  player is not told in the game when a link is made; `/link discord` shows it.
 - **An erased player who came back before 23 December is not masked for the assist.** Since then a
   returning player is marked and the assist sends nothing about a case that names one. Players who
   came back earlier have no mark, and the store cannot tell who they are: their old names in open cases
@@ -382,12 +495,48 @@ the problem.
   `backup.prune`. Retention and erasure expiry do not run while backups fail or are disabled. If the
   host's clock was ahead once, scheduled backups wait until that time is reached; run `backup.create`
   once to bring the schedule back. A fix is written and not merged yet.
+- **After a restore only the lobby is sure to come back (97).** Servers of other groups that ran at the
+  time of the backup usually become `failed`, and nothing replaces a failed generation by itself: look
+  for them with `instance.list` and run `group.reconcile` once for each such group, as the
+  [upgrade guide](guide/upgrades.md#restore) shows. Logs of servers that had ended are not in the
+  restored folder; the backup keeps them. A node on another host is not part of a backup and refuses a
+  control plane that went back behind what it saw. On the test network of 25 December the second
+  group's server stayed `failed` until `group.reconcile` and was ready 6 seconds after it; a restore
+  within 30 seconds of the backup brought both groups back by themselves. A network with a persistent
+  world has not been restored that way. An installation that an earlier version restored and that
+  does not start:
+  [Troubleshooting](guide/troubleshooting.md#a-restored-installation-does-not-start).
 - **A restore can bring erased data back.** Nothing replays a privacy erasure on a generation from before
   it. Repeat such erasures by hand before you open the restored network.
 - **The packaged systemd service cannot write to the backup folder of the guide.** The units allow writes
   only to Atoll's own state folder. Add the repository with `ReadWritePaths=` in a drop-in file.
 - **Going back after a store migration does not work.** The upgrade guide describes a `rollback` path
   that the older binary refuses. No migration exists yet, so nothing is affected today.
+
+### Found by the first stock client
+
+On 23 December a person joined a network started with `atoll up` in online mode with an unmodified Java
+client, for the first time. A script published a release with a font, six HUDs and a texture while they
+played.
+
+- **Chat arrived as `***` for many accounts (83).** A client that asks for filtered text got every
+  message masked, its own included. Fixed on 25 December, see above: the same person then read their
+  chat as written.
+- **A release moved the player twice (60).** While the release reached the lobby, the player was moved
+  first to a lobby without the pack and then to one with it. Fixed on 25 December for the usual case,
+  see above: a bot that answers as slowly as a client was moved twice before and is moved once now.
+  One second after the old lobby stopped, the client left and joined again. Neither log shows who
+  ended that connection, the client's log names no disconnect, and the slow bots stayed connected, so
+  the disconnect is not counted as a defect.
+- **The pack was downloaded again at every join.** Each offer carried a new pack ID, so the client's
+  own cache of server packs never matched. Fixed on 25 December: the ID stays the same.
+- **`hud.show` answered success for a player who had left.** Fixed on 25 December: the operation
+  answers `queued` and refuses a player who is not on that server.
+- **Seen working:** the platform of the bundled lobby, the required pack, and the HUD on the action bar,
+  boss bar, title and sidebar: with German texts a few seconds after a change of language, and on
+  24 December at the GUI scales 1 to 4 and Auto.
+- **Not checked yet:** chat with "Only Show Secure Chat" (83). Atoll delivers chat unsigned, and
+  whether a client with that option shows it is not known.
 
 ### Not usable yet on a real installation
 
@@ -413,21 +562,48 @@ built. A point leaves this list once it has been seen working on a running netwo
   terrain, and a map can now be [edited in the game](guide/building.md), but the whole way from an
   import to a published map release has not been tried on a running network.
 - **Game builds cannot be published (54, 91).** No operation brings a game to an arena.
-- **Players have no web session (55, 84, 85, 88).** Appeals and reports over the web, friends and parties
-  outside the game and Discord linking need one, and no route creates it. In the game, `/appeal`,
-  `/report` and the social commands work.
-- **Some content types were installed and not tried (66).** `kraken.schema.install_gameplay` installs
-  the game, map, kit, reward and network settings schemas since 23 December. A kit and a network
-  settings entry were published on a running network; games, maps and rewards were not. Scenes (48)
-  have no schema to install.
-- **The Kraken audit history is refused for everyone (64).** `kraken.history.audit` needs a grant that no
-  network session keeps. Use `audit.query` in an installation-wide session. A fix is written and not
-  merged yet.
+- **Players have no web session (55, 84, 85).** Appeals and reports over the web and friends and
+  parties outside the game need one, and no route creates it. In the game, `/appeal`, `/report` and the
+  social commands work. Discord linking needs none since 25 December.
+- **Some content types were installed and not tried (66).** `atoll up` installs every built-in content
+  type at each start. A MOTD, a kit and a network settings entry were published on a running network;
+  games, maps and rewards were not. Scenes (48) have no schema to install.
 - **Service secrets have no reader (97).** They can be stored, scoped and rotated, but no game server or
   proxy can read one.
 
 ### Other limits and follow-ups
 
+- Restore, smaller follow-ups from its reviews: one heartbeat of the node before its first reports
+  would let the control plane replace the servers of every group by itself. While a restored folder is
+  still matched, a server that ends is recorded as lost whatever its own reason was, and the node logs
+  nothing while the match waits for a server that still runs. No test asserts that a server's `data`
+  folder survives the match; by reading it does. The removals are not synced to disk before the mark
+  goes, so after a power loss at that moment the folder has to be restored again.
+- Rust 1.101: CI stays on 1.100.1 until one change raises it. The Clippy of 1.101.0 reports at least
+  `unnecessary_lazy_evaluations` in `crates/atoll-ui/src/shell/header.rs`; the engine checks passed on
+  it. A developer machine that updates its stable toolchain sees such findings before CI does.
+- Tests that can fail under load: three tests start whole installations or child processes and can run
+  into a time limit when the complete test set runs in parallel on a busy machine. Each passed when run
+  alone. They are the bundled lobby's pack offer in `crates/atoll/tests/up.rs`, the server lease test
+  of `atoll-node` and the `queue` scenario of `managed_games` in `atoll-server`. The lease test
+  (`spawned_processes_inherit_the_server_lease`) also fails without load now and then, with
+  `WouldBlock`: in 4 of 80 runs on 25 December. The cause is not found; run it again. The restore drill
+  and the spectating staff member were counted among these tests until they turned out to show real
+  defects, which are fixed.
+- A login that waits for the previous session of its account has two limits. With
+  `[sanctions] cluster = true` the old session's disconnect is usually still on its way when the wait
+  ends, so the login is refused once and the next attempt works. A player who cancels a waiting login
+  and connects again can lose the place that a running match keeps for 30 seconds, and then lands in
+  a lobby.
+- The refusal for a player who is still arriving reads badly in Studio ("Try again in a moment Nothing
+  was queued. Plan again in a moment."), and the descriptions of the four operations do not name
+  `reason: "arriving"` yet.
+- NPCs and holograms (49): the whole text of a hologram or a nameplate takes at most 4 KiB as it is
+  sent, about 140 letters with a gradient. The server encodes texts while it holds a lock that every
+  click and tick takes, and compares every world with every figure in each tick; both are bounded and
+  not tuned. A change that a game queues just before a reset can reach the next match. Walls do not
+  stop a click. Not tested: the click limits per player, a dialogue that closes when the NPC leaves
+  the view, and a server start with a figure it cannot show.
 - Custom items: a refused use on an entity also stops the entity's own answer. A player who holds an
   item that is cooling down or not permitted cannot mount a horse or trade with a villager until they
   hold something else.

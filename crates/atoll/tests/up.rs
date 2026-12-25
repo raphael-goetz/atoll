@@ -3,9 +3,14 @@
 #![cfg(test)]
 #![cfg(unix)]
 
+#[path = "up/client_rollout.rs"]
+mod client_rollout;
+#[path = "up/live.rs"]
+mod live;
 mod support;
 
 use std::{
+    collections::HashMap,
     fs,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
@@ -15,6 +20,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use atoll_client::Client;
+use atoll_store::{
+    Store,
+    backup::{BackupOptions, RecoveryKey, Repository},
+};
 use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
 use atoll_types::{
     ApiError, CaseId, ErrorCode, GroupId, NetworkId, OperationId, Scope, Timestamp,
@@ -427,6 +436,25 @@ async fn replanned(owner: &Client, name: &str, input: Value) -> Result<Value> {
         }
     }
     change(owner, name, input).await
+}
+
+/// Like [`replanned`] for a player who joined a moment ago. The directory lists
+/// them before the server has confirmed the arrival.
+async fn on_arrival(owner: &Client, name: &str, input: Value) -> Result<Value> {
+    timeout(WAIT, async {
+        loop {
+            match replanned(owner, name, input.clone()).await {
+                Err(error)
+                    if error
+                        .downcast_ref::<ApiError>()
+                        .is_some_and(|e| e.details["reason"] == "arriving") => {}
+                result => return result,
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("waiting until {name} accepts the player"))?
 }
 
 #[tokio::test]
@@ -1702,7 +1730,8 @@ async fn an_idle_player_is_safe_and_an_uploaded_item_reaches_the_lobby() -> Resu
 // CT-046 on a real network: a model from the asset library becomes a rig and a
 // mob, both reach the servers with the release, and an operator spawns the mob.
 // The player sees it, hits two boxes of it, and sees it die and drop its item.
-// The bundled lobby has no floor, so the fight is on a flat server next to it.
+// The bundled lobby has only a small platform, so the fight is on a flat server
+// next to it.
 #[tokio::test]
 async fn an_uploaded_model_becomes_a_mob_that_a_player_can_kill_for_its_drop() -> Result<()> {
     use atoll_testkit::InteractionChange;
@@ -2470,7 +2499,11 @@ async fn publish_entries(
     let draft = &created["draft_id"];
     let mut ids = Vec::new();
     for (key, schema, payload) in entries {
-        let version = if *schema == "atoll.menu" { 2 } else { 1 };
+        let version = match *schema {
+            "atoll.menu" => 2,
+            "atoll.npc" => 3,
+            _ => 1,
+        };
         let added = change(
             staff,
             "kraken.draft.add",
@@ -2571,7 +2604,7 @@ async fn an_open_page_counts_the_players_on_every_server_of_the_group() -> Resul
     open["generation"] = row["generation"].clone();
     open["player"] = json!(bot.uuid());
     open["menu"] = ids[1].clone();
-    change(&staff, "menu.open", open).await?;
+    on_arrival(&staff, "menu.open", open).await?;
     while page(&mut bot).await?.2 != "1 of 1" {}
 
     // Placement spreads players over the lobbies. Find one on the other.
@@ -2725,7 +2758,7 @@ async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Resu
     open["generation"] = row["generation"].clone();
     open["player"] = json!(bot.uuid());
     open["menu"] = ids[3].clone();
-    change(&staff, "menu.open", open).await?;
+    on_arrival(&staff, "menu.open", open).await?;
     let mut seen = page(&mut bot).await?;
     while seen.2 != "1 online" {
         // The values can be from the moment before this player joined.
@@ -2773,6 +2806,187 @@ async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Resu
     }
     other.disconnect().await?;
     bot.disconnect().await?;
+    network.shutdown().await
+}
+
+/// Wait until the bot sees an NPC with this name and a text with these lines.
+/// Returns the NPC's entity and the texture of its skin, which the server sends
+/// once the player has the pack.
+async fn cast(bot: &mut Bot, name: &str, lines: &str) -> Result<(i32, String)> {
+    use atoll_wire::figures::FigurePacket;
+
+    let (mut npc, mut skins, mut read) = (None, HashMap::new(), false);
+    loop {
+        if let (Some(entity), true) = (npc, read)
+            && let Some(skin) = skins.remove(&entity)
+        {
+            return Ok((entity, skin));
+        }
+        let event = bot
+            .wait_for(
+                |e| matches!(e, BotEvent::Figure(FigurePacket::Data { .. })),
+                WAIT,
+            )
+            .await
+            .with_context(|| format!("waiting for {name} ({npc:?}) and {lines:?} ({read})"))?;
+        if let BotEvent::Figure(FigurePacket::Data { entity, data }) = event {
+            if data.name.as_deref() == Some(name) {
+                npc = Some(entity);
+            }
+            read |= data.text.as_deref() == Some(lines);
+            if let Some(Some(skin)) = data.skin {
+                skins.insert(entity, skin);
+            }
+        }
+    }
+}
+
+/// Click an NPC and read its dialogue: the text, and each reply with the ID
+/// that its button sends.
+async fn talk(bot: &mut Bot, npc: i32) -> Result<(String, Vec<(String, String)>)> {
+    use atoll_wire::figures::FigurePacket;
+
+    bot.interact(npc).await?;
+    let event = bot
+        .wait_for(
+            |e| matches!(e, BotEvent::Figure(FigurePacket::Dialog(_))),
+            WAIT,
+        )
+        .await
+        .context("waiting for the dialogue")?;
+    let BotEvent::Figure(FigurePacket::Dialog(screen)) = event else {
+        anyhow::bail!("no dialogue");
+    };
+    Ok((screen.text, screen.buttons))
+}
+
+// Step 49: an NPC and a hologram at a place of the lobby's template. Two
+// players read them in their own languages, and a reply runs an operation
+// only after the network approved it.
+#[tokio::test]
+async fn an_npc_in_the_lobby_talks_and_runs_an_approved_operation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let range = free_ports(22_100..22_200)?;
+    let (network, ready) =
+        Network::start_with_args(dir.path(), true, &["--game-ports", &range]).await?;
+    let scope = Scope::Network(ready.network_id);
+    let staff = ready.studio(&password).await?.with_scope(scope);
+    let id = json!({"network_id": ready.network_id});
+    for schemas in ["install_packs", "install_interactions"] {
+        change(&staff, &format!("kraken.schema.{schemas}"), json!({})).await?;
+    }
+    let mut image = Vec::new();
+    let mut encoder = png::Encoder::new(&mut image, 64, 64);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&[180; 64 * 64 * 4])?;
+    writer.finish()?;
+    let skin = register(&staff, "hub:skins/guide.png", "texture", image).await?;
+
+    let probe = Bot::connect(ready.public, collector("Probe")).await?;
+    let [x, y, z] = probe.position();
+    probe.disconnect().await?;
+
+    // The operation that the reply names: it starts a server of this group.
+    let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
+    let lobby = templates[0]["id"].clone();
+    let manifest = templates[0]["revisions"]["1"].clone();
+    let network_id = json!(ready.network_id);
+    let input = json!({"network_id": network_id, "name": "arcade"});
+    let template = replanned(&staff, "template.create", input).await?;
+    let input =
+        json!({"network_id": network_id, "template_id": template["id"], "manifest": manifest});
+    replanned(&staff, "template.publish", input).await?;
+    let input = json!({
+        "network_id": network_id, "name": "arcade", "environment": "dev", "kind": "lobby",
+        "template_id": template["id"], "revision": 1, "policy": {"fixed": {"replicas": 0}},
+    });
+    let group = replanned(&staff, "group.create", input).await?;
+
+    let text = |en: &str, de: &str| json!({"translations": {"en": en, "de": de}, "packaged": en});
+    let locales = json!({"network_default": "en", "required": ["en", "de"]});
+    let place = |position: [f64; 3]| json!([{"place": {"kind": "template", "template": lobby}, "position": position, "yaw": 180}]);
+    let npc = |_: &[Value]| {
+        json!({
+            "locales": locales, "name": text("Guide", "Führer"),
+            "skin": {"path": skin["path"], "hash": skin["hash"]},
+            "placements": place([x, y, z + 2.]),
+            "dialogue": [
+                {"id": "welcome", "text": text("Welcome, <player>!", "Willkommen, <player>!"),
+                 "choices": [
+                    {"label": text("Open the arcade", "Arcade öffnen"), "action": {
+                        "kind": "run_operation", "operation": "group.scale",
+                        "parameters": {"replicas": 1}}},
+                    {"label": text("Help", "Hilfe"), "next": "help"}]},
+                {"id": "help", "text": text("Ask me again.", "Frag noch einmal.")}],
+        })
+    };
+    let sign = |_: &[Value]| {
+        json!({
+            "locales": locales, "placements": place([x + 2., y + 1., z + 2.]),
+            "lines": [text("Hello <player>", "Hallo <player>"), text("Have fun", "Viel Spaß")],
+        })
+    };
+    let (release, _) = publish_entries(
+        &staff,
+        &[
+            ("hub:guide", "atoll.npc", &npc),
+            ("hub:welcome", "atoll.hologram", &sign),
+        ],
+    )
+    .await?;
+    ready.serving_release(&staff, &release).await?;
+
+    let mut viewer = Bot::connect(ready.public, collector("Viewer")).await?;
+    let german = BotOptions {
+        locale: "de_de".into(),
+        ..collector("Zweiter")
+    };
+    let mut other = Bot::connect(ready.public, german).await?;
+    let (guide, texture) = cast(&mut viewer, "Guide", "Hello Viewer\nHave fun").await?;
+    let wanted = format!("atoll:npc/{}", skin["hash"].as_str().context("no hash")?);
+    ensure!(texture == wanted, "{texture}");
+    let (same, _) = cast(&mut other, "Führer", "Hallo Zweiter\nViel Spaß").await?;
+
+    for bot in [&mut viewer, &mut other] {
+        bot.look(0., 0.).await?;
+    }
+    let (said, replies) = talk(&mut other, same).await?;
+    ensure!(said == "Willkommen, Zweiter!", "{said}");
+    ensure!(replies[1].0 == "Hilfe", "{replies:?}");
+
+    // Naming the operation in a release does not approve it.
+    let approval = json!({"operation": "group.scale", "action": {
+        "capability": "network.scale", "fixed": {"group_id": group["id"]},
+        "bind": {"network_id": "network"},
+        "parameters": {"replicas": {"kind": "integer", "min": 0, "max": 1}}}});
+    for expected in ["not enabled on this network", "Done."] {
+        let (said, replies) = talk(&mut viewer, guide).await?;
+        ensure!(said == "Welcome, Viewer!", "{said}");
+        viewer.answer_dialog(&replies[0].1).await?;
+        viewer
+            .wait_for(
+                |e| matches!(e, BotEvent::SystemMessage(line) if line.contains(expected)),
+                WAIT,
+            )
+            .await
+            .with_context(|| format!("waiting for {expected:?}"))?;
+        if expected != "Done." {
+            change(&staff, "menu.actions.approve", approval.clone()).await?;
+        }
+    }
+    let arcade = Ready {
+        group_id: serde_json::from_value(group["id"].clone())?,
+        ..ready.clone()
+    };
+    arcade
+        .until(&staff, "the arcade server", |row, _| {
+            row["phase"] == "ready"
+        })
+        .await?;
+    viewer.disconnect().await?;
+    other.disconnect().await?;
     network.shutdown().await
 }
 
@@ -3278,6 +3492,90 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
         "restore overwrote a non-empty directory"
     );
     Ok(())
+}
+
+/// The files of a running node are read after the store snapshot. This builds
+/// the backup that a node which moved on in between leaves behind.
+#[tokio::test]
+async fn a_backup_with_newer_node_files_restores_and_starts() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let data = root.path().join("control");
+    let password = bootstrap(&data, true).await?;
+    let (mut network, ready) = Network::start(&data, true).await?;
+    // The host dies, so the store still calls the lobby ready.
+    let owned = tree(&processes(), network.pid());
+    network.0.kill().await?;
+    timeout(WAIT, async { while confirm_exit(&owned).await.is_err() {} })
+        .await
+        .context("waiting for the servers of the dead host")?;
+
+    let cursor = data.join("node/dev/cursor.json");
+    let seen: u64 = serde_json::from_slice(&fs::read(&cursor)?)?;
+    fs::write(&cursor, serde_json::to_vec(&(seen + 1_000))?)?;
+    // One more generation of the lobby, which got another port.
+    let instance = fs::read_dir(data.join("node/dev/instances"))?
+        .next()
+        .context("no instance")??
+        .path();
+    let last = fs::read_dir(&instance)?
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u64>().ok())
+        .max()
+        .context("no generation")?;
+    // It ended by itself, for a reason that asks for no replacement.
+    let receipt = instance.join(last.to_string()).join("status.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+    ensure!(!record["exit"].is_null(), "the lobby still runs");
+    record["exit"] = json!("forced_stop");
+    fs::write(&receipt, serde_json::to_vec(&record)?)?;
+    let newer = instance.join((last + 1).to_string());
+    fs::create_dir(&newer)?;
+    for name in ["launch.json", "status.json"] {
+        let from = instance.join(last.to_string()).join(name);
+        let mut record: Value = serde_json::from_slice(&fs::read(from)?)?;
+        record["generation"] = json!(last + 1);
+        if let Some(port) = record.get("port").and_then(Value::as_u64) {
+            record["port"] = json!(port - 1);
+        }
+        fs::write(newer.join(name), serde_json::to_vec(&record)?)?;
+    }
+
+    let key = RecoveryKey::generate()?;
+    let key_file = root.path().join("recovery.key");
+    fs::write(&key_file, key.encode().as_bytes())?;
+    let repository = root.path().join("backups");
+    let options = BackupOptions {
+        dedup_key: zeroize::Zeroizing::new([7; 32]),
+        max_bytes: None,
+        created_at: None,
+    };
+    let store = Store::open(&data)?;
+    store.backup(&Repository::init(&repository, &key.recipient())?, &options)?;
+    drop(store);
+    fs::remove_dir_all(&data)?;
+
+    let restored = root.path().join("restored");
+    let output = atoll()
+        .args(["restore", "--json", "--repository"])
+        .arg(&repository)
+        .arg("--recovery-key")
+        .arg(&key_file)
+        .arg("--target")
+        .arg(&restored)
+        .output();
+    let output = timeout(WAIT, output).await.context("restoring")??;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (network, again) = Network::start(&restored, true).await?;
+    ensure!(again.network_id == ready.network_id);
+    ensure!(!restored.join("node/dev/restored").exists());
+    // The next start is an ordinary one.
+    network.shutdown().await?;
+    let (network, again) = Network::start(&restored, true).await?;
+    again.studio(&password).await?;
+    network.shutdown().await
 }
 
 /// Give a command and read until the answer holds this text.
@@ -3940,5 +4238,56 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
             .await
             .is_err()
     );
+    network.shutdown().await
+}
+
+/// Bots do not fall, so the chunk that the lobby sends is the proof that a
+/// person has something to stand on.
+#[tokio::test]
+async fn the_bundled_lobby_has_a_platform_under_the_spawn() -> Result<()> {
+    use atoll_wire::blocks::ChunkColumn;
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let (network, ready) = Network::start(dir.path(), true).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    ready.instance(&staff, "ready").await?;
+    let mut options = collector("Visitor");
+    options.observe_chunks = true;
+    let mut bot = Bot::connect(ready.public, options).await?;
+    // The proxy's waiting room may send its own empty chunk first.
+    let mut floor = None;
+    bot.wait_for(
+        |event| {
+            if let BotEvent::Chunk { position, packet } = event
+                && *position == [0, 0]
+                && let Ok(column) = ChunkColumn::decode(&packet[1..])
+                && column.get(0, 63, 0, -64) != Some(0)
+            {
+                floor = Some(column);
+            }
+            floor.is_some()
+        },
+        WAIT,
+    )
+    .await
+    .context("waiting for a floor in the spawn chunk")?;
+    ensure!(bot.position() == [0.5, 64.0, 0.5], "{:?}", bot.position());
+    let column = floor.context("no chunk")?;
+    // The first state after air in every version of the game.
+    let stone = Some(1);
+    for (x, z) in (0..256).map(|cell| (cell % 16, cell / 16)) {
+        for y in -64..320 {
+            let expected = if y == 63 && x <= 4 && z <= 4 {
+                stone
+            } else {
+                Some(0)
+            };
+            ensure!(column.get(x, y, z, -64) == expected, "{x} {y} {z}");
+        }
+    }
+    bot.disconnect().await?;
     network.shutdown().await
 }

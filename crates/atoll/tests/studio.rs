@@ -201,6 +201,7 @@ async fn check_assets(http: &Client, base: &str) {
         "/players",
         "/support",
         "/settings/tern",
+        "/settings/integrations",
         "/groups",
         "/groups/example",
         "/groups/example/instances/replica",

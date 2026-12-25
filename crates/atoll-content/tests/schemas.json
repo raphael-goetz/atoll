@@ -2591,44 +2591,27 @@
         ]
       },
       "Npc": {
-        "description": "A non-player character with localized dialogue and an optional operation binding.",
+        "description": "The look of a non-player character, compiled from its authored entry. The\ntext, places and actions stay with that entry.",
         "type": "object",
         "properties": {
-          "dialogue": {
-            "description": "Dialogue lines in authored order.",
-            "type": "array",
-            "default": [],
-            "items": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/TextSpan"
+          "skin": {
+            "description": "Skin image of 64 by 64 pixels. Absent for a default look.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AssetRef"
+              },
+              {
+                "type": "null"
               }
-            }
-          },
-          "display_name": {
-            "description": "Nameplate text.",
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/TextSpan"
-            }
-          },
-          "model": {
-            "description": "Permanent ID of a [`Rig`].",
-            "$ref": "#/$defs/ContentId"
-          },
-          "on_interact": {
-            "description": "Registered operation invoked when the player interacts.",
-            "type": [
-              "string",
-              "null"
             ]
+          },
+          "slim": {
+            "description": "The skin has slim arms.",
+            "type": "boolean",
+            "default": false
           }
         },
-        "additionalProperties": false,
-        "required": [
-          "model",
-          "display_name"
-        ]
+        "additionalProperties": false
       },
       "ParticleCue": {
         "description": "A burst of particles at a scene-local position.",

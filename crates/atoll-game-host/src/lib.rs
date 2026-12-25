@@ -142,6 +142,13 @@ pub enum Effect {
         /// Filled slots in slot order; every other slot is cleared.
         slots: Vec<KitSlot>,
     },
+    /// Show or remove an NPC or hologram of the release in the match world.
+    Figure {
+        /// Content ID as the game gave it.
+        entry: String,
+        /// Show it, or remove it.
+        shown: bool,
+    },
     /// A player's score for an objective changed.
     Score {
         /// Objective name.

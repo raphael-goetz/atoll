@@ -3,8 +3,9 @@
 use atoll_kraken::{
     DraftEdit, Kraken, Schema,
     builtin::{
-        BLOCK, BindingCatalog, FONT, GAME, HUD, ITEM, KIT, MAP, MENU, MESSAGE, MOB, MOTD,
-        NETWORK_SETTINGS, NPC, REWARD, RIG, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER, TAB_LIST,
+        BLOCK, BindingCatalog, FONT, GAME, HOLOGRAM, HUD, ITEM, KIT, MAP, MENU, MESSAGE, MOB, MOTD,
+        NETWORK_SETTINGS, NPC, NPC_VERSION, REWARD, RIG, SERVER_LIST, SIDEBAR, SOUND,
+        SOUND_EMITTER, TAB_LIST,
     },
 };
 use atoll_store::{ReadTransaction, Storage, Store};
@@ -44,6 +45,7 @@ fn upgrade_preserves_all_existing_definitions_and_rolls_back_a_late_conflict() -
         NETWORK_SETTINGS,
         MENU,
         NPC,
+        HOLOGRAM,
     ];
     let schemas = catalog.schemas();
     assert_eq!(schemas.len(), expected.len());
@@ -56,7 +58,7 @@ fn upgrade_preserves_all_existing_definitions_and_rolls_back_a_late_conflict() -
     let before = store.read(ReadTransaction::outbox_tail)?;
     cms.register_builtins(&catalog)?;
     cms.register_builtins(&catalog)?;
-    assert_eq!(store.read(ReadTransaction::outbox_tail)?, before + 11);
+    assert_eq!(store.read(ReadTransaction::outbox_tail)?, before + 12);
     for id in expected {
         let schema = schemas.iter().find(|schema| schema.id == id).unwrap();
         assert_eq!(cms.schema(id, schema.version)?.as_ref(), Some(schema));
@@ -66,7 +68,7 @@ fn upgrade_preserves_all_existing_definitions_and_rolls_back_a_late_conflict() -
     for schema in catalog.presentation_schemas() {
         other.register_schema(schema)?;
     }
-    let conflict = Schema::new(NPC, 2, json!({"type":"string"}));
+    let conflict = Schema::new(NPC, NPC_VERSION, json!({"type":"string"}));
     other.register_schema(conflict.clone())?;
     let before = store.read(ReadTransaction::outbox_tail)?;
     assert_eq!(
@@ -74,11 +76,11 @@ fn upgrade_preserves_all_existing_definitions_and_rolls_back_a_late_conflict() -
         ErrorCode::Conflict
     );
     assert_eq!(store.read(ReadTransaction::outbox_tail)?, before);
-    assert_eq!(other.schema(NPC, 2)?, Some(conflict));
+    assert_eq!(other.schema(NPC, NPC_VERSION)?, Some(conflict));
     for schema in catalog.presentation_schemas() {
         assert_eq!(other.schema(&schema.id, 1)?, Some(schema));
     }
-    for id in &expected[5..expected.len() - 1] {
+    for id in expected[5..].iter().filter(|id| **id != NPC) {
         assert!(other.schema(id, 1)?.is_none() && other.schema(id, 2)?.is_none());
     }
     Ok(())

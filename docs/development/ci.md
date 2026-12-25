@@ -17,6 +17,21 @@ An engine change touches the root `Cargo.toml` or `Cargo.lock`, anything under
 below. Markdown is excluded here too. Use **Run workflow** to check changes
 to a shared dependency against the engine before the weekly run.
 
+## Rust version
+
+CI runs a fixed Rust version, currently 1.100.1. The files `ci.yml`, `docs.yml`
+and `release.yml` in `.github/workflows` set it in two places: the
+workflow-level variable `RUSTUP_TOOLCHAIN` and the `toolchain` input of
+every `dtolnay/rust-toolchain` step. The variable takes precedence over
+`rust-toolchain.toml`, so rustup does not read that file in CI and each step
+also lists the components and targets. Keep those lists in line with the file.
+
+The version is fixed because the merge checks on a developer machine and CI
+must agree, and a new stable release brings new lints. Raise it in one change:
+the version in all three workflow files, plus the fixes for what the newer
+Clippy reports. Local work follows `rust-toolchain.toml`, which selects
+stable, so `rustc --version` can differ from the CI version.
+
 ## Run the checks locally
 
 Start at the repository root with rustup. Keep an existing `CARGO_TARGET_DIR`

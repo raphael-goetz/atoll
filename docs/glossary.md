@@ -128,6 +128,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Content definition** | A validated description of what an authored object looks like, how it behaves and which other objects it needs. | [Content] |
 | **Content entry** | One independently versioned object in Kraken, such as a message bundle, menu or game definition. | [CMS] |
 | **Content ID** | Kraken’s permanent logical ID for an entry. Editors can rename its human-readable key without breaking references. | [CMS] |
+| **Content release** | Every entry of one environment at one moment, created by a publication in Kraken and never changed. Named by a `rel_…` ID. | [CMS] |
 | **Control plane** | The part of Atoll that stores the intended network configuration and coordinates placement, scaling and deployments. | [Cloud] |
 | **Controller** | The control-plane process that compares the desired network with observations and orders work to close the gap. | [Cloud] |
 | **Conversation** | The ordered exchange of messages between a player and support staff, retained across server changes. | [Moderation] |
@@ -434,6 +435,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Provisioning** | Making capacity available, for example by starting a process on an existing node or adding a machine. | [Cloud] |
 | **Proxy** | The network entry service that authenticates players, manages client connections and forwards traffic to game servers. | [Network] |
 | **Publication** | Committing a validated release and advancing its environment head and generation together. Consumers then receive the update. | [CMS] |
+| **Published pack** | The resource pack built from one content release and made downloadable for players. It carries the ID of that content release. | [CMS] |
 | **Pumpkin** | The Rust Minecraft server engine embedded by Atoll at a pinned upstream revision. | [Runtime] |
 
 ## Q

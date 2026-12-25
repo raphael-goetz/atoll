@@ -1,17 +1,20 @@
 use std::{collections::BTreeSet, num::NonZeroU32, time::Duration};
 
 use atoll_store::{BlobId, ReadTransaction, Storage, Table, WriteTransaction};
-use atoll_types::{AccountId, NetworkId, OperationId, ReleaseId, Timestamp};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, OperationId, ReleaseId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::{Acknowledgement, Grant, Hub, Phase, grant::denied};
 use crate::{
-    Candidate, Kraken, ReleaseManifest, Result, draft,
+    Candidate, DraftId, Kraken, ReleaseManifest, Result, draft,
     history::{self, Attribution},
     publish,
     release::{GENERATIONS, conflict, environment, release},
     schema::{invalid, valid_id},
 };
+
+/// Longest time between scheduling a gate and its delivery start.
+const MAX_START_DELAY: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Gate the next committed generation. A schedule and group filter can be
 /// combined. Use [Hub::schedule_guarded] for automatic forward recovery.
@@ -20,7 +23,7 @@ use crate::{
 pub struct Rollout {
     /// Must be the environment's next generation when scheduled.
     pub generation: u64,
-    /// Optional earliest delivery time.
+    /// Optional earliest delivery time, at most 30 days ahead.
     pub start_at: Option<Timestamp>,
     /// Any matching group may receive the candidate. Empty means everyone.
     pub groups: BTreeSet<String>,
@@ -28,11 +31,27 @@ pub struct Rollout {
     pub reject_at: NonZeroU32,
 }
 
+/// What finishing a gate does to its release. Only one is possible at a time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FinishEffect {
+    /// Remove the gate of a candidate that is not published yet.
+    Cancel,
+    /// Take back a published release before its start time and publish the
+    /// baseline again.
+    Withdraw,
+    /// Deliver the current release to every consumer.
+    Deliver,
+}
+
 /// A staff decision restricted to this reviewed candidate and its exact parent.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Recovery {
     /// Approved deployment digest.
     pub candidate: BlobId,
+    /// Draft of the candidate. Older gates may lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftId>,
     /// Prior compatible release.
     pub baseline: ReleaseId,
     /// Account authorizing recovery when scheduling the canary.
@@ -54,12 +73,16 @@ pub struct RolloutStatus {
     /// Absent for the original halt-only policy.
     #[serde(default)]
     pub recovery: Option<Recovery>,
+    /// The decision time passed without success and the baseline could not be
+    /// verified. Delivery is halted for a manual replacement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 impl RolloutStatus {
     /// No new consumer can receive this candidate once the threshold is met.
     pub fn halted(&self) -> bool {
-        self.rejected.len() >= self.plan.reject_at.get() as usize
+        self.stopped || self.rejected.len() >= self.plan.reject_at.get() as usize
     }
 
     fn recovered(&self) -> bool {
@@ -88,8 +111,15 @@ pub struct ConsumerStatus {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Policy {
-    floor: u64,
+    pub(super) floor: u64,
     pub(crate) rollout: Option<RolloutStatus>,
+    /// Evidence of the latest gate that ended by itself.
+    #[serde(default)]
+    pub(crate) settled: Option<super::Settled>,
+    /// Drafts whose gate expired before their publication. Each one needs a
+    /// new gate or an explicit decision to publish without one.
+    #[serde(default)]
+    pub(crate) expired: BTreeSet<DraftId>,
 }
 
 pub(crate) type Scope = (NetworkId, String);
@@ -122,6 +152,13 @@ impl Policy {
         Ok(())
     }
 
+    /// A gate with automatic recovery that still waits for a decision.
+    pub(crate) fn open(&self) -> Option<&RolloutStatus> {
+        self.rollout
+            .as_ref()
+            .filter(|gate| gate.recovery.is_some() && !gate.halted())
+    }
+
     fn schedule(&mut self, head: u64, plan: Rollout, recovery: Option<Recovery>) -> Result<()> {
         if self.rollout.as_ref().is_some_and(|r| !r.recovered())
             || head.checked_add(1) != Some(plan.generation)
@@ -133,10 +170,20 @@ impl Policy {
                 "provide up to 100 rollout groups of at most 128 bytes",
             ));
         }
+        // A mistyped year must not close the environment for decades.
+        let latest = Timestamp::now().checked_add(MAX_START_DELAY);
+        if plan
+            .start_at
+            .is_some_and(|at| latest.is_none_or(|latest| at > latest))
+        {
+            return Err(invalid("start the rollout within the next 30 days"));
+        }
+        self.settled = None;
         self.rollout = Some(RolloutStatus {
             plan,
             rejected: BTreeSet::new(),
             recovery,
+            stopped: false,
         });
         Ok(())
     }
@@ -170,32 +217,68 @@ impl Policy {
             plan,
             Some(Recovery {
                 candidate,
+                draft: Some(item.id),
                 baseline: id,
                 authorized_by: actor,
                 authorized_at: Some(Timestamp::now()),
                 restored: None,
             }),
         )?;
+        self.expired.remove(&item.id);
         Ok(baseline)
     }
 
-    pub(crate) fn finish(&mut self, generation: u64, head: u64) -> Result<()> {
+    /// Remove the gate. For a withdrawal it returns the baseline instead and
+    /// keeps the gate. The caller then restores that baseline with
+    /// [`super::settle::revert`]. The start time decides which effect is
+    /// possible, so a stated intent is refused once the other one is true.
+    pub(crate) fn finish(
+        &mut self,
+        generation: u64,
+        head: u64,
+        intent: Option<FinishEffect>,
+        now: Timestamp,
+    ) -> Result<Option<ReleaseId>> {
         let gate = self
             .rollout
-            .take()
+            .as_ref()
             .filter(|r| r.plan.generation == generation)
             .ok_or_else(|| conflict("rollout changed"))?;
+        let effect = if head < generation {
+            FinishEffect::Cancel
+        } else if !gate.halted() && gate.plan.start_at.is_some_and(|at| at > now) {
+            FinishEffect::Withdraw
+        } else {
+            FinishEffect::Deliver
+        };
+        // Without an intent a release never disappears before its start.
+        if intent.map_or(effect == FinishEffect::Withdraw, |wanted| wanted != effect) {
+            return Err(conflict(match effect {
+                FinishEffect::Cancel => {
+                    "the guarded release is not published yet. Only the effect cancel is possible"
+                }
+                FinishEffect::Withdraw => {
+                    "the release has not started. Wait until the scheduled start, or set effect to withdraw to publish the baseline again"
+                }
+                FinishEffect::Deliver => {
+                    "the release has started or was halted. Only the effect deliver is possible. Restore an earlier release to take it back"
+                }
+            }));
+        }
+        if effect == FinishEffect::Withdraw {
+            let recovery = gate.recovery.as_ref().ok_or_else(|| {
+                conflict("this gate has no baseline. Wait until the scheduled start")
+            })?;
+            return Ok(Some(recovery.baseline));
+        }
         if gate.halted() {
             if head <= generation {
                 return Err(conflict("supersede the halted release before resuming"));
             }
             self.floor = self.floor.max(generation + 1);
-        } else if head >= generation && gate.plan.start_at.is_some_and(|at| at > Timestamp::now()) {
-            return Err(conflict(
-                "wait until the scheduled start before expanding the rollout",
-            ));
         }
-        Ok(())
+        self.rollout = None;
+        Ok(None)
     }
 }
 
@@ -205,9 +288,29 @@ pub(crate) fn check_rollout(
     tx: &mut impl WriteTransaction,
     network: NetworkId,
     proposal: &Candidate,
+    publisher: AccountId,
+    drop_guard: bool,
 ) -> Result<()> {
     let scope = (network, proposal.manifest.environment.clone());
-    let mut policy = Policy::load(tx, &scope)?;
+    let before = Policy::load(tx, &scope)?;
+    let mut policy = before.clone();
+    if super::settle::expire(tx, &scope, &mut policy, Timestamp::now())?.is_some() {
+        super::settle::save(tx, &scope, &before, &policy)?;
+    }
+    if check_guard(&policy, proposal.draft, drop_guard)? {
+        let before = policy.clone();
+        policy.expired.remove(&proposal.draft);
+        policy.save(tx, &scope)?;
+        history::record(
+            tx,
+            network,
+            Attribution::account(publisher),
+            "kraken.rollout.drop",
+            &scope.1,
+            &before,
+            &policy,
+        )?;
+    }
     if let Some(gate) = &policy.rollout
         && let Some(recovery) = &gate.recovery
     {
@@ -216,9 +319,37 @@ pub(crate) fn check_rollout(
             policy.save(tx, &scope)?;
         } else if !gate.halted() && recovery.candidate != proposal.digest {
             return Err(conflict(
-                "finish the guarded rollout before publishing another candidate",
+                "a guarded rollout is open. Finish it with kraken.rollout.finish, or wait until it ends by itself. kraken.rollout.get shows when",
             ));
         }
+    }
+    Ok(())
+}
+
+/// Whether this publication drops an expired guard. Without the explicit
+/// decision the draft stays protected, also when it is submitted again.
+pub(crate) fn check_guard(policy: &Policy, draft: DraftId, drop_guard: bool) -> Result<bool> {
+    match (policy.expired.contains(&draft), drop_guard) {
+        (true, false) => Err(conflict(
+            "the guarded rollout of this draft expired before its publication. Schedule it again with kraken.rollout.schedule, or publish with drop_guard set to true to reach every consumer at once",
+        )),
+        (false, true) => Err(invalid(
+            "this draft has no expired guard. Publish without drop_guard",
+        )),
+        (dropped, _) => Ok(dropped),
+    }
+}
+
+/// A discarded draft can never be published, so its expired guard ends.
+pub(crate) fn forget(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    item: &draft::Draft,
+) -> atoll_store::Result<()> {
+    let scope = (network, item.environment.clone());
+    let mut policy = Policy::load(tx, &scope)?;
+    if policy.expired.remove(&item.id) {
+        policy.save(tx, &scope)?;
     }
     Ok(())
 }
@@ -228,12 +359,12 @@ pub(crate) fn check_settings(
     network: NetworkId,
     name: &str,
 ) -> Result<()> {
-    if Policy::load(tx, &(network, name.to_owned()))?
-        .rollout
-        .is_some_and(|gate| gate.recovery.is_some() && !gate.halted())
-    {
+    let scope = (network, name.to_owned());
+    let mut policy = Policy::load(tx, &scope)?;
+    let expired = super::settle::expire(tx, &scope, &mut policy, Timestamp::now())?.is_some();
+    if !expired && policy.open().is_some() {
         return Err(conflict(
-            "finish the guarded rollout before changing settings",
+            "finish the guarded rollout with kraken.rollout.finish before changing settings",
         ));
     }
     Ok(())
@@ -246,11 +377,17 @@ pub(crate) fn check_backup(
     network: NetworkId,
     name: &str,
 ) -> atoll_store::Result<()> {
-    if Policy::load(tx, &(network, name.to_owned()))?
-        .rollout
-        .is_some_and(|gate| !gate.recovered())
-    {
+    let policy = Policy::load(tx, &(network, name.to_owned()))?;
+    if policy.rollout.is_some_and(|gate| !gate.recovered()) {
         return Err(conflict("resolve the rollout before exporting this network").into());
+    }
+    // The archive carries drafts but no guards. Every draft here can still be
+    // published, so an import would let it reach everyone without a warning.
+    if let Some(draft) = policy.expired.first() {
+        return Err(ApiError::new(ErrorCode::Conflict, format!(
+            "draft {draft} has an expired rollout guard, which an export would lose. Publish or discard the draft before exporting this network"
+        ))
+        .into());
     }
     Ok(())
 }
@@ -486,14 +623,17 @@ impl<S: Storage> Hub<S> {
     }
 
     /// Expand a successful canary, cancel an unpublished gate or acknowledge
-    /// recovery. Never replay a failed generation when widening delivery.
+    /// recovery. Never replay a failed generation when widening delivery. The
+    /// `kraken.rollout.finish` operation can also withdraw a published release
+    /// before its start.
     pub fn finish_rollout(&self, generation: u64) -> Result<()> {
         self.edit_policy(
             self.cms.attribution.clone(),
             "kraken.rollout.finish",
             |tx, policy| {
                 let head = environment(tx, self.cms.network, &self.environment)?.generation;
-                policy.finish(generation, head)
+                policy.finish(generation, head, None, Timestamp::now())?;
+                Ok(())
             },
         )
     }
@@ -667,14 +807,20 @@ fn reject(
                 .filter(|_| env.generation == ack.generation)
                 .ok_or_else(|| conflict("rollout generation changed"))?;
             let failed = release(tx, scope.0, id)?;
+            let rejections = gate.rejected.len();
             let restored = crate::restore::automatic(
                 tx,
                 scope.0,
                 &failed,
                 base,
                 recovery.authorized_by,
-                gate.rejected.len(),
-                correlation,
+                Some(rejections),
+                Attribution {
+                    correlation: Some(correlation),
+                    reason: history::Reason::RejectionThreshold(rejections),
+                    approvals: [recovery.authorized_by].into(),
+                    ..Attribution::system()
+                },
             )?;
             policy.floor = policy.floor.max(restored.generation);
             recovery.restored = Some(restored.release);
@@ -696,4 +842,64 @@ fn reject(
         &policy,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gated(start_at: Timestamp) -> Policy {
+        Policy {
+            rollout: Some(RolloutStatus {
+                plan: Rollout {
+                    generation: 2,
+                    start_at: Some(start_at),
+                    groups: BTreeSet::new(),
+                    reject_at: NonZeroU32::MIN,
+                },
+                rejected: BTreeSet::new(),
+                recovery: Some(Recovery {
+                    candidate: BlobId::digest(b"candidate"),
+                    draft: None,
+                    baseline: ReleaseId::generate(),
+                    authorized_by: AccountId::generate(),
+                    authorized_at: Some(start_at),
+                    restored: None,
+                }),
+                stopped: false,
+            }),
+            ..Policy::default()
+        }
+    }
+
+    #[test]
+    fn a_finish_never_does_the_opposite_of_its_intent() -> Result<()> {
+        use FinishEffect::{Cancel, Deliver, Withdraw};
+        let start = Timestamp::now();
+        let before = start
+            .checked_sub(Duration::from_millis(1))
+            .ok_or_else(|| invalid("time"))?;
+        let policy = gated(start);
+        let finish = |head, intent, now| policy.clone().finish(2, head, intent, now);
+
+        // Published, one moment before the start.
+        assert!(finish(2, Some(Withdraw), before)?.is_some());
+        for intent in [None, Some(Deliver), Some(Cancel)] {
+            assert!(finish(2, intent, before).is_err(), "{intent:?}");
+        }
+        // Published, exactly at the start.
+        for intent in [None, Some(Deliver)] {
+            assert!(finish(2, intent, start)?.is_none(), "{intent:?}");
+        }
+        for intent in [Withdraw, Cancel] {
+            assert!(finish(2, Some(intent), start).is_err(), "{intent:?}");
+        }
+        // Not published yet. A caller without an intent still cancels.
+        for intent in [None, Some(Cancel)] {
+            assert!(finish(1, intent, before)?.is_none(), "{intent:?}");
+        }
+        assert!(finish(1, Some(Withdraw), before).is_err());
+        assert!(finish(1, Some(Deliver), before).is_err());
+        Ok(())
+    }
 }
