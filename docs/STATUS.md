@@ -458,6 +458,11 @@ the problem.
   `backup.prune`. Retention and erasure expiry do not run while backups fail or are disabled. If the
   host's clock was ahead once, scheduled backups wait until that time is reached; run `backup.create`
   once to bring the schedule back. A fix is written and not merged yet.
+- **A restored installation sometimes does not start (97).** In the restore drill of the test suite
+  the node of the restored installation refused every start with "inconsistent assignment, identity or
+  resource reservation", and `atoll up` gave up. On 25 December that happened in four of eight runs on
+  a developer machine, twice when the test ran alone. The cause is not confirmed, and what an operator
+  can do in that state is not worked out. Keep the backup repository and the failed data folder.
 - **A restore can bring erased data back.** Nothing replays a privacy erasure on a generation from before
   it. Repeat such erasures by hand before you open the restored network.
 - **The packaged systemd service cannot write to the backup folder of the guide.** The units allow writes
@@ -528,11 +533,12 @@ built. A point leaves this list once it has been seen working on a running netwo
 - Rust 1.101: CI stays on 1.100.1 until one change raises it. The Clippy of 1.101.0 reports at least
   `unnecessary_lazy_evaluations` in `crates/atoll-ui/src/shell/header.rs`; the engine checks passed on
   it. A developer machine that updates its stable toolchain sees such findings before CI does.
-- Tests that can fail under load: five tests start whole installations or child processes and can run
+- Tests that can fail under load: four tests start whole installations or child processes and can run
   into a time limit when the complete test set runs in parallel on a busy machine. Each passed when run
-  alone. In `crates/atoll/tests/up.rs` they are the restore drill, the bundled lobby's pack offer and
-  the staff member who spectates across servers; the others are the server lease test of `atoll-node`
-  and the `queue` scenario of `managed_games` in `atoll-server`.
+  alone. In `crates/atoll/tests/up.rs` they are the bundled lobby's pack offer and the staff member who
+  spectates across servers; the others are the server lease test of `atoll-node` and the `queue`
+  scenario of `managed_games` in `atoll-server`. The restore drill was counted among them until it
+  failed alone, see [Data loss and recovery](#data-loss-and-recovery).
 - **The main branch fails one test in CI since 25 December (60).** `menu.open`, `menu.close`,
   `hud.show` and `hud.clear` refuse a player who is "not on this instance" for a moment after the
   join, while `player.directory` already lists the player on that server. A test that opens a menu
