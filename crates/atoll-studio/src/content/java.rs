@@ -54,16 +54,15 @@ async fn find(client: &Client, resource: &str) -> Result<Option<String>, ApiErro
     if namespace == "minecraft" {
         return Ok(None);
     }
+    // The library stores a PNG only under a path that ends in .png.
     for folder in ["textures/", ""] {
-        for suffix in [".png", ""] {
-            let path = json!({"path": format!("{namespace}:{folder}{name}{suffix}")});
-            match client.read::<Value>("asset.get", &path).await {
-                Ok(answer) => {
-                    return Ok(answer.output["asset"]["hash"].as_str().map(str::to_owned));
-                }
-                Err(error) if error.code == ErrorCode::NotFound => {}
-                Err(error) => return Err(error),
+        let path = json!({"path": format!("{namespace}:{folder}{name}.png")});
+        match client.read::<Value>("asset.get", &path).await {
+            Ok(answer) => {
+                return Ok(answer.output["asset"]["hash"].as_str().map(str::to_owned));
             }
+            Err(error) if error.code == ErrorCode::NotFound => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(None)
