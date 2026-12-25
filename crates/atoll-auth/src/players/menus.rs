@@ -940,7 +940,7 @@ impl Operation for ListActions {
     type Input = ListInput;
     type Output = Vec<Entry>;
     const NAME: &'static str = "menu.actions.list";
-    const SUMMARY: &'static str = "List the operations that players may start with a menu click";
+    const SUMMARY: &'static str = "List the operations that players may start with a click on a menu, NPC or hologram";
     const DESCRIPTION: &'static str = "Shows each approved operation with its fixed values, the values taken from the click, the limits of the values a menu entry chooses, the waiting time per player and the runs per minute for the whole network.";
     const CAPABILITY: &'static str = "network.read";
     const RISK: Risk = Risk::Read;
@@ -961,8 +961,8 @@ impl Operation for ApproveAction {
     type Input = Approve;
     type Output = Entry;
     const NAME: &'static str = MENU_ACTIONS_APPROVE;
-    const SUMMARY: &'static str = "Let players start one operation with a menu click";
-    const DESCRIPTION: &'static str = "The operation then runs with only its own grant for every player who can open a menu with an entry that names it, until it is revoked. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute. Without a value that is 30, and 10 for an operation with the grant instance.console, which leaves most of a server's console allowance to staff.";
+    const SUMMARY: &'static str = "Let players start one operation with a click on a menu, NPC or hologram";
+    const DESCRIPTION: &'static str = "The operation then runs with only its own grant for every player who can click a menu slot, an NPC, a reply in its dialogue or a hologram that names it, until it is revoked. An approval given before NPCs and holograms could be clicked covers them as well. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute. Without a value that is 30, and 10 for an operation with the grant instance.console, which leaves most of a server's console allowance to staff.";
     const CAPABILITY: &'static str = "network.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
@@ -1105,7 +1105,7 @@ impl Operation for RevokeAction {
     type Input = Revoke;
     type Output = bool;
     const NAME: &'static str = "menu.actions.revoke";
-    const SUMMARY: &'static str = "Stop players from starting an operation with a menu click";
+    const SUMMARY: &'static str = "Stop players from starting an operation with a click on a menu, NPC or hologram";
     const DESCRIPTION: &'static str =
         "Takes effect with the next click. Returns whether the operation was approved.";
     const CAPABILITY: &'static str = "network.write";
