@@ -3361,8 +3361,8 @@ async fn a_backup_with_newer_node_files_restores_and_starts() -> Result<()> {
         .arg(&key_file)
         .arg("--target")
         .arg(&restored)
-        .output()
-        .await?;
+        .output();
+    let output = timeout(WAIT, output).await.context("restoring")??;
     ensure!(
         output.status.success(),
         "{}",
