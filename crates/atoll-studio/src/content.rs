@@ -6,6 +6,7 @@ mod block;
 pub(crate) mod facts;
 pub(crate) mod give;
 mod java;
+pub(crate) mod mob;
 pub(crate) mod model;
 pub(crate) mod raster;
 pub(crate) mod rig;

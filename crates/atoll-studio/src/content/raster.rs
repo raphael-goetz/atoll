@@ -192,7 +192,7 @@ pub(crate) struct Line {
 
 /// The twelve edges of an axis-aligned box.
 pub(crate) fn box_edges(min: [f64; 3], max: [f64; 3], color: [u8; 3]) -> Vec<Line> {
-    let corner = |i: usize| -> [f64; 3] {
+    let corner = |i: usize| {
         std::array::from_fn(|axis| {
             if i >> axis & 1 == 1 {
                 max[axis]
@@ -201,14 +201,20 @@ pub(crate) fn box_edges(min: [f64; 3], max: [f64; 3], color: [u8; 3]) -> Vec<Lin
             }
         })
     };
+    corner_edges(std::array::from_fn(corner), color)
+}
+
+/// The twelve edges of a box that may be turned. Bit 0 of a corner's index is
+/// its X side, bit 1 its Y side and bit 2 its Z side.
+pub(crate) fn corner_edges(corners: [[f64; 3]; 8], color: [u8; 3]) -> Vec<Line> {
     let mut lines = Vec::with_capacity(12);
     for i in 0..8usize {
         for axis in 0..3 {
             let j = i | 1 << axis;
             if j != i {
                 lines.push(Line {
-                    from: corner(i),
-                    to: corner(j),
+                    from: corners[i],
+                    to: corners[j],
                     color,
                 });
             }

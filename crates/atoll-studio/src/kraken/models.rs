@@ -1,20 +1,67 @@
 //! Model and mob workbench: `.bbmodel` import diagnostics, a rig inspector,
-//! an animation timeline and "preview in game" through the actor operations.
+//! an animation timeline, the hitboxes of a mob entry and "preview in game" through the actor operations.
 
-use atoll_types::Plan;
-use atoll_ui::{AlertTone, Banner, Button, ButtonVariant, Card, Glyph, Tag, TagTone, TextField};
+use atoll_content::{Mob, Rig};
+use atoll_types::{ApiError, ErrorCode, Plan};
+use atoll_ui::{
+    AlertTone, Banner, Button, ButtonVariant, Card, Choice, Glyph, Select, Tag, TagTone, TextField,
+};
 use dioxus::prelude::*;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Cms;
 use crate::content::{
     self, Findings, ModelPicker, Shared, Upload,
     facts::ModelFacts,
+    mob,
+    model::Finding,
     raster::Camera,
     rig::{self as timeline, RigInspector, Timeline, TimelineControls},
     viewport::{Placeholder, Viewport},
 };
 use crate::library;
+
+/// A mob entry with the rig it stands on.
+#[derive(Clone, PartialEq)]
+struct MobEntry {
+    id: String,
+    key: String,
+    mob: Shared<Mob>,
+    /// The rig's model from the asset library.
+    model: Upload,
+}
+
+async fn load_mob(cms: Cms, id: String) -> Result<MobEntry, ApiError> {
+    let decode = |what: &str| {
+        ApiError::new(
+            ErrorCode::InvalidInput,
+            format!("This {what} does not match its built-in type. Open it in the explorer."),
+        )
+    };
+    let entry = cms.read("entry.get", json!({ "id": id })).await?;
+    let mob = Mob::deserialize(&entry["payload"]).map_err(|_| decode("mob"))?;
+    let rig = cms.read("entry.get", json!({"id": mob.model})).await?;
+    let rig = Rig::deserialize(&rig["payload"]).map_err(|_| decode("mob's rig"))?;
+    let client = (cms.session.client)();
+    let path = rig.model.path.to_string();
+    let model = match client.asset_bytes(&rig.model.hash.to_string()).await {
+        Ok(bytes) => Upload::from_bytes(path, &bytes),
+        Err(error) => Upload::Rejected(
+            path,
+            content::model::Rejected {
+                summary: error.message,
+                findings: Vec::new(),
+            },
+        ),
+    };
+    Ok(MobEntry {
+        id,
+        key: entry["key"].as_str().unwrap_or_default().to_owned(),
+        mob: Shared::new(mob),
+        model,
+    })
+}
 
 #[derive(Clone, Default, PartialEq)]
 struct Target {
@@ -78,14 +125,62 @@ impl Target {
 pub(super) fn Models() -> Element {
     let cms = use_context::<Cms>();
     let upload = use_signal(|| Upload::Empty);
-    let selected = use_signal(|| 0usize);
-    let timeline = use_signal(Timeline::default);
-    let state = upload();
+    let mut selected = use_signal(|| 0usize);
+    let mut timeline = use_signal(Timeline::default);
+    let mut choice = use_signal(String::new);
+    let entries = use_resource(move || async move {
+        if !cms.can("entry.search") {
+            return Ok(Vec::new());
+        }
+        cms.pages("entry.search", json!({"schema": "atoll.mob"}))
+            .await
+    });
+    let chosen = use_resource(move || {
+        let id = choice();
+        async move {
+            if id.is_empty() {
+                return None;
+            }
+            Some(load_mob(cms, id).await)
+        }
+    });
+    let mob = match chosen.read().as_ref() {
+        // While another mob loads, the resource still holds the one before.
+        Some(Some(Ok(mob))) if mob.id == choice() => Some(mob.clone()),
+        _ => None,
+    };
+    let failed = match (chosen.read().as_ref(), entries.read().as_ref()) {
+        (Some(Some(Err(error))), _) if !choice().is_empty() => Some(error.message.clone()),
+        (_, Some(Err(error))) => Some(error.message.clone()),
+        _ => None,
+    };
+    let mut mobs = vec![Choice::new("", "None, only a rig")];
+    if let Some(Ok(rows)) = entries.read().as_ref() {
+        mobs.extend(
+            rows.iter()
+                .filter_map(|row| Some(Choice::new(row["id"].as_str()?, row["key"].as_str()?))),
+        );
+    }
+    // A local file wins, to compare it with the one in the library.
+    let state = match (upload(), &mob) {
+        (Upload::Empty, Some(mob)) => mob.model.clone(),
+        (local, _) => local,
+    };
+    let definition = mob.as_ref().map(|mob| mob.mob.clone());
     rsx! {
         div { class: "ce-models",
             Card { title: "Model and mob editor",
                 tag: rsx! { Tag { label: "Blockbench", tone: TagTone::Blue } },
                 p { "Import a .bbmodel with the same importer, baker and sampler as the server. Findings point into the file." }
+                Select { id: "ce-mob", label: "Mob entry", value: choice(), options: mobs,
+                    hint: "Shows a mob of this network on its rig, with its hitboxes.",
+                    on_select: move |id: String| {
+                        choice.set(id);
+                        timeline.set(Timeline::default());
+                        selected.set(0);
+                    } }
+                if let Some(message) = failed { p { class: "ui-field-error", role: "alert", "{message}" } }
+                else if !choice().is_empty() && mob.is_none() { p { aria_busy: "true", "Loading the mob…" } }
                 ModelPicker { id: "ce-upload", label: "Blockbench project", upload }
                 match &state {
                     Upload::Rejected(_, rejected) => rsx! {
@@ -95,17 +190,17 @@ pub(super) fn Models() -> Element {
                         p { role: "status",
                             {format!("{} bones · {} clips · {} embedded textures", loaded.0.model().bones.len(), loaded.0.model().animations.len(), loaded.0.images.len())}
                         }
-                        Findings { findings: loaded.0.findings() }
+                        Findings { findings: findings(&loaded.0, definition.as_ref()) }
                     },
                     Upload::Reading(..) => rsx! { p { aria_busy: "true", "Importing model…" } },
                     Upload::Empty => rsx! {},
                 }
-                if let Upload::Loaded(name, loaded) = &state {
+                if let Upload::Loaded(name, loaded) = &upload() {
                     SaveToLibrary { key: "{loaded.0.digest}", name: name.clone(), loaded: loaded.clone() }
                 }
             }
             if let Some(loaded) = state.loaded() {
-                Workbench { key: "{loaded.0.digest}", loaded, selected, timeline }
+                Workbench { key: "{loaded.0.digest}", loaded, mob: definition, selected, timeline }
             } else {
                 Placeholder {}
             }
@@ -114,6 +209,13 @@ pub(super) fn Models() -> Element {
             if !cms.can("schema.list") { p { "Kraken access is required to save models as drafts." } }
         }
     }
+}
+
+/// Problems of the model, and of the mob that stands on it.
+fn findings(loaded: &content::model::Loaded, mob: Option<&Shared<Mob>>) -> Vec<Finding> {
+    let mut all = mob.map_or_else(Vec::new, |mob| mob::problems(&mob.0, loaded));
+    all.extend(loaded.findings());
+    all
 }
 
 /// Store the checked project in the network's asset library.
@@ -179,6 +281,7 @@ fn SaveToLibrary(name: String, loaded: Shared<content::model::Loaded>) -> Elemen
 #[component]
 fn Workbench(
     loaded: Shared<content::model::Loaded>,
+    #[props(!optional)] mob: Option<Shared<Mob>>,
     selected: Signal<usize>,
     timeline: Signal<Timeline>,
 ) -> Element {
@@ -191,6 +294,13 @@ fn Workbench(
         )
     });
     let frame = timeline::evaluate(&loaded.0, &timeline.read());
+    let mut lines = content::raster::floor_grid(2, [0x3a; 3]);
+    let mut legend = vec!["Grid: one block".to_owned()];
+    if let (Some(mob), Ok(frame)) = (&mob, &frame) {
+        let (boxes, text) = mob::outlines(&mob.0, &loaded.0, &frame.worlds);
+        lines.extend(boxes);
+        legend.push(text);
+    }
     let images = use_hook(|| Shared::new(loaded.0.images.clone()));
     // The table describes the model, so it does not change with the pose.
     let rest = use_hook(|| {
@@ -203,7 +313,7 @@ fn Workbench(
                 Ok(frame) => rsx! {
                     Viewport { id: "ce-rig-viewport", label: "Posed model", framing,
                         triangles: Shared::new(frame.triangles), images,
-                        lines: Shared::new(content::raster::floor_grid(2, [0x3a; 3])), legend: vec!["Grid: one block".to_owned()] }
+                        lines: Shared::new(lines), legend }
                     RigInspector { loaded: loaded.clone(), worlds: Shared::new(frame.worlds), selected }
                 },
                 Err(error) => rsx! {
@@ -212,6 +322,9 @@ fn Workbench(
             }
             TimelineControls { loaded: loaded.clone(), timeline }
             ModelFacts { loaded, triangles: rest }
+            if let Some(mob) = mob {
+                mob::HitboxTable { mob }
+            }
         }
     }
 }

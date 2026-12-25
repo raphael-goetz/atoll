@@ -1011,3 +1011,79 @@ fn with_reduced_motion_the_clip_moves_only_when_pressed() {
     timeline.press(false);
     assert!(!timeline.tick(false));
 }
+
+fn mob(change: impl FnOnce(&mut Value)) -> atoll_content::Mob {
+    let mut source = json!({
+        "model": atoll_types::ContentId::generate(),
+        "stats": {"max_health": 20, "movement_speed": 0.2, "attack_damage": 3},
+        "hitboxes": [
+            {"min": [-0.5, 0, -0.25], "max": [0.5, 1, 0.25], "bone": "body", "damage": 2},
+            {"min": [-1, 0, -1], "max": [1, 0.5, 1]}
+        ]
+    });
+    change(&mut source);
+    serde_json::from_value(source).unwrap()
+}
+
+#[test]
+fn hitboxes_follow_their_bone_through_the_clip_and_the_others_stay() {
+    let model = loaded();
+    let mob = mob(|_| {});
+    let at = |time_ms| {
+        let timeline = Timeline {
+            clip: "spin".into(),
+            time_ms,
+            looping: false,
+            ..Timeline::default()
+        };
+        let worlds = evaluate(&model, &timeline).unwrap().worlds;
+        super::mob::boxes(&mob, &model, &worlds)
+    };
+    let near = |seen: [f64; 3], expected: [f64; 3]| {
+        let far = seen.iter().zip(expected).any(|(a, b)| (a - b).abs() > 1e-9);
+        assert!(!far, "{seen:?} is not {expected:?}");
+    };
+    // The bone's pivot is half a block above the origin.
+    let start = at(0);
+    near(start[0][0], [-0.5, 0.5, -0.25]);
+    near(start[0][7], [0.5, 1.5, 0.25]);
+    // A quarter turn about Y takes X to -Z and Z to X.
+    let end = at(1000);
+    near(end[0][0], [-0.25, 0.5, 0.5]);
+    near(end[0][1], [-0.25, 0.5, -0.5]);
+    near(end[0][7], [0.25, 1.5, -0.5]);
+    for pose in [&start, &end] {
+        near(pose[1][0], [-1., 0., -1.]);
+        near(pose[1][7], [1., 0.5, 1.]);
+    }
+    let rest = evaluate(&model, &Timeline::default()).unwrap().worlds;
+    let (lines, legend) = super::mob::outlines(&mob, &model, &rest);
+    assert_eq!((lines.len(), legend.as_str()), (24, "Pink: 2 hitboxes"));
+}
+
+#[test]
+fn hitboxes_are_listed_in_numbers_and_unknown_names_are_errors() {
+    let html = dioxus::ssr::render_element(rsx! {
+        super::mob::HitboxTable { mob: Shared::new(mob(|_| {})) }
+    });
+    for row in [
+        "<td>Bone body</td><td>1 × 1 × 0.5</td><td>-0.5, 0, -0.25</td><td>× 2</td>",
+        "<td>The mob</td><td>2 × 0.5 × 2</td><td>-1, 0, -1</td><td>× 1</td>",
+    ] {
+        assert!(html.contains(row), "{row} is not in {html}");
+    }
+
+    let model = loaded();
+    let good = mob(|source| source["animations"] = json!({"walk": "bob"}));
+    assert!(super::mob::problems(&good, &model).is_empty());
+    let bad = mob(|source| {
+        source["hitboxes"][1]["bone"] = json!("tail");
+        source["animations"] = json!({"idle": "sleep"});
+    });
+    let found = super::mob::problems(&bad, &model);
+    let paths: Vec<_> = found.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["/hitboxes/1/bone", "/animations/idle"]);
+    assert!(found[0].message.contains("tail") && found[1].message.contains("sleep"));
+    let rest = evaluate(&model, &Timeline::default()).unwrap().worlds;
+    assert_eq!(super::mob::boxes(&bad, &model, &rest).len(), 1);
+}
