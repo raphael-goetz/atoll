@@ -87,6 +87,8 @@ pub(crate) struct Request {
     action: Check,
     instance: Option<String>,
     group: Option<String>,
+    /// Replicas that would soon move the player again.
+    avoid: Vec<String>,
     guard: Option<Guard>,
     pub(crate) reply: oneshot::Sender<Result<(), SwitchError>>,
 }
@@ -96,6 +98,7 @@ impl Request {
     pub(crate) fn apply(&self, route: &mut RouteRequest) -> Check {
         route.instance.clone_from(&self.instance);
         route.group.clone_from(&self.group);
+        route.excluded.extend_from_slice(&self.avoid);
         let action =
             if self.guard.is_some() && self.action == Check::QuickJoin && route.party_size > 1 {
                 Check::PartyMove
@@ -258,6 +261,7 @@ impl SwitchHandle {
             .send
             .try_send(Request {
                 drain_source: None,
+                avoid: Vec::new(),
                 migration: None,
                 follow: Some(follow),
                 id: RequestId::generate(),
@@ -395,6 +399,7 @@ impl SwitchHandle {
                 .send
                 .try_send(Request {
                     drain_source: None,
+                    avoid: Vec::new(),
                     migration: Some(Migration {
                         destination,
                         epoch,
@@ -489,6 +494,7 @@ impl SwitchHandle {
             .send
             .try_send(Request {
                 drain_source: None,
+                avoid: Vec::new(),
                 migration: None,
                 follow: None,
                 id,
