@@ -357,8 +357,13 @@ fn a_long_absence_is_read_in_pages_and_only_what_was_shown_counts() {
         let shown = page(5);
         let size: usize = shown.messages.iter().map(|m| m.body.len()).sum();
         assert!(size <= 24_000, "{size}");
-        assert_eq!(shown.messages[0].seq, next, "no reply is skipped");
+        let first = shown.messages[0].seq;
         let last = shown.messages.last().unwrap().seq;
+        // Only the last page may repeat replies: it is always the newest five.
+        assert!(first == next || (first < next && last == 201), "{first}");
+        let seqs: Vec<_> = shown.messages.iter().map(|m| m.seq).collect();
+        assert_eq!(seqs, (first..=last).collect::<Vec<_>>(), "no gap");
+        assert!(last >= next);
         assert_eq!(shown.more, last < 201);
         net.acknowledge(id, last, true);
         assert_eq!(net.ticket(id).player_read, last);
