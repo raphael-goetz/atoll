@@ -19,9 +19,10 @@ Markdown is excluded here too. A test in `xtask` fails when a crate is left out
 that the job builds.
 
 The merge checks on the developer laptop compile three slow test programs
-without running them: `atoll --test up`, `atoll-testkit --test all` and the
-network tests of `atoll-build`. They run only in the Engine job. The test that
-compares the pages of Studio with those the host serves (`atoll --test studio`)
+without running them: `-p atoll --test up`, `-p atoll-testkit --test all` and
+the network tests of `atoll-build`. They run only in the Engine job. The test
+that compares the pages of Studio with those the host serves
+(`-p atoll --test studio`)
 is in this job too, so a change to Studio alone needs a local run of it.
 
 ## Rust version
