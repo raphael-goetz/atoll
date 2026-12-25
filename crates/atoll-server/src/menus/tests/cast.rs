@@ -429,8 +429,13 @@ async fn spectators_and_the_dead_can_neither_click_nor_reply() -> Result<()> {
     bot.answer_dialog(&screen.buttons[0].1).await?;
     assert_eq!(dialogue(&mut bot).await?.text, "Step on the plate.");
 
-    bot.interact(npc).await?;
-    let screen = dialogue(&mut bot).await?;
+    // Clicks of a few ticks count as one, so the first may be too early.
+    let screen = loop {
+        bot.interact(npc).await?;
+        if let Ok(screen) = timeout(Duration::from_secs(1), dialogue(&mut bot)).await {
+            break screen?;
+        }
+    };
     engine.run_console_command("kill Viewer").await?;
     bot.wait_for(
         |e| matches!(e, BotEvent::Player(PlayerPacket::Health { health, .. }) if *health <= 0.),
