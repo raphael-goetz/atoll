@@ -661,3 +661,21 @@ fn the_block_preview_offers_its_variants_and_names_the_formats() {
     assert!(!html.contains("cannot be built into a pack"));
     assert!(render("demo:models/crate.bbmodel").contains("cannot be built into a pack"));
 }
+
+#[test]
+fn a_rescaled_element_reaches_the_sides_of_its_block_again() {
+    let mut source = project();
+    let element = &mut source["elements"][0];
+    element["from"] = json!([-8, 0, 0]);
+    element["to"] = json!([8, 16, 0]);
+    element["rotation"] = json!([0, 45, 0]);
+    for (rescale, half) in [(false, 0.5 * 0.5_f64.sqrt()), (true, 0.5)] {
+        source["elements"][0]["rescale"] = json!(rescale);
+        let model = Loaded::from_bbmodel(&serde_json::to_vec(&source).unwrap()).unwrap();
+        let (min, max) = bounds(&model.triangles(Motion::Rest).unwrap());
+        for axis in [0, 2] {
+            assert!((min[axis] + half).abs() < 1e-9 && (max[axis] - half).abs() < 1e-9);
+        }
+        assert!((max[1] - min[1] - 1.).abs() < 1e-9);
+    }
+}

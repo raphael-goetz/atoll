@@ -263,16 +263,20 @@ fn decode_png(bytes: &[u8]) -> Option<Image> {
 }
 
 fn rotate(rotation: Option<&ElementRotation>, p: [f64; 3]) -> [f64; 3] {
-    let (origin, angles) = match rotation {
+    let (origin, angles, rescale) = match rotation {
         None => return p,
         Some(ElementRotation::Xyz {
-            origin, x, y, z, ..
-        }) => (*origin, [*x, *y, *z]),
+            origin,
+            x,
+            y,
+            z,
+            rescale,
+        }) => (*origin, [*x, *y, *z], *rescale),
         Some(ElementRotation::Axis {
             origin,
             axis,
             angle,
-            ..
+            rescale,
         }) => {
             let mut angles = [0.; 3];
             angles[match axis {
@@ -280,11 +284,21 @@ fn rotate(rotation: Option<&ElementRotation>, p: [f64; 3]) -> [f64; 3] {
                 'y' => 1,
                 _ => 2,
             }] = *angle;
-            (*origin, angles)
+            (*origin, angles, *rescale)
         }
     };
     let r = Affine::trs([0.; 3], angles, [1.; 3]);
-    let offset = r.transform_point([p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]]);
+    // The client stretches a rescaled element along each of its own axes
+    // until the turned axis reaches a side of the unit cube again.
+    let stretch = |axis: usize| {
+        let mut unit = [0.; 3];
+        unit[axis] = 1.;
+        let longest = r.transform_point(unit).map(f64::abs);
+        longest.into_iter().fold(0., f64::max).recip()
+    };
+    let offset = r.transform_point(std::array::from_fn(|i| {
+        (p[i] - origin[i]) * if rescale { stretch(i) } else { 1. }
+    }));
     [
         offset[0] + origin[0],
         offset[1] + origin[1],
