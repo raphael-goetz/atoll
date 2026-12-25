@@ -59,6 +59,21 @@ fn every_reported_result_has_a_sentence_and_unknown_keeps_waiting() {
     assert_eq!(outcome("unknown"), None);
 }
 
+#[test]
+fn a_refusal_keeps_the_words_of_the_host_and_only_a_lost_answer_is_uncertain() {
+    let arriving = "The player has not arrived on this instance yet. Try again in a moment";
+    let mut refusal = ApiError::new(ErrorCode::Conflict, arriving);
+    assert_eq!(uncertain(refusal.clone()).message, arriving);
+    refusal.retryable = true;
+    assert_eq!(uncertain(refusal.clone()).message, arriving);
+    refusal.code = ErrorCode::Unavailable;
+    assert!(
+        uncertain(refusal)
+            .message
+            .contains("The item may have been given.")
+    );
+}
+
 struct Trusted;
 
 impl Authority for Trusted {

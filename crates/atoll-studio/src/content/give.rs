@@ -14,7 +14,7 @@ use atoll_ui::{Button, ButtonVariant, Choice, Glyph, NumberField, Select, TextFi
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
-use crate::{Route, control, library, live, workspace::Session};
+use crate::{Route, control, live, workspace::Session};
 
 const NEEDED: [&str; 3] = ["item.deliver", "group.list", "instance.list"];
 
@@ -220,7 +220,23 @@ async fn deliver(
         serde_json::from_value(row["player"].clone())
             .map_err(|_| ApiError::new(ErrorCode::Internal, "The host sent no player ID."))?
     };
-    library::change(client, "item.deliver", request(server, player, count)).await
+    let input = request(server, player, count);
+    let plan = client.plan("item.deliver", &input).await?;
+    let answer = client
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>("item.deliver", &input, plan.plan_id, None)
+        .await;
+    answer.map(|r| r.output).map_err(uncertain)
+}
+
+/// A refused delivery queued nothing. Without a definite answer the item may
+/// be on its way, and a second press would hand out another stack.
+fn uncertain(mut error: ApiError) -> ApiError {
+    if error.retryable && error.code != ErrorCode::Conflict {
+        error.message.push_str(" The item may have been given. Look in the player's inventory before you give it again.");
+    }
+    error
 }
 
 /// What the server reported for a delivery, absent while it is pending.
@@ -229,7 +245,9 @@ fn outcome(status: &str) -> Option<Answer> {
         "delivered" => {
             Answer::Good("Delivered. The stack is in the first empty inventory slot.".into())
         }
-        "offline" => Answer::Refused("Not delivered. The player is not on this server.".into()),
+        "offline" => Answer::Refused(
+            "Not delivered. The player is not on this server, or still joins it.".into(),
+        ),
         "inventory_full" => {
             Answer::Refused("Not delivered. The player has no empty inventory slot.".into())
         }
