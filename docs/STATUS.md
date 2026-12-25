@@ -7,6 +7,12 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 25 December
 
+- **NPCs, holograms and dialogues are merged (49)**. A release places non-player characters with a
+  skin from its own pack and floating text in lobbies and match maps. A click opens a dialogue on the
+  client's own dialog screen, in the player's language; a reply can lead on, open a menu, send a game
+  event, move the player or run an operation that the network approved. A game may show and remove
+  such figures in its own match. A check on a running network is still owed, so the roadmap row stays
+  open. [Limits](#other-limits-and-follow-ups).
 - **A player who is still arriving, and a player who reconnects at once (60)**. `menu.open`,
   `menu.close`, `hud.show` and `hud.clear` answer a conflict with `reason: "arriving"` in its details
   while the player's client still loads the world. Nothing is queued then, and the caller plans again a
@@ -561,6 +567,12 @@ built. A point leaves this list once it has been seen working on a running netwo
 - The refusal for a player who is still arriving reads badly in Studio ("Try again in a moment Nothing
   was queued. Plan again in a moment."), and the descriptions of the four operations do not name
   `reason: "arriving"` yet.
+- NPCs and holograms (49): the whole text of a hologram or a nameplate takes at most 4 KiB as it is
+  sent, about 140 letters with a gradient. The server encodes texts while it holds a lock that every
+  click and tick takes, and compares every world with every figure in each tick; both are bounded and
+  not tuned. A change that a game queues just before a reset can reach the next match. Walls do not
+  stop a click. Not tested: the click limits per player, a dialogue that closes when the NPC leaves
+  the view, and a server start with a figure it cannot show.
 - Custom items: a refused use on an entity also stops the entity's own answer. A player who holds an
   item that is cooling down or not permitted cannot mount a horse or trade with a villager until they
   hold something else.
