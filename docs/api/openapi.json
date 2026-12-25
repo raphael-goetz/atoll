@@ -54738,7 +54738,7 @@
               },
               {
                 "const": "release",
-                "description": "The release that holds the menu.",
+                "description": "The release that holds the menu, NPC or hologram.",
                 "type": "string"
               }
             ]
@@ -54922,7 +54922,7 @@
               },
               {
                 "const": "release",
-                "description": "The release that holds the menu.",
+                "description": "The release that holds the menu, NPC or hologram.",
                 "type": "string"
               }
             ]
@@ -55109,7 +55109,7 @@
               },
               {
                 "const": "release",
-                "description": "The release that holds the menu.",
+                "description": "The release that holds the menu, NPC or hologram.",
                 "type": "string"
               }
             ]
