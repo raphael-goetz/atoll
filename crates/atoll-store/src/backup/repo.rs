@@ -628,7 +628,7 @@ impl Repository {
         let mut directories = Vec::new();
         let mut worlds = Vec::new();
         for entry in &body.entries {
-            // Newer than the store snapshot, see the `source` module.
+            // Can be newer than the store snapshot, see the `source` module.
             if entry.kind == Kind::File
                 && (source::node_dir(&entry.path, "cursor.json")
                     || source::node_dir(&entry.path, "restored"))

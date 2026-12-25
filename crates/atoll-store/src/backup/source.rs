@@ -13,7 +13,7 @@
 //!
 //! Instance records stay: after a restore the node finds monitors whose
 //! processes no longer exist and releases those generations through its
-//! normal lost-monitor path, so the controller starts replacements.
+//! normal lost-monitor path, so control learns that they ended.
 //!
 //! The node keeps running during a backup, and its files are read after the
 //! store snapshot. They can therefore describe assignments that the snapshot
