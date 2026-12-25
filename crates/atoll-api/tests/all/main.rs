@@ -8,4 +8,5 @@ mod mcp;
 mod mcp_protocol;
 mod operations;
 mod packs;
+mod support;
 mod uploads;

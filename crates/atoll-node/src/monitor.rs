@@ -99,7 +99,7 @@ pub(crate) struct Status {
 }
 
 impl Status {
-    fn new(launch: &Launch) -> Self {
+    pub(crate) fn new(launch: &Launch) -> Self {
         Self {
             monitor_pid: process::id(),
             pid: None,
@@ -219,6 +219,12 @@ pub(crate) fn status(directory: &Path) -> io::Result<Option<Status>> {
 /// Report a process that outlived its monitor without changing any record.
 pub(crate) fn orphan(directory: &Path) -> io::Result<Option<Survivor>> {
     Ok(inspect(directory, false)?.and_then(|status| status.orphan))
+}
+
+/// Record that a generation has ended with its monitor. Only for a restored
+/// directory, and only if no process of that generation can still run.
+pub(crate) fn lost(directory: &Path, mut status: Status) -> io::Result<()> {
+    status.finish(directory, MONITOR_LOST)
 }
 
 fn inspect(directory: &Path, release: bool) -> io::Result<Option<Status>> {

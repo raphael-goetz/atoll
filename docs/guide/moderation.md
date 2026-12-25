@@ -30,6 +30,11 @@ Notifications in Discord and linked Discord accounts are optional. See
    `subject`, the subject's current revision (`sanction.list`), kind, scope
    and times. Staff confirm the plan before it applies.
 
+## Support conversations
+
+Moderators read, assign and escalate [support conversations](support.md). To
+answer players as well, they need the role `supporter` in addition.
+
 ## When a moderator leaves
 
 Remove their role (`role.assign` with `remove: true`). Another moderator can

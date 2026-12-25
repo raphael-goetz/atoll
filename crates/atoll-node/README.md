@@ -83,7 +83,16 @@ Publish the server executable and UTF-8 TOML containing a `[server]` table
 through the [template workflow](../atoll-control/README.md). The node polls
 the v1 operation API about once per second and retries transient failures
 with a delay of up to 15 seconds. It starts with a full snapshot on every
-restart. A saved cursor fences rollback. During a control outage the node
+restart. A saved cursor fences rollback. A [restore](../../docs/guide/upgrades.md#restore)
+leaves the cursor out and the file `restored` in its place. The node then
+matches its instance records with the first assignments. It removes every
+ended generation, with its logs, launch record and exit receipt, except those
+that control lists as started. This includes the previous generation of a
+server and all generations of a stopped or failed one. The copy in the backup
+stays. A generation that control lists as started, but for which the node has
+no record, is recorded as ended with `monitor_lost`.
+It starts nothing until every process of the restored records has ended, and
+removes the file. During a control outage the node
 keeps established processes running and waits for instructions before
 replacing failed children.
 
@@ -184,12 +193,12 @@ Check sample timestamps for staleness. Heartbeats cannot allocate seats.
 Transition history and terminal outcomes are in `instance.list`.
 
 Each output stream keeps a current log and one rotated file. A new launch
-keeps the previous generation for diagnosis and prunes older confirmed
-exits. Rotation counts and log errors appear in `status.json` and health
-samples. Protect raw child output as private operational data. Structured
-agent events contain
-operation ID, generation, instance, template revision and diagnostic codes.
-Raw child output stays on the node.
+keeps the previous generation for diagnosis and prunes older confirmed exits.
+The first match after a [restore](#launch-and-recovery) removes the previous
+generation too. Rotation counts and log errors appear in `status.json` and
+health samples. Protect raw child output as private operational data.
+Structured agent events contain operation ID, generation, instance, template
+revision and diagnostic codes. Raw child output stays on the node.
 
 ## Verification
 

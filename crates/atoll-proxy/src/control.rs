@@ -210,6 +210,19 @@ impl Request {
     }
 }
 
+/// A system line for one session. The session picks the language.
+pub(crate) enum Mail {
+    Text(String),
+    /// A staff reply. The session answers once it wrote the line.
+    Reply {
+        ticket: atoll_types::TicketId,
+        message: atoll_moderation::support::PlayerMessage,
+        shown: oneshot::Sender<()>,
+    },
+    /// The player may have missed a staff reply.
+    Unread,
+}
+
 struct Entry {
     fence: tokio::sync::watch::Sender<bool>,
     inbox: mpsc::Sender<Notification>,
@@ -217,7 +230,7 @@ struct Entry {
     identity: Option<(PlayerRef, SessionEpoch)>,
     name: String,
     send: mpsc::Sender<Request>,
-    mail: mpsc::Sender<String>,
+    mail: mpsc::Sender<Mail>,
     destination: Option<Arc<Claim>>,
     /// The destination's seat belongs to the hosted authority.
     hosted: bool,
@@ -329,7 +342,39 @@ impl SwitchHandle {
         self.sessions()
             .active
             .get(&player)
-            .is_some_and(|entry| entry.mail.try_send(text).is_ok())
+            .is_some_and(|entry| entry.mail.try_send(Mail::Text(text)).is_ok())
+    }
+
+    /// Show a staff reply in this exact session. The receiver resolves when
+    /// the line was written. Drop it to withdraw a line not shown yet.
+    pub(crate) fn answer(
+        &self,
+        player: PlayerId,
+        epoch: SessionEpoch,
+        ticket: atoll_types::TicketId,
+        message: atoll_moderation::support::PlayerMessage,
+    ) -> Option<oneshot::Receiver<()>> {
+        let sessions = self.sessions();
+        let entry = sessions.active.get(&player.0)?;
+        if !entry.confirmed || entry.identity.is_none_or(|(_, current)| current != epoch) {
+            return None;
+        }
+        let (shown, receipt) = oneshot::channel();
+        let mail = Mail::Reply {
+            ticket,
+            message,
+            shown,
+        };
+        entry.mail.try_send(mail).ok()?;
+        Some(receipt)
+    }
+
+    /// Point a player who just logged in to a reply they may have missed.
+    pub(crate) fn unread(&self, player: PlayerId) {
+        if let Some(entry) = self.sessions().active.get(&player.0) {
+            // A full inbox drops the hint. The next login repeats it.
+            let _ = entry.mail.try_send(Mail::Unread);
+        }
     }
 
     /// Request a directed runtime move after authorization. Hidden and absent
@@ -668,7 +713,7 @@ impl SwitchHandle {
 pub(crate) struct Registration {
     pub(crate) stale: tokio::sync::watch::Receiver<bool>,
     pub(crate) notifications: Option<mpsc::Receiver<Notification>>,
-    pub(crate) messages: Option<mpsc::Receiver<String>>,
+    pub(crate) messages: Option<mpsc::Receiver<Mail>>,
     pub(crate) identity: Option<crate::sanctions::Identity>,
     standalone_epoch: SessionEpoch,
     owner: SwitchHandle,
@@ -863,7 +908,7 @@ mod tests {
         }
         assert!(!handle.tell(profile.id, "too many".into()));
         let messages = session.messages.as_mut().ok_or("no inbox")?;
-        assert_eq!(messages.recv().await.as_deref(), Some("0"));
+        assert!(matches!(messages.recv().await, Some(Mail::Text(text)) if text == "0"));
         assert!(handle.tell(profile.id, "next".into()));
         drop(session);
         assert!(!handle.tell(profile.id, "gone".into()));

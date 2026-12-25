@@ -91,6 +91,7 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
             if ["-type", "-kind", "tern-model", "tern-draft"]
                 .iter()
                 .any(|end| id.ends_with(end))
+                || ["ce-appearance", "ce-mob"].contains(&id)
             {
                 "change"
             } else {
@@ -975,6 +976,85 @@ async fn a_case_shows_its_queued_assessment_and_then_the_result() {
     assert!(body.contains("Player A insults everybody"), "{body}");
     assert!(!body.to_lowercase().contains("grimbert"), "{body}");
     jobs.abort();
+    server.abort();
+}
+
+/// The whole inbox against the real registry: open, claim, answer, note, close.
+#[tokio::test]
+async fn staff_claim_answer_note_and_close_a_support_conversation() {
+    use atoll_moderation::support;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let player = atoll_types::players::PlayerRef::generate();
+    let ticket = store
+        .write(|tx| {
+            let (key, now) = (OperationId::generate(), atoll_types::Timestamp::now());
+            let sent = support::send(
+                tx,
+                network,
+                player,
+                key,
+                "I lost my items",
+                support::Via::Game,
+                now,
+            )?;
+            Ok(sent.ticket)
+        })
+        .unwrap();
+    let path = format!("/support?network={network}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    let entry = format!("open-{ticket}");
+    settle(&mut dom, "the conversation in the list", |html| {
+        html.contains(&entry) && !html.contains("I lost my items")
+    })
+    .await;
+    interact(&mut dom, &entry, None);
+    settle(&mut dom, "the thread before the claim", |html| {
+        html.contains("I lost my items")
+            && html.contains("Claim the conversation")
+            && html.contains("Players never see these notes.")
+    })
+    .await;
+    interact(&mut dom, "support-claim", None);
+    settle(&mut dom, "the claimed thread", |html| {
+        !html.contains("support-claim") && !html.contains("Claim the conversation")
+    })
+    .await;
+    interact(&mut dom, "support-reply", Some("Which\nworld?"));
+    interact(&mut dom, "support-reply-send", None);
+    settle(&mut dom, "the queued answer", |html| {
+        html.contains("Which world?") && html.contains("Waiting for the player")
+    })
+    .await;
+    interact(&mut dom, "support-note", Some("Known problem"));
+    interact(&mut dom, "support-note-add", None);
+    settle(&mut dom, "the note", |html| !html.contains("No notes yet.")).await;
+    interact(&mut dom, "support-close", None);
+    settle(&mut dom, "the question before closing", |html| {
+        html.contains("Close the conversation")
+    })
+    .await;
+    let seen = store
+        .read(|tx| {
+            Ok(support::mine(
+                tx,
+                network,
+                player,
+                10,
+                atoll_types::Timestamp::now(),
+            )?)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(seen.state, support::PlayerState::WaitingForYou);
+    let bodies: Vec<_> = seen.messages.iter().map(|m| m.body.as_str()).collect();
+    assert_eq!(bodies, ["I lost my items", "Which world?"]);
     server.abort();
 }
 

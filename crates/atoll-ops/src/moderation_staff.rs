@@ -38,6 +38,10 @@ pub trait StaffAccounts: Send + Sync + 'static {
     /// `moderation.sanction` in the network. Handling a case needs the first,
     /// deciding it or its appeal the second.
     fn moderates(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError>;
+
+    /// Whether this account is active and holds both `support.read` and
+    /// `support.respond` in the network, so that it can own a conversation.
+    fn supports(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError>;
 }
 
 /// The requester of a sanction or appeal decision with their live

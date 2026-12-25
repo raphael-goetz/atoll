@@ -639,8 +639,8 @@ impl Operation for Summary {
     type Input = SummaryInput;
     type Output = atoll_moderation::stats::SupportSummary;
     const NAME: &'static str = "moderation.support.summary";
-    const SUMMARY: &'static str = "Count cases and appeals for the support dashboard";
-    const DESCRIPTION: &'static str = "Returns counts by state, unresolved and resolution ages in seconds, case outcomes and appeal outcomes of the network. Numbers only, no text or identities.";
+    const SUMMARY: &'static str = "Count cases, appeals and support conversations";
+    const DESCRIPTION: &'static str = "Returns counts by state, unresolved and resolution ages in seconds, case outcomes and appeal outcomes of the network, and how long support conversations waited for a first reply and for their end. Numbers only, no text or identities.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = "moderation.read";
     const IDEMPOTENT: bool = true;

@@ -24,6 +24,11 @@ pub(super) const STUDIO_CSS: &str = r#"
 }
 .studio-player-search > .ui-field { flex:1 1 18rem; max-inline-size:36rem }
 .studio-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:var(--ui-gap) }
+.studio-support-inbox { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr)); gap:var(--ui-gap); align-items:start }
+.studio-support-list { margin:0; padding:0; list-style:none }
+.studio-support-notes { padding:var(--space-4); border:var(--stroke-strong,2px) dashed var(--warning); background:var(--canvas-band,var(--surface)) }
+.studio-support-notes ul { margin:0; padding:0; list-style:none }
+.studio-support-notes li p { margin:0; overflow-wrap:anywhere }
 .studio-waiting { display:grid; justify-items:center; text-align:center; gap:var(--space-3); padding-block:var(--space-8) }
 .studio-topics { margin:0; padding-inline-start:var(--space-5) }
 .studio-events { max-block-size:32rem; overflow:auto; position:relative; padding:var(--space-1) }
@@ -134,4 +139,12 @@ pub(super) const STUDIO_CSS: &str = r#"
   .k-grid,.k-split { gap:var(--space-3) }
 }
 .ce-picker { display:grid; gap:var(--space-2); justify-items:start } .ce-picker > .ui-field { justify-self:stretch } .ce-preview,.ce-models,.ce-workbench,.ce-findings,.ce-rig,.ce-timeline,.ce-stage { display:grid; gap:var(--space-3); min-inline-size:0 } .ce-workbench { grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr)); align-items:start } .ce-canvas { inline-size:100%; max-inline-size:480px; aspect-ratio:4/3; block-size:auto; background:var(--canvas-band,var(--surface)); border:var(--stroke-strong,2px) solid var(--card-edge,var(--border)); cursor:grab; touch-action:none } .ce-canvas:active { cursor:grabbing } .ce-canvas:focus-visible { outline:2px solid var(--focus); outline-offset:2px } .ce-empty { padding:var(--space-6) var(--space-4); border:1px dashed var(--border); color:var(--muted); text-align:center } .ce-finding-list,.ce-bones { list-style:none; margin:0; padding:0; display:grid; gap:var(--space-1) } .ce-finding { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) } .ce-finding code { font-family:var(--font-mono,ui-monospace); overflow-wrap:anywhere } .ce-bones { max-block-size:18rem; overflow:auto; position:relative } .ce-bones li { padding-inline-start:calc(var(--ce-depth,0) * var(--space-4)) } .ce-bone { all:unset; cursor:pointer; display:flex; gap:var(--space-2); padding:var(--space-1) var(--space-2); border:1px solid transparent } .ce-bone:hover { border-color:var(--edge-strong,var(--border)) } .ce-bone:focus-visible { outline:2px solid var(--focus); outline-offset:2px } .ce-bones [aria-selected=true] > .ce-bone { background:var(--selected); border-color:var(--card-edge-hover,var(--border)) } .ce-transform { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:var(--space-1) var(--space-3); margin:0 } .ce-transform dd { margin:0; font-family:var(--font-mono,ui-monospace) } .ce-target { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,14rem),1fr)); gap:var(--space-3) }
+.ce-mob-tables { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-3); min-inline-size:0 }
+.ce-mob-tables > .ui-data-scroll { max-block-size:none }
+.ce-mob-tables > .ui-data-scroll caption { text-align:start }
+.ce-mob-tables > .ui-data-scroll thead th { white-space:normal }
+.ce-mob-tables > .ui-data-scroll :is(th,td) { padding-block:var(--space-1) }
+@media (width < 768px) {
+  .ce-mob-tables > .ui-data-scroll :is(th,td) { padding-inline:var(--space-2) }
+}
 "#;

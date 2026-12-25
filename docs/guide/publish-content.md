@@ -56,6 +56,12 @@ itself. See [Sounds](../development/sounds.md).
 
 ## Hand it to a player
 
+In Studio, open the published item or block and use **Give it to a player**
+under the preview. Enter the player and an amount, and choose a server if
+several run the release. A player's name needs the grant `players.identity`.
+Without it, enter the UUID.
+
+From a script or the CLI, use the operations.
 `item.deliver` puts one stack into the inventory of an online player. It
 takes the network, group, instance, its `generation`, the `release`, the
 player's UUID as `player`, the item's permanent ID as `id` and a `count`.
@@ -152,6 +158,11 @@ A mob needs two entries: the animated model (`atoll.rig`) and the mob
    and a mob beside it falls out of view. Use a server with a map or a flat
    world.
    `mob.clear` removes your mobs again, for good. Its plan says how many.
+
+To look at a published mob in Studio, open **Kraken → Models** and choose it
+under **Mob entry**: its hitboxes on the moving model, and its goals and drops
+as a table. **Preview in game** on the same page spawns it on a server and
+removes it again, in place of the calls in step 6.
 
 `mob.spawn` answers as soon as the order is queued. If no mob appears, read
 the instance log: it says why the server refused. Players see mobs only with

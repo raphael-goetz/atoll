@@ -304,6 +304,8 @@ impl Proxy {
         tokio::pin!(observe);
         let menus = sanctions::menus::serve(&proxy);
         tokio::pin!(menus);
+        let support = sanctions::support::serve(&proxy);
+        tokio::pin!(support);
         loop {
             tokio::select! {
                 biased;
@@ -312,6 +314,7 @@ impl Proxy {
                 () = &mut chat => return Err(ProxyError::Backend),
                 () = &mut observe => return Err(ProxyError::Backend),
                 () = &mut menus => return Err(ProxyError::Backend),
+                () = &mut support => return Err(ProxyError::Backend),
                 Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                     if result.is_err() { tracing::error!("Proxy connection task failed"); }
                 }
@@ -441,10 +444,14 @@ impl Proxy {
                 let (identity, original) = edge
                     .login(&profile, ip, transfer, cookie, &self.seats)
                     .await?;
-                if let Some(original) = original {
-                    host = original;
-                }
                 registration.identity = Some(identity);
+                if let Some(original) = original {
+                    // The player only changed proxies, which is no new visit.
+                    host = original;
+                } else {
+                    let member = registration.member()?;
+                    sanctions::support::remind(edge, self.switches(), member.player, member.epoch);
+                }
             }
             let member = registration.member()?;
             self.seats.settled(member.player).await?;

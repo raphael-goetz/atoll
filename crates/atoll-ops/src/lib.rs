@@ -46,6 +46,7 @@ mod sanctions;
 mod sealing;
 pub mod secrets;
 pub mod social;
+pub mod support;
 mod system;
 pub mod uploads;
 
@@ -258,6 +259,7 @@ impl Registry {
         cases::register(&mut registry)?;
         assistant::register(&mut registry)?;
         appeals::register(&mut registry)?;
+        support::register(&mut registry)?;
         backups::register(&mut registry)?;
         secrets::register(&mut registry)?;
         uploads::register(&mut registry)?;
@@ -461,6 +463,7 @@ impl Registry {
             .or_else(|| chat::audit_target(name, &call.input))
             .or_else(|| cases::audit_target(name, &call.input))
             .or_else(|| appeals::audit_target(name, &call.input))
+            .or_else(|| support::audit_target(name, &call.input))
             .or_else(|| instances::audit_target(name, &call.input))
             .or_else(|| mutation::observation_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);

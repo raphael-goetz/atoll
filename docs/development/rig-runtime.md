@@ -46,17 +46,11 @@ Run these commands from the workspace root with the usual shared Cargo target di
 ```sh
 cargo test -p atoll-model
 cargo build -p atoll-model --target wasm32-unknown-unknown
-cargo test -p atoll-model --target wasm32-unknown-unknown --test rig_trace --no-run
+cargo xtask wasm-traces
 cargo bench -p atoll-model --bench rig
 ```
 
-For the cross-target check, pass the emitted `rig_trace` WASM executable to the matching `wasm-bindgen` CLI and run its generated Node loader. Set `TRACE_WASM` to the artifact printed by Cargo.
-
-```sh
-trace_dir=$(mktemp -d)
-wasm-bindgen --target nodejs --out-dir "$trace_dir" --out-name rig_trace "$TRACE_WASM"
-node "$trace_dir/rig_trace.js"
-```
+`cargo xtask wasm-traces` builds the golden traces of this page and of the [animation runtime](animation-runtime.md) for the browser target and runs them in Node. It installs the `wasm-bindgen` CLI of `Cargo.lock` if it is missing. CI does not run it yet, so run it by hand before a change to the sampler is merged.
 
 The [golden trace](../../crates/atoll-model/tests/rig_trace.rs) asserts hand-computed poses and hashes the little-endian bytes of 28 samples, world matrices and client transforms. An assertion failure traps in WASM.
 
