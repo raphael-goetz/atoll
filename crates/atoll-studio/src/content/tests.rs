@@ -1125,3 +1125,15 @@ fn the_behavior_of_a_mob_reads_as_a_table() {
     .map(|(label, value)| (label.to_owned(), value.to_owned()));
     assert_eq!(super::mob::behavior(&mob, &items), expected);
 }
+
+#[test]
+fn a_mob_with_only_an_idle_clip_plays_it_while_it_walks() {
+    let mob = mob(|source| source["animations"] = json!({"idle": "bob"}));
+    let rows = super::mob::behavior(&mob, &std::collections::BTreeMap::new());
+    for label in ["While it stands", "While it walks"] {
+        assert!(
+            rows.contains(&(label.to_owned(), "Clip bob".to_owned())),
+            "{label}"
+        );
+    }
+}

@@ -167,10 +167,10 @@ fn goal(goal: &Goal) -> String {
 /// value. `items` has the keys of the items that the mob drops, by ID.
 pub(crate) fn behavior(mob: &Mob, items: &BTreeMap<String, String>) -> Vec<(String, String)> {
     let stats = &mob.stats;
-    let clip = |name: &Option<String>| {
-        name.as_ref()
-            .map_or_else(|| "The bind pose".to_owned(), |name| format!("Clip {name}"))
+    let clip = |name: Option<&String>| {
+        name.map_or_else(|| "The bind pose".to_owned(), |name| format!("Clip {name}"))
     };
+    let clips = &mob.animations;
     let mut rows: Vec<(String, String)> = [
         ("Health", stats.max_health.to_string()),
         (
@@ -187,8 +187,12 @@ pub(crate) fn behavior(mob: &Mob, items: &BTreeMap<String, String>) -> Vec<(Stri
             "Body, width × height",
             format!("{} × {} blocks", mob.body.width, mob.body.height),
         ),
-        ("While it stands", clip(&mob.animations.idle)),
-        ("While it walks", clip(&mob.animations.walk)),
+        ("While it stands", clip(clips.idle.as_ref())),
+        // Like the server, which has no other clip to play then.
+        (
+            "While it walks",
+            clip(clips.walk.as_ref().or(clips.idle.as_ref())),
+        ),
     ]
     .map(|(label, value)| (label.to_owned(), value))
     .into();
