@@ -239,7 +239,7 @@ pub enum Presentation {
 /// Exact approved literal text and its provenance.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Representation {
-    /// Literal body after filtering and recipient preferences.
+    /// Literal body after filtering, the same for every recipient.
     pub text: String,
     /// Encoding instruction for the host.
     pub presentation: Presentation,

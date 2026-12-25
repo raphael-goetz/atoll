@@ -1,9 +1,50 @@
 # Project status
 
-_Last updated 23 December 2026, morning. It describes `main`; work on open branches is not included._
+_Last updated 25 December 2026, after midnight. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
+
+## Landed on 25 December
+
+- **Chat reads as written for every client (83)**. A client that asks for filtered text got every
+  message as `***`, its own included. Stock clients copy that flag from the profanity filter of the
+  player's Microsoft account. The flag
+  [masks nothing any more](architecture/chat.md#text-filtering-requested-by-the-client): the network's
+  own filter has already run on every message, for everybody. Three bots checked it on a network
+  started with `atoll up`. One that asks for filtered text and one that does not read the same lines.
+  With a `mask` rule for a word on the default filter, both got `***` for a message with that word, and
+  the message as written once the rule was removed. A bot with chat hidden got no player chat until it
+  switched chat on again. `atoll-bots` has `--text-filtering` and `--chat-mode` for such checks. A
+  person with a stock client then wrote on such a network in online mode: the messages read as
+  written, and one with a masked word came back as `***`.
+- **CI runs a fixed Rust version**. Rust 1.101.0 became stable on 24 December. Its Clippy rejects a
+  line that 1.100.1 accepts, so the fast checks failed on the push of that day. The workflows run
+  1.100.1 now, the version of the merge checks on a developer machine; see
+  [the CI page](development/ci.md#rust-version).
+
+## Landed on 24 December
+
+- **Published content reaches the proxy (63, 64, 65)**. The proxy of a network started with `atoll up`
+  follows the content releases of its environment, as the lobby does. On such a network a `MOTD` entry
+  was published, and two seconds later the server list showed its two lines with the number of players
+  filled in, without a restart; `kraken.consumer.list` named the proxy with the new release as active.
+  `atoll up` installs every built-in content type at each start, 20 at the moment, and
+  `kraken.schema.install_builtins` had nothing to add. The owner read the last five rows of
+  `kraken.history.audit` in a network session. That operation needs the grant `cms.audit`, which owners
+  and admins hold and which no token, agent or linked in-game character can get. Also new, covered by
+  tests and not looked at on a running network: a `Server list` entry and a restore in the server list,
+  an environment that takes content as soon as `environment.create` has made it,
+  `kraken.environment.list` and `kraken.environment.configure`, and a guarded rollout that ends by itself
+  when nobody decides about it.
+- **Fonts and HUD (39)**. A person with a stock Java client saw a published HUD on the action bar, the
+  boss bar, the title and the sidebar, each line with its icon from a bitmap font. Nothing overlapped
+  or was cut off at the GUI scales 1, 2, 3, 4 and Auto (24 December), and the texts were German a few
+  seconds after the client's language changed (23 December). That was the check the step still needed.
+- **The bundled lobby has a floor**. Players start on a stone platform of 9 by 9 blocks, and a player
+  who walks off it is put back without damage. A person saw both with a stock Java client on
+  23 December. A player who lands on ground more than 32 blocks below the spawn is also brought back,
+  and a lobby that an operator deploys cannot have a map yet.
 
 ## Landed on 23 December
 
@@ -334,7 +375,7 @@ as not started there, but a large part of their code is on main (see
 | Area | In progress | Not started |
 |---|---|---|
 | Server distros | 30 benchmarks | 28 dev |
-| Content creation | 39 fonts and HUD | 38 furniture, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
+| Content creation | | 38 furniture, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
 | Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main) |
 | Games | | 94 scaffolder |
@@ -389,6 +430,28 @@ the problem.
 - **Going back after a store migration does not work.** The upgrade guide describes a `rollback` path
   that the older binary refuses. No migration exists yet, so nothing is affected today.
 
+### Found by the first stock client
+
+On 23 December a person joined a network started with `atoll up` in online mode with an unmodified Java
+client, for the first time. A script published a release with a font, six HUDs and a texture while they
+played.
+
+- **Chat arrived as `***` for many accounts (83).** A client that asks for filtered text got every
+  message masked, its own included. Fixed on 25 December, see above: the same person then read their
+  chat as written.
+- **A release can disconnect a player (60).** While the release reached the lobby, the player was moved
+  twice, first to a lobby without the pack, and lost the connection in the second the old lobby stopped.
+  A bot, which answers a pack at once, is moved once and stays connected. The cause is not known yet.
+- **The pack is downloaded again at every join.** Each offer carries a new pack ID, so the client's own
+  cache of server packs never matches.
+- **`hud.show` answers success for a player who has left.** The operation only queues the command; the
+  lobby logs that it refused it.
+- **Seen working:** the platform of the bundled lobby, the required pack, and the HUD on the action bar,
+  boss bar, title and sidebar: with German texts a few seconds after a change of language, and on
+  24 December at the GUI scales 1 to 4 and Auto.
+- **Not checked yet:** chat with "Only Show Secure Chat" (83). Atoll delivers chat unsigned, and
+  whether a client with that option shows it is not known.
+
 ### Not usable yet on a real installation
 
 On 22 December an audit drove a fresh `atoll up` installation through the command line, REST and MCP.
@@ -416,18 +479,22 @@ built. A point leaves this list once it has been seen working on a running netwo
 - **Players have no web session (55, 84, 85, 88).** Appeals and reports over the web, friends and parties
   outside the game and Discord linking need one, and no route creates it. In the game, `/appeal`,
   `/report` and the social commands work.
-- **Some content types were installed and not tried (66).** `kraken.schema.install_gameplay` installs
-  the game, map, kit, reward and network settings schemas since 23 December. A kit and a network
-  settings entry were published on a running network; games, maps and rewards were not. Scenes (48)
-  have no schema to install.
-- **The Kraken audit history is refused for everyone (64).** `kraken.history.audit` needs a grant that no
-  network session keeps. Use `audit.query` in an installation-wide session. A fix is written and not
-  merged yet.
+- **Some content types were installed and not tried (66).** `atoll up` installs every built-in content
+  type at each start. A MOTD, a kit and a network settings entry were published on a running network;
+  games, maps and rewards were not. Scenes (48) have no schema to install.
 - **Service secrets have no reader (97).** They can be stored, scoped and rotated, but no game server or
   proxy can read one.
 
 ### Other limits and follow-ups
 
+- Rust 1.101: CI stays on 1.100.1 until one change raises it. The Clippy of 1.101.0 reports at least
+  `unnecessary_lazy_evaluations` in `crates/atoll-ui/src/shell/header.rs`; the engine checks passed on
+  it. A developer machine that updates its stable toolchain sees such findings before CI does.
+- Tests that can fail under load: five tests start whole installations or child processes and can run
+  into a time limit when the complete test set runs in parallel on a busy machine. Each passed when run
+  alone. In `crates/atoll/tests/up.rs` they are the restore drill, the bundled lobby's pack offer and
+  the staff member who spectates across servers; the others are the server lease test of `atoll-node`
+  and the `queue` scenario of `managed_games` in `atoll-server`.
 - Custom items: a refused use on an entity also stops the entity's own answer. A player who holds an
   item that is cooling down or not permitted cannot mount a horse or trade with a villager until they
   hold something else.

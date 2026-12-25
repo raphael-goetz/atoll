@@ -63,7 +63,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 36 | Item behaviors | Use, hit, consume and equip hooks, cooldowns, permission checks | 35 | ✅ |
 | 37 | Custom blocks | Block-state substitution with allocation pools, place, break, drops and sounds, chunk correctness tests | 33 | ✅ |
 | 38 | Furniture | Display plus interaction entities, collision, rotation, persistence | 35 | ⬜ |
-| 39 | Fonts and HUD | Glyph allocator, measured advances, negative space, HUD layers, shader-free baseline | 33 | 🔄 |
+| 39 | Fonts and HUD | Glyph allocator, measured advances, negative space, HUD layers, shader-free baseline | 33 | ✅ |
 | 40 | Menus | Textured inventory menus, pagination, localization, bound to CMS data | 39 | ✅ |
 
 ## Phase 5: Content II, models, mobs, scenes (M5 "ModelEngine-class mobs")

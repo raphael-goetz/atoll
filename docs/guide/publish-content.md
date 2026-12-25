@@ -147,8 +147,9 @@ A mob needs two entries: the animated model (`atoll.rig`) and the mob
 6. Take `instance_id`, `generation` and `runtime.release` of a lobby from
    `instance.list` and call `mob.spawn` with the release, the mob's `entry_id`
    and a `position` on solid ground, for example `[0.5, 65, 8.5]`.
-   The bundled lobby has no floor, so a mob falls out of view there. Use a
-   server with a map or a flat world.
+   The bundled lobby has only a platform of 9 by 9 blocks around `[0, 63, 0]`,
+   and a mob beside it falls out of view. Use a server with a map or a flat
+   world.
    `mob.clear` removes your mobs again, for good. Its plan says how many.
 
 `mob.spawn` answers as soon as the order is queued. If no mob appears, read

@@ -48,12 +48,23 @@ connection.
 `--stay SECS` ends the run after that time. The bots also leave on `quit`, Ctrl-C and SIGTERM. The exit code is 0 unless
 no bot could join.
 
+`--text-filtering` makes every bot of the run ask for filtered text. A real
+client does that when the profanity filter of its Microsoft account is on. The
+bots must read the same chat with and without it, see
+[Troubleshooting](troubleshooting.md#masked-chat).
+
+`--chat-mode MODE` sets the chat visibility from a client's options for every
+bot: `enabled` (the default), `commands` or `hidden`. With the last two, a
+server sends no player chat to the bot, only system messages. The bot does not
+hide anything itself, so a `chat` line shows that the server sent it.
+
 ## Commands
 
 | Line | Effect |
 |---|---|
 | `NAME say TEXT` | Send a chat message. |
 | `NAME command TEXT` | Run a command, written without the slash. |
+| `NAME chat-mode MODE` | Change the chat visibility, until the bot leaves. The modes are those of `--chat-mode`. |
 | `NAME look YAW PITCH` | Turn to these angles in degrees. |
 | `NAME walk DX DZ` | Walk this far at walking speed, at most 256 blocks. |
 | `NAME jump` | Jump on the spot. |
@@ -71,7 +82,7 @@ no bot could join.
 bot that is not connected. Empty lines and lines that start with `#` are
 skipped.
 
-A bot does not know the blocks around it. `walk` keeps its height and goes in
+A bot does not avoid the blocks around it. `walk` keeps its height and goes in
 a straight line, so use it on level, open ground. The server corrects a bot
 that walks into a wall, which ends the walk with an `error`. Bots do not fall
 and are not pushed by hits.
@@ -98,6 +109,7 @@ Text is plain, without colors.
 | `closed` | The server closed the window. |
 | `gamemode`, `health`, `died` | The bot's own state. |
 | `camera` | The entity the bot looks through; `own` is true for itself. |
+| `ground` | The block just below the feet and its position; `block` is null for air. Printed after the server placed the bot, and when a walk or a change leads to another kind of block. |
 | `seen`, `gone` | A player entered or left view, with its entity ID. |
 | `mob` | A custom mob, or another actor with hitboxes, entered view: the entity IDs of its boxes and the position of the first one. Needs `--packs accept`. |
 | `mob_gone` | It died, was removed or left view, with the same IDs. |
@@ -107,6 +119,17 @@ Text is plain, without colors.
 | `kicked` | The server ended the connection, with its reason. |
 | `left` | The bot disconnected. |
 | `error` | A line that could not be read or done. The name is `-` if it belongs to no bot. |
+
+## Check the floor
+
+Bots do not fall, so a missing floor shows only in the `ground` line. On a
+fresh `atoll up` network it names the platform that every lobby without a map
+has, and `Player1 walk 6 0` leads off its edge:
+
+```text
+Player1 ground {"position":[0,63,0],"block":"stone"}
+Player1 ground {"position":[5,63,0],"block":null}
+```
 
 ## Check published content
 
@@ -153,6 +176,6 @@ This sound follows the player, so the line names the bot's own `entity`. A
 sound at a fixed place has a `position` instead.
 
 The tool does not print item cooldowns, what the server did with a use or a
-click, block changes, sidebars, or entities other than players. It never
-downloads the pack, so it cannot tell whether a model, texture or recording is
-right. Check those with a Minecraft client.
+click, block changes away from the bot's feet, sidebars, or entities other
+than players. It never downloads the pack, so it cannot tell whether a model,
+texture or recording is right. Check those with a Minecraft client.

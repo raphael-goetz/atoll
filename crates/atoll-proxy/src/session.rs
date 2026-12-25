@@ -989,12 +989,12 @@ impl Play<'_> {
     }
 
     async fn handle_player(&mut self, packet: Vec<u8>, mode: &mut Relay) -> Result<(), ProxyError> {
-        let preferences = self.client.state.chat_settings();
+        let preferences = self.client.state.full_chat();
         let kind = self.client.state.observe(&packet, true)?;
-        if preferences != self.client.state.chat_settings()
+        if preferences != self.client.state.full_chat()
             && let Some(seat) = &self.chat
         {
-            seat.settings(self.client.state.chat_settings());
+            seat.settings(self.client.state.full_chat());
         }
         if kind == ClientPacket::Acknowledged {
             return Err(WireError::Invalid("unexpected configuration acknowledgement").into());

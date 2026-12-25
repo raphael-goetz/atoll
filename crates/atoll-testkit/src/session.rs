@@ -6,7 +6,9 @@ use std::{
 
 use atoll_wire::{
     ConfigPacket, FrameReader, FrameWriter, LoginPacket, PlayPacket, WireError, decode_config,
-    decode_login, decode_play, edge, exchange, packs, serverbound, switch,
+    decode_login, decode_play, edge, exchange, packs,
+    serverbound::{self, ChatMode, ClientSettings},
+    switch,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader, DuplexStream, split},
@@ -160,6 +162,10 @@ pub(super) async fn connect(
     play.pack_store = options.pack_store;
     play.lenient = options.lenient;
     play.auto_respawn = options.auto_respawn;
+    play.settings = ClientSettings {
+        chat_mode: options.chat_mode,
+        text_filtering: options.text_filtering,
+    };
     let first_batch = play.first_batch.subscribe();
     let (identity, entity_id) = watch::channel(play.join_world(&mut reader).await?);
 
@@ -195,6 +201,8 @@ pub(super) enum Change {
         to: [f64; 3],
     },
     Look(f32, f32),
+    /// The packet is empty: the task builds it from all current settings.
+    ChatMode(ChatMode),
     Respawn,
     Step {
         from: [f64; 3],
@@ -241,6 +249,7 @@ struct Play {
     in_play: bool,
     lenient: bool,
     auto_respawn: bool,
+    settings: ClientSettings,
     first_batch: watch::Sender<Option<std::time::Instant>>,
     players: HashMap<i32, (Uuid, [f64; 3])>,
     observe_effects: bool,
@@ -270,6 +279,7 @@ impl Play {
             in_play: false,
             lenient: false,
             auto_respawn: true,
+            settings: ClientSettings::default(),
             first_batch: watch::Sender::new(None),
             players: HashMap::new(),
             observe_effects: false,
@@ -363,7 +373,7 @@ impl Play {
 
     async fn configure(&mut self, reader: &mut Reader) -> Result<(), BotError> {
         self.writer
-            .write(serverbound::client_information()?)
+            .write(serverbound::client_information_with(self.settings, false)?)
             .await?;
         loop {
             let frame = self.next(reader).await?;
@@ -484,9 +494,17 @@ impl Play {
             let _ = action.sent.send(Err(BotError::MovementInterrupted));
             return Ok(());
         }
-        self.writer.write(action.packet).await?;
+        let packet = match action.change {
+            Change::ChatMode(mode) => {
+                // A later configuration repeats the new setting.
+                self.settings.chat_mode = mode;
+                serverbound::client_information_with(self.settings, true)?
+            }
+            _ => action.packet,
+        };
+        self.writer.write(packet).await?;
         match action.change {
-            Change::None => (),
+            Change::None | Change::ChatMode(_) => (),
             Change::Move { to, .. } => {
                 self.location.send_replace(to);
             }
@@ -723,6 +741,11 @@ mod tests {
             updates,
             watch::Sender::new([0.0; 3]),
         );
+        let settings = ClientSettings {
+            chat_mode: ChatMode::Commands,
+            text_filtering: true,
+        };
+        play.settings = settings;
         play.pack_responses = vec![
             vec![Status::Accepted, Status::Downloaded, Status::Loaded],
             vec![],
@@ -760,7 +783,7 @@ mod tests {
         drop(play);
         drop(reader);
         for expected in [
-            serverbound::client_information()?,
+            serverbound::client_information_with(settings, false)?,
             packs::response(base, Status::Accepted, false)?,
             packs::response(base, Status::Downloaded, false)?,
             packs::response(base, Status::Loaded, false)?,
