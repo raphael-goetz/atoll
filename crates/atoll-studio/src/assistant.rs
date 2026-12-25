@@ -639,7 +639,13 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         });
         spawn(async move {
             let result = sender.read::<Value>("assistant.turn", &input).await;
+            let cancelled = running.peek().as_ref().is_some_and(|run| run.cancelling);
             let reply = match result {
+                // The answer was on its way when the person pressed Cancel.
+                Ok(_) if cancelled => AssistantReply::Failed {
+                    message: "You cancelled this request. Nothing was staged".into(),
+                    reason: None,
+                },
                 Ok(response) => {
                     let answer = response.output;
                     // A check leaves the plan under review alone.

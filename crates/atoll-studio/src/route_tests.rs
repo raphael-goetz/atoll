@@ -1625,7 +1625,8 @@ async fn a_running_turn_shows_its_step_and_can_be_cancelled() {
     let id = sample_network(&owner, &store).await;
     let scoped = owner.clone().with_scope(atoll_types::Scope::Network(id));
     change(&scoped, "kraken.schema.install_packs", json!({})).await;
-    let fake = FakeProvider::start([Reply::Stall]).await.unwrap();
+    let answered = Reply::Answer(draft_reply().to_string());
+    let fake = FakeProvider::start([Reply::Stall, answered]).await.unwrap();
     change(
         &scoped,
         "assistant.configure",
@@ -1676,5 +1677,16 @@ async fn a_running_turn_shows_its_step_and_can_be_cancelled() {
         .await
         .unwrap();
     assert_eq!(status.output["usage"]["tokens_reserved"], 0);
+
+    // An answer that arrives after Cancel was pressed offers no plan either.
+    interact(&mut dom, "tern-environment", Some("dev"));
+    interact(&mut dom, "tern-prompt", Some("draft a sword"));
+    interact(&mut dom, "tern-prompt-send", None);
+    interact(&mut dom, "tern-cancel", None);
+    let html = settle(&mut dom, "the end of the second turn", |html| {
+        html.matches("You cancelled this request").count() == 2
+    })
+    .await;
+    assert!(!html.contains("tern-cancel") && !html.contains("Review plan"));
     server.abort();
 }
