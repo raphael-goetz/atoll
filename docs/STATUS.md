@@ -43,8 +43,10 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   player reads a reason and the log names the cause. A second move
   [is still possible](architecture/content-delivery.md#failure-and-recovery) when the new lobbies are
   full or refuse the player, in a short gap between two reports, after a crash, or when an operator
-  drains a new lobby. Tests cover it with bots that answer a pack as slowly as a client. A person with
-  a stock client has not repeated a release yet.
+  drains a new lobby. Tests cover it with bots that answer a pack as slowly as a client. On a running
+  network with two lobbies, two such bots went through two releases: each moved once per release,
+  stayed connected, fetched each pack once and fetched nothing at the next join. A person with a
+  stock client has not repeated a release yet.
 - **The audit duty reads the content history**. `kraken.history.audit` needs the grant `cms.audit`
   alone, and the role `duty.audit` holds it. The history shows who did what and when, with digests,
   and no entry text.
