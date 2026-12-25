@@ -154,12 +154,15 @@ pub(crate) fn reply_view(turn: &Value) -> AssistantReply {
     }
     let checked = &turn["verification"];
     if checked.is_object() {
-        let findings = checked["findings"].as_array().into_iter().flatten();
+        let sentences = |list: &str| {
+            let rows = checked[list].as_array().into_iter().flatten();
+            rows.filter_map(|row| row["message"].as_str().map(str::to_owned))
+                .collect()
+        };
         return AssistantReply::Findings {
             draft: checked["name"].as_str().unwrap_or_default().to_owned(),
-            findings: findings
-                .filter_map(|finding| finding["message"].as_str().map(str::to_owned))
-                .collect(),
+            findings: sentences("findings"),
+            notes: sentences("notes"),
         };
     }
     let draft = &turn["draft"];

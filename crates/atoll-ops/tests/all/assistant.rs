@@ -1667,3 +1667,38 @@ async fn a_turn_nobody_waits_for_any_more_leaves_no_reservation() {
     let now = user.call("assistant.progress", Mode::DryRun, input).await;
     assert!(now.unwrap()["step"].is_null());
 }
+
+/// The cube of this rig reaches 30 pixels from its pivot, so the pack build
+/// scales it and says so.
+#[tokio::test]
+async fn a_warning_of_the_pack_build_is_a_note_and_no_problem() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([]).await.unwrap();
+    let user = f.user(&producer());
+    user.configure(local(&fake)).await;
+    let mut tall: Value = serde_json::from_slice(&wolf()).unwrap();
+    tall["elements"][0]["to"] = json!([2, 30, 2]);
+    let path = "demo:models/tall.bbmodel";
+    let bytes = serde_json::to_vec(&tall).unwrap();
+    let model = upload(&user, &bytes, path, "blockbench").await;
+    let payload = json!({"model":{"path":path,"hash":model["hash"]}});
+    released(&user, "demo:tall_rig", builtin::RIG, payload).await;
+
+    // The draft does not touch that rig.
+    let opened = open_draft(&user).await;
+    let draft = &opened["draft_id"];
+    let input = json!({"draft_id":draft,"expected":opened["edit_version"],"key":"demo:blade",
+        "schema":builtin::ITEM,"version":1,"payload":f.item()});
+    user.change("kraken.draft.add", input).await.unwrap();
+    let verify = json!({"mode":"verify","draft_id":draft});
+    let turn = user.turn(verify).await.unwrap();
+    let checked = &turn["verification"];
+    assert_eq!(checked["findings"], json!([]), "{turn}");
+    let notes = checked["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{turn}");
+    assert_eq!(notes[0]["key"], "demo:tall_rig");
+    assert_eq!(
+        notes[0]["message"],
+        "demo:tall_rig: Scaled geometry to fit item element bounds."
+    );
+}

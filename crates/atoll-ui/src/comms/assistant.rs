@@ -78,6 +78,8 @@ pub enum AssistantReply {
         draft: String,
         /// One sentence for each problem, with its entry and field.
         findings: Vec<String>,
+        /// One sentence for each warning of the pack build. No problem.
+        notes: Vec<String>,
     },
     /// The turn ended without a result.
     Failed {
@@ -334,7 +336,11 @@ fn Reply(reply: AssistantReply) -> Element {
         AssistantReply::Operation { operation, summary } => rsx! {
             p { class: "ui-assistant-answer", "Proposed {operation}. {summary}" }
         },
-        AssistantReply::Findings { draft, findings } => rsx! {
+        AssistantReply::Findings {
+            draft,
+            findings,
+            notes,
+        } => rsx! {
             div { class: "ui-assistant-answer",
                 match findings.len() {
                     0 => rsx! { p { "The checks found no problem in {draft}. A reviewer still decides about its release." } },
@@ -343,6 +349,14 @@ fn Reply(reply: AssistantReply) -> Element {
                 }
                 if !findings.is_empty() {
                     ul { for finding in findings.iter() { li { "{finding}" } } }
+                }
+                match notes.len() {
+                    0 => rsx! {},
+                    1 => rsx! { p { "The pack build has 1 note. It does not stop a release." } },
+                    count => rsx! { p { "The pack build has {count} notes. They do not stop a release." } },
+                }
+                if !notes.is_empty() {
+                    ul { for note in notes.iter() { li { "{note}" } } }
                 }
             }
         },
@@ -554,12 +568,13 @@ mod tests {
 
     #[test]
     fn verify_has_no_prompt_and_lists_each_finding() {
-        let page = |findings: Vec<String>, mode: &str| {
+        let page = |findings: Vec<String>, notes: Vec<String>, mode: &str| {
             let mut dom = VirtualDom::new_with_props(
-                |(findings, mode): (Vec<String>, String)| {
+                |(findings, notes, mode): (Vec<String>, Vec<String>, String)| {
                     let reply = AssistantReply::Findings {
                         draft: "Wolves".into(),
                         findings,
+                        notes,
                     };
                     rsx! {
                         AssistantPanel { id: "tern", usage: Some(usage()), mode, on_mode: |_| {}, kind: "item",
@@ -570,16 +585,26 @@ mod tests {
                                 mode: "verify".into(), reply }] }
                     }
                 },
-                (findings, mode.to_owned()),
+                (findings, notes, mode.to_owned()),
             );
             dom.rebuild_in_place();
             dioxus::ssr::render(&dom)
         };
-        let html = page(vec!["demo:wolf, field /model: Unknown.".into()], "verify");
+        let html = page(
+            vec!["demo:wolf, field /model: Unknown.".into()],
+            vec![],
+            "verify",
+        );
         assert!(html.contains("found 1 problem in Wolves"));
         assert!(html.contains("demo:wolf, field /model: Unknown."));
         assert!(html.contains("tern-mode-option-verify") && !html.contains("textarea"));
-        let html = page(vec![], "ask");
+        assert!(!html.contains("The pack build has"));
+        // A warning is no problem and has a count of its own.
+        let html = page(vec![], vec!["demo:rig: Scaled.".into()], "verify");
+        assert!(html.contains("found no problem in Wolves"));
+        assert!(html.contains("The pack build has 1 note. It does not stop a release."));
+        assert!(html.contains("demo:rig: Scaled."));
+        let html = page(vec![], vec![], "ask");
         assert!(html.contains("found no problem in Wolves") && html.contains("textarea"));
         // Only a page that can run the checks offers them.
         assert!(!panel(None, Some(usage()), "ask").contains("tern-mode-option-verify"));

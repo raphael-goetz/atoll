@@ -950,6 +950,18 @@ pub struct DraftFinding {
     pub check: String,
 }
 
+/// Something the pack build adjusted. It does not stop a build or a release.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DraftNote {
+    /// The note in one sentence that names the entry.
+    pub message: String,
+    /// Entry the note is about, if it is about one. It may have been released
+    /// before this draft.
+    pub entry: Option<ContentId>,
+    /// Key of that entry.
+    pub key: Option<String>,
+}
+
 /// What the release checks say about a draft.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Verification {
@@ -963,6 +975,8 @@ pub struct Verification {
     pub checks: Vec<String>,
     /// Problems found. Empty if the draft passed every check.
     pub findings: Vec<DraftFinding>,
+    /// Warnings of a pack build that succeeded. They are no problems.
+    pub notes: Vec<DraftNote>,
 }
 
 /// A plan issued by Tern for the caller to review and apply.
@@ -1594,6 +1608,7 @@ async fn verify(
     let version = draft.edit_version;
     // (check, entry, path, message)
     let mut problems: Vec<(&str, Option<ContentId>, String, String)> = Vec::new();
+    let mut warnings: Vec<(Option<ContentId>, String)> = Vec::new();
     if draft.kind == ReleaseKind::Changes && draft.changes.is_empty() {
         let message = "It has no changes yet, so nobody can review it";
         problems.push(("kraken.review.request", None, String::new(), message.into()));
@@ -1607,13 +1622,16 @@ async fn verify(
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         match look(host, ctx, check, input).await {
             Ok(output) => {
+                // Only a pack that was built has a summary. What is listed
+                // next to it did not stop the build.
+                let built = !output["summary"].is_null();
                 for row in output["diagnostics"].as_array().into_iter().flatten() {
-                    problems.push((
-                        check,
-                        entry(&row["entry"]),
-                        text(&row["path"]),
-                        text(&row["message"]),
-                    ));
+                    let (id, message) = (entry(&row["entry"]), text(&row["message"]));
+                    if built {
+                        warnings.push((id, message));
+                    } else {
+                        problems.push((check, id, text(&row["path"]), message));
+                    }
                 }
             }
             Err(error) if matches!(error.code, ErrorCode::InvalidInput | ErrorCode::Conflict) => {
@@ -1651,6 +1669,18 @@ async fn verify(
             );
         }
     }
+    // The entry's key and how a sentence about it starts.
+    let named = |entry: Option<ContentId>, other: &str| {
+        let key = entry
+            .and_then(|id| entries.get(&id))
+            .map(|row| row.key.to_string());
+        let subject = match (&key, entry) {
+            (Some(key), _) => key.clone(),
+            (None, Some(id)) => id.to_string(),
+            (None, None) => other.to_owned(),
+        };
+        (key, subject)
+    };
     let mut findings: Vec<DraftFinding> = Vec::new();
     for (check, entry, path, message) in problems {
         let field = field_of(&path).to_owned();
@@ -1659,13 +1689,7 @@ async fn verify(
         if entry.is_some() && findings.iter().any(known) {
             continue;
         }
-        let row = entry.and_then(|id| entries.get(&id));
-        let key = row.map(|row| row.key.to_string());
-        let subject = match (&key, entry) {
-            (Some(key), _) => key.clone(),
-            (None, Some(id)) => id.to_string(),
-            (None, None) => "The draft".to_owned(),
-        };
+        let (key, subject) = named(entry, "The draft");
         let place = match field.is_empty() {
             true => subject,
             false => format!("{subject}, field {field}"),
@@ -1675,10 +1699,25 @@ async fn verify(
             message: format!("{place}: {message}."),
             entry,
             key,
-            schema: row.map(|row| row.schema.clone()),
+            schema: entry
+                .and_then(|id| entries.get(&id))
+                .map(|row| row.schema.clone()),
             field,
             check: check.to_owned(),
         });
+    }
+    let mut notes: Vec<DraftNote> = Vec::new();
+    for (entry, message) in warnings {
+        let (key, subject) = named(entry, "The pack");
+        let note = DraftNote {
+            message: format!("{subject}: {}.", message.trim_end_matches('.')),
+            entry,
+            key,
+        };
+        // One model can have the same adjustment at many of its cubes.
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
     }
     Ok(Verification {
         draft_id,
@@ -1686,6 +1725,7 @@ async fn verify(
         edit_version: version,
         checks: CHECKS.map(str::to_owned).to_vec(),
         findings,
+        notes,
     })
 }
 
