@@ -28,6 +28,7 @@ use crate::{
 
 pub(crate) const LIST: &str = "support.list";
 const NOTES: &str = "support.note.list";
+const REPLY: &str = "support.reply";
 const PAGE: u64 = 50;
 const TITLE: &str = "support-thread-title";
 
@@ -210,24 +211,37 @@ pub(crate) fn control(action: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// Why this account cannot answer now, and what helps.
-pub(crate) fn no_reply(thread: &Thread) -> String {
-    if thread.actions.iter().any(|action| action == "claim") {
+/// Why this account cannot answer now, and what helps. `answers` says whether
+/// it may answer players at all.
+pub(crate) fn no_reply(thread: &Thread, answers: bool) -> String {
+    let can = |name: &str| thread.actions.iter().any(|action| action == name);
+    if !answers {
+        return if can("assign") {
+            "This account reads and assigns conversations but does not answer them. A supporter answers."
+        } else {
+            "This account reads conversations but does not answer them. A supporter answers."
+        }
+        .into();
+    }
+    if can("claim") {
         return "Claim the conversation to answer it.".into();
     }
     match (thread.ticket.state, &thread.ticket.assignee) {
-        (State::Resolved | State::Closed, _) => {
-            if thread.actions.iter().any(|action| action == "reopen") {
-                "This conversation has ended. Reopen it first.".into()
-            } else {
-                "This conversation has ended.".into()
-            }
+        (State::Resolved | State::Closed, _) if can("reopen") => {
+            "This conversation has ended. To answer, reopen and claim it.".into()
         }
+        (State::Resolved | State::Closed, _) => "This conversation has ended.".into(),
         (State::Unassigned | State::Escalated, _) | (_, None) => {
-            "You cannot take this conversation. Someone with support.assign can give it to a supporter.".into()
+            "You cannot take this conversation. Someone with support.assign can give it to you."
+                .into()
         }
+        (_, Some(owner)) if can("assign") => format!(
+            "{} owns this conversation, and only the owner answers. Assign it to yourself to answer.",
+            short(owner)
+        ),
         (_, Some(owner)) => format!(
-            "{owner} owns this conversation, and only the owner answers. Someone with support.assign can give it to you."
+            "{} owns this conversation, and only the owner answers. Someone with support.assign can give it to you.",
+            short(owner)
         ),
     }
 }
@@ -421,7 +435,8 @@ pub(crate) fn entries(lines: &BTreeMap<u64, Line>) -> Vec<ChatMessage> {
 fn Conversation(id: String, changes: Signal<u64>) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
-    let notes = session.catalog.read().iter().any(|op| op.name == NOTES);
+    let offers = |name: &str| session.catalog.read().iter().any(|op| op.name == name);
+    let (notes, answers) = (offers(NOTES), offers(REPLY));
     let mut lines = use_signal(BTreeMap::<u64, Line>::new);
     let mut own_changes = use_signal(|| 0u64);
     let mut busy = use_signal(|| false);
@@ -515,7 +530,7 @@ fn Conversation(id: String, changes: Signal<u64>) -> Element {
             unsent.set(None);
             let input = json!({"id": id, "key": chosen, "body": body});
             spawn(async move {
-                match apply(client(), "support.reply", input).await {
+                match apply(client(), REPLY, input).await {
                     Ok(()) => {
                         draft.set(String::new());
                         key.set(None);
@@ -550,7 +565,7 @@ fn Conversation(id: String, changes: Signal<u64>) -> Element {
     };
     let more = lines.read().keys().next().is_some_and(|first| *first > 1);
     let can_reply = current.actions.iter().any(|a| a == "reply");
-    let blocked = (!can_reply).then(|| no_reply(&current));
+    let blocked = (!can_reply).then(|| no_reply(&current, answers));
     let confirm = run.clone();
     rsx! {
         section { class: "ui-stack studio-support-thread", aria_labelledby: TITLE,
@@ -789,23 +804,76 @@ mod tests {
     #[test]
     fn the_composer_says_what_really_helps() {
         let mut thread = thread();
-        thread.actions = vec!["assign".into()];
-        let reason = no_reply(&thread);
-        assert!(
-            reason.contains("acc_01J000000000000000000STAFF"),
-            "{reason}"
+        let mut check = |state, owner: Option<&str>, actions: &[&str], answers, expected: &str| {
+            thread.ticket.state = state;
+            thread.ticket.assignee = owner.map(Into::into);
+            thread.actions = actions.iter().map(|action| (*action).into()).collect();
+            assert_eq!(no_reply(&thread, answers), expected);
+        };
+        let owner = Some("acc_01J000000000000000000STAFF");
+        // A moderator, in every state.
+        let moderator = "This account reads and assigns conversations but does not answer them. A supporter answers.";
+        check(
+            State::WaitingStaff,
+            owner,
+            &["assign", "escalate"],
+            false,
+            moderator,
         );
-        assert!(reason.contains("support.assign") && !reason.contains("Claim"));
-        thread.ticket.state = State::Unassigned;
-        thread.ticket.assignee = None;
-        thread.actions = vec!["claim".into()];
-        assert!(no_reply(&thread).starts_with("Claim"));
-        thread.ticket.state = State::Closed;
-        thread.actions = vec!["reopen".into()];
-        assert!(no_reply(&thread).contains("Reopen"));
+        check(
+            State::Unassigned,
+            None,
+            &["assign", "escalate"],
+            false,
+            moderator,
+        );
+        let reader =
+            "This account reads conversations but does not answer them. A supporter answers.";
+        check(State::Closed, owner, &[], false, reader);
+
+        check(
+            State::Unassigned,
+            None,
+            &["claim"],
+            true,
+            "Claim the conversation to answer it.",
+        );
+        check(
+            State::Closed,
+            owner,
+            &["reopen"],
+            true,
+            "This conversation has ended. To answer, reopen and claim it.",
+        );
         // A newer conversation of the player is open.
-        thread.actions.clear();
-        assert!(!no_reply(&thread).contains("Reopen"));
+        check(
+            State::Closed,
+            owner,
+            &[],
+            true,
+            "This conversation has ended.",
+        );
+        check(
+            State::Escalated,
+            None,
+            &[],
+            true,
+            "You cannot take this conversation. Someone with support.assign can give it to you.",
+        );
+        check(
+            State::WaitingStaff,
+            owner,
+            &[],
+            true,
+            "0STAFF owns this conversation, and only the owner answers. Someone with support.assign can give it to you.",
+        );
+        check(
+            State::WaitingStaff,
+            owner,
+            &["assign"],
+            true,
+            "0STAFF owns this conversation, and only the owner answers. Assign it to yourself to answer.",
+        );
     }
 
     #[test]

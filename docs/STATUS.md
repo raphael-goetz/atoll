@@ -612,9 +612,8 @@ built. A point leaves this list once it has been seen working on a running netwo
   the inbox reads every stored conversation after each change. Staff cannot shut one player out of
   support. A conversation stays with an owner who lost the role until someone assigns it, and Studio
   assigns by account ID, not by name. The game's chat field holds about 250 characters. After a crash
-  a player can see one answer twice. Under the switched-off answer field of a moderator, Studio says
-  that an assignment would let them answer, which is false. Nobody has looked at the lines and at the
-  clickable `[Reply]` in a stock client yet. The [guide](guide/support.md#limits) lists every limit.
+  a player can see one answer twice. Nobody has looked at the lines and at the clickable `[Reply]` in
+  a stock client yet. The [guide](guide/support.md#limits) lists every limit.
 - Model and mob editor (73): only published mobs can be chosen, not those in a draft. Group,
   instance, generation and release are typed by hand, from `instance.list`. The table shows the newest
   published revision of a mob, which a server on an older release may not run. CI does not run

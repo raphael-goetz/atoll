@@ -225,10 +225,10 @@ pub(super) fn text(answer: &Answer, german: bool) -> String {
                 .into()
         }
         (Answer::Refused(ErrorCode::RateLimited), false) => {
-            "Not sent. You are writing too fast. Wait a moment.".into()
+            "You are using /support too fast. Wait a moment and try again.".into()
         }
         (Answer::Refused(ErrorCode::RateLimited), true) => {
-            "Nicht gesendet. Du schreibst zu schnell. Warte einen Moment.".into()
+            "Du nutzt /support zu schnell. Warte einen Moment und versuche es noch einmal.".into()
         }
         (Answer::Refused(_), false) => {
             "Not sent. Write plain text of at most 512 characters.".into()
@@ -325,6 +325,16 @@ mod tests {
         }
         assert!(!desk.allow(start + Duration::from_secs(59)));
         assert!(desk.allow(start + MINUTE));
+        // The same refusal answers a message and a look at the conversation.
+        let refused = Answer::Refused(ErrorCode::RateLimited);
+        assert_eq!(
+            text(&refused, false),
+            "You are using /support too fast. Wait a moment and try again."
+        );
+        assert_eq!(
+            text(&refused, true),
+            "Du nutzt /support zu schnell. Warte einen Moment und versuche es noch einmal."
+        );
     }
 
     #[test]

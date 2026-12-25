@@ -1,10 +1,11 @@
-//! Syntax-level checks for the files under `packaging/` and the release and
-//! docs workflows. Nothing here builds images, installs units or runs CI.
+//! Syntax-level checks for the files under `packaging/` and the release, docs
+//! and CI workflows. Nothing here builds images, installs units or runs CI.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -536,6 +537,61 @@ fn release_workflow_publishes_only_for_version_tags() -> Result<()> {
                 "{reference} is not pinned to a commit"
             );
         }
+    }
+    Ok(())
+}
+
+/// The Engine job is the only place that runs its slow tests, so a crate that
+/// one of its packages builds must never be left out of its path filter.
+#[test]
+fn the_engine_filter_leaves_out_only_crates_that_the_job_does_not_build() -> Result<()> {
+    let ci = yaml(".github/workflows/ci.yml")?;
+    let steps = ci["jobs"]["changes"]["steps"].as_vec().context("steps")?;
+    let filters = steps
+        .iter()
+        .find_map(|step| step["with"]["filters"].as_str())
+        .context("path filters")?;
+    let filters = YamlLoader::load_from_str(filters)?;
+    let engine: Vec<_> = filters[0]["engine"]
+        .as_vec()
+        .context("engine filter")?
+        .iter()
+        .filter_map(Yaml::as_str)
+        .collect();
+    ensure!(engine.contains(&"crates/**"), "a new crate must be covered");
+
+    let commands = run_steps(&ci["jobs"]["engine"]);
+    let mut words = commands.split_whitespace();
+    let mut packages = BTreeSet::new();
+    while let Some(word) = words.next() {
+        if word == "-p" {
+            packages.extend(words.next());
+        }
+    }
+    ensure!(packages.contains("atoll"), "no packages in the Engine job");
+    let output = Command::new(env!("CARGO"))
+        .args(["tree", "--locked", "--all-features", "--target", "all"])
+        .args(["--edges", "normal,build,dev", "--prefix", "none"])
+        .args(packages.into_iter().flat_map(|package| ["-p", package]))
+        .current_dir(root())
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = String::from_utf8(output.stdout)?;
+    let mut built: BTreeSet<_> = tree.lines().filter_map(|l| l.split(' ').next()).collect();
+    // The game host's tests build its example guests in a cargo of their own.
+    built.insert("atoll-game-sdk");
+    for name in engine
+        .iter()
+        .filter_map(|path| path.strip_prefix("!crates/")?.strip_suffix("/**"))
+    {
+        ensure!(
+            !built.contains(name),
+            "the Engine job builds {name}: remove '!crates/{name}/**' from the engine filter in .github/workflows/ci.yml"
+        );
     }
     Ok(())
 }
