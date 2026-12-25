@@ -47,6 +47,7 @@ use super::social::Query;
 pub(crate) mod appeal;
 pub(crate) mod cluster;
 pub(crate) mod relay;
+pub(crate) mod support;
 
 const READ: &str = "moderation.read";
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
@@ -146,6 +147,20 @@ pub(super) enum Request {
         player: PlayerId,
         epoch: SessionEpoch,
         command: appeal::Appeal,
+    },
+    /// Send a message to staff, or without a body ask for the conversation.
+    Support {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        key: OperationId,
+        body: Option<String>,
+    },
+    /// Wait a moment for staff replies to the players of this proxy.
+    SupportQueue,
+    SupportShown(support::Shown),
+    SupportUnread {
+        player: PlayerId,
+        epoch: SessionEpoch,
     },
     Report {
         player: PlayerId,
@@ -283,6 +298,9 @@ async fn handle(
     }
     if let Request::Observe { wait: true } = request {
         wait_for_observation(&host).await?;
+    }
+    if let Request::SupportQueue = request {
+        support::wait(&host).await?;
     }
     if let Request::Moves { wait: true } = request {
         host.auth.wait_for_clicks().await;
@@ -607,6 +625,17 @@ impl Host {
                 epoch,
                 command,
             } => encode(self.appeal(proxy, player, epoch, command)?)?,
+            Request::Support {
+                player,
+                epoch,
+                key,
+                body,
+            } => encode(self.support(proxy, player, epoch, key, body)?)?,
+            Request::SupportQueue => encode(self.support_queue(proxy)?)?,
+            Request::SupportShown(shown) => encode(self.support_shown(shown)?)?,
+            Request::SupportUnread { player, epoch } => {
+                encode(self.support_unread(proxy, player, epoch)?)?
+            }
             Request::Report {
                 player,
                 epoch,

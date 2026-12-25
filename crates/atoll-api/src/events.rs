@@ -8,7 +8,7 @@ use std::{
 };
 
 use atoll_auth::players::console::{DIRECTORY, DIRECTORY_TOPIC, DirectoryEvent};
-use atoll_ops::{Applied, Context, Principal, PrincipalKind, chat, jobs::JobEvent};
+use atoll_ops::{Applied, Context, Principal, PrincipalKind, chat, jobs::JobEvent, support};
 use atoll_store::{Event, EventStream, Storage};
 use atoll_types::{
     ApiError, EventAck, EventEnvelope, EventFrame, EventSubscription, EventTicket, OperationId,
@@ -85,6 +85,15 @@ impl Ticket {
                 }
                 change.id
             }
+            support::TOPIC if operation == support::LIST => {
+                let Ok(change) = serde_json::from_value::<support::Changed>(event.payload) else {
+                    return Ok(None);
+                };
+                if self.principal.scope != format!("network:{}", change.network) {
+                    return Ok(None);
+                }
+                change.id
+            }
             Applied::TOPIC => {
                 // Legacy records lack a verifiable scope and must never be replayed.
                 let Ok(change) = serde_json::from_value::<Applied>(event.payload) else {
@@ -124,9 +133,9 @@ pub(super) async fn ticket(
         // Subscribe via job.get for the full lifecycle, including cancellation.
         .filter(|op| {
             (op.supports_plan && op.name != "job.cancel")
-                || [JobEvent::SUBSCRIPTION, DIRECTORY, chat::STREAM].contains(&op.name)
+                || [JobEvent::SUBSCRIPTION, DIRECTORY, chat::STREAM, support::LIST].contains(&op.name)
         })
-        .ok_or_else(|| Failure::new(trace, denied("Subscribe to an operation that changes state, to job.get for the progress of jobs, to player.directory for the players online, or to chat.stream for the public chat.")))?;
+        .ok_or_else(|| Failure::new(trace, denied("Subscribe to an operation that changes state, to job.get for the progress of jobs, to player.directory for the players online, to support.list for support conversations, or to chat.stream for the public chat.")))?;
     let grant = Ticket {
         principal: ctx.principal,
         subscription,

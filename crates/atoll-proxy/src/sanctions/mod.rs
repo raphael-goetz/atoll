@@ -8,6 +8,7 @@ pub(crate) mod menus;
 pub(crate) mod observe;
 mod replica;
 pub(crate) mod social;
+pub(crate) mod support;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

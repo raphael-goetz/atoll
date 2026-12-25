@@ -377,6 +377,11 @@ impl Ready {
     // Same operation, input and session as Studio's network overview.
     async fn instance(&self, owner: &Client, phase: &str) -> Result<Value> {
         let input = json!({"network_id":self.network_id});
+        // Right after a change of phase the last runtime report can be older.
+        let runtime = match phase {
+            "allocated" => "serving",
+            other => other,
+        };
         timeout(WAIT, async {
             loop {
                 let rows = owner
@@ -387,7 +392,7 @@ impl Ready {
                 let instance = &rows[0];
                 assert_eq!(instance["group_id"], json!(self.group_id));
                 if instance["phase"] == phase
-                    && (phase == "stopped" || !instance["runtime"].is_null())
+                    && (phase == "stopped" || instance["runtime"]["phase"] == runtime)
                 {
                     return Ok(instance.clone());
                 }
@@ -3478,6 +3483,278 @@ async fn restore_drill_rebuilds_a_destroyed_installation_within_the_limits() -> 
         "restore overwrote a non-empty directory"
     );
     Ok(())
+}
+
+/// Wait until this player is no longer in the directory of online players.
+async fn left(staff: &Client, name: &str) -> Result<()> {
+    timeout(WAIT, async {
+        loop {
+            let page = staff
+                .read::<Value>("player.directory", &json!({"limit":50,"query":name}))
+                .await?
+                .output;
+            if page["players"].as_array().is_some_and(Vec::is_empty) {
+                return anyhow::Ok(());
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("waiting for {name} to leave"))?
+}
+
+/// The support lines among these events, in order.
+fn support_lines(seen: &[BotEvent]) -> Vec<&str> {
+    seen.iter()
+        .filter_map(|event| match event {
+            BotEvent::SystemMessage(line) => line.strip_prefix("[Support] "),
+            _ => None,
+        })
+        .collect()
+}
+
+// Step 87: MD-037 to MD-041 on a deployed network. The player only ever uses
+// the game, staff only ever use operations.
+#[tokio::test]
+async fn a_player_and_staff_talk_across_absence_and_a_killed_network() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let owner = ready.studio(&password).await?;
+    let mut team = vec![];
+    for (handle, role) in [
+        ("help-one", "supporter"),
+        ("help-two", "supporter"),
+        ("mod-one", "moderator"),
+    ] {
+        let secret = OperationId::generate().to_string();
+        let account = change(
+            &owner,
+            "account.create",
+            json!({"handle": handle, "display_name": handle, "password": secret}),
+        )
+        .await?;
+        let assigned = json!({"account_id": account,
+            "scope": Scope::Network(ready.network_id), "role": role});
+        change(&owner, "role.assign", assigned).await?;
+        team.push((account, staff_login(&ready, handle, &secret).await?, secret));
+    }
+    let staff = [&team[0].1, &team[1].1];
+    let moderator = &team[2].1;
+    let watch = owner.clone().with_scope(Scope::Network(ready.network_id));
+
+    let mut bot = Bot::connect(ready.public, BotOptions::named("Visitor")).await?;
+    located(&watch, "Visitor").await?;
+    plays(&mut bot).await?;
+    // Muted from here on. Support stays open.
+    let subject = moderator
+        .read::<PlayerRef>("player.lookup", &json!({"name": "Visitor"}))
+        .await?
+        .output;
+    let case = change(
+        moderator,
+        "moderation.case.open",
+        json!({"subject": subject, "reason": "Spam", "evidence": ["chat log 12:04"]}),
+    )
+    .await?;
+    let mute = json!({"mute": {"channels": ["public"]}});
+    change(
+        moderator,
+        "sanction.issue",
+        timed(subject, &case["case_id"], 0, mute),
+    )
+    .await?;
+    answer(&mut bot, "support", "You have no support conversation").await?;
+    answer(
+        &mut bot,
+        "support I lost my items",
+        "Your message was sent to the staff",
+    )
+    .await?;
+    let inbox = staff[0]
+        .read::<Value>(
+            "support.list",
+            &json!({"show": "waiting_for_staff", "limit": 10}),
+        )
+        .await?
+        .output;
+    let id = inbox[0]["id"].clone();
+
+    // Both claim the conversation they saw. One wins, the other learns who.
+    let claim = json!({"id": id, "expected_revision": inbox[0]["revision"]});
+    let results = tokio::join!(
+        change(staff[0], "support.claim", claim.clone()),
+        change(staff[1], "support.claim", claim.clone())
+    );
+    let results = [results.0, results.1];
+    let won = usize::from(results[0].is_err());
+    let lost = results[1 - won]
+        .as_ref()
+        .expect_err("two winners")
+        .downcast_ref::<ApiError>()
+        .context("no API error")?;
+    assert_eq!(lost.code, ErrorCode::Conflict);
+    let winner = team[won].0.as_str().context("no account ID")?;
+    assert!(lost.message.contains(winner), "{}", lost.message);
+    let (handle, secret) = (["help-one", "help-two"][won], team[won].2.clone());
+    let clerk = staff[won].clone();
+    let send = async |clerk: &Client, body: &str| {
+        let reply = json!({"id": id, "key": OperationId::generate(), "body": body});
+        change(clerk, "support.reply", reply).await
+    };
+    let note = async |clerk: &Client| {
+        let note = json!({"id": id, "key": OperationId::generate(), "body": "PRIVATE NOTE"});
+        change(clerk, "support.note.add", note).await
+    };
+    let transcript = async |clerk: &Client| {
+        let thread = clerk
+            .read::<Value>("support.get", &json!({"id": id, "limit": 100}))
+            .await?
+            .output;
+        let messages = thread["messages"].as_array().context("no messages")?;
+        anyhow::Ok(
+            messages
+                .iter()
+                .map(|m| {
+                    let text = |name: &str| m[name].as_str().unwrap_or_default().to_owned();
+                    (text("body"), text("delivery"))
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+
+    send(&clerk, "Which world?").await?;
+    let seen = until(&mut bot, |seen| told(seen, "Which world?")).await?;
+    assert_eq!(support_lines(&seen), ["Which world? [Reply]"]);
+    let settled = async |clerk: &Client| {
+        timeout(WAIT, async {
+            while transcript(clerk)
+                .await?
+                .last()
+                .is_none_or(|m| m.1 == "queued")
+            {
+                sleep(Duration::from_millis(100)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await
+        .context("waiting for the acknowledgement")?
+    };
+    settled(&clerk).await?;
+
+    // The lobby goes away and comes back under the same connection. A reply
+    // in the middle of that still arrives once.
+    ready.scale(&owner, 0).await?;
+    ready.instance(&owner, "stopped").await?;
+    send(&clerk, "While you wait").await?;
+    ready.scale(&owner, 1).await?;
+    let seen = until(&mut bot, |seen| {
+        told(seen, "While you wait")
+            && seen
+                .iter()
+                .any(|event| matches!(event, BotEvent::Reconfigured { .. }))
+    })
+    .await?;
+    assert_eq!(support_lines(&seen), ["While you wait [Reply]"]);
+    ready.instance(&owner, "allocated").await?;
+    settled(&clerk).await?;
+
+    // A moderator assigns, but answering is the duty of a supporter.
+    let refused = send(moderator, "From a moderator").await.unwrap_err();
+    let refused = refused.downcast_ref::<ApiError>().context("no API error")?;
+    assert_eq!(refused.code, ErrorCode::Forbidden);
+
+    // Two replies for a player who is away, with a note between them.
+    bot.disconnect().await?;
+    left(&watch, "Visitor").await?;
+    send(&clerk, "Found one").await?;
+    note(&clerk).await?;
+    send(&clerk, "Found two").await?;
+    assert_eq!(transcript(&clerk).await?[4].1, "queued");
+    let mut bot = Bot::connect(ready.public, BotOptions::named("Visitor")).await?;
+    let seen = until(&mut bot, |seen| {
+        told(seen, "Found two") && told(seen, "Write /support to read it")
+    })
+    .await?;
+    // "While you wait" counts as delivered, but nothing shows it was seen.
+    // The fixed hint can come before, between or after the queued lines.
+    let mut lines = support_lines(&seen);
+    lines.retain(|line| line.ends_with("[Reply]"));
+    assert_eq!(lines, ["Found one [Reply]", "Found two [Reply]"]);
+    assert!(!format!("{seen:?}").contains("PRIVATE NOTE"));
+    settled(&clerk).await?;
+
+    // Kill everything the moment the next line shows. Whether its
+    // acknowledgement was stored is open. Nothing may be lost either way.
+    send(&clerk, "Take them at spawn").await?;
+    until(&mut bot, |seen| told(seen, "Take them at spawn")).await?;
+    let mut network = network;
+    let host = network.pid();
+    let before = processes();
+    let owned = tree(&before, host);
+    // Stop supervision first, so that it neither replaces nor records anyone.
+    signal(host, Signal::Stop)?;
+    for process in owned[1..].iter().filter_map(|pid| before.process(*pid)) {
+        process.kill_with(Signal::Kill);
+    }
+    network.0.start_kill()?;
+    network.0.wait().await?;
+    confirm_exit(&owned).await?;
+    drop(bot);
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let clerk = staff_login(&ready, handle, &secret).await?;
+    let mut bot = Bot::connect(ready.public, BotOptions::named("Visitor")).await?;
+    let owner = ready.studio(&password).await?;
+    let watch = owner.with_scope(Scope::Network(ready.network_id));
+    located(&watch, "Visitor").await?;
+    plays(&mut bot).await?;
+    settled(&clerk).await?;
+    let stated = json!({"id": id, "expected_revision": clerk
+        .read::<Value>("support.get", &json!({"id": id, "limit": 1}))
+        .await?
+        .output["ticket"]["revision"]});
+    change(&clerk, "support.close", stated).await?;
+    let history = answer(&mut bot, "support", "Support conversation: closed").await?;
+    assert!(history.contains("Staff: Take them at spawn"), "{history}");
+    assert!(!history.contains("PRIVATE NOTE"), "{history}");
+    answer(
+        &mut bot,
+        "support Thank you",
+        "Your conversation is open again",
+    )
+    .await?;
+    let bodies: Vec<_> = transcript(&clerk).await?.into_iter().map(|m| m.0).collect();
+    assert_eq!(
+        bodies,
+        [
+            "I lost my items",
+            "Which world?",
+            "While you wait",
+            "Found one",
+            "Found two",
+            "Take them at spawn",
+            "Thank you"
+        ]
+    );
+
+    // Erasing the player removes the conversation and every body in it.
+    bot.disconnect().await?;
+    left(&watch, "Visitor").await?;
+    let request = json!({"reference": subject, "reason": "subject_request"});
+    change(&watch, "privacy.erase", request).await?;
+    timeout(WAIT, async {
+        loop {
+            let input = json!({"id": id, "limit": 100});
+            match clerk.read::<Value>("support.get", &input).await {
+                Err(error) if error.code == ErrorCode::NotFound => return anyhow::Ok(()),
+                Err(error) => return Err(error.into()),
+                Ok(_) => sleep(Duration::from_millis(100)).await,
+            }
+        }
+    })
+    .await
+    .context("waiting for the erasure")??;
+    network.shutdown().await
 }
 
 /// The files of a running node are read after the store snapshot. This builds
