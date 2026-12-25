@@ -8,6 +8,7 @@ mod packaging;
 mod studio;
 mod tarball;
 mod tokens;
+mod traces;
 
 use std::{path::Path, process::Command};
 
@@ -50,10 +51,11 @@ fn main() -> Result<()> {
         ["bench", rest @ ..] => bench(root, rest)?,
         ["dist", rest @ ..] => dist::run(root, dist::parse(rest)?)?,
         ["docs"] => docs::build(root)?,
+        ["wasm-traces"] => traces::run(root)?,
         ["tokens"] => tokens::run(&root.join("design"), false)?,
         ["tokens", "--check"] => tokens::run(&root.join("design"), true)?,
         _ => bail!(
-            "usage: cargo xtask <tokens [--check] | ui-gallery | studio | dist [--target TRIPLE] [--out DIR] [--max-glibc X.Y] | docs | bench [options] | --version>"
+            "usage: cargo xtask <tokens [--check] | ui-gallery | studio | dist [--target TRIPLE] [--out DIR] [--max-glibc X.Y] | docs | wasm-traces | bench [options] | --version>"
         ),
     }
     Ok(())

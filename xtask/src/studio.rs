@@ -128,7 +128,7 @@ fn locked_version(lock: &str) -> Result<String> {
     Ok(version.to_owned())
 }
 
-fn bindgen_cli(root: &Path) -> Result<PathBuf> {
+pub(super) fn bindgen_cli(root: &Path) -> Result<PathBuf> {
     let version = locked_version(&fs::read_to_string(root.join("Cargo.lock"))?)?;
     let home = env::home_dir()
         .context("missing home directory")?
