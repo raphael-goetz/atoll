@@ -341,7 +341,8 @@ impl Proxy {
 }
 
 /// Whether waiting cannot help a player who has to leave: a rule refuses every
-/// destination, or a restriction bars the player from one that is open.
+/// destination, or a restriction bars the player from one of them. The others
+/// can still be starting then. An old server is better than no move at all.
 fn lasting(decision: &Decision, barred: bool) -> bool {
     decision.selected.is_none()
         && (barred
