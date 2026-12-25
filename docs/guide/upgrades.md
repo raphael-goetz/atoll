@@ -114,10 +114,25 @@ the target empty again. Every persistent world is rebuilt from its
 checkpoint.
 
 The backup runs while the network does, so the files of the local node can be
-newer than the records of the control plane. The control plane counts: the
-restored node drops what is newer and starts every server again under a new
-generation. A node on another host is not part of the backup. It keeps what it
-saw last and refuses a control plane that went back behind that.
+newer than the records of the control plane. On the first start the node's
+records of its servers follow the control plane. Worlds and other files in the
+`data` folder of a server stay as the backup read them and can be newer. A node
+on another host is not part of the backup. It keeps what it saw last and
+refuses a control plane that went back behind that.
+
+A restored network starts without running servers. `atoll up` starts the lobby again. Other
+servers that ran at the time of the backup usually become `failed`, and nothing
+replaces them by itself. The same holds for a server that had used up its
+restarts. Look for them with `instance.list`, and run `group.reconcile` once
+for each group that has one:
+
+```sh
+atoll ops call instance.list --input '{"network_id":"<network>"}'
+atoll ops call group.reconcile --plan \
+  --input '{"network_id":"<network>","group_id":"<group>"}'
+```
+
+Apply each plan.
 
 Earlier versions could end the start of a restored installation with
 `Local node repeatedly exited` and "inconsistent assignment, identity or
