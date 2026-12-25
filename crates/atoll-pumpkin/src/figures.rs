@@ -505,7 +505,8 @@ impl Inner {
                     }
                     state.shown.insert(key, shown);
                 }
-                // `show` refused such a figure already.
+                // `show` does not build the box, but it refuses every size
+                // and position that would fail here.
                 Err(error) => tracing::warn!(%error, "Figure not shown"),
             }
         }
