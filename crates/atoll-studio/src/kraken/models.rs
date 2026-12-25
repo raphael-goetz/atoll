@@ -259,7 +259,11 @@ pub(super) fn Models() -> Element {
                 Placeholder {}
             }
             if let Some(mob) = &mob {
-                mob::Behavior { mob: mob.mob.clone(), items: mob.items.clone() }
+                // Five columns need the width of the page, not of a grid cell.
+                div { class: "ce-mob-tables",
+                    mob::HitboxTable { mob: mob.mob.clone() }
+                    mob::Behavior { mob: mob.mob.clone(), items: mob.items.clone() }
+                }
             }
             PreviewInGame { clip: timeline.read().clip.clone(),
                 mob: mob.map(|mob| (mob.id, mob.key)), planned, pending }
@@ -380,9 +384,6 @@ fn Workbench(
             }
             TimelineControls { loaded: loaded.clone(), timeline }
             ModelFacts { loaded, triangles: rest }
-            if let Some(mob) = mob {
-                mob::HitboxTable { mob }
-            }
         }
     }
 }

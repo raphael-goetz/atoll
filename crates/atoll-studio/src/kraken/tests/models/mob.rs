@@ -190,6 +190,30 @@ async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior_and_can_be_spaw
     })
     .await;
 
+    // Both tables have the width of the page, outside the grid with the
+    // picture, and the class that lifts the height limit of a table.
+    let workbench = html.find(r#"class="ce-workbench""#).unwrap();
+    let tables = html.find(r#"class="ce-mob-tables""#).unwrap();
+    let after = html.find("Preview in game").unwrap();
+    let depth =
+        |part: &str| part.matches("<div").count() as i64 - part.matches("</div").count() as i64;
+    let start = |at: usize| html[..at].rfind("<div").unwrap();
+    assert_eq!(depth(&html[start(workbench)..start(tables)]), 0);
+    let mut from = tables;
+    for part in [
+        "Hitboxes, in blocks",
+        "Damage",
+        "The offset is from the pivot",
+        "<caption>Behavior",
+    ] {
+        from += html[from..].find(part).unwrap_or_else(|| panic!("{part}"));
+        assert!(from < after, "{part}");
+    }
+    assert!(
+        crate::style::STUDIO_CSS
+            .contains(".ce-mob-tables > .ui-data-scroll { max-block-size:none }")
+    );
+
     // A refusal is shown in the server's own words.
     let ids = [
         atoll_types::GroupId::generate().to_string(),
