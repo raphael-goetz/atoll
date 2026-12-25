@@ -110,8 +110,43 @@ atoll up --data-dir /var/lib/atoll/control-restored
 `--verify-only` decrypts and checks a generation without writing anything.
 Restore refuses a non-empty target, a missing or wrong recovery key, and any
 object or file whose digest does not match; it names each problem and leaves
-the target empty again. Every persistent world is rebuilt from its
+the target empty again. The one exception is `node/dev/cursor.json`: restore
+leaves this file out without checking it, while `--verify-only` still names a
+damaged one. Every persistent world is rebuilt from its
 checkpoint.
+
+The backup runs while the network does, so the files of the local node can be
+newer than the records of the control plane. On the first start the node's
+records of its servers follow the control plane: every ended generation goes,
+with its logs, except those that the control plane lists as started. The copy
+in the backup stays. Worlds and other files in the `data` folder of a server
+stay as the backup read them and can be newer. A node on another host is not
+part of the backup. It keeps what it saw last and refuses a control plane that
+went back behind that.
+
+A restored network starts without running servers. `atoll up` starts the lobby
+again. Other servers that ran at the time of the backup usually become
+`failed`, and nothing replaces them by itself. The same holds for a server
+that had used up its restarts. Look for them with `instance.list`, and run
+`group.reconcile` once for each group that has one:
+
+```sh
+atoll ops call instance.list --input '{"network_id":"<network>"}'
+atoll ops call group.reconcile --plan \
+  --input '{"network_id":"<network>","group_id":"<group>"}'
+```
+
+Apply each plan.
+
+If an earlier version starts the restored folder first, it leaves the file
+`node/dev/restored` in place. The first start of a newer version then removes
+the old generations as described above, and starts no server until those that
+still run have ended.
+
+Earlier versions could end the start of a restored installation with
+`Local node repeatedly exited` and "inconsistent assignment, identity or
+resource reservation". See
+[Troubleshooting](troubleshooting.md#a-restored-installation-does-not-start).
 
 Writes after the newest generation are lost, so the interval bounds the
 recovery point: 15 minutes meets the provisional limit. The automated

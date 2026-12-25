@@ -48,6 +48,8 @@ fn installation(data: &Path) -> Result<Store, Box<dyn std::error::Error>> {
     let instance = data.join("node/dev/instances/ins_fixture/1");
     fs::create_dir_all(&instance)?;
     fs::write(instance.join("launch.json"), b"{}")?;
+    // The node read assignments that the store snapshot does not hold yet.
+    fs::write(data.join("node/dev/cursor.json"), "9000")?;
     fs::create_dir_all(data.join("node/dev/cache"))?;
     fs::write(data.join("node/dev/cache/artifact"), b"rebuildable")?;
     // An open build world that is being saved: its checkpoint is not there.
@@ -94,6 +96,17 @@ fn restore_rebuilds_records_blobs_keys_and_world_checkpoints() -> TestResult {
     assert_eq!(fs::read(world.join("region/r.0.0.mca"))?, vec![3; 9000]);
     assert!(world.join("empty").is_dir());
     assert!(!restored_dir.join("node/dev/cache").exists());
+    // The restored node starts from the store and settles its records once.
+    assert!(!restored_dir.join("node/dev/cursor.json").exists());
+    assert_eq!(
+        fs::read_to_string(restored_dir.join("node/dev/restored"))?,
+        first.id
+    );
+    // The same holds for a backup taken before that node ran.
+    let next = restored.backup(&repo, &options(9_000))?;
+    let last = target.path().join("last");
+    repo.restore(Some(&next.id), &key, &last)?;
+    assert_eq!(fs::read_to_string(last.join("node/dev/restored"))?, next.id);
     assert!(!restored_dir.join("build").exists());
     assert!(
         restored_dir
