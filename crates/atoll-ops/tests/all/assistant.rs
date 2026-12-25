@@ -1702,3 +1702,57 @@ async fn a_warning_of_the_pack_build_is_a_note_and_no_problem() {
         "demo:tall_rig: Scaled geometry to fit item element bounds."
     );
 }
+
+/// The pack check looks at the release the draft was opened on. A review
+/// request takes the current version of an entry that came later.
+#[tokio::test]
+async fn verify_says_when_an_entry_was_released_after_the_draft_was_opened() {
+    let f = Fixture::new();
+    let fake = FakeProvider::start([]).await.unwrap();
+    let user = f.user(&producer());
+    user.configure(local(&fake)).await;
+    let opened = open_draft(&user).await;
+    let draft = &opened["draft_id"];
+    let rig = released_rig(&user).await;
+    let mob = json!({"model":rig,
+        "hitboxes":[{"min":[-0.4,0.0,-0.4],"max":[0.4,1.2,0.4]}],
+        "stats":{"max_health":20.0,"movement_speed":0.25,"attack_damage":3.0}});
+    let input = json!({"draft_id":draft,"expected":opened["edit_version"],"key":"demo:wolf",
+        "schema":builtin::MOB,"version":1,"payload":mob});
+    let added = user.change("kraken.draft.add", input).await.unwrap();
+    let check = json!({"mode":"verify","draft_id":draft});
+    let turn = user.turn(check.clone()).await.unwrap();
+    let findings = turn["verification"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{turn}");
+    assert_eq!(findings[0]["entry"], added["entry_id"]);
+    assert_eq!(findings[0]["field"], "/model");
+    let sentence = findings[0]["message"].as_str().unwrap();
+    for part in [
+        "released after this draft was opened",
+        "A review request uses its current version",
+        "bones and clips were not checked",
+    ] {
+        assert!(sentence.contains(part), "{sentence}");
+    }
+    assert!(!sentence.contains("neither released"), "{sentence}");
+    // It is true: the request goes through and the mob can be released.
+    release(&user, draft).await;
+
+    // A draft that retires the model of a mob cannot be reviewed.
+    let opened = open_draft(&user).await;
+    let draft = &opened["draft_id"];
+    let input = json!({"draft_id":draft,"expected":opened["edit_version"],"id":rig});
+    user.change("kraken.draft.tombstone", input).await.unwrap();
+    let turn = user
+        .turn(json!({"mode":"verify","draft_id":draft}))
+        .await
+        .unwrap();
+    let findings = turn["verification"]["findings"].as_array().unwrap();
+    assert!(!findings.is_empty(), "{turn}");
+    for finding in findings {
+        assert_eq!(finding["entry"], added["entry_id"], "{turn}");
+        assert_eq!(finding["field"], "/model", "{turn}");
+        let sentence = finding["message"].as_str().unwrap();
+        assert!(!sentence.contains("A review request uses"), "{sentence}");
+    }
+}

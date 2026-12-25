@@ -1660,13 +1660,23 @@ async fn verify(
         };
         let origin = entries.values().find_map(|row| {
             let edge = row.dependencies.iter().find(|edge| edge.id == missing)?;
-            Some((row.id, edge.path.clone()))
+            Some((row.id, edge))
         });
-        if let Some((id, field)) = origin {
-            (*entry, *path) = (Some(id), field);
-            *message = format!(
-                "Entry {missing} is neither released in this environment nor part of this draft"
-            );
+        if let Some((id, edge)) = origin {
+            (*entry, *path) = (Some(id), edge.path.clone());
+            // The pack check looks at the release this draft was opened on. A
+            // review request takes the current version of what is not in it.
+            *message = if draft.changes.get(&missing) == Some(&None) {
+                format!("This draft removes entry {missing}, which is still needed here")
+            } else if is_live(&cms, missing, &edge.schema) {
+                format!(
+                    "Entry {missing} was released after this draft was opened, or only in another environment. A review request uses its current version. The pack check could not include it, so bones and clips were not checked"
+                )
+            } else {
+                format!(
+                    "Entry {missing} is neither released in this environment nor part of this draft"
+                )
+            };
         }
     }
     // The entry's key and how a sentence about it starts.
