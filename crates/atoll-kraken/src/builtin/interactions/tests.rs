@@ -818,6 +818,9 @@ fn the_whole_text_of_a_figure_has_a_size_limit() {
     let mut guide = example(GUIDE, 2);
     guide["name"] = text(&hidden);
     assert_eq!(local(&npc, &guide, &all).unwrap_err(), "/name");
+    // Without a place it is never sent. Earlier versions had no limit.
+    guide["placements"] = json!([]);
+    local(&npc, &guide, &all).unwrap();
     // Each line alone is small enough, all of them are not.
     let part = text(&format!("{}x", "<hover:x></hover>".repeat(20)));
     local(&hologram, &sign(vec![part.clone(); 2]), &all).unwrap();

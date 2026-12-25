@@ -388,7 +388,10 @@ impl Npc {
             edges: Vec::new(),
         };
         check.text(&self.name, "/name", LABEL)?;
-        self.caption(viewer)?;
+        // Entries of the first two versions had no such limit.
+        if !self.placements.is_empty() {
+            self.caption(viewer)?;
+        }
         if self.skin.as_ref().is_some_and(|skin| {
             !skin.path.path().ends_with(".png") || skin.path.as_str().len() > 256
         }) {
