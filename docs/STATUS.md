@@ -35,6 +35,9 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   own, signed and without a player's name or text, and a receiver that answers errors was tried eight
   times and then listed as failed under Integrations. That closes step 88.
   [Not tried with Discord itself](#access-and-privacy).
+- **The audit duty reads the content history**. `kraken.history.audit` needs the grant `cms.audit`
+  alone, and the role `duty.audit` holds it. The history shows who did what and when, with digests,
+  and no entry text.
 - **CI runs a fixed Rust version**. Rust 1.101.0 became stable on 24 December. Its Clippy rejects a
   line that 1.100.1 accepts, so the fast checks failed on the push of that day. The workflows run
   1.100.1 now, the version of the merge checks on a developer machine; see
@@ -48,8 +51,9 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   filled in, without a restart; `kraken.consumer.list` named the proxy with the new release as active.
   `atoll up` installs every built-in content type at each start, 20 at the moment, and
   `kraken.schema.install_builtins` had nothing to add. The owner read the last five rows of
-  `kraken.history.audit` in a network session. That operation needs the grant `cms.audit`, which owners
-  and admins hold and which no token, agent or linked in-game character can get. Also new, covered by
+  `kraken.history.audit` in a network session. That operation needs the grant `cms.audit`, which owners,
+  admins and since 25 December the audit duty hold, and which no token, agent or linked in-game
+  character can get. Also new, covered by
   tests and not looked at on a running network: a `Server list` entry and a restore in the server list,
   an environment that takes content as soon as `environment.create` has made it,
   `kraken.environment.list` and `kraken.environment.configure`, and a guarded rollout that ends by itself
