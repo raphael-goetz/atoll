@@ -152,9 +152,9 @@ The earlier `Hub::schedule` API retains its manual halt behavior.
 ## Inspect evidence and collect history
 
 `kraken.history.audit` pages through accepted mutations. It requires
-`cms.audit` in addition to `content.read`. Owners and admins hold both. The
-role `duty.audit` holds `cms.audit` without `content.read`, so give its holder
-a role that reads content as well, for example a custom one with that grant.
+`cms.audit` in addition to `content.read`. Owners, admins and the role
+`duty.audit` hold both. `cms.audit` never passes to a token, an agent or a
+linked character. `content.read` does, as for every role that has it.
 The [portable audit](../../crates/atoll-kraken/src/history.rs) stores network,
 commit sequence, actor, optional delegation, action, hashed target, UTC time,
 reason or plan reference, request correlation, before and after digests,
