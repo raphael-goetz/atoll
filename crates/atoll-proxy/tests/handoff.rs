@@ -301,6 +301,17 @@ impl Drop for Network {
 
 impl Network {
     async fn start() -> Result<Self> {
+        let mut network = Self::entering(ProxyConfig::default().login_timeout_ms).await?;
+        let Self { client, old, .. } = &mut network;
+        client.send(actions::known_packs()?).await?;
+        assert_eq!(old.receive().await?, actions::client_information()?);
+        assert_eq!(old.receive().await?, actions::known_packs()?);
+        old.finish(client).await?;
+        Ok(network)
+    }
+
+    /// Stop before the client answers the first configuration request.
+    async fn entering(login_timeout_ms: u64) -> Result<Self> {
         let listen = (Ipv4Addr::LOCALHOST, 0);
         let edge_listener = TcpListener::bind(listen).await?;
         let address = edge_listener.local_addr()?;
@@ -321,6 +332,7 @@ impl Network {
                 listen: address,
                 online_mode: false,
                 compression_threshold: -1,
+                login_timeout_ms,
                 ..Default::default()
             },
             format!("{:032x}", rand::random::<u128>()),
@@ -353,10 +365,6 @@ impl Network {
         client.send(actions::login_acknowledged()?).await?;
         client.send(actions::client_information()?).await?;
         assert_eq!(client.receive().await?, edge::known_packs()?);
-        client.send(actions::known_packs()?).await?;
-        assert_eq!(old.receive().await?, actions::client_information()?);
-        assert_eq!(old.receive().await?, actions::known_packs()?);
-        old.finish(&mut client).await?;
         Ok(Self {
             client,
             old,
@@ -549,6 +557,98 @@ async fn login_for_a_drained_virtual_host_enters_limbo_without_dialing() -> Resu
             }
             result = join => result,
         }
+    })
+    .await?
+}
+
+/// Collects the log of this test's thread, which also runs the proxy.
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    fn collect(&self) -> tracing::subscriber::DefaultGuard {
+        let log = self.clone();
+        tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(move || log.clone())
+                .finish(),
+        )
+    }
+
+    /// The proxy's only line, which names the cause and nobody.
+    fn ended(&self, cause: &str) {
+        let text = {
+            let bytes = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|line| line.contains("Proxy ends a player's connection"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(lines[0].contains(cause), "{text}");
+        assert!(!text.contains(NAME), "{text}");
+    }
+}
+
+const INTERRUPTED: &str = "The connection to the server was interrupted";
+
+#[tokio::test]
+async fn a_player_whose_session_the_proxy_ends_reads_a_reason_and_the_log_has_the_cause() -> Result
+{
+    let log = Log::default();
+    let _guard = log.collect();
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        // Nobody asked the client to leave the world.
+        network
+            .client
+            .send(switch::configuration_acknowledged()?)
+            .await?;
+        match decode_play(&network.client.receive().await?)? {
+            PlayPacket::Disconnect(reason) => assert!(reason.contains(INTERRUPTED), "{reason}"),
+            other => return Err(format!("{other:?} instead of a reason").into()),
+        }
+        assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
+        log.ended("unexpected configuration acknowledgement");
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_join_that_takes_too_long_ends_with_a_reason() -> Result {
+    let log = Log::default();
+    let _guard = log.collect();
+    timeout(DEADLINE, async {
+        // The client never answers the first configuration request.
+        let mut network = Network::entering(1_500).await?;
+        match decode_config(&network.client.receive().await?)? {
+            ConfigPacket::Disconnect(reason) => assert!(reason.contains(INTERRUPTED), "{reason}"),
+            other => return Err(format!("{other:?} instead of a reason").into()),
+        }
+        assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
+        log.ended("");
+        Ok(())
     })
     .await?
 }
