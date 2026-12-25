@@ -104599,7 +104599,7 @@
     },
     "/v1/operations/menu.actions.approve": {
       "post": {
-        "description": "The operation then runs with only its own grant for every player who can open a menu with an entry that names it, until it is revoked. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute. Without a value that is 30, and 10 for an operation with the grant instance.console, which leaves most of a server's console allowance to staff.",
+        "description": "The operation then runs with only its own grant for every player who can click a menu slot, an NPC, a reply in its dialogue or a hologram that names it, until it is revoked. An approval given before NPCs and holograms could be clicked covers them as well. There is no way yet to allow it to some players only. The built-in roles developer and admin can approve, if they also hold the operation's grant, and a member of staff confirms. Only operations with the grant instance.console or network.scale can be approved, never instance.console.send and never one that needs a confirmation. Each player waits player_wait_seconds between two runs, and all players of the network together get runs_per_minute. Without a value that is 30, and 10 for an operation with the grant instance.console, which leaves most of a server's console allowance to staff.",
         "operationId": "menu.actions.approve",
         "parameters": [
           {
@@ -104722,7 +104722,7 @@
             "session": []
           }
         ],
-        "summary": "Let players start one operation with a menu click",
+        "summary": "Let players start one operation with a click on a menu, NPC or hologram",
         "x-capability": "network.write",
         "x-idempotent": true,
         "x-risk": "write",
@@ -104805,7 +104805,7 @@
             "session": []
           }
         ],
-        "summary": "List the operations that players may start with a menu click",
+        "summary": "List the operations that players may start with a click on a menu, NPC or hologram",
         "x-capability": "network.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -104938,7 +104938,7 @@
             "session": []
           }
         ],
-        "summary": "Stop players from starting an operation with a menu click",
+        "summary": "Stop players from starting an operation with a click on a menu, NPC or hologram",
         "x-capability": "network.write",
         "x-idempotent": true,
         "x-risk": "write",
