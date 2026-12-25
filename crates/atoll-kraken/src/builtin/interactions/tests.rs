@@ -710,6 +710,8 @@ fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
     for field in ["placements", "view_range", "slim", "hidden", "skin"] {
         payload.as_object_mut().unwrap().remove(field);
     }
+    // Only the closing words, which need no right to open a menu.
+    payload["dialogue"].as_array_mut().unwrap().remove(0);
     let npc: Npc = serde_json::from_value(payload.clone())?;
     assert!(npc.placements.is_empty());
 
