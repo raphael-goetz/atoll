@@ -65,10 +65,8 @@ async fn staff_hear_about_messages_and_no_token_answers_a_player() {
         .unwrap();
     });
     let scope = Scope::Network(network);
-    let staff = Client::new(&url)
-        .unwrap()
-        .cookie(&session)
-        .with_scope(scope.clone());
+    let owner = Client::new(&url).unwrap().cookie(&session);
+    let staff = owner.clone().with_scope(scope.clone());
 
     // The event says that something changed, not whose conversation it was.
     let mut inbox = staff.events(atoll_ops::support::LIST, 0).await.unwrap();
@@ -96,7 +94,7 @@ async fn staff_hear_about_messages_and_no_token_answers_a_player() {
             "kind": kind, "label": "test", "scope": scope, "capabilities": grants,
             "expires_at": Timestamp::now().checked_add(Duration::from_secs(300)).unwrap()
         });
-        let issued = change(&staff, "token.create", request).await;
+        let issued = change(&owner, "token.create", request).await;
         issued["token"].as_str().unwrap().to_owned()
     };
 
