@@ -4540,7 +4540,7 @@
           },
           "share_library": {
             "default": false,
-            "description": "Allow draft prompts to list names, hashes and kinds of library files\nfor a remote provider. Off unless set. A local provider always gets\nthe listing.",
+            "description": "Allow item drafts to list names, hashes and kinds of library files for\na remote provider, and mob drafts to name the chosen model. Off unless\nset. A local provider always gets both. The IDs of the items chosen as\ndrops of a mob are sent either way.",
             "type": "boolean"
           }
         },
@@ -5204,7 +5204,7 @@
               },
               {
                 "const": "verify",
-                "description": "Run the checks of a release on a draft and explain what they found.\nAsks no model, spends nothing and never plans a change.",
+                "description": "Build the pack of a draft as a test, run the checks of a review request\non it and explain what they found.\nAsks no model, spends nothing and never plans a change.",
                 "type": "string"
               }
             ]
@@ -5349,7 +5349,7 @@
               },
               {
                 "const": "verify",
-                "description": "Run the checks of a release on a draft and explain what they found.\nAsks no model, spends nothing and never plans a change.",
+                "description": "Build the pack of a draft as a test, run the checks of a review request\non it and explain what they found.\nAsks no model, spends nothing and never plans a change.",
                 "type": "string"
               }
             ]
@@ -5432,6 +5432,39 @@
                 "type": "string"
               }
             ]
+          },
+          "DraftNote": {
+            "description": "Something the pack build adjusted. It does not stop a build or a release.",
+            "properties": {
+              "entry": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/assistant.turn.Output/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Entry the note is about, if it is about one. It may have been released\nbefore this draft."
+              },
+              "key": {
+                "description": "Key of that entry.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "message": {
+                "description": "The note in one sentence that names the entry.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "message",
+              "entry",
+              "key"
+            ],
+            "type": "object"
           },
           "DraftProposal": {
             "additionalProperties": false,
@@ -5747,7 +5780,7 @@
             "type": "object"
           },
           "Verification": {
-            "description": "What the release checks say about a draft.",
+            "description": "What the test build of the pack and the checks of a review request say about\na draft.",
             "properties": {
               "checks": {
                 "description": "Operations that ran.",
@@ -5776,6 +5809,13 @@
               "name": {
                 "description": "Name of that draft.",
                 "type": "string"
+              },
+              "notes": {
+                "description": "Warnings of a pack build that succeeded. They are no problems.",
+                "items": {
+                  "$ref": "#/components/schemas/assistant.turn.Output/$defs/DraftNote"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -5783,7 +5823,8 @@
               "name",
               "edit_version",
               "checks",
-              "findings"
+              "findings",
+              "notes"
             ],
             "type": "object"
           }
@@ -89802,7 +89843,7 @@
     },
     "/v1/operations/assistant.turn": {
       "post": {
-        "description": "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Verify runs the release checks on a draft and returns their findings; it asks no model and changes nothing. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.",
+        "description": "Runs one bounded assistant turn as the caller. Ask answers in text. Draft validates an item, mob or menu proposal against its content type and plans a Kraken draft. Operate plans one mutation the caller may perform. Verify builds the pack of a draft as a test, runs the checks of a review request on it and returns what they found; it asks no model and changes nothing. Plans carry an approval token and are never applied by the assistant. Spends the network's token and cost budget.",
         "operationId": "assistant.turn",
         "parameters": [
           {
