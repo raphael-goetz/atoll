@@ -6,4 +6,5 @@ mod corpus;
 mod feed;
 mod hitbox;
 mod import;
+mod java;
 mod rig;

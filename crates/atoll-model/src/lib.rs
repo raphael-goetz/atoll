@@ -1,4 +1,5 @@
-//! IO-free Blockbench import, item baking and [rig playback](rig) for the server and Studio.
+//! IO-free import of Blockbench projects and Java model JSON, item baking and
+//! [rig playback](rig) for the server and Studio.
 //!
 //! The IR uses Blockbench 5 axes (+X east, +Y up, +Z south), XYZ components,
 //! Euler angles in degrees and 16 model units per block. Pivots are offsets
@@ -32,6 +33,7 @@ mod bake;
 mod geometry;
 mod hierarchy;
 mod input;
+mod java;
 mod report;
 pub mod rig;
 mod texture;
@@ -44,6 +46,7 @@ pub use bake::*;
 pub use geometry::*;
 pub use hierarchy::Bone;
 use input::{array, pointer_token, read};
+pub use java::{JavaModelError, import_java_model};
 pub use report::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

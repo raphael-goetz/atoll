@@ -88,7 +88,10 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
         .unwrap_or_else(|| panic!("missing control {id}"));
     let (name, data): (&str, Box<dyn Any>) = match value {
         Some(value) => (
-            if id.ends_with("-type") || id.ends_with("-kind") {
+            if id.ends_with("-type")
+                || id.ends_with("-kind")
+                || ["ce-appearance", "ce-mob"].contains(&id)
+            {
                 "change"
             } else {
                 "input"

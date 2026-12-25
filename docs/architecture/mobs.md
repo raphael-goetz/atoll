@@ -88,7 +88,8 @@ walk to a place outside the world border.
 A strike is ordinary mob damage with the mob as the attacker. Armor and
 knockback count, and so does the difficulty: no damage on peaceful, less on
 easy and half more on hard. The mob plays
-`animations.walk` while it moves and `animations.idle` otherwise.
+`animations.walk` while it moves and `animations.idle` otherwise. Without a
+`walk` clip it plays `idle` while it moves too.
 
 ## Spawn rules
 
