@@ -754,7 +754,8 @@ impl Play<'_> {
         ) {
             return;
         }
-        tracing::warn!(%error, "Proxy ends a player's connection");
+        let cause = std::error::Error::source(error).map(ToString::to_string);
+        tracing::warn!(%error, cause, "Proxy ends a player's connection");
         let german = self.client.state.locale().starts_with("de_");
         let reason = match error {
             ProxyError::Restricted(reason) => reason.as_str(),

@@ -642,9 +642,16 @@ async fn a_join_that_takes_too_long_ends_with_a_reason() -> Result {
     timeout(DEADLINE, async {
         // The client never answers the first configuration request.
         let mut network = Network::entering(1_500).await?;
-        match decode_config(&network.client.receive().await?)? {
-            ConfigPacket::Disconnect(reason) => assert!(reason.contains(INTERRUPTED), "{reason}"),
-            other => return Err(format!("{other:?} instead of a reason").into()),
+        loop {
+            match decode_config(&network.client.receive().await?)? {
+                // The proxy asks whether the client still follows. It does not.
+                ConfigPacket::Ping(_) => {}
+                ConfigPacket::Disconnect(reason) => {
+                    assert!(reason.contains(INTERRUPTED), "{reason}");
+                    break;
+                }
+                other => return Err(format!("{other:?} instead of a reason").into()),
+            }
         }
         assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
         log.ended("");
