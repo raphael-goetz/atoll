@@ -635,9 +635,12 @@ impl Inner {
         true
     }
 
-    /// Take the answer to a dialogue. It counts once, and only for the screen
-    /// this player was sent last.
-    fn answer(&self, player: PlayerId, reply: &str) {
+    /// Take the answer to a dialogue. It counts once, only for the screen this
+    /// player was sent last, and not from the dead or from spectators. The
+    /// distance counted when the dialogue opened.
+    fn answer(&self, player: &Player, reply: &str) {
+        let able = able(player);
+        let player = PlayerId(player.gameprofile.id);
         let parsed = reply.split_once('/').and_then(|(token, choice)| {
             Some((
                 DialogueToken(Uuid::try_parse(token).ok()?),
@@ -647,7 +650,7 @@ impl Inner {
         let mut state = lock(&self.state);
         let accepted = parsed.and_then(|(token, choice)| {
             let open = state.dialogues.get(&player)?;
-            let valid = open.token == token && choice < open.choices;
+            let valid = able && open.token == token && choice < open.choices;
             valid.then_some((open.figure, token, choice))
         });
         let Some((figure, token, choice)) = accepted else {
@@ -840,7 +843,7 @@ impl EventRwHandler<DialogClickActionEvent> for Hooks {
         if let Some(inner) = self.0.upgrade()
             && let Some(reply) = event.id.strip_prefix(PREFIX)
         {
-            inner.answer(PlayerId(event.player.gameprofile.id), reply);
+            inner.answer(&event.player, reply);
             event.cancelled = true;
         }
         Box::pin(async {})

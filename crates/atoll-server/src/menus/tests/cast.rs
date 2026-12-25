@@ -3,7 +3,10 @@
 use atoll_kraken::builtin::Hologram;
 use atoll_pumpkin::MAX_FIGURES;
 use atoll_types::TemplateId;
-use atoll_wire::figures::{DialogScreen, FigurePacket};
+use atoll_wire::{
+    figures::{DialogScreen, FigurePacket},
+    player::PlayerPacket,
+};
 
 use super::*;
 use crate::menus::cast::Cast;
@@ -338,6 +341,18 @@ fn at(figures: &[(i32, [f64; 3])], z: f64) -> Result<i32> {
     Ok(found.context("no figure there")?.0)
 }
 
+/// Wait until the engine refused this many clicks and replies in all.
+async fn refused(state: &Mutex<State>, count: u64) -> Result<()> {
+    timeout(WAIT, async {
+        while lock(state).cast.stats().refused < count {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(lock(state).cast.stats().refused, count);
+    Ok(())
+}
+
 async fn gone(bot: &mut Bot, entity: i32) -> Result<()> {
     bot.wait_for(
         |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&entity)),
@@ -370,6 +385,58 @@ async fn a_dialogue_goes_on_when_the_same_npc_elsewhere_leaves_the_view() -> Res
     gone(&mut bot, at(&figures, z - 6.)?).await?;
     bot.answer_dialog(&screen.buttons[0].1).await?;
     assert_eq!(dialogue(&mut bot).await?.text, "Step on the plate.");
+    bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spectators_and_the_dead_cannot_reply_in_an_open_dialogue() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = engine(dir.path()).await?;
+    let [x, y, z] = start_point(&engine).await?;
+    let template = TemplateId::generate();
+    let npc = guide("Guide", 32, template, &[[x, y, z + 2.]])?;
+    let npcs = BTreeMap::from([(ContentId::generate(), npc)]);
+    let (cast, events) = Cast::of(&engine, template, npcs, BTreeMap::new())?;
+    let mut state = state(Content::default());
+    state.cast = cast;
+    let commands = start(&engine, state, None, Some(events));
+    let (_, shared) = commands.runtime.as_ref().context("no menu runtime")?;
+
+    let options = BotOptions {
+        auto_respawn: false,
+        ..BotOptions::named("Viewer")
+    };
+    let mut bot = Bot::connect(engine.local_addr(), options).await?;
+    bot.move_to(x, y, z).await?;
+    bot.look(0., 0.).await?;
+    let npc = at(&spawned(&mut bot, 1).await?, z + 2.)?;
+    bot.interact(npc).await?;
+    let screen = dialogue(&mut bot).await?;
+
+    engine
+        .run_console_command("gamemode spectator Viewer")
+        .await?;
+    bot.answer_dialog(&screen.buttons[0].1).await?;
+    refused(shared, 1).await?;
+    // The refusal does not use the screen up.
+    engine
+        .run_console_command("gamemode survival Viewer")
+        .await?;
+    bot.answer_dialog(&screen.buttons[0].1).await?;
+    assert_eq!(dialogue(&mut bot).await?.text, "Step on the plate.");
+
+    bot.interact(npc).await?;
+    let screen = dialogue(&mut bot).await?;
+    engine.run_console_command("kill Viewer").await?;
+    bot.wait_for(
+        |e| matches!(e, BotEvent::Player(PlayerPacket::Health { health, .. }) if *health <= 0.),
+        WAIT,
+    )
+    .await?;
+    bot.answer_dialog(&screen.buttons[0].1).await?;
+    refused(shared, 2).await?;
     bot.disconnect().await?;
     engine.shutdown().await?;
     Ok(())
