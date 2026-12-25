@@ -502,7 +502,14 @@ fn quarters(model: &Loaded, side: &str) -> ([[u8; 4]; 4], f64) {
         target: [0., 0.5, 0.],
         fov: 40.,
     };
-    let triangles = model.triangles(Motion::Rest).unwrap();
+    let mut triangles = model.triangles(Motion::Rest).unwrap();
+    if model.is_java() {
+        // A Java block spans 0 to 16. Look at its center as well.
+        for point in triangles.iter_mut().flat_map(|t| &mut t.positions) {
+            point[0] -= 0.5;
+            point[2] -= 0.5;
+        }
+    }
     let light = shade(
         triangles
             .iter()
@@ -616,28 +623,101 @@ fn a_blockstate_rotation_moves_the_north_side_as_in_game() {
     }
 }
 
+/// The marks of one side as a texture of its own, two by two pixels.
+fn painted(side: usize) -> (atoll_model::AssetHash, super::model::Image) {
+    let rgba = [0, 1, 3, 2].map(|quarter| mark(side, quarter)).concat();
+    let hash = blake3::hash(&rgba).to_hex().as_str().parse().unwrap();
+    let image = super::model::Image {
+        width: 2,
+        height: 2,
+        rgba,
+    };
+    (hash, image)
+}
+
+/// A Java model with one asymmetric texture per side.
+fn java(mut source: Value) -> Loaded {
+    source["textures"] = SIDES
+        .iter()
+        .map(|side| ((*side).to_owned(), json!(format!("demo:block/{side}"))))
+        .collect();
+    let textures = SIDES
+        .iter()
+        .enumerate()
+        .map(|(index, side)| (format!("demo:block/{side}"), painted(index)))
+        .collect();
+    let bytes = serde_json::to_vec(&source).unwrap();
+    Loaded::from_java(&bytes, &std::collections::BTreeMap::new(), &textures).unwrap()
+}
+
 #[test]
-fn a_java_model_json_is_refused_with_the_supported_format() {
-    for source in [
-        r#"{"parent":"minecraft:block/stone"}"#,
-        r##"{"textures":{"all":"demo:block/crate"},"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"north":{"texture":"#all"}}}]}"##,
+fn every_side_of_a_java_model_shows_its_own_texture_upright_and_not_mirrored() {
+    let faces = |change: Value| -> Value {
+        SIDES
+            .iter()
+            .map(|side| {
+                let mut face = change.clone();
+                face["texture"] = json!(format!("#{side}"));
+                ((*side).to_owned(), face)
+            })
+            .collect()
+    };
+    let full = |change: Value| {
+        java(json!({"elements": [{"from": [0, 0, 0], "to": [16, 16, 16], "faces": faces(change)}]}))
+    };
+    let upright = [0, 1, 2, 3];
+    for (model, order) in [
+        (java(json!({"parent": "minecraft:block/cube"})), upright),
+        (full(json!({})), upright),
+        (full(json!({"rotation": 90})), [3, 0, 1, 2]),
+        (full(json!({"rotation": 270})), [1, 2, 3, 0]),
+        (full(json!({"uv": [16, 0, 0, 16]})), [1, 0, 3, 2]),
     ] {
-        let Upload::Rejected(_, rejected) =
-            Upload::from_bytes("crate.json".into(), source.as_bytes())
-        else {
-            panic!("the preview has no reader for {source}");
-        };
-        assert!(
-            rejected.summary.contains("Java model JSON")
-                && rejected.summary.contains("Blockbench projects (.bbmodel)"),
-            "{}",
-            rejected.summary
-        );
+        for side in SIDES {
+            expect(&model, side, order);
+        }
     }
 }
 
 #[test]
-fn the_block_preview_offers_its_variants_and_names_the_formats() {
+fn a_java_model_without_its_textures_is_drawn_and_says_so() {
+    let source = br#"{"parent":"block/cube_all","textures":{"all":"minecraft:block/stone"}}"#;
+    let none = std::collections::BTreeMap::new();
+    let model = Loaded::from_java(source, &none, &std::collections::BTreeMap::new()).unwrap();
+    let triangles = model.triangles(Motion::Rest).unwrap();
+    assert_eq!(super::summary(&triangles), "12 triangles · 0 textured");
+    let rows = super::facts::facts(&model, &triangles);
+    let row = |label: &str| &rows.iter().find(|(name, _)| name == label).unwrap().1;
+    assert_eq!(
+        row("Width × height × depth"),
+        "16 × 16 × 16 pixels (1 × 1 × 1 blocks)"
+    );
+    assert_eq!(row("Parts"), "1 element, 0 bones");
+    assert_eq!(
+        row("Texture minecraft:block/stone"),
+        "Not in the asset library. Drawn as a checkerboard"
+    );
+    assert!(row("Problems found").contains("The asset library has no such texture"));
+}
+
+#[test]
+fn an_unknown_parent_is_named_in_the_refusal() {
+    let source = br#"{"parent":"minecraft:item/generated","textures":{"layer0":"demo:item/a"}}"#;
+    let none = std::collections::BTreeMap::new();
+    let rejected =
+        Loaded::from_java(source, &none, &std::collections::BTreeMap::new()).unwrap_err();
+    assert!(
+        rejected
+            .summary
+            .contains("The parent minecraft:item/generated is not supported"),
+        "{}",
+        rejected.summary
+    );
+    assert!(rejected.summary.contains("cube_all"));
+}
+
+#[test]
+fn the_block_preview_offers_its_variants_and_warns_about_a_blockbench_project() {
     let hash = "ab".repeat(32);
     let render = |path: &str| {
         let payload = json!({
@@ -654,12 +734,125 @@ fn the_block_preview_offers_its_variants_and_names_the_formats() {
         "Default",
         "lit=on",
         "lit=off",
-        "The server can use it.",
+        ".bbmodel,.json",
     ] {
         assert!(html.contains(part), "missing {part}");
     }
     assert!(!html.contains("cannot be built into a pack"));
     assert!(render("demo:models/crate.bbmodel").contains("cannot be built into a pack"));
+}
+
+/// A block of the library, as its editor shows it: one texture bound in the
+/// definition, one found by its name.
+#[tokio::test]
+async fn a_block_with_a_java_model_is_previewed_from_the_library() {
+    use crate::{
+        library::{Source, send},
+        route_tests::{change, interact, serve_raw, settle},
+    };
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = atoll_store::Store::open(dir.path()).unwrap();
+    let limits = atoll_api::Limits {
+        requests_per_minute: 5000,
+        ..Default::default()
+    };
+    let (base, server, _, _) = serve_raw(&store, limits).await;
+    let network = change(
+        &base,
+        "network.create",
+        json!({"name":"blocks","budget":{"cpu_millis":1000,"memory_mib":1024}}),
+    )
+    .await;
+    let n: atoll_types::NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    let staff = base.clone().with_scope(atoll_types::Scope::Network(n));
+    change(&staff, "kraken.schema.install_packs", json!({})).await;
+    let register = async |file: &str, bytes: Vec<u8>, path: &str, used_as: &str| {
+        let size = bytes.len() as u64;
+        let source = Source::Bytes(Rc::new(bytes));
+        let receipt = send(&staff, "asset", file, size, &source, |_| {})
+            .await
+            .unwrap();
+        let input = json!({"upload":receipt["upload"],"path":path,"used_as":used_as});
+        let asset = change(&staff, "asset.register", input).await;
+        json!({"path":asset["path"],"hash":asset["hash"]})
+    };
+    let side = register(
+        "side.png",
+        png(16, 16, RED),
+        "demo:textures/block/side.png",
+        "block_texture",
+    )
+    .await;
+    register(
+        "end.png",
+        png(32, 32, RED),
+        "demo:textures/block/end.png",
+        "block_texture",
+    )
+    .await;
+    let model = br#"{"parent":"minecraft:block/cube_column","textures":{"side":"demo:block/none","end":"demo:block/end"}}"#;
+    let model = register(
+        "pillar.json",
+        model.to_vec(),
+        "demo:models/pillar.json",
+        "model",
+    )
+    .await;
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Pillar"}),
+    )
+    .await["draft_id"]
+        .clone();
+    let entry = change(
+        &staff,
+        "kraken.draft.add",
+        json!({"draft_id":draft,"expected":0,"key":"demo:pillar","schema":"atoll.block","version":1,
+            "payload":{"model":model,"textures":{"side":side},"carrier":"note_block",
+                "collision":"full","hardness":1.0,"properties":{"lit":["off","on"]},
+                "variants":[{"when":{"lit":"off"}},{"when":{"lit":"on"},"rotation":{"y":90}}]}}),
+    )
+    .await["entry_id"]
+        .clone();
+    let page = crate::Route::Kraken {
+        network: Some(n.to_string()),
+        environment: None,
+        screen: Some("entry".into()),
+        schema: Some("atoll.block".into()),
+        version: Some("1".into()),
+        entry: entry.as_str().map(str::to_owned),
+        draft: draft.as_str().map(str::to_owned),
+    }
+    .to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&page));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(base.clone());
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the text table", |html| {
+        html.contains("Texture demo:block/side")
+    })
+    .await;
+    for part in [
+        "<td>16 × 16 pixels</td>",
+        "Texture demo:block/end",
+        "<td>32 × 32 pixels</td>",
+        "12 triangles · 12 textured",
+        "Default · turned 0° around X and 0° around Y",
+        "Matches model.hash in this definition",
+    ] {
+        assert!(html.contains(part), "missing {part}");
+    }
+    interact(&mut dom, "ce-appearance", Some("2"));
+    settle(&mut dom, "the turned variant", |html| {
+        html.contains("lit=on · turned 0° around X and 90° around Y")
+    })
+    .await;
+    server.abort();
 }
 
 #[test]

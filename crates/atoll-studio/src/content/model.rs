@@ -1,11 +1,13 @@
 //! Browser-side model loading. The same importer, baker and rig graph as the
-//! pack compiler and the server turn a `.bbmodel` into triangles in blocks.
+//! pack compiler and the server turn a `.bbmodel` or a Java model JSON into
+//! triangles in blocks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_model::{
-    AssetHash, BakeProfile, BakedRig, Direction, ElementRotation, ImportedModel, Model,
-    TextureSource, bake, import_bbmodel,
+    AssetHash, BakeProfile, BakedRig, DiagnosticCode, Direction, ElementRotation, ImportError,
+    ImportedModel, JavaModelError, Model, Resolution, TextureSource, bake, import_bbmodel,
+    import_java_model,
     rig::{Affine, LocalPose, Motion, Rig, Sampler},
 };
 
@@ -80,6 +82,49 @@ fn code_message(code: atoll_model::DiagnosticCode) -> &'static str {
     }
 }
 
+fn rejected(error: &ImportError, bytes: &[u8]) -> Rejected {
+    Rejected {
+        summary: error.describe(bytes),
+        findings: match error {
+            ImportError::Unsupported(report) => report
+                .diagnostics
+                .iter()
+                .map(|d| Finding {
+                    severity: "error",
+                    path: d.path.clone(),
+                    message: code_message(d.code).into(),
+                })
+                .collect(),
+            ImportError::Invalid { path, reason } => vec![Finding {
+                severity: "error",
+                path: path.clone(),
+                message: capitalize(reason),
+            }],
+            ImportError::Json { .. } => Vec::new(),
+        },
+    }
+}
+
+fn java_rejected(error: &JavaModelError, bytes: &[u8]) -> Rejected {
+    match error {
+        JavaModelError::Invalid(error) => rejected(error, bytes),
+        JavaModelError::Parent(_) => Rejected {
+            summary: format!("{error}."),
+            findings: Vec::new(),
+        },
+    }
+}
+
+/// Resource names of the textures that a Java model draws.
+pub(crate) fn java_textures(
+    bytes: &[u8],
+    bound: &BTreeMap<String, String>,
+) -> Result<BTreeSet<String>, Rejected> {
+    let import =
+        import_java_model(bytes, bound, |_| None).map_err(|error| java_rejected(&error, bytes))?;
+    Ok(import.model.textures.into_iter().map(|t| t.name).collect())
+}
+
 impl Loaded {
     /// Import, bake for the pinned target and build the rig graph.
     pub(crate) fn from_bbmodel(bytes: &[u8]) -> Result<Self, Rejected> {
@@ -98,27 +143,53 @@ impl Loaded {
             // Studio holds no external asset map for a local upload.
             TextureSource::Path(_) => None,
         })
-        .map_err(|error| Rejected {
-            summary: error.describe(bytes),
-            findings: match &error {
-                atoll_model::ImportError::Unsupported(report) => report
-                    .diagnostics
-                    .iter()
-                    .map(|d| Finding {
-                        severity: "error",
-                        path: d.path.clone(),
-                        message: code_message(d.code).into(),
-                    })
-                    .collect(),
-                atoll_model::ImportError::Invalid { path, reason } => vec![Finding {
-                    severity: "error",
-                    path: path.clone(),
-                    message: capitalize(reason),
-                }],
-                atoll_model::ImportError::Json { .. } => Vec::new(),
-            },
-        })?;
-        let baked = bake(&import.model, BakeProfile::Java26_4_1).map_err(|error| {
+        .map_err(|error| rejected(&error, bytes))?;
+        let drawn = import.model.clone();
+        Self::finish(bytes, import, &drawn, images, hashes)
+    }
+
+    /// Import a Java model JSON with the textures found for its resources.
+    /// `bound` replaces its texture variables, see [`import_java_model`].
+    pub(crate) fn from_java(
+        bytes: &[u8],
+        bound: &BTreeMap<String, String>,
+        textures: &BTreeMap<String, (AssetHash, Image)>,
+    ) -> Result<Self, Rejected> {
+        let mut images = Vec::new();
+        let mut hashes = BTreeMap::new();
+        let import = import_java_model(bytes, bound, |name| {
+            let (hash, image) = textures.get(name)?;
+            hashes.entry(hash.clone()).or_insert_with(|| {
+                images.push(image.clone());
+                images.len() - 1
+            });
+            let size = Resolution {
+                width: image.width,
+                height: image.height,
+            };
+            Some((hash.clone(), size))
+        })
+        .map_err(|error| java_rejected(&error, bytes))?;
+        // The baker needs an address for every texture. One without an image
+        // is drawn as a checkerboard.
+        let mut drawn = import.model.clone();
+        for texture in &mut drawn.textures {
+            if texture.hash.is_none() {
+                let name = blake3::hash(texture.name.as_bytes());
+                texture.hash = name.to_hex().as_str().parse().ok();
+            }
+        }
+        Self::finish(bytes, import, &drawn, images, hashes)
+    }
+
+    fn finish(
+        bytes: &[u8],
+        import: ImportedModel,
+        drawn: &Model,
+        images: Vec<Image>,
+        hashes: BTreeMap<AssetHash, usize>,
+    ) -> Result<Self, Rejected> {
+        let baked = bake(drawn, BakeProfile::Java26_4_1).map_err(|error| {
             let path = match &error {
                 atoll_model::BakeError::Invalid { path, .. }
                 | atoll_model::BakeError::MissingTexture { path } => path.clone(),
@@ -158,12 +229,22 @@ impl Loaded {
         &self.import.model
     }
 
+    /// Whether the source was a Java model JSON.
+    pub(crate) fn is_java(&self) -> bool {
+        self.model().meta.format_version == "java"
+    }
+
     /// Non-fatal import and bake findings, in source order.
     pub(crate) fn findings(&self) -> Vec<Finding> {
+        let java = self.is_java();
         let import = self.import.report.diagnostics.iter().map(|d| Finding {
             severity: "warning",
             path: d.path.clone(),
-            message: code_message(d.code).into(),
+            message: if java && d.code == DiagnosticCode::MissingTexture {
+                "The asset library has no such texture, so it is drawn as a checkerboard. The game's own textures are never in the library.".into()
+            } else {
+                code_message(d.code).into()
+            },
         });
         let bake = self.baked.diagnostics.iter().map(|d| Finding {
             severity: "info",
@@ -227,7 +308,7 @@ fn capitalize(reason: &str) -> String {
     }
 }
 
-fn decode_png(bytes: &[u8]) -> Option<Image> {
+pub(crate) fn decode_png(bytes: &[u8]) -> Option<Image> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;

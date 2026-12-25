@@ -5,6 +5,7 @@
 mod block;
 pub(crate) mod facts;
 pub(crate) mod give;
+mod java;
 pub(crate) mod model;
 pub(crate) mod raster;
 pub(crate) mod rig;
@@ -169,46 +170,43 @@ impl Upload {
     pub(crate) fn from_bytes(name: String, bytes: &[u8]) -> Self {
         match Loaded::from_bbmodel(bytes) {
             Ok(loaded) => Self::Loaded(name, Shared::new(loaded)),
-            Err(_) if java_model(bytes) => Self::Rejected(
-                name,
-                model::Rejected {
-                    summary: format!("This is a Java model JSON. {FORMAT}"),
-                    findings: Vec::new(),
-                },
-            ),
             Err(rejected) => Self::Rejected(name, rejected),
         }
     }
 }
 
-/// The one format the preview reads.
-const FORMAT: &str = "The 3D preview reads Blockbench projects (.bbmodel) only. Choose the project that the JSON was exported from.";
-
-/// Whether a refused file is a Java block or item model.
-fn java_model(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(bytes).is_ok_and(|value| {
-        value.get("meta").is_none()
-            && ["parent", "elements", "textures"]
-                .iter()
-                .any(|field| value.get(field).is_some())
-    })
-}
-
-/// A `.bbmodel` picker that imports the chosen file in the browser.
+/// A model picker that imports the chosen file in the browser: a `.bbmodel`,
+/// and with `java` also a Java model JSON whose variables these textures bind.
 #[component]
-pub(crate) fn ModelPicker(id: String, label: String, upload: Signal<Upload>) -> Element {
+pub(crate) fn ModelPicker(
+    id: String,
+    label: String,
+    upload: Signal<Upload>,
+    #[props(!optional, default)] java: Option<java::Bound>,
+) -> Element {
     let mut upload = upload;
+    let session = try_use_context::<crate::workspace::Session>();
+    let accept = if java.is_some() {
+        ".bbmodel,.json"
+    } else {
+        ".bbmodel"
+    };
     rsx! {
         div { class: "ce-picker",
-        FileDropzone { id, label, accept: ".bbmodel,.json", max_bytes: MAX_MODEL_BYTES,
+        FileDropzone { id, label, accept, max_bytes: MAX_MODEL_BYTES,
             hint: "Checked in this browser. Store it in the asset library to use it in content.",
             files: upload.read().entry(),
             on_remove: move |_| upload.set(Upload::Empty),
             on_choose: move |files: Vec<ChosenFile>| {
                 let Some(file) = files.into_iter().next() else { return };
                 upload.set(Upload::Reading(file.name.clone(), file.size));
+                let java = java.clone();
                 spawn(async move {
                     let next = match read_file(&file).await {
+                        Ok(bytes) if let Some(bound) = &java && java::is_model(&bytes) => {
+                            let client = session.map(|session| (session.client)());
+                            java::load(client.as_ref(), file.name.clone(), &bytes, bound).await
+                        }
                         Ok(bytes) => Upload::from_bytes(file.name.clone(), &bytes),
                         Err(summary) => Upload::Rejected(file.name.clone(), model::Rejected { summary, findings: Vec::new() }),
                     };
@@ -274,14 +272,19 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
     let path = look.model["path"].as_str().unwrap_or_default().to_owned();
     // Load the bound library asset from the host, under the session's scope.
     let session = try_use_context::<crate::workspace::Session>();
-    let binding = (expected.clone(), path.clone());
+    let textures = java::bound(&payload);
+    let binding = (expected.clone(), path.clone(), textures.clone());
     let bound = use_resource(use_reactive!(|binding| async move {
-        let (hash, path) = binding;
+        let (hash, path, textures) = binding;
         let session = session?;
-        if hash.len() != 64 || !path.ends_with(".bbmodel") {
+        if hash.len() != 64 {
             return None;
         }
-        Some(match (session.client)().asset_bytes(&hash).await {
+        let client = (session.client)();
+        Some(match client.asset_bytes(&hash).await {
+            Ok(bytes) if java::is_model(&bytes) => {
+                java::load(Some(&client), path, &bytes, &textures).await
+            }
             Ok(bytes) => Upload::from_bytes(path, &bytes),
             Err(error) => Upload::Rejected(
                 path,
@@ -315,7 +318,6 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
     if schema == "atoll.block" {
         legend.push(look.describe());
     }
-    let java = expected.len() == 64 && !path.ends_with(".bbmodel");
     let noun = match schema.as_str() {
         "atoll.item" => "item",
         "atoll.block" => "block",
@@ -332,14 +334,13 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                 p { id: "ce-base-look", class: "ui-field-help", role: "note", "{text}" }
             }
             p { class: "ui-field-help",
-                if java { "{path} is a Java model JSON. The server can use it. {FORMAT}" }
-                else if path.is_empty() { "Choose the {noun}'s .bbmodel to preview it." }
+                if path.is_empty() { "Choose the {noun}'s model, a Blockbench project (.bbmodel) or a Java model (.json), to preview it." }
                 else if expected.len() == 64 { "Previewing {path} from the asset library. Choose a local file to compare." }
-                else { "Choose {path} to preview it. Embedded textures are drawn as in game." }
+                else { "Choose {path} to preview it. Its textures are drawn as in game." }
             }
             if schema == "atoll.block" && path.ends_with(".bbmodel") {
                 Banner { tone: AlertTone::Warning, title: "This block cannot be built into a pack",
-                    body: "The pack of a block needs a Java block model (.json). Export one from Blockbench and bind it under Model. Choose the .bbmodel here only to see it in 3D." }
+                    body: "The pack of a block needs a Java block model (.json). Export one from Blockbench and choose it under Model." }
             }
             if looks.len() > 1 {
                 Select { id: "ce-appearance", label: "Appearance", value: index.to_string(),
@@ -347,14 +348,14 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                     options: looks.iter().enumerate().map(|(i, look)| Choice::new(i.to_string(), look.label.clone())).collect::<Vec<_>>(),
                     on_select: move |value: String| appearance.set(value.parse().unwrap_or_default()) }
             }
-            ModelPicker { id: "ce-model-file", label: "Preview model", upload }
+            ModelPicker { id: "ce-model-file", label: "Preview model", upload, java: Some(textures) }
             match (&state, geometry) {
                 (Upload::Loaded(_, _), Some((loaded, triangles))) => rsx! {
                     viewport::Viewport { key: "{loaded.0.digest}", id: "ce-viewport", label: "Preview of the {noun} model",
                         framing: raster::Camera::framing(&triangles.0), triangles: triangles.clone(), images: Shared(Rc::new(loaded.0.images.clone())),
                         lines: Shared::new(guides.clone()), legend: legend.clone() }
                     facts::ModelFacts { loaded: loaded.clone(), triangles }
-                    if !expected.is_empty() && !java {
+                    if !expected.is_empty() {
                         if loaded.0.digest == expected {
                             StatusPill { status: Status::Healthy, label: "Matches model.hash in this definition" }
                         } else {

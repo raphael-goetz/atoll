@@ -73,6 +73,9 @@ pub(crate) fn facts(loaded: &Loaded, triangles: &[Triangle]) -> Vec<(String, Str
             &texture.name
         };
         let value = match (&texture.hash, &texture.size) {
+            (None, _) if loaded.is_java() => {
+                "Not in the asset library. Drawn as a checkerboard".to_owned()
+            }
             (None, _) => "Missing. Embed it in the project".to_owned(),
             (Some(_), Some(size)) => format!("{} × {} pixels", size.width, size.height),
             (Some(_), None) => "Size unknown".to_owned(),
