@@ -519,8 +519,17 @@ a **Cancel** button. A cancelled turn returns no proposal and no plan, so
 nothing can be staged from it. If the provider had the request already, its
 reservation stays charged and counts under `uncertain_micros`, the same rule
 as for moderation assist. This also applies when the connection of the caller
-breaks. Cancelling while Studio stages an entry drops that plan; the draft
+breaks; such a turn has no audit row of its own, but its nested calls have.
+Cancelling while Studio stages an entry drops that plan; the draft
 that was opened before stays empty.
+
+Some traces of a cancelled turn stay for a while. A turn that was cancelled
+while it prepared a plan deletes that plan. If the connection breaks at that
+moment, or the answer was already on its way to the browser, the plan stays
+until it expires, at most five minutes. A protected plan is then still in the
+reviewers' list, but nobody can apply it without its token. The test build of
+a cancelled check runs to its end, and until then the next check answers
+"Another pack is compiling. Retry when it finishes."
 
 Tern issues every plan through the registry on the `assistant` agent
 surface, exactly like MCP. Each plan returns a single-use `approval_token`
