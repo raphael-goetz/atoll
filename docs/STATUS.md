@@ -7,6 +7,15 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 25 December
 
+- **A restored installation starts when its node was ahead of the database (97)**. A backup copies the
+  database first and reads the node's files after it. A server that changed its phase in between left
+  the node ahead of the control plane, and the restored node refused every start with "inconsistent
+  assignment, identity or resource reservation". `atoll restore` now leaves the node's cursor out and
+  marks the folder; on its first start the node matches its records of servers with the control plane
+  once, before it starts anything. Worlds and other files in a server's `data` folder are not touched.
+  Backups that exist already restore the same way. On a developer machine the restore drill failed in
+  ten of ten runs alone before the change and passed in 15 of 15 after it.
+  [What stays to do by hand](#data-loss-and-recovery).
 - **NPCs, holograms and dialogues (49)**. A release places non-player characters with a skin from its
   own pack and floating text in lobbies and match maps. A click opens a dialogue on the client's own
   dialog screen, in the player's language; a reply can lead on, open a menu, send a game event, move
@@ -478,11 +487,15 @@ the problem.
   `backup.prune`. Retention and erasure expiry do not run while backups fail or are disabled. If the
   host's clock was ahead once, scheduled backups wait until that time is reached; run `backup.create`
   once to bring the schedule back. A fix is written and not merged yet.
-- **A restored installation sometimes does not start (97).** In the restore drill of the test suite
-  the node of the restored installation refused every start with "inconsistent assignment, identity or
-  resource reservation", and `atoll up` gave up. On 25 December that happened in four of eight runs on
-  a developer machine, twice when the test ran alone. The cause is not confirmed, and what an operator
-  can do in that state is not worked out. Keep the backup repository and the failed data folder.
+- **After a restore only the lobby is sure to come back (97).** Servers of other groups that ran at the
+  time of the backup usually become `failed`, and nothing replaces a failed generation by itself: look
+  for them with `instance.list` and run `group.reconcile` once for each such group, as the
+  [upgrade guide](guide/upgrades.md#restore) shows. Logs of servers that had ended are not in the
+  restored folder; the backup keeps them. A node on another host is not part of a backup and refuses a
+  control plane that went back behind what it saw. A restore of a network with more groups than the
+  lobby has not been tried; the guide's text for it comes from reading the code. An installation that
+  an earlier version restored and that does not start:
+  [Troubleshooting](guide/troubleshooting.md#a-restored-installation-does-not-start).
 - **A restore can bring erased data back.** Nothing replays a privacy erasure on a generation from before
   it. Repeat such erasures by hand before you open the restored network.
 - **The packaged systemd service cannot write to the backup folder of the guide.** The units allow writes
@@ -550,6 +563,12 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Restore, smaller follow-ups from its reviews: one heartbeat of the node before its first reports
+  would let the control plane replace the servers of every group by itself. While a restored folder is
+  still matched, a server that ends is recorded as lost whatever its own reason was, and the node logs
+  nothing while the match waits for a server that still runs. No test asserts that a server's `data`
+  folder survives the match; by reading it does. The removals are not synced to disk before the mark
+  goes, so after a power loss at that moment the folder has to be restored again.
 - Rust 1.101: CI stays on 1.100.1 until one change raises it. The Clippy of 1.101.0 reports at least
   `unnecessary_lazy_evaluations` in `crates/atoll-ui/src/shell/header.rs`; the engine checks passed on
   it. A developer machine that updates its stable toolchain sees such findings before CI does.
