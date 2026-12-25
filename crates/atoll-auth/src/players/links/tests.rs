@@ -666,6 +666,30 @@ async fn a_linked_character_gets_the_accounts_grants_without_a_staff_session() {
 }
 
 #[tokio::test]
+async fn an_auditors_character_reads_neither_content_nor_history() {
+    let f = Fixture::new().await;
+    let id = f.link();
+    let network = f.game.subject().network;
+    f.change(id, |account| {
+        account.assignments = vec![crate::Assignment {
+            role: "duty.audit".into(),
+            scope: Some(Scope::Network(network)),
+        }];
+    });
+    let auditor = f.in_game().unwrap();
+    for grant in [
+        "content.read",
+        "cms.audit",
+        "audit.read",
+        atoll_ops::build::MAPS_AUDIT,
+        "content.write",
+        "cms.write",
+    ] {
+        assert!(!auditor.allows(grant), "{grant}");
+    }
+}
+
+#[tokio::test]
 async fn an_issued_character_principal_ends_with_its_link_role_or_account() {
     let f = Fixture::new().await;
     let id = f.link();

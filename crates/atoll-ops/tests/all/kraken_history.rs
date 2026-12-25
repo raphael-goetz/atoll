@@ -250,6 +250,26 @@ async fn delegated_audit_and_confirmed_collection_use_the_authenticated_scope() 
     assert_eq!(log["items"][0], json!(evidence));
     assert!(!log.to_string().contains("private draft text"));
 
+    // The audit grant alone opens this log and nothing else.
+    let mut auditor = Principal::new(f.account.to_string(), ["cms.audit"]).authenticated(
+        PrincipalKind::Staff,
+        TokenId::generate(),
+        Host,
+    );
+    auditor.scope = format!("network:{}", f.network);
+    let auditor = Context::new(auditor).with_service(WriteServices::new(f.store.clone(), Host));
+    let same = f
+        .read(&auditor, "kraken.history.audit", json!({"limit":1}))
+        .await?;
+    assert_eq!(same, log);
+    for (action, input) in [
+        ("kraken.draft.list", json!({"environment":"dev"})),
+        ("kraken.release.history", json!({"environment":"dev"})),
+    ] {
+        let error = f.read(&auditor, action, input).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden, "{action}");
+    }
+
     let policy = json!({"keep_releases":1,"keep_revisions":1});
     let inspected = f
         .read(&staff, "kraken.retention.plan", json!({"policy":policy}))

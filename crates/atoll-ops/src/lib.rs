@@ -39,6 +39,7 @@ mod mutation;
 mod octopus;
 mod packs;
 pub(crate) mod plans;
+mod player_console;
 mod previews;
 pub mod privacy;
 mod sanctions;
