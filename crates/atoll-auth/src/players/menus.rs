@@ -8,7 +8,8 @@
 //! | `menu.actions.approve` | `network.write` and the operation's own grant | Staff, confirmed |
 //! | `menu.actions.revoke` | `network.write` | Staff, confirmed |
 //!
-//! A click names a slot. The action comes from the immutable release that the
+//! A click names a slot of a menu, or an NPC, a reply in its dialogue or a
+//! hologram. The action comes from the immutable release that the
 //! server's assignment pins, so a server cannot invent one. Clicks live in
 //! memory only: they are worthless after ten seconds, and a click from before
 //! this process started is refused, so a restart cannot run one twice.
@@ -843,7 +844,7 @@ pub enum Bound {
     Instance,
     /// That server's process lifetime.
     Generation,
-    /// The release that holds the menu.
+    /// The release that holds the menu, NPC or hologram.
     Release,
 }
 
