@@ -517,6 +517,11 @@ built. A point leaves this list once it has been seen working on a running netwo
   alone. In `crates/atoll/tests/up.rs` they are the restore drill, the bundled lobby's pack offer and
   the staff member who spectates across servers; the others are the server lease test of `atoll-node`
   and the `queue` scenario of `managed_games` in `atoll-server`.
+- A test of the staff console failed once in CI (25 December): a staff character that left during a
+  spectate and joined again at once was refused with "Access denied". The test waits until the game
+  servers have dropped the character, not until the proxy has. It passed eight of eight times alone
+  on a developer machine. Whether a player who reconnects within the same moment can see that refusal
+  is not checked yet.
 - Custom items: a refused use on an entity also stops the entity's own answer. A player who holds an
   item that is cooling down or not permitted cannot mount a horse or trade with a villager until they
   hold something else.
