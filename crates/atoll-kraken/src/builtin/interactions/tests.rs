@@ -716,6 +716,7 @@ fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
     for version in 1..=NPC_VERSION {
         let mut schema = schema(&catalog, NPC);
         schema.version = version;
+        schema.migrations.retain(|from, _| *from < version);
         cms.register_schema(schema)?;
         let key = format!("hub:guide_{version}").parse()?;
         cms.create(key, NPC, version, payload.clone())?;
