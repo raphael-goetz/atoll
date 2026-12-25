@@ -14,15 +14,14 @@ explorer. Below the fields, the editor shows:
   `Furniture::analyze` in `crates/atoll-content`) in the browser on every edit.
   Each finding appears next to the field its JSON Pointer names and in the
   list beside the form. A draft with errors cannot be saved.
-- **A live 3D preview.** Choose the definition's `.bbmodel` under
-  **Preview model**. The browser imports it with `atoll-model`, bakes it for
-  the pinned Java target and draws the result with embedded textures. The
-  file stays in the browser. Studio compares its BLAKE3 digest with
-  `model.hash` and says whether they match. For furniture, the preview
+- **A live 3D preview.** It loads the model that the entry binds from the
+  asset library. Choose a local file under **Preview model** to compare: it
+  stays in the browser, and Studio says whether its BLAKE3 digest matches
+  `model.hash`. The browser imports the file with `atoll-model`, bakes it for
+  the pinned Java target and draws the result with its textures. For furniture, the preview
   applies the display transform and draws collision boxes, interaction
   boxes and seats as labelled guides, updating as you edit them. A one-block
   floor grid gives scale.
-
 - **Block variants.** For a block with variants, **Appearance** selects the
   default or one variant. The preview uses that variant's model, or the
   default one, and turns it by its rotation as the blockstate does: X first,
@@ -37,18 +36,30 @@ explorer. Below the fields, the editor shows:
   reason and its place in the file instead.
 - **Give it to a player** (items and blocks), described below.
 
-The preview reads Blockbench projects (`.bbmodel`) only. It refuses a Java
-model JSON and names the supported format. The format for the server is a
-separate question:
+The preview and the pack take these model files:
 
-| Content | `.bbmodel` | Java model `.json` |
+| Content | Blockbench project `.bbmodel` | Java model `.json` |
 |---|---|---|
-| Item | Preview and pack | Pack only |
-| Block | Preview only | Pack only |
+| Item | Preview and pack | Preview and pack |
+| Block | Preview only | Preview and pack |
 
-For a block, bind the exported `.json` under **Model** and choose the project
-under **Preview model** to see it. The pack compiler refuses a `.bbmodel` as
-the model of a block, so the editor warns about it.
+The pack compiler refuses a `.bbmodel` as the model of a block, and the editor
+warns about it. Export the Java block model from Blockbench and bind that.
+
+A Java model names its textures instead of containing them. The preview takes
+them from the entry's **Textures** field first and then from the asset library,
+by the rule of the pack compiler: `demo:block/crate` is the file
+`demo:textures/block/crate.png`. A texture that the library does not have is
+drawn as a checkerboard and named under the picture. The game's own textures
+(`minecraft:`) are never in the library.
+
+The importer (`crates/atoll-model/src/java.rs`) reads a model with its own
+`elements`, or one of these full cubes as `parent`: `block/cube`, `cube_all`,
+`cube_column`, `cube_bottom_top`, `cube_top`, `orientable`,
+`orientable_with_bottom` and `orientable_vertical`. It knows no other parent,
+neither of the game (such as `item/generated` or stairs) nor from your library.
+The preview then refuses the model and names the parent. Such a model can still
+be published. Tints, `display` and animated textures are not shown.
 
 The preview is drawn by a small rasterizer in Rust
 (`crates/atoll-studio/src/content/raster.rs`) onto a 2D canvas, so it needs
@@ -64,7 +75,8 @@ press **Give to player**. Studio looks up the UUID with `player.resolve`,
 plans and applies [`item.deliver`](../guide/publish-content.md#hand-it-to-a-player)
 and shows the refusal or, from `item.delivery.get`, what the server did. The
 amount cannot exceed one stack of the published item. The player gets the
-published item, without the unsaved or unpublished edits on the page.
+published item, without the unsaved or unpublished edits on the page. If the
+host does not answer, the form says that the item may have been given.
 
 The form appears only if a running server of a group that follows an
 environment (`group.content.set`) has a release with this entry. Otherwise
