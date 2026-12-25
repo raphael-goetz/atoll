@@ -710,7 +710,7 @@ async fn a_revoked_admission_is_logged_and_a_servers_own_kick_is_not() -> Result
             open: watch::Sender::new(true),
             refused: "",
         });
-        let mut network = Network::playing(Some(doors.clone())).await?;
+        let network = Network::playing(Some(doors.clone())).await?;
         doors.open.send_replace(false);
         assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
         log.ended("admission denied");
