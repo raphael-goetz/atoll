@@ -365,8 +365,6 @@ fn Form(servers: Vec<Server>, noun: &'static str) -> Element {
     let mut count = use_signal(|| "1".to_owned());
     let mut pending = use_signal(|| false);
     let mut answer = use_signal(|| None::<Answer>);
-    // A second delivery must not receive the answer of the first.
-    let mut turn = use_signal(|| 0u64);
     let index = selected().min(servers.len().saturating_sub(1));
     let Some(server) = servers.get(index).cloned() else {
         return rsx! {};
@@ -383,14 +381,13 @@ fn Form(servers: Vec<Server>, noun: &'static str) -> Element {
             return;
         };
         let server = server.clone();
-        let run = turn() + 1;
-        turn.set(run);
+        // Every press is a delivery of its own, so the button stays inactive
+        // until this one has an outcome or the waiting ends.
         pending.set(true);
         answer.set(None);
         spawn(async move {
             let client = (session.client)();
             let result = deliver(&client, &server, &player(), count).await;
-            pending.set(false);
             let receipt = match result {
                 Ok(receipt) => receipt,
                 Err(error) => {
@@ -398,6 +395,7 @@ fn Form(servers: Vec<Server>, noun: &'static str) -> Element {
                         session.expired.call(());
                     }
                     answer.set(Some(Answer::Refused(error.message)));
+                    pending.set(false);
                     return;
                 }
             };
@@ -407,18 +405,17 @@ fn Form(servers: Vec<Server>, noun: &'static str) -> Element {
                 fields.remove("release");
             }
             lookup["request"] = receipt["request"].clone();
+            let mut known = None;
             for _ in 0..5 {
                 live::wait(1_000).await;
                 let status = client.read::<Value>("item.delivery.get", &lookup).await;
-                if *turn.peek() != run {
-                    return;
-                }
-                if let Some(known) = status.ok().and_then(|r| outcome(&text(&r.output))) {
-                    answer.set(Some(known));
-                    return;
+                known = status.ok().and_then(|r| outcome(&text(&r.output)));
+                if known.is_some() {
+                    break;
                 }
             }
-            answer.set(Some(Answer::Good(SILENT.into())));
+            answer.set(Some(known.unwrap_or(Answer::Good(SILENT.into()))));
+            pending.set(false);
         });
     };
     rsx! {

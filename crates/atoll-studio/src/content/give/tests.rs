@@ -2,7 +2,7 @@
 //! group follows the environment and a stand-in node reports its server.
 #![allow(clippy::unwrap_used, reason = "test fixtures")]
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use atoll_api::Limits;
 use atoll_auth::{Authenticator, players::Subject};
@@ -473,6 +473,21 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     })
     .await;
     assert!(!html.contains("does not confirm this item release"));
+
+    // The form still waits for the server's answer. A second press, which
+    // would be a second stack, queues nothing.
+    interact(&mut dom, "ce-give-send", None);
+    let again = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            dom.wait_for_work().await;
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        }
+    });
+    assert!(again.await.is_err());
+    let html = dioxus::ssr::render(&dom);
+    let button = html.split("<button").find(|b| b.contains("ce-give-send"));
+    let tag = button.and_then(|b| b.split('>').next()).unwrap();
+    assert!(tag.contains("disabled"), "{tag}");
 
     // Exactly the one accepted request waits for the node.
     let mut exchange = machine.reference();
