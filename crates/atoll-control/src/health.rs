@@ -179,7 +179,11 @@ impl Instance {
             && transition.generation == a.generation
             && transition.node_id == a.node_id
             && transition.phase == self.phase
-            && at >= transition.at
+            // A server that gets its first player or loses its last changes
+            // its phase, but keeps taking players. The sample that found it
+            // ready stays true until the next one, which follows at once.
+            && (at >= transition.at
+                || (matches!(self.phase, Phase::Ready | Phase::Allocated) && health.ready))
             && !self.phase.terminal()
             && health.instance_id == a.id
             && health.generation == a.generation
@@ -644,6 +648,43 @@ mod tests {
         assert!(!instance.routing_replica(now).online);
         instance.phase = Phase::Failed;
         assert!(instance.routing_replica(now).failed);
+    }
+
+    #[test]
+    fn a_server_stays_routable_while_its_first_player_arrives_or_its_last_leaves() {
+        let now = Timestamp::now();
+        let node_id = NodeId::generate();
+        let mut instance = ready_instance(node_id, now);
+        let mut history = [sample(NetworkId::generate(), node_id, now)];
+        let mut health = live(instance.assignment.id);
+        let mut runtime = RuntimeReport {
+            phase: RuntimePhase::Ready,
+            connection_limit: 10,
+            participant_limit: 8,
+            connections: Some(0),
+            participants: Some(0),
+            ..RuntimeReport::default()
+        };
+        runtime.metrics.tick_count = 2;
+        health.runtime = Some(runtime);
+        history[0].heartbeat.instances.push(health);
+        let later = now.checked_add(Duration::from_millis(100)).unwrap();
+        let mut enter = |phase, ready| {
+            instance.phase = phase;
+            let transition = instance.transitions.last_mut().unwrap();
+            (transition.phase, transition.at) = (phase, later);
+            history[0].heartbeat.instances[0].ready = ready;
+            instance.routable_runtime(&history, later).is_some()
+        };
+        // The next heartbeat has not arrived yet.
+        assert!(enter(Phase::Allocated, true));
+        assert!(enter(Phase::Ready, true));
+        // An older sample never proves a server that was not ready in it.
+        assert!(!enter(Phase::Ready, false));
+        assert!(!enter(Phase::Draining, true));
+        let expired = now.checked_add(RUNTIME_LEASE).unwrap();
+        assert!(enter(Phase::Allocated, true));
+        assert!(instance.routable_runtime(&history, expired).is_none());
     }
 
     fn lobby_directory(
