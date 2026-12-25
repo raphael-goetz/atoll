@@ -1595,6 +1595,13 @@ fn field_of(path: &str) -> &str {
     }
 }
 
+/// Did the other check already report this field? Both see the same broken
+/// reference. Two problems that one check found in a field are two problems.
+fn repeated(known: &[DraftFinding], check: &str, entry: Option<ContentId>, field: &str) -> bool {
+    let same = |f: &DraftFinding| f.entry == entry && f.field == field && f.check != check;
+    entry.is_some() && known.iter().any(same)
+}
+
 /// Run every check on a draft. A refused check is a finding if the draft is
 /// at fault, and an error of the turn otherwise.
 async fn verify(
@@ -1700,9 +1707,7 @@ async fn verify(
     let mut findings: Vec<DraftFinding> = Vec::new();
     for (check, entry, path, message) in problems {
         let field = field_of(&path).to_owned();
-        // Both checks see the same broken reference.
-        let known = |f: &DraftFinding| f.entry == entry && f.field == field;
-        if entry.is_some() && findings.iter().any(known) {
+        if repeated(&findings, check, entry, &field) {
             continue;
         }
         let (key, subject) = named(entry, "The draft");
@@ -2345,6 +2350,23 @@ mod tests {
                 .iter()
                 .all(|name| registry.entries.contains_key(name))
         );
+    }
+
+    #[test]
+    fn only_the_same_problem_from_the_other_check_is_left_out() {
+        let entry = Some(ContentId::generate());
+        let known = [DraftFinding {
+            message: "demo:wolf, field /drops: Too many.".into(),
+            entry,
+            key: None,
+            schema: None,
+            field: "/drops".into(),
+            check: CHECKS[0].into(),
+        }];
+        assert!(!repeated(&known, CHECKS[0], entry, "/drops"));
+        assert!(repeated(&known, CHECKS[1], entry, "/drops"));
+        assert!(!repeated(&known, CHECKS[1], entry, "/model"));
+        assert!(!repeated(&known, CHECKS[1], None, "/drops"));
     }
 
     #[test]
