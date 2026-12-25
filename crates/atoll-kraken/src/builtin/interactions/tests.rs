@@ -697,6 +697,50 @@ fn a_release_holds_a_bounded_number_of_figures() -> Result<(), Box<dyn std::erro
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
+fn an_entry_of_a_version_that_is_not_installed_names_the_installed_ones()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        Kraken,
+        operations::{Actor, AddEntry, Change},
+    };
+    use atoll_store::{Storage, Store};
+    use atoll_types::{AccountId, ErrorCode, NetworkId};
+
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let cms = Kraken::new(store.clone(), NetworkId::generate());
+    cms.register_builtins(&BindingCatalog::default())?;
+    let actor = Actor {
+        account: AccountId::generate(),
+        agent: None,
+        staff: true,
+    };
+    let draft = cms.create_draft("dev", "Guide", actor.account)?;
+    for (schema, version, expected) in [
+        (
+            NPC,
+            2,
+            "Version 2 of the content type atoll.npc is not installed in this network. Installed: 3",
+        ),
+        (
+            "hub.quest",
+            1,
+            "The content type hub.quest is not installed in this network. kraken.schema.list shows the installed types",
+        ),
+    ] {
+        let add: AddEntry = serde_json::from_value(json!({
+            "draft_id": draft.id, "expected": 0, "key": "hub:guide",
+            "schema": schema, "version": version, "payload": example(GUIDE, 2)
+        }))?;
+        let refused = store.read(|tx| Ok(add.preview(tx, &cms, actor).err().unwrap()))?;
+        assert_eq!(refused.code, ErrorCode::NotFound);
+        assert_eq!(refused.message, expected);
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{Kraken, ListFilter, builtin::in_pack};
