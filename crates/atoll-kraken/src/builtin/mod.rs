@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 
 use atoll_content::rich_text::{Diagnostic, valid_placeholder};
 #[cfg(not(target_arch = "wasm32"))]
-use atoll_store::Storage;
+use atoll_store::{ReadTransaction, Storage};
 #[cfg(not(target_arch = "wasm32"))]
 use atoll_types::{ApiError, ContentId, ErrorCode};
 use schemars::schema_for;
@@ -62,6 +62,9 @@ pub const VERSION: u32 = 1;
 /// Version of the menu and NPC schemas. Version 1 could not name an operation
 /// and needed grants that no built-in role holds. Its entries stay valid.
 pub const INTERACTION_VERSION: u32 = 2;
+/// Version of the NPC schema. Version 3 adds places, a view range and slim
+/// arms, and makes the skin optional. Entries of the first two stay valid.
+pub const NPC_VERSION: u32 = 3;
 /// Permanent custom item identity.
 pub const ITEM: &str = "atoll.item";
 /// Custom block definition.
@@ -78,9 +81,15 @@ pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
 pub const MOB: &str = "atoll.mob";
 /// Animated Blockbench model that mobs refer to by permanent ID.
 pub const RIG: &str = "atoll.rig";
-/// Schemas whose definitions become part of a Java pack. A release without
-/// any of them needs no pack.
+/// Schemas whose definitions become part of a Java pack. See [in_pack] for
+/// NPCs, which only join it since [NPC_VERSION].
 pub const PACK_SCHEMAS: [&str; 8] = [FONT, HUD, BLOCK, ITEM, RIG, MOB, SOUND, SOUND_EMITTER];
+/// Whether an entry of this schema and version becomes part of a Java pack.
+/// A release without any of them needs no pack.
+pub fn in_pack(schema: &str, version: u32) -> bool {
+    PACK_SCHEMAS.contains(&schema) || schema == NPC && version >= NPC_VERSION
+}
+
 /// Localized rich text with an entry-specific signature.
 pub const MESSAGE: &str = "atoll.message";
 /// Per-viewer sidebar.
@@ -244,12 +253,25 @@ impl BindingCatalog {
         let mut network = definition::<NetworkSettings>(NETWORK_SETTINGS, "Network settings");
         network.json_schema[GROUPS] = json!(self.groups);
         schemas.push(network);
-        for mut schema in [
-            definition::<Menu>(MENU, "Menu"),
-            definition::<Npc>(NPC, "NPC"),
+        for (mut schema, version) in [
+            (definition::<Menu>(MENU, "Menu"), INTERACTION_VERSION),
+            (definition::<Npc>(NPC, "NPC"), NPC_VERSION),
+            (definition::<Hologram>(HOLOGRAM, "Hologram"), VERSION),
         ] {
-            schema.version = INTERACTION_VERSION;
-            schema.migrations = BTreeMap::from([(VERSION, "unchanged".into())]);
+            schema.version = version;
+            schema.migrations = (VERSION..version)
+                .map(|older| (older, "unchanged".into()))
+                .collect();
+            // The action type is shared, and its text belongs to the installed
+            // menu schema, which must not change.
+            let clickers = match schema.id.as_str() {
+                NPC => Some("click the NPC or choose the reply in its dialogue"),
+                HOLOGRAM => Some("click the hologram"),
+                _ => None,
+            };
+            if let Some(clickers) = clickers {
+                describe_approval(&mut schema.json_schema, clickers);
+            }
             schema.json_schema[BINDINGS] = json!(self.viewer);
             schema.json_schema[ACTIONS] = json!(self.actions);
             schemas.push(schema);
@@ -278,6 +300,18 @@ impl BindingCatalog {
                 &self.public,
             ),
         ]
+    }
+}
+
+/// Say in the field text of `run_operation` who an approval covers.
+fn describe_approval(schema: &mut Json, clickers: &str) {
+    let variants = schema.pointer_mut("/$defs/Action/oneOf");
+    for variant in variants.and_then(Json::as_array_mut).into_iter().flatten() {
+        if variant["properties"]["kind"]["const"] == "run_operation" {
+            variant["description"] = json!(format!(
+                "Invoke an explicitly approved operation with exactly its declared inputs. The approval holds for every player who can {clickers}."
+            ));
+        }
     }
 }
 
@@ -383,6 +417,57 @@ impl<S: Storage> Kraken<S> {
     /// Any other difference is a conflict that names the schema.
     pub fn register_builtins(&self, catalog: &BindingCatalog) -> crate::Result<()> {
         self.install_schemas(&catalog.schemas(), true)
+    }
+
+    /// Install the families of this catalog that the network does not have.
+    /// Installed versions are immutable, so the ones that differ from this
+    /// build stay in place and are only named.
+    pub fn install_missing_builtins(&self, catalog: &BindingCatalog) -> crate::Result<BuiltinSync> {
+        let sync = self
+            .store
+            .read(|tx| BuiltinSync::compare(tx, self.network, catalog.schemas()))?;
+        if !sync.missing.is_empty() {
+            self.install_schemas(&sync.missing, true)?;
+        }
+        Ok(sync)
+    }
+}
+
+/// Difference between the built-in types of this build and a network.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, Default)]
+pub struct BuiltinSync {
+    pub(crate) missing: Vec<Schema>,
+    /// IDs of types that the network has in this version with another
+    /// definition, usually from an earlier build. Editor metadata alone does
+    /// not count.
+    pub differing: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BuiltinSync {
+    /// IDs of the types that the network did not have.
+    pub fn added(&self) -> Vec<String> {
+        self.missing.iter().map(|def| def.id.clone()).collect()
+    }
+
+    pub(crate) fn compare(
+        tx: &impl ReadTransaction,
+        network: atoll_types::NetworkId,
+        schemas: Vec<Schema>,
+    ) -> atoll_store::Result<Self> {
+        let mut sync = Self::default();
+        for schema in schemas {
+            let key = (network, schema.id.clone(), schema.version);
+            match tx.get(crate::storage::SCHEMAS, &key)? {
+                None => sync.missing.push(schema),
+                Some(saved) if !schema.matches_saved(&saved.value) => {
+                    sync.differing.push(schema.id);
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(sync)
     }
 }
 

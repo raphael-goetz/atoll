@@ -138,7 +138,7 @@ transaction boundaries.
 | `atoll://v1/networks`, `nodes`, `groups`, `instances`, `templates`, `environments`, `queues` | Network state. Views of one network use the network of the session scope |
 | `atoll://v1/groups/{group_id}` | Desired state of one group |
 | `atoll://v1/maps`, `atoll://v1/maps/{map}/releases`, `atoll://v1/maps/{map}/releases/{release}` | Maps, candidates, channels and releases |
-| `atoll://v1/content/packs` and `atoll://v1/content/releases/{environment}` | Pack builds and Kraken release history |
+| `atoll://v1/content/packs` and `atoll://v1/content/releases/{environment}` | Pack builds and content release history |
 | `atoll://v1/plans/{plan_id}` | Pending plan, expiry, effects and approval status |
 | `atoll://v1/jobs` and `atoll://v1/jobs/{job_id}` | Authorized jobs, progress and terminal diagnostics |
 | `atoll://v1/reads/{operation}{?input}` | Any visible read, with URL-encoded JSON input |
@@ -528,10 +528,9 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
    `assistant.manage`, `assistant.use`, `content.read` and `cms.write`.
 2. Install the content schemas. `kraken.schema.install_packs` installs
    `atoll.item` and `atoll.mob` with the block, font and HUD schemas.
-   `kraken.schema.install_interactions` installs `atoll.menu` and
-   `atoll.npc` with the default action catalog. Both are buttons in the
-   content explorer of Kraken CMS: **Install pack schemas** and **Install
-   menu and NPC schemas**.
+   `kraken.schema.install_interactions` installs `atoll.menu`, `atoll.npc`
+   and `atoll.hologram` with the default action catalog. **Install built-in
+   types** in the content explorer of Kraken CMS installs both sets and all other types.
 3. Open **Tern settings** under Network, choose the provider, enter the base
    address and model (and for a remote provider the key and a cost budget
    above zero), save, review the effects and apply, then press **Test connection**.

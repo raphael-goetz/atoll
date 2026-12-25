@@ -22,7 +22,31 @@ use crate::{Route, workspace::Session};
 pub(super) use api::collect;
 pub(super) use editor::use_guard;
 
-const ENVIRONMENTS: [&str; 3] = ["dev", "staging", "production"];
+/// Every network starts with these. `environment.create` adds more.
+const DEFAULTS: &[&str] = &["dev", "staging", "production"];
+
+thread_local! {
+    static KNOWN: std::cell::Cell<&'static [&'static str]> = const { std::cell::Cell::new(DEFAULTS) };
+}
+
+/// Keep the names of a network for the lifetime of the page, so that a scope
+/// stays a plain copyable value. Memory grows only with new names.
+fn known(names: &[String]) -> &'static [&'static str] {
+    let current = KNOWN.get();
+    if current.iter().eq(names) {
+        return current;
+    }
+    let list: Vec<&'static str> = names
+        .iter()
+        .map(|name| match current.iter().find(|&known| known == name) {
+            Some(known) => *known,
+            None => Box::leak(name.clone().into_boxed_str()),
+        })
+        .collect();
+    let list: &'static [&'static str] = Box::leak(list.into_boxed_slice());
+    KNOWN.set(list);
+    list
+}
 
 fn draft_tag(status: &str) -> Element {
     let tone = match status {
@@ -35,13 +59,14 @@ fn draft_tag(status: &str) -> Element {
     rsx! { Tag { label: status, tone } }
 }
 
-pub(super) fn environment_label(name: &str) -> &'static str {
+pub(super) fn environment_label(name: &str) -> String {
     match name {
         "dev" => "Development",
         "staging" => "Staging",
         "production" => "Production",
-        _ => "Unknown environment",
+        name => name,
     }
+    .to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +167,7 @@ struct Cms {
     session: Session,
     network: NetworkId,
     env: &'static str,
+    envs: &'static [&'static str],
     nav: Navigator,
 }
 
@@ -175,6 +201,35 @@ pub(super) fn Kraken(
 ) -> Element {
     let session = use_context::<Session>();
     let nav = use_navigator();
+    let listing = use_resource(use_reactive(
+        (&session.network,),
+        move |(network,)| async move {
+            let Some(network) = network else {
+                return Ok(DEFAULTS);
+            };
+            let cms = Cms {
+                session,
+                network,
+                env: DEFAULTS[0],
+                envs: DEFAULTS,
+                nav,
+            };
+            if !cms.can("environment.list") {
+                return Ok(DEFAULTS);
+            }
+            let rows = cms.pages("environment.list", json!({})).await?;
+            let mut names: Vec<_> = rows
+                .iter()
+                .filter_map(|row| row["name"].as_str().map(String::from))
+                .collect();
+            // Follow the order in which people promote, then the added names.
+            names.sort_by_key(|name| {
+                let place = DEFAULTS.iter().position(|known| known == name);
+                (place.unwrap_or(DEFAULTS.len()), name.clone())
+            });
+            Ok::<_, atoll_types::ApiError>(known(&names))
+        },
+    ));
     let Some(network) = session.network else {
         return rsx! {
             EmptyState { kind: EmptyKind::FirstUse, title: "Choose a network",
@@ -191,16 +246,21 @@ pub(super) fn Kraken(
             }
         }
     };
-    let Some(env) = ENVIRONMENTS
-        .into_iter()
-        .find(|&e| e == environment.as_deref().unwrap_or("dev"))
-    else {
+    let wanted = environment.as_deref().unwrap_or("dev");
+    let envs = match listing.read().as_ref() {
+        Some(Ok(names)) => *names,
+        Some(Err(_)) => DEFAULTS,
+        None if DEFAULTS.contains(&wanted) => DEFAULTS,
+        None => return rsx! { p { role: "status", "Loading environments…" } },
+    };
+    let Some(env) = envs.iter().copied().find(|&e| e == wanted) else {
         return invalid();
     };
     let cms = Cms {
         session,
         network,
         env,
+        envs,
         nav,
     };
     if !cms.can("schema.list") {
@@ -236,38 +296,47 @@ pub(super) fn Kraken(
     };
     rsx! {
         for env in [env] {
-            Environment { key: "{env}", view: view.clone(), environment: env.to_string(), network }
+            Environment { key: "{env}", view: view.clone(), environment: env, envs, network }
         }
     }
 }
 
 #[component]
-fn Environment(view: View, environment: String, network: NetworkId) -> Element {
+fn Environment(
+    view: View,
+    environment: &'static str,
+    envs: &'static [&'static str],
+    network: NetworkId,
+) -> Element {
     let filters = use_signal(explorer::Filters::default);
     use_context_provider(|| filters);
     // A verified registration survives the designer-to-explorer navigation
     // once, and never crosses a workspace or environment boundary.
     let registered = use_signal(|| None::<(String, u32)>);
     use_context_provider(|| registered);
-    let key = view.route(Some(network), &environment).to_string();
+    let key = view.route(Some(network), environment).to_string();
     rsx! {
         for view in [view] {
-            Screen { key: "{key}", view, environment: environment.clone(), network }
+            Screen { key: "{key}", view, environment, envs, network }
         }
     }
 }
 
 #[component]
-fn Screen(view: View, environment: String, network: NetworkId) -> Element {
+fn Screen(
+    view: View,
+    environment: &'static str,
+    envs: &'static [&'static str],
+    network: NetworkId,
+) -> Element {
     let session = use_context::<Session>();
     let nav = use_navigator();
-    let Some(env) = ENVIRONMENTS.into_iter().find(|&e| e == environment) else {
-        return rsx! {};
-    };
+    let env = environment;
     let cms = use_context_provider(|| Cms {
         session,
         network,
         env,
+        envs,
         nav,
     });
     let guard = use_context::<editor::Guard>();
@@ -331,8 +400,8 @@ fn Screen(view: View, environment: String, network: NetworkId) -> Element {
                     }
                 }
                 for blocked in [guard.pending()] {
-                    Select { key: "{blocked}", id: "kraken-environment", label: "Environment", value: environment.clone(),
-                        options: ENVIRONMENTS.iter().map(|&e| Choice::new(e, environment_label(e))).collect(),
+                    Select { key: "{blocked}", id: "kraken-environment", label: "Environment", value: environment,
+                        options: envs.iter().map(|&e| Choice::new(e, environment_label(e))).collect(),
                         on_select: move |name: String| guard.open(View::Explorer.route(Some(network), &name))
                     }
                 }

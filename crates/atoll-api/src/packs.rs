@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    hash::Hash,
     io,
     net::{IpAddr, SocketAddr},
     ops::Range,
@@ -53,11 +54,7 @@ pub fn router(host: PackHost, limits: PackLimits) -> Router {
         slots: Arc::new(Semaphore::new(
             limits.concurrent.min(Semaphore::MAX_PERMITS),
         )),
-        clients: Mutex::new(Clients {
-            buckets: HashMap::new(),
-            sweep: Instant::now(),
-            capacity: f64::from(limits.requests_per_minute),
-        }),
+        clients: Mutex::new(Clients::new(limits.requests_per_minute)),
     };
     Router::new()
         .route("/packs", get(download))
@@ -69,11 +66,14 @@ pub fn router(host: PackHost, limits: PackLimits) -> Router {
 struct Downloads {
     host: PackHost,
     slots: Arc<Semaphore>,
-    clients: Mutex<Clients>,
+    clients: Mutex<Clients<Option<IpAddr>>>,
 }
 
-struct Clients {
-    buckets: HashMap<Option<IpAddr>, Bucket>,
+/// Token buckets of the public routes, one per key.
+pub(crate) struct Clients<K> {
+    buckets: HashMap<K, Bucket>,
+    /// Shared by every new key while the table is full.
+    overflow: Bucket,
     sweep: Instant,
     capacity: f64,
 }
@@ -83,8 +83,44 @@ struct Bucket {
     tokens: f64,
 }
 
-impl Clients {
-    fn admit(&mut self, peer: Option<IpAddr>, now: Instant) -> bool {
+impl Bucket {
+    fn take(&mut self, capacity: f64, now: Instant) -> bool {
+        let elapsed = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + elapsed * capacity / 60.0).min(capacity);
+        if self.tokens < 1.0 {
+            return false;
+        }
+        self.tokens -= 1.0;
+        true
+    }
+}
+
+/// The key of a client's budget: an IPv4 address, or the /64 of an IPv6
+/// address, because one IPv6 host can use every address of its /64.
+pub(crate) fn source(peer: IpAddr) -> IpAddr {
+    match peer.to_canonical() {
+        IpAddr::V6(ip) => IpAddr::V6((ip.to_bits() >> 64 << 64).into()),
+        ip => ip,
+    }
+}
+
+impl<K: Eq + Hash> Clients<K> {
+    /// Capacity and refill per minute of each bucket.
+    pub(crate) fn new(per_minute: u32) -> Self {
+        let (now, capacity) = (Instant::now(), f64::from(per_minute));
+        Self {
+            buckets: HashMap::new(),
+            overflow: Bucket {
+                last: now,
+                tokens: capacity,
+            },
+            sweep: now,
+            capacity,
+        }
+    }
+
+    pub(crate) fn admit(&mut self, peer: K, now: Instant) -> bool {
         // A public endpoint must cap the table even under address churn.
         const MAX_CLIENTS: usize = 16_384;
         if now >= self.sweep {
@@ -93,20 +129,13 @@ impl Clients {
             self.sweep = now + Duration::from_secs(5);
         }
         if self.buckets.len() >= MAX_CLIENTS && !self.buckets.contains_key(&peer) {
-            return false;
+            return self.overflow.take(self.capacity, now);
         }
         let bucket = self.buckets.entry(peer).or_insert(Bucket {
             last: now,
             tokens: self.capacity,
         });
-        let elapsed = now.duration_since(bucket.last).as_secs_f64();
-        bucket.last = now;
-        bucket.tokens = (bucket.tokens + elapsed * self.capacity / 60.0).min(self.capacity);
-        if bucket.tokens < 1.0 {
-            return false;
-        }
-        bucket.tokens -= 1.0;
-        true
+        bucket.take(self.capacity, now)
     }
 }
 
@@ -118,7 +147,7 @@ async fn download(State(state): State<Arc<Downloads>>, request: Request) -> Resp
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|peer| peer.0.ip().to_canonical());
+        .map(|peer| source(peer.0.ip()));
     if !state
         .clients
         .lock()
@@ -278,11 +307,7 @@ mod tests {
     #[test]
     fn client_budget_refills_gradually_and_expires_idle_peers() {
         let start = Instant::now();
-        let mut clients = Clients {
-            buckets: HashMap::new(),
-            sweep: start,
-            capacity: 2.0,
-        };
+        let mut clients = Clients::new(2);
         assert!(clients.admit(None, start));
         assert!(clients.admit(None, start));
         assert!(!clients.admit(None, start + Duration::from_secs(15)));
@@ -291,5 +316,27 @@ mod tests {
         let peer = Some(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST));
         assert!(clients.admit(peer, start + Duration::from_secs(90)));
         assert!(!clients.buckets.contains_key(&None));
+    }
+
+    #[test]
+    fn ipv6_counts_per_subnet_and_a_full_table_shares_one_budget() {
+        let key = |ip: &str| source(ip.parse().unwrap());
+        assert_eq!(key("2001:db8:0:1::1"), key("2001:db8:0:1:ffff::2"));
+        assert_ne!(key("2001:db8:0:1::1"), key("2001:db8:0:2::1"));
+        assert_ne!(key("192.0.2.1"), key("192.0.2.2"));
+        assert_eq!(key("::ffff:192.0.2.1"), key("192.0.2.1"));
+
+        let start = Instant::now();
+        let mut clients = Clients::new(2);
+        for n in 0..16_384 {
+            assert!(clients.admit(n, start));
+        }
+        // New clients share two requests; a known one keeps its own budget.
+        assert!(clients.admit(20_000, start));
+        assert!(clients.admit(20_001, start));
+        assert!(!clients.admit(20_002, start));
+        assert!(clients.admit(7, start));
+        assert!(clients.admit(20_002, start + Duration::from_secs(30)));
+        assert_eq!(clients.buckets.len(), 16_384);
     }
 }

@@ -6,9 +6,9 @@ use std::{
 };
 
 use reqwest::{
-    Client, Response,
+    Client, Response, StatusCode,
     dns::{Addrs, Name, Resolve, Resolving},
-    header::{CONTENT_TYPE, HeaderValue},
+    header::{CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER},
 };
 use tokio::time::{Instant, timeout_at};
 use url::{Host, Url};
@@ -22,6 +22,8 @@ pub(super) struct Outcome {
     pub(super) latency_ms: u64,
     pub(super) excerpt: String,
     pub(super) error: Option<String>,
+    /// Delay a rate-limited receiver asked for.
+    pub(super) retry_after: Option<Duration>,
 }
 
 // Never persist reqwest errors. They may include the URL or server-provided data.
@@ -267,6 +269,22 @@ fn diagnostic(bytes: &[u8]) -> String {
     result
 }
 
+/// `Retry-After` in seconds. Discord may send a fraction. Dates are ignored:
+/// the normal backoff applies. The caller caps the result.
+fn delay(headers: &HeaderMap) -> Option<Duration> {
+    let seconds: f64 = headers
+        .get(RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    if seconds.is_nan() || seconds < 0.0 {
+        return None;
+    }
+    Some(Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
+}
+
 async fn excerpt(mut response: Response) -> String {
     let mut bytes = Vec::with_capacity(EXCERPT_BYTES);
     while bytes.len() < EXCERPT_BYTES {
@@ -314,9 +332,13 @@ pub(super) async fn send(
                 }
             })
     };
+    let mut retry_after = None;
     let (status, excerpt, error) = match timeout_at(deadline, post).await {
         Ok(Ok(response)) => {
             let status = response.status();
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                retry_after = delay(response.headers());
+            }
             let error = if status.is_redirection() {
                 Some(Failure::Redirect)
             } else {
@@ -337,6 +359,7 @@ pub(super) async fn send(
         latency_ms: start.elapsed().as_millis() as u64,
         excerpt,
         error: error.map(|e| e.to_string()),
+        retry_after,
     }
 }
 

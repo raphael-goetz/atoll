@@ -128,6 +128,6 @@ impl Metrics {
             _ => (&self.protocol, "protocol"),
         };
         counter.increment(1);
-        tracing::debug!(reason, "Proxy connection refused or closed");
+        tracing::debug!(reason, %error, "Proxy connection refused or closed");
     }
 }

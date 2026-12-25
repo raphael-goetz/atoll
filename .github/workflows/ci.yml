@@ -21,6 +21,9 @@ env:
   # debug server binary over the 256 MiB blob limit that runtime_link uploads it into.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
+  # Fixed Rust version for every job, see docs/development/ci.md. While this is set, rustup ignores
+  # rust-toolchain.toml, so each toolchain step below names its components and targets.
+  RUSTUP_TOOLCHAIN: "1.100.1"
 
 jobs:
   changes:
@@ -74,14 +77,14 @@ jobs:
       !cancelled() && (github.event_name == 'workflow_dispatch' ||
       needs.changes.outputs.fast == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: 1.100.1
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown, wasm32-wasip2
       - name: Formatting
@@ -109,7 +112,7 @@ jobs:
           --all-targets -- -D warnings
       - name: Tests
         run: >-
-          cargo test --locked --workspace
+          cargo test --locked --no-fail-fast --workspace
           --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build
           --exclude atoll-testkit --exclude atoll-proxy --exclude atoll
       - name: Browser WASM
@@ -141,8 +144,9 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
-          components: clippy
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, wasm32-wasip2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: atoll-engine
@@ -159,7 +163,7 @@ jobs:
           -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
       - name: Tests
         run: >-
-          cargo test --locked
+          cargo test --locked --no-fail-fast
           -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
       - name: Rustdoc
         env:

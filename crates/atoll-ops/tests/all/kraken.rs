@@ -800,7 +800,10 @@ async fn a_host_with_the_first_menu_schema_gets_the_second_and_keeps_its_menus()
 
     let install = "kraken.schema.install_interactions";
     let added = staff.change(install, json!({})).await;
-    assert_eq!(added["added"], json!([builtin::MENU, builtin::NPC]));
+    assert_eq!(
+        added["added"],
+        json!([builtin::MENU, builtin::NPC, builtin::HOLOGRAM])
+    );
     assert_eq!(staff.change(install, json!({})).await["added"], json!([]));
 
     // The menu of the first version is still valid as it is. It takes the new
@@ -814,4 +817,25 @@ async fn a_host_with_the_first_menu_schema_gets_the_second_and_keeps_its_menus()
     staff.change(patch, edit(&action, json!(2))).await;
     let check = json!({"draft_id": id, "expected": 3});
     staff.inspect("kraken.draft.validate", check).await.unwrap();
+}
+
+// Schema versions are immutable, and mobs gained fields within version 1.
+#[tokio::test]
+async fn an_older_mob_type_does_not_stop_the_pack_types() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    let schemas = builtin::BindingCatalog::default().schemas();
+    let mut old = schemas
+        .into_iter()
+        .find(|schema| schema.id == builtin::MOB)
+        .unwrap();
+    let fields = old.json_schema["properties"].as_object_mut().unwrap();
+    fields.remove("animations").unwrap();
+    f.cms.register_schema(old).unwrap();
+
+    let done = staff.change("kraken.schema.install_packs", json!({})).await;
+    assert_eq!(done["differing"], json!([builtin::MOB]));
+    let added = done["added"].as_array().unwrap();
+    assert!(added.contains(&json!(builtin::RIG)), "{done}");
+    assert!(!added.contains(&json!(builtin::MOB)), "{done}");
 }

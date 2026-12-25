@@ -275,6 +275,10 @@ async fn serve(
         staged.as_deref(),
         games.clone(),
         network,
+        crate::menus::Site {
+            template: link.template(),
+            map: map.as_ref(),
+        },
     )?;
     // Placed sounds play while this handle lives, which includes the drain.
     let sounds = crate::sounds::install(

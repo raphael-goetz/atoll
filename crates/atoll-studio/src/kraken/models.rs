@@ -66,7 +66,7 @@ impl Target {
         input["rig"] = json!(self.rig.trim());
         input["position"] = json!(position);
         if self.release.trim().is_empty() || self.rig.trim().is_empty() {
-            return Err("Enter the published release and the rig's content ID.".into());
+            return Err("Enter the content release and the rig's content ID.".into());
         }
         Ok(input)
     }

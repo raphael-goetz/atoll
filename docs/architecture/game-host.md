@@ -20,7 +20,9 @@ The world `game` exports `callbacks`: `match-created`, `round-started`,
 `player-joined`, `player-left`, `tick`, `on-event` (timer and signal events)
 and `round-ended`. It imports `host` (`finish-round`, `log`) and one interface
 per capability: `messages`, `teleport`, `blocks`, `timers`, `scores`,
-`positions`, `kits`, `stats` and `results`. `positions` answers a player's
+`positions`, `kits`, `stats`, `results` and `figures`. `figures` shows and
+removes [NPCs and holograms](hud-menu-runtime.md#npcs-holograms-and-dialogues)
+of the release in the world of the match. `positions` answers a player's
 position at the start of the current tick from the roster the arena driver
 reads at the tick boundary.
 Players are match-scoped `u32` handles issued on join and never reused within

@@ -117,7 +117,8 @@ excluded from the settings report.
   Both non-generating policies refuse explicit generation. Other worker
   counts and queue capacity are positive.
 - Read-only worlds disable both `capabilities.chunk_saving` and `player_data`.
-  With no source they require `empty` and initialize a disposable void world.
+  With no source they require `empty` and initialize a disposable void world,
+  in a lobby with a platform under the spawn.
   Arena keeps changes private. Lobby rejects terrain changes entirely.
   Persistent copy-on-write overlays require a source and a write-capable
   artifact. Conversion requires a separate writable copy with chunk saving
@@ -150,12 +151,26 @@ Atoll checkpoint. Choose a safe spawn on the published terrain. The map must
 already contain `level.dat` and native Pumpkin regions with baked light. Convert
 Anvil on a writable copy before publication. Keep the published directory
 immutable for the process lifetime. Roll out a new snapshot by restarting the
-instance. Without a source, `empty` supplies air for a mapless smoke test.
-There is no floor in that world.
+instance.
+
+Without a source, or with one that stores no overworld chunk, players find a
+[platform](../../crates/atoll-pumpkin/src/lobby/platform.rs) of 9 by 9 stone
+blocks directly under the spawn and nothing else. The bundled lobby of
+`atoll up` starts like this, and so does every deployed lobby: the
+[node](../../crates/atoll-node/src/artifacts.rs) accepts a map in a template
+only for the arena distro. The server writes the platform into a temporary
+world in its data directory before the engine starts, reads it like any other
+map and deletes it at shutdown, so it still generates nothing. After a process
+was killed, its `.atoll-platform-*` folder stays in the data directory and can be
+deleted while the server is stopped. The source is never changed and must not
+contain the data directory. A map with a single chunk anywhere gets no platform, also when
+its spawn is in the air. A spawn on the lowest layer, Y -64, leaves no room for
+one.
 
 The [storage adapter](../../crates/atoll-pumpkin/src/storage.rs) takes a shared
-source lock on Unix and opens regions read-only. No scratch world, instance
-lock file, user cache, player records or checkpoints are written. Access lists
+source lock on Unix and opens regions read-only. Apart from the platform's
+temporary world, no scratch world, instance lock file, user cache, player
+records or checkpoints are written. Access lists
 can be supplied in advance. A managed process with separately pinned Kraken
 content still needs its own writable content cache outside the snapshot.
 With `missing_chunks = "reject"` the spawn chunk must exist at startup.
@@ -170,11 +185,13 @@ capabilities, no player persistence and no built-in commands even in the full
 binary. The three `server.lobby` fields above show the defaults. Spawn is the
 feet block, centered on X and Z. The border width is in blocks, centered on
 spawn, with a minimum of two. Crossing it corrects the client position.
-Falling below the overworld floor returns the player to spawn. Time is fixed
-at 0–23999 ticks and the weather stays clear. Players take no damage and do
-not spend food. Block interactions still reach event handlers so a sign or
-button can act as a trigger. The built-in use, placement, break and explosion
-paths cannot alter the map. The [engine test](../../crates/atoll-pumpkin/src/capabilities/physics.rs)
+A player in the air more than 32 blocks below the spawn returns to it at the
+end of the tick, without damage, and looks as on joining; one who stands on the
+ground there, or rides something that does, stays until the next jump or step
+down. Time is fixed at 0–23999 ticks and the weather stays clear. Players take
+no damage and do not spend food. Block interactions still reach event handlers
+so a sign or button can act as a trigger. The built-in use, placement, break and
+explosion paths cannot alter the map. The [engine test](../../crates/atoll-pumpkin/src/capabilities/physics.rs)
 also attempts placement with a held block and direct lower-level edits.
 
 The server prepares registry and tag frames at startup for the pinned Java

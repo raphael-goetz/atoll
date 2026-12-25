@@ -18,7 +18,7 @@ use std::{
     fs,
     io::{Error, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
     time::Duration,
 };
 
@@ -166,6 +166,10 @@ impl ProgressSink for ResultFiles {
 /// wait for, because no match has a game or the command queue is full.
 pub const STEP: Duration = Duration::from_millis(50);
 
+/// Shows (true) or hides an NPC or hologram of the release, by content ID, in
+/// the world of a match. Returns false if the entry has no place here.
+pub(crate) type FigureSwitch = Box<dyn Fn(Uuid, &str, bool) -> bool + Send + Sync>;
+
 /// Game instances of the arena matches on this server.
 pub struct MatchGames {
     host: GameHost,
@@ -175,6 +179,7 @@ pub struct MatchGames {
     pending: Mutex<Vec<(MatchId, Vec<Effect>)>>,
     // Guest handles of the players in `matches`. Lock `matches` first.
     handles: Mutex<HashMap<(MatchId, PlayerId), u32>>,
+    figures: OnceLock<FigureSwitch>,
 }
 
 /// What one step did.
@@ -198,9 +203,16 @@ impl MatchGames {
             matches: Mutex::default(),
             pending: Mutex::default(),
             handles: Mutex::default(),
+            figures: OnceLock::new(),
         });
         *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&games);
         Ok(games)
+    }
+
+    /// Connect the placed NPCs and holograms of the release. The first call
+    /// counts.
+    pub(crate) fn set_figures(&self, switch: FigureSwitch) {
+        let _ = self.figures.set(switch);
     }
 
     /// The durable outbox of sealed rounds.
@@ -383,7 +395,7 @@ impl MatchGames {
                 // Taken here, so a full queue leaves them for the next step.
                 let effects = std::mem::take(&mut *games.pending());
                 let queued: usize = effects.iter().map(|(_, effects)| effects.len()).sum();
-                let applied = apply(ctx, effects);
+                let applied = apply(ctx, effects, games.figures.get());
                 let rosters = ids
                     .into_iter()
                     .filter_map(|id| Some((id, ctx.match_players(id)?)))
@@ -468,7 +480,11 @@ impl MatchGames {
 
 /// Apply the validated effects of every match. Returns how many reached their
 /// target.
-fn apply(ctx: &TickContext<'_>, effects: Vec<(MatchId, Vec<Effect>)>) -> usize {
+fn apply(
+    ctx: &TickContext<'_>,
+    effects: Vec<(MatchId, Vec<Effect>)>,
+    figures: Option<&FigureSwitch>,
+) -> usize {
     let mut applied = 0;
     for (id, effects) in effects {
         for effect in effects {
@@ -487,6 +503,10 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<(MatchId, Vec<Effect>)>) -> usize {
                         .collect();
                     ctx.equip_in_match(id, player, &stacks)
                 }
+                Effect::Figure { entry, shown } => match (figures, ctx.match_world_id(id)) {
+                    (Some(switch), Some(world)) => switch(world, &entry, shown),
+                    _ => false,
+                },
                 // Scores stay in the game host until scoreboards are rendered.
                 Effect::Score { .. } => true,
             };

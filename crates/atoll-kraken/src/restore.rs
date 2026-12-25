@@ -4,13 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_store::{ReadTransaction, Storage, WriteTransaction};
-use atoll_types::{AccountId, ContentId, NetworkId, OperationId, ReleaseId};
+use atoll_types::{AccountId, ContentId, NetworkId, ReleaseId};
 use serde_json::json;
 
 use crate::{
     Compatibility, Draft, Kraken, ReleaseKind, ReleaseManifest, Result, draft, graph,
-    history::{self, Attribution, Reason},
-    publish,
+    history::{self, Attribution},
+    publish::{self, GuardRecovery},
     release::{conflict, environment, release},
     schema::{field_error, invalid},
     storage,
@@ -190,7 +190,9 @@ impl<S: Storage> Kraken<S> {
 }
 
 /// Called only by the guard that authenticated and deduplicated the triggering
-/// rejection, verified the baseline bytes and rechecked the policy in this writer.
+/// rejection, or ended without success, or was cancelled by a person. The
+/// caller verified the baseline bytes, rechecked the policy in this writer and
+/// passes the account responsible for the decision as `actor`.
 /// Record a distinct policy decision. Never manufacture human review votes.
 pub(crate) fn automatic(
     tx: &mut impl WriteTransaction,
@@ -198,12 +200,11 @@ pub(crate) fn automatic(
     failed: &ReleaseManifest,
     baseline: &ReleaseManifest,
     actor: AccountId,
-    rejections: usize,
-    correlation: OperationId,
+    rejections: Option<usize>,
+    who: Attribution,
 ) -> Result<ReleaseManifest> {
     let env = environment(tx, network, &failed.environment)?;
-    if rejections == 0
-        || failed.parent != Some(baseline.release)
+    if failed.parent != Some(baseline.release)
         || env.active != Some(failed.release)
         || env.generation != failed.generation
         || failed.environment != baseline.environment
@@ -219,11 +220,14 @@ pub(crate) fn automatic(
     }
     draft::insert(tx, network, &item)?;
     let saved = publish::submit(tx, network, &item, &candidate)?;
-    publish::deploy(tx, network, saved, &candidate, actor, Some(rejections))?;
-    let mut who = Attribution::system();
-    who.correlation = Some(correlation);
-    who.reason = Reason::RejectionThreshold(rejections);
-    who.approvals.insert(actor);
+    publish::deploy(
+        tx,
+        network,
+        saved,
+        &candidate,
+        actor,
+        Some(GuardRecovery { rejections }),
+    )?;
     history::record(
         tx,
         network,

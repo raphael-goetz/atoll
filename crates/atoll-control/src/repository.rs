@@ -122,6 +122,27 @@ pub struct Prepared<T> {
     snapshot: Snapshot,
 }
 
+impl<T> Prepared<T> {
+    /// The same effects with another public answer.
+    #[must_use]
+    pub fn map<U>(self, answer: impl FnOnce(T) -> U) -> Prepared<U> {
+        Prepared {
+            impact: self.impact,
+            observed: self.observed,
+            sample: self.sample,
+            arena_activity: self.arena_activity,
+            routing: self.routing,
+            limits: self.limits,
+            queues: self.queues,
+            scaling: self.scaling,
+            console: self.console,
+            results: self.results,
+            output: answer(self.output),
+            snapshot: self.snapshot,
+        }
+    }
+}
+
 impl<T: Clone> Prepared<T> {
     pub(crate) fn changes_desired_state(&self) -> Result<bool, ApiError> {
         if self.snapshot.blocked {

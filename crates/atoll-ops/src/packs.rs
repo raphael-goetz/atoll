@@ -71,8 +71,9 @@ impl Operation for Publish {
     type Input = Selection;
     type Output = HostedRelease;
     const NAME: &'static str = "pack.publish";
-    const SUMMARY: &'static str = "Publish a verified release stack at immutable public URLs";
-    const DESCRIPTION: &'static str = "Only staged builds in this scope are eligible. Publishes all ZIPs together and changes neither the environment head nor any server group. If a server already runs the release, players who join it are offered the pack from then on.";
+    const SUMMARY: &'static str =
+        "Publish the built pack of a content release at immutable public URLs";
+    const DESCRIPTION: &'static str = "Only staged builds in this scope are eligible. Publishes all ZIPs together and changes neither the environment head nor any server group. If a server already runs the content release, players who join it are offered the pack from then on.";
     const CAPABILITY: &'static str = "content.publish";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
@@ -158,9 +159,9 @@ impl Operation for List {
     type Input = ListInput;
     type Output = Vec<HostedRelease>;
     const NAME: &'static str = "pack.list";
-    const SUMMARY: &'static str = "List hosted packs grouped by release and target";
+    const SUMMARY: &'static str = "List built packs grouped by content release and target";
     const DESCRIPTION: &'static str =
-        "Return ordered layer metadata for published releases in the current scope.";
+        "Return ordered layer metadata for the published packs in the current scope.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -180,8 +181,9 @@ impl Operation for Deliver {
     type Input = Selection;
     type Output = Delivery;
     const NAME: &'static str = "pack.delivery";
-    const SUMMARY: &'static str = "Resolve an ordered pack offer for a published release";
-    const DESCRIPTION: &'static str = "Returns public URLs, digests, Java SHA-1 hashes and fresh push UUIDs. Obtain a new offer for each connection or retry.";
+    const SUMMARY: &'static str =
+        "Resolve the ordered pack offer of a content release with a published pack";
+    const DESCRIPTION: &'static str = "Returns public URLs, digests, Java SHA-1 hashes and push UUIDs. The same layer always has the same push UUID, because clients cache a download under it. Use it once per connection.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;

@@ -254,7 +254,11 @@ impl Run {
                 if let Some(trace) = error.trace_id() {
                     message.push_str(&format!(" Trace {trace}"));
                 }
-                if matches!(request.call, Call::Apply { .. }) && error.retryable {
+                // A conflict is a definite refusal. It needs a new plan.
+                if matches!(request.call, Call::Apply { .. })
+                    && error.retryable
+                    && error.code != ErrorCode::Conflict
+                {
                     message.push_str(" The outcome is uncertain. Retry this same plan to check the receipt. One-time credentials cannot be recovered.");
                 }
                 if matches!(self.result, Some(ReadState::Loading)) {

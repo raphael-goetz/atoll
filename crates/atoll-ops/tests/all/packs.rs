@@ -173,7 +173,9 @@ async fn only_scoped_verified_builds_can_be_published_and_audit_is_atomic() {
     assert_eq!(result.release, release);
     assert_eq!(result.manifest, manifest);
     let base = &result.packs[0];
-    assert_ne!(base.uuid, another.packs[0].uuid);
+    // A client keeps the download under this ID, so every offer repeats it.
+    assert!(!base.uuid.is_nil());
+    assert_eq!(base.uuid, another.packs[0].uuid);
     assert_eq!(base.digest, digest);
     assert_eq!(base.sha1, pack.manifest.sha1);
     assert_eq!(base.order, 0);

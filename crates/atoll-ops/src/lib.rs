@@ -20,7 +20,8 @@ pub mod chat;
 mod context;
 pub mod control;
 mod decode;
-pub mod discord;
+mod discord;
+pub mod environments;
 pub mod follow;
 mod hooks;
 mod hud;
@@ -38,6 +39,7 @@ mod mutation;
 mod octopus;
 mod packs;
 pub(crate) mod plans;
+mod player_console;
 mod previews;
 pub mod privacy;
 mod sanctions;
@@ -65,7 +67,7 @@ pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
 /// Store-wide migrations of this release, in order. Hosts run them when they
 /// open the store; an interrupted run resumes on the next start. Each entry
 /// declares whether the previous release can still read the result.
-pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[];
+pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[discord::DROP_UNVERIFIED];
 
 /// Registry invocation after a transport resolves request metadata.
 /// Omitting the mode can never commit a mutation.
@@ -261,7 +263,6 @@ impl Registry {
         uploads::register(&mut registry)?;
         assets::register(&mut registry)?;
         build::register(&mut registry)?;
-        discord::register(&mut registry)?;
         assist::register(&mut registry)?;
         Ok(registry)
     }

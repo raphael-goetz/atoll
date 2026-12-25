@@ -3,7 +3,8 @@
 Use [Kraken CMS → Packs](pack-studio.md) in the network created by
 `atoll up`. Build a reviewed release for Java 26.4.1 and publish its ZIPs.
 Copy the release ID (`rel_…`) from the release selector. The manifest hash,
-ZIP digest and push UUID are different identifiers.
+ZIP digest and push UUID are different identifiers. The push UUID follows from the layer's
+name and digest: a client that joins again finds its download under it.
 
 ## Bundled lobby
 

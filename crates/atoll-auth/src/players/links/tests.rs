@@ -23,7 +23,7 @@ impl Provider {
 
 impl ExternalVerifier for Provider {
     fn verify(&self, _: NetworkId, provider: &str, proof: &str) -> Result<String, ApiError> {
-        if provider == "discord" && self.0.lock().unwrap().take().as_deref() == Some(proof) {
+        if provider == "example" && self.0.lock().unwrap().take().as_deref() == Some(proof) {
             Ok("synthetic-external".into())
         } else {
             Err(denied())
@@ -94,7 +94,7 @@ impl Fixture {
             .await
             .unwrap();
         let external = auth
-            .verify_external(network, "discord", &provider.assertion())
+            .verify_external(network, "example", &provider.assertion())
             .unwrap();
         Self {
             auth,
@@ -111,14 +111,14 @@ impl Fixture {
     }
 
     fn provider(&self) -> Value {
-        json!({"reference":self.reference,"provider":"discord"})
+        json!({"reference":self.reference,"provider":"example"})
     }
 
     fn verify(&self) -> VerifiedExternal {
         self.auth
             .verify_external(
                 self.game.subject().network,
-                "discord",
+                "example",
                 &self.provider.assertion(),
             )
             .unwrap()
@@ -478,7 +478,7 @@ async fn proofs_are_required_and_a_refusal_consumes_the_challenge() {
     let f = Fixture::new().await;
     assert!(
         f.auth
-            .verify_external(f.game.subject().network, "discord", "")
+            .verify_external(f.game.subject().network, "example", "")
             .is_err()
     );
     assert_eq!(
@@ -598,7 +598,10 @@ impl Fixture {
 
     fn unlink(&self) {
         let subject = self.game.subject();
-        let removed = self.auth.store.write(|tx| Ok(unlink_staff(tx, subject)?));
+        let removed = self
+            .auth
+            .store
+            .write(|tx| Ok(unlink(tx, subject, LOCAL_PROVIDER)?));
         assert!(removed.unwrap());
     }
 
@@ -645,7 +648,8 @@ async fn a_linked_character_gets_the_accounts_grants_without_a_staff_session() {
         "auth.admin",
         "audit.read",
         atoll_ops::build::MAPS_AUDIT,
-        "discord.link",
+        "cms.audit",
+        "discord.manage",
         atoll_ops::control::NODE_REPORT,
         atoll_ops::control::NODE_ASSIGNMENTS,
     ] {
@@ -659,6 +663,30 @@ async fn a_linked_character_gets_the_accounts_grants_without_a_staff_session() {
     assert!(owner.allows("maps.write"));
     assert!(!owner.allows("network.write"));
     assert!(!f.in_game().unwrap().allows("network.write"));
+}
+
+#[tokio::test]
+async fn an_auditors_character_reads_neither_content_nor_history() {
+    let f = Fixture::new().await;
+    let id = f.link();
+    let network = f.game.subject().network;
+    f.change(id, |account| {
+        account.assignments = vec![crate::Assignment {
+            role: "duty.audit".into(),
+            scope: Some(Scope::Network(network)),
+        }];
+    });
+    let auditor = f.in_game().unwrap();
+    for grant in [
+        "content.read",
+        "cms.audit",
+        "audit.read",
+        atoll_ops::build::MAPS_AUDIT,
+        "content.write",
+        "cms.write",
+    ] {
+        assert!(!auditor.allows(grant), "{grant}");
+    }
 }
 
 #[tokio::test]
@@ -699,7 +727,7 @@ async fn an_issued_character_principal_ends_with_its_link_role_or_account() {
             let check =
                 |tx: &WriteTx| atoll_ops::Authority::check(&proof, &issued, "maps.write", Some(tx));
             assert!(check(tx).is_ok());
-            assert!(unlink_staff(tx, subject)?);
+            assert!(unlink(tx, subject, LOCAL_PROVIDER)?);
             assert!(check(tx).is_err());
             Ok(())
         })
