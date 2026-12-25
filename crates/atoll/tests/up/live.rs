@@ -225,7 +225,7 @@ async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
         "more types than one page: {listed}"
     );
     // A new network has each type in its current version only.
-    let types: BTreeMap<String, u64> = listed["items"]
+    let types: std::collections::BTreeMap<String, u64> = listed["items"]
         .as_array()
         .context("missing schema list")?
         .iter()
