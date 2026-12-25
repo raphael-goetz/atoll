@@ -412,7 +412,8 @@ A game gets the `emit_event` action of a figure like that of a menu. With the
 capability `figures` it can show and remove a figure by content ID in the world
 of its own match, at the places the entry names for that map. An entry with
 `hidden` stays away until then. Both hold until the world closes, so the next
-match starts as authored.
+match starts as authored. There is one exception: a change that the game
+queues just before its match is reset can still apply to the new world.
 
 ### Operator commands
 
