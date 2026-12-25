@@ -478,7 +478,9 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
   a bone or an animation clip only if the prompt contains exactly that name,
   because only the pack build notices a wrong one. Everything else in an
   answer is refused with its field. Studio links the staged mob to the entry
-  editor; there is no editor of its own for mobs yet.
+  editor. Once published, the mob is on the Models page
+  ([models and mobs](../development/content-editors.md#models-and-mobs)) like
+  one made by hand.
 - **What the checks of a draft cannot see.** The turn and `assistant.stage`
   apply the rules of `kraken.draft.add`. When a proposal is staged, each entry
   it names must be released or staged in the same draft, so a mob can be
