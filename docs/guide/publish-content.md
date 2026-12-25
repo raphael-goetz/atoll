@@ -159,6 +159,11 @@ A mob needs two entries: the animated model (`atoll.rig`) and the mob
    world.
    `mob.clear` removes your mobs again, for good. Its plan says how many.
 
+To look at a published mob in Studio, open **Kraken → Models** and choose it
+under **Mob entry**: its hitboxes on the moving model, and its goals and drops
+as a table. **Preview in game** on the same page spawns it on a server and
+removes it again, in place of the calls in step 6.
+
 `mob.spawn` answers as soon as the order is queued. If no mob appears, read
 the instance log: it says why the server refused. Players see mobs only with
 the resource pack of the release. Mobs on a read-only map, such as the bundled

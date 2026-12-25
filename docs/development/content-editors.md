@@ -112,8 +112,13 @@ available yet.
 ## Models and mobs
 
 **Kraken → Models** (`/operations/kraken?screen=models`) is the workbench
-for rigs:
+for rigs and the mobs that stand on them:
 
+- **Mob entry.** Choose an `atoll.mob` entry of the network. The page reads the
+  entry, its rig (`atoll.rig`) and the model from the asset library. The list
+  has published entries. A mob that is only in a draft is not in it. A local file chosen at the same
+  time takes the place of the library's model, so you can try a new export
+  under the same hitboxes.
 - **Upload.** Choose a `.bbmodel`, or **Load generated sample** for a
   two-bone rig with a procedural texture and two clips (`nod`, `spin`). Import and bake findings appear with
   their JSON Pointer into the file, for example `/elements/3` for a polygon
@@ -125,10 +130,31 @@ for rigs:
   posed with `Motion::Clip` and the linear easing the server uses, so a
   scrubbed frame matches the game at the same clip time. **Blend with**
   mixes a second clip by weight, interpolating the two server samples per bone.
+  If the system asks for reduced motion, the clip does not run: **Next step**
+  takes the place of **Play** and moves it by 100 ms per press.
+- **The preview as text.** Size, elements, bones, textures with their size,
+  clips with their length and the problems found.
+- **Hitboxes** (mob only). Pink boxes in the pose of the timeline, and a table
+  with bone, size, offset and damage factor. They are resolved by the server's
+  own code. A bone or clip that the model does not have is an error, because
+  no pack can be built with it.
+- **Behavior** (mob only). Stats, goals in their order, drops and spawn rules,
+  to read. Change them in the entry editor.
 - **Preview in game.** Enter a running development instance (group,
-  instance and generation from `instance.list`), a published release and the
-  rig's content ID, then **Spawn actor**. Studio plans `actor.spawn`, shows
-  the plan and applies it after confirmation. **Play clip** sends the
-  timeline's clip through `actor.play`, and **Remove actor** cleans up.
+  instance and generation from `instance.list`) and a published release.
+  Every button plans its operation, shows the plan and applies it after
+  confirmation. A refusal is shown in the server's words. An accepted order is
+  only queued: the instance log says if the server refuses it.
+
+| Button | For | Operation |
+| --- | --- | --- |
+| **Spawn actor** | The rig with the content ID you enter | `actor.spawn` |
+| **Play clip** | That actor, with the timeline's clip | `actor.play` |
+| **Remove actor** | That actor | `actor.remove` |
+| **Spawn** and the mob's key | The chosen mob entry, with health and goals | `mob.spawn` |
+| **Remove every** and the mob's key | All mobs of that entry, for good | `mob.clear` |
+
+The two mob buttons appear once a mob entry is chosen, and only with the
+permission `instance.console`. Removing mobs also needs `ops.production`.
 
 A Tern draft for an item links to the item editor once it is staged.
