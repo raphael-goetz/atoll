@@ -20,7 +20,9 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   marks the folder; on its first start the node matches its records of servers with the control plane
   once, before it starts anything. Worlds and other files in a server's `data` folder are not touched.
   Backups that exist already restore the same way. On a developer machine the restore drill failed in
-  ten of ten runs alone before the change and passed in 15 of 15 after it.
+  ten of ten runs alone before the change and passed in 15 of 15 after it. On a running test network
+  with two groups and a published NPC, a restore 87 seconds after the backup started in 8 seconds, and
+  a bot joined and saw the NPC and the hologram of the restored release.
   [What stays to do by hand](#data-loss-and-recovery).
 - **NPCs, holograms and dialogues (49)**. A release places non-player characters with a skin from its
   own pack and floating text in lobbies and match maps. A click opens a dialogue on the client's own
@@ -498,9 +500,11 @@ the problem.
   for them with `instance.list` and run `group.reconcile` once for each such group, as the
   [upgrade guide](guide/upgrades.md#restore) shows. Logs of servers that had ended are not in the
   restored folder; the backup keeps them. A node on another host is not part of a backup and refuses a
-  control plane that went back behind what it saw. A restore of a network with more groups than the
-  lobby has not been tried; the guide's text for it comes from reading the code. An installation that
-  an earlier version restored and that does not start:
+  control plane that went back behind what it saw. On the test network of 25 December the second
+  group's server stayed `failed` until `group.reconcile` and was ready 6 seconds after it; a restore
+  within 30 seconds of the backup brought both groups back by themselves. A network with a persistent
+  world has not been restored that way. An installation that an earlier version restored and that
+  does not start:
   [Troubleshooting](guide/troubleshooting.md#a-restored-installation-does-not-start).
 - **A restore can bring erased data back.** Nothing replays a privacy erasure on a generation from before
   it. Repeat such erasures by hand before you open the restored network.
