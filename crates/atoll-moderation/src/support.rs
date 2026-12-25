@@ -228,7 +228,8 @@ impl Action {
 pub struct Change {
     /// Commit time.
     pub at: Timestamp,
-    /// Staff member, absent when the player did it.
+    /// Staff member. Absent for a player's message, and for the release of a
+    /// conversation whose owner's account was erased.
     pub by: Option<AccountId>,
     /// What happened.
     pub action: Action,
