@@ -148,7 +148,7 @@ async fn support_reaches_a_muted_player_across_transfers_and_absence() -> Result
     bot.command("/support I lost my items").await?;
     until(&mut bot, "Your message was sent to the staff").await?;
     bot.command("/support too fast").await?;
-    until(&mut bot, "You are writing too fast").await?;
+    until(&mut bot, "You are using /support too fast").await?;
 
     let id = desk.only()?;
     desk.step(id, Step::Claim)?;
@@ -338,7 +338,7 @@ async fn a_lost_control_plane_loses_and_repeats_nothing() -> Result {
         // The proxy refuses the next one itself: nobody else could answer.
         control.partition.store(true, SeqCst);
         bot.command("/support").await?;
-        until(&mut bot, "You are writing too fast").await?;
+        until(&mut bot, "You are using /support too fast").await?;
         control.partition.store(false, SeqCst);
         bot.disconnect().await?;
         edge.stop().await;
