@@ -519,7 +519,7 @@ a **Cancel** button. A cancelled turn returns no proposal and no plan, so
 nothing can be staged from it. If the provider had the request already, its
 reservation stays charged and counts under `uncertain_micros`, the same rule
 as for moderation assist. This also applies when the connection of the caller
-breaks; such a turn has no audit row of its own, but its nested calls have.
+breaks; such a turn has no audit row of its own. Nested calls that ended before have one.
 Cancelling while Studio stages an entry drops that plan; the draft
 that was opened before stays empty.
 
