@@ -182,11 +182,9 @@ async fn duties_are_separately_assignable_and_support_is_network_scoped() {
 
     // Reading the audit log covers the content history as well.
     let auditor = roles.iter().find(|r| r.name == "duty.audit").unwrap();
-    // `kraken.history.audit` needs both, and the duty changes nothing.
-    for grant in ["cms.audit", "content.read"] {
-        assert!(auditor.capabilities.contains(grant), "{grant}");
-    }
+    assert!(auditor.capabilities.contains("cms.audit"));
     for grant in [
+        "content.read",
         "content.write",
         "content.publish",
         "cms.write",

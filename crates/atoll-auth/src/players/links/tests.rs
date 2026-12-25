@@ -663,7 +663,7 @@ async fn a_linked_character_gets_the_accounts_grants_without_a_staff_session() {
 }
 
 #[tokio::test]
-async fn an_auditors_character_reads_content_but_no_history() {
+async fn an_auditors_character_reads_neither_content_nor_history() {
     let f = Fixture::new().await;
     let id = f.link();
     let network = f.game.subject().network;
@@ -674,8 +674,8 @@ async fn an_auditors_character_reads_content_but_no_history() {
         }];
     });
     let auditor = f.in_game().unwrap();
-    assert!(auditor.allows("content.read"));
     for grant in [
+        "content.read",
         "cms.audit",
         "audit.read",
         atoll_ops::build::MAPS_AUDIT,

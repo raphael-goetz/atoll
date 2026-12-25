@@ -657,7 +657,7 @@ async fn delegated_grants_are_bounded_by_current_issuer_policy() {
 }
 
 #[tokio::test]
-async fn an_auditor_delegates_reading_content_but_no_history() {
+async fn an_auditor_cannot_delegate_reading_content_or_the_history() {
     let f = Fixture::new();
     let (id, password) = f.account("auditor").await;
     let scope = Scope::Network(atoll_types::NetworkId::generate());
@@ -668,27 +668,16 @@ async fn an_auditor_delegates_reading_content_but_no_history() {
         f.change(&f.owner, "role.assign", input).await.unwrap();
     }
     let auditor = staff(&f.auth, "auditor", &password, None);
-    for (kind, principal) in [("agent", PrincipalKind::Agent), ("api", PrincipalKind::Api)] {
-        let mut input = json!({"kind":kind, "label":"reader", "scope":scope,
-            "capabilities":["content.read"], "expires_at":future()});
-        let issued = f
-            .change(&auditor, "token.create", input.clone())
-            .await
-            .unwrap();
-        let token = issued["token"].as_str().unwrap();
-        let token = f
-            .auth
-            .authenticate(token, principal, Some(scope.clone()))
-            .unwrap();
-        assert!(token.allows("content.read"), "{kind}");
+    for kind in ["agent", "api"] {
         for grant in [
+            "content.read",
+            "content.write",
             "cms.audit",
             "audit.read",
             atoll_ops::build::MAPS_AUDIT,
-            "content.write",
         ] {
-            assert!(!token.allows(grant), "{kind} {grant}");
-            input["capabilities"] = json!(["content.read", grant]);
+            let input = json!({"kind":kind, "label":"reader", "scope":scope,
+                "capabilities":[grant], "expires_at":future()});
             assert!(
                 matches!(f.plan(&auditor, "token.create", &input).await, Err(e) if e.code == ErrorCode::Forbidden),
                 "{kind} {grant}"

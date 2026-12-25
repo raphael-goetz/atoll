@@ -73,11 +73,8 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     add("duty.sanctions", &["players.read", "moderation.sanction"]);
     add("duty.appeals", &["players.read", "moderation.appeal"]);
     add("duty.privacy", &["privacy.export", "privacy.erase"]);
-    // The content history shows content, so reading it needs both grants.
-    add(
-        "duty.audit",
-        &["audit.read", "cms.audit", "content.read", MAPS_AUDIT],
-    );
+    // No content grant: tokens and linked characters could use it as well.
+    add("duty.audit", &["audit.read", "cms.audit", MAPS_AUDIT]);
     add("duty.identity", &["players.read", "players.identity"]);
     add("duty.links", &["players.read", "players.links"]);
     add("duty.social", &["social.inspect", "social.moderate"]);
