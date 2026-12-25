@@ -476,8 +476,8 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
   fills in health, speed, damage, body, hitboxes, goals, drops of those items
   and spawn rules, within the [limits of a mob](mobs.md). It uses the name of
   a bone or an animation clip only if the prompt contains exactly that name,
-  because only the pack build notices a wrong one. Everything else in an
-  answer is refused with its field. Studio links the staged mob to the entry
+  because only the pack build notices a wrong one. An answer
+  outside these limits is refused with its field. Studio links the staged mob to the entry
   editor. Once published, the mob is on the Models page
   ([models and mobs](../development/content-editors.md#models-and-mobs)) like
   one made by hand.
