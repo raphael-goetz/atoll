@@ -148,6 +148,7 @@ fn destinations(
         });
     }
     crate::assistant::settings::navigation(network, catalog, &mut links);
+    crate::integrations::navigation(network, catalog, &mut links);
     let mut commands: Vec<_> = links
         .iter()
         .map(|link| Command {
@@ -265,6 +266,7 @@ pub(super) fn Workspace(
         Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
         Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
         Route::TernSettings { .. } => ("Tern settings", crate::assistant::settings::route(network)),
+        Route::IntegrationSettings { .. } => ("Integrations", crate::integrations::route(network)),
         Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => {
             ("Server groups", Route::groups(network))
         }
@@ -298,6 +300,7 @@ pub(super) fn Workspace(
             | Route::Support { .. }
             | Route::PlayerStats { .. }
             | Route::TernSettings { .. }
+            | Route::IntegrationSettings { .. }
             | Route::Groups { .. }
             | Route::Group { .. }
     );

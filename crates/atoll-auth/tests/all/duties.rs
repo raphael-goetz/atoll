@@ -11,7 +11,7 @@ use atoll_auth::{
 };
 use atoll_moderation::cases;
 use atoll_ops::{Call, Context, Mode, Plan, Principal, PrincipalKind, Registry};
-use atoll_store::{Storage, Store};
+use atoll_store::{Storage, Store, Table, WriteTransaction};
 use atoll_types::{
     ApiError, ErrorCode, InstanceId, NetworkId, OperationId, Timestamp,
     players::{Destination, Identity, IdentityHistory, PlayerRef, Profile},
@@ -376,7 +376,7 @@ async fn built_in_roles_reach_the_moderation_assist_and_support_summary() {
     assert_eq!(players["hourly_starts"][23], 1);
     assert!(!players.to_string().contains("Counted"));
     for grant in [
-        "discord.link",
+        "discord.manage",
         "moderation.assist",
         "moderation.assist.manage",
     ] {
@@ -438,151 +438,61 @@ async fn the_evidence_duty_alone_opens_no_assessment() {
 }
 
 #[tokio::test]
-async fn only_the_integration_credential_confirms_a_discord_link() {
-    const CONFIRM: &str = "discord.link.confirm";
-    const DISCORD: &str = "123456789012345678";
+async fn only_admins_and_owners_name_the_discord_application() {
     let f = Fixture::new().await;
     let global = f.staff(&f.owner, None);
     let mut sessions = Vec::new();
-    // The integration's account is assigned installation-wide, because only a
-    // global session can issue its token. The token itself names one network.
-    for (handle, role, scope) in [
-        ("watch", "moderator", Some(Scope::Network(f.network))),
-        ("bridge", "integration.discord", None),
-    ] {
+    for (role, allowed) in [("moderator", false), ("admin", true)] {
         let password = OperationId::generate().to_string();
         let id = change(
             &f.registry,
             &global,
             "account.create",
-            json!({"handle":handle, "display_name":handle, "password":password}),
+            json!({"handle":role, "display_name":role, "password":password}),
         )
         .await;
         change(
             &f.registry,
             &global,
             "role.assign",
-            json!({"account_id":id, "scope":scope, "role":role}),
+            json!({"account_id":id, "scope":Scope::Network(f.network), "role":role}),
         )
         .await;
-        sessions.push(f.auth.login(handle, &password, "test").unwrap());
+        sessions.push((
+            role,
+            allowed,
+            f.auth.login(role, &password, "test").unwrap(),
+        ));
     }
-    let [moderator, bridge] = &sessions[..] else {
-        panic!("two sessions");
-    };
-
-    let player = PlayerRef::generate();
-    let code = f
-        .store
-        .write(|tx| {
-            Ok(atoll_ops::discord::issue(
-                tx,
-                f.network,
-                player,
-                atoll_types::Timestamp::now(),
-            )?)
-        })
-        .unwrap()
-        .code;
-    let input = json!({"code":code, "player":player, "discord_user":DISCORD});
-
-    // Staff who hold a valid code still cannot plan the link.
-    for (role, session) in [("supporter", &f.helper), ("moderator", moderator)] {
+    for (role, allowed, session) in &sessions {
         let ctx = f.staff(session, Some(f.network));
-        assert!(!ctx.principal.allows("discord.link"), "{role}");
-        assert!(
-            !f.registry
-                .descriptors(&ctx.principal)
-                .any(|op| op.name == CONFIRM),
-            "{role}"
-        );
-        let refused = f
+        let plan = f
             .registry
             .dispatch(
-                &ctx,
-                CONFIRM,
+                &ctx.fresh(),
+                "discord.configure",
                 Call {
-                    input: input.clone(),
+                    input: json!({"public_key": "0123456789abcdef".repeat(4)}),
                     mode: Mode::Plan,
                     plan_id: None,
                 },
             )
             .await;
+        assert_eq!(plan.is_ok(), *allowed, "{role}");
+        let read = f.query(&ctx, "discord.get", json!({})).await;
+        assert_eq!(read.is_ok(), *allowed, "{role}");
+        // The operations that took an account ID on trust are gone.
         assert!(
-            matches!(refused, Err(e) if e.code == ErrorCode::Forbidden),
+            !f.registry
+                .descriptors(&ctx.principal)
+                .any(|op| op.name.starts_with("discord.link.")),
             "{role}"
         );
     }
-
-    // A session that holds the grant is told to use a token: the owner's, and
-    // that of somebody who was given the integration's role.
-    for (who, session) in [("owner", &f.owner), ("integration.discord", bridge)] {
-        let ctx = f.staff(session, Some(f.network));
-        assert!(ctx.principal.allows("discord.link"), "{who}");
-        let refused = f
-            .registry
-            .dispatch(
-                &ctx,
-                CONFIRM,
-                Call {
-                    input: input.clone(),
-                    mode: Mode::Plan,
-                    plan_id: None,
-                },
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(refused.code, ErrorCode::Forbidden, "{who}");
-        assert!(refused.message.contains("token.create"), "{who}");
-    }
-
-    let expires_at = atoll_types::Timestamp::now()
-        .checked_add(std::time::Duration::from_secs(3600))
-        .unwrap();
-    let issued = change(
-        &f.registry,
-        &f.staff(bridge, None),
-        "token.create",
-        json!({
-            "kind":"api", "label":"Discord integration", "capabilities":["discord.link"],
-            "scope":Scope::Network(f.network), "expires_at":expires_at,
-        }),
-    )
-    .await;
-    let token = issued["token"].as_str().unwrap();
-    let integration = f.auth.context(
-        f.auth
-            .authenticate(token, PrincipalKind::Api, Some(Scope::Network(f.network)))
-            .unwrap(),
-    );
-    for grant in ["players.read", "plans.approve", "auth.tokens"] {
-        assert!(!integration.principal.allows(grant), "{grant}");
-    }
-    // The code the staff sessions were refused with is the one that works.
-    let link = change(&f.registry, &integration, CONFIRM, input).await;
-    assert_eq!(link["discord_user"], DISCORD);
-    let stored = f
-        .store
-        .read(|tx| Ok(atoll_ops::discord::link(tx, f.network, player)?))
-        .unwrap();
-    assert_eq!(stored.unwrap().discord_user, DISCORD);
-
-    // The token never outlives the role of the account behind it.
-    change(
-        &f.registry,
-        &global,
-        "role.assign",
-        json!({
-            "account_id":bridge.account_id, "scope":null,
-            "role":"integration.discord", "remove":true,
-        }),
-    )
-    .await;
-    assert!(!integration.principal.allows("discord.link"));
 }
 
 #[tokio::test]
-async fn assigning_the_integration_role_warns_that_it_is_not_for_staff() {
+async fn assigning_the_retired_integration_role_warns() {
     let f = Fixture::new().await;
     let global = f.staff(&f.owner, None);
     for (role, warned) in [("integration.discord", true), ("moderator", false)] {
@@ -601,7 +511,7 @@ async fn assigning_the_integration_role_warns_that_it_is_not_for_staff() {
             .impact
             .warnings
             .iter()
-            .any(|warning| warning.contains("not for staff"));
+            .any(|warning| warning.contains("retired"));
         assert_eq!(found, warned, "{role}");
     }
 }
@@ -862,4 +772,37 @@ async fn an_answer_that_is_thrown_away_costs_its_real_usage() {
     assert_eq!(seen["request"]["refused"], "unauthorized", "{seen}");
     assert_eq!(seen["annotations"], json!([]));
     assert_eq!(a.tokens().await, (used, 0));
+}
+
+#[tokio::test]
+async fn a_custom_role_with_a_retired_grant_can_be_assigned_and_removed() {
+    let f = Fixture::new().await;
+    let global = f.staff(&f.owner, None);
+    // As a version stored it that still had the grant.
+    let role = json!({"name":"links-and-bans",
+        "capabilities":["discord.link", "moderation.sanction"]});
+    f.store
+        .write(|tx| {
+            const ROLES: Table<str, Value> = Table::new("auth.roles", 1);
+            const NAMES: Table<(), Value> = Table::new("auth.role_names", 1);
+            tx.put(ROLES, "links-and-bans", &role, None)?;
+            tx.put(NAMES, &(), &json!(["links-and-bans"]), None)?;
+            Ok(())
+        })
+        .unwrap();
+    let roles = f.query(&global, "role.list", json!({})).await.unwrap();
+    let listed = roles.as_array().unwrap().iter();
+    let found = listed.filter(|role| role["name"] == "links-and-bans");
+    let grants: Vec<_> = found.map(|role| &role["capabilities"]).collect();
+    assert_eq!(grants, [&json!(["moderation.sanction"])]);
+
+    let mut input = json!({"account_id":f.helper.account_id,
+        "scope":Scope::Network(f.network), "role":"links-and-bans"});
+    change(&f.registry, &global, "role.assign", input.clone()).await;
+    let helper = || f.staff(&f.helper, Some(f.network)).principal;
+    assert!(helper().allows("moderation.sanction"));
+    assert!(!helper().allows("discord.link"));
+    input["remove"] = json!(true);
+    change(&f.registry, &global, "role.assign", input).await;
+    assert!(!helper().allows("moderation.sanction"));
 }

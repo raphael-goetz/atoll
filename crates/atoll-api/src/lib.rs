@@ -2,6 +2,7 @@
 //! Bind [Api::router] with socket connect info so login limits use the real peer.
 
 mod access;
+mod discord;
 mod events;
 mod mcp;
 mod openapi;
@@ -230,7 +231,10 @@ impl Api {
             atoll_pack::host::PackHost::new(api.store.clone()),
             api.pack_limits,
         );
-        routes.with_state(api).merge(downloads)
+        // Discord signs its requests instead. Without a configured application
+        // this route answers 404 for every network.
+        let interactions = discord::router(api.auth.clone());
+        routes.with_state(api).merge(downloads).merge(interactions)
     }
 }
 

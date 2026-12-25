@@ -1,9 +1,44 @@
 # Project status
 
-_Last updated 24 December 2026, late evening. It describes `main`; work on open branches is not included._
+_Last updated 25 December 2026, around noon. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
+
+## Landed on 25 December
+
+- **Chat reads as written for every client (83)**. A client that asks for filtered text got every
+  message as `***`, its own included. Stock clients copy that flag from the profanity filter of the
+  player's Microsoft account. The flag
+  [masks nothing any more](architecture/chat.md#text-filtering-requested-by-the-client): the network's
+  own filter has already run on every message, for everybody. Three bots checked it on a network
+  started with `atoll up`. One that asks for filtered text and one that does not read the same lines.
+  With a `mask` rule for a word on the default filter, both got `***` for a message with that word, and
+  the message as written once the rule was removed. A bot with chat hidden got no player chat until it
+  switched chat on again. `atoll-bots` has `--text-filtering` and `--chat-mode` for such checks. A
+  person with a stock client then wrote on such a network in online mode: the messages read as
+  written, and one with a masked word came back as `***`.
+- **Discord and webhooks (88)**. A player types `/link discord` in the game, gets a
+  code and enters it in the `/link` command of the network's own Discord application. Discord signs
+  that command, and Atoll links the accounts only after it has
+  [checked the signature](architecture/moderation-integrations.md#linking-a-minecraft-player-to-discord).
+  No grant and no token confirms a link any more, and the operations `discord.link.request`,
+  `discord.link.confirm` and `discord.link.remove` are gone. Attempts are limited per account, per
+  source and per network. An admin sets it up in Studio under Integrations, see the
+  [guide](guide/discord.md#account-linking). The
+  [update removes the links](guide/upgrades.md#before-the-upgrade-discord-links-are-dropped) that an
+  earlier version stored. Checked on a running network with a signing key of its own: a signed command
+  linked a character, a wrong and a used code got the same refusal after the same quarter second, a
+  second character could not take a linked account, the player and staff each removed a link, and
+  commands with an old timestamp, another key or no signature were refused. The same check saw the
+  notifications: a case opened by `/report` reached a receiver in the Discord format and in Atoll's
+  own, signed and without a player's name or text, and a receiver that answers errors was tried eight
+  times and then listed as failed under Integrations. That closes step 88.
+  [Not tried with Discord itself](#access-and-privacy).
+- **CI runs a fixed Rust version**. Rust 1.101.0 became stable on 24 December. Its Clippy rejects a
+  line that 1.100.1 accepts, so the fast checks failed on the push of that day. The workflows run
+  1.100.1 now, the version of the merge checks on a developer machine; see
+  [the CI page](development/ci.md#rust-version).
 
 ## Landed on 24 December
 
@@ -78,9 +113,10 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   before any model is asked while the menu schema is missing, the content explorer has a button that
   installs it, and the staged menu opens in the entry editor. Mob drafts are not built yet, so step 96
   stays open. No test used a real provider or a real key.
-- **Discord links and webhook addresses (88 part)**. Only an API token of the Discord integration may
-  [confirm a link](architecture/moderation-integrations.md#who-may-confirm-a-link); the supporter and
-  moderator roles lost that grant. Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
+- **Discord links and webhook addresses (88 part)**. The supporter and moderator roles lost the grant
+  to confirm a Discord link. Since 25 December
+  [no grant confirms one](architecture/moderation-integrations.md#linking-a-minecraft-player-to-discord).
+  Every [webhook address is sealed](architecture/webhooks.md#the-address-is-a-secret)
   and shown as scheme and host only, and `webhook.update` keeps what it leaves out. Both changes need a
   step [before the upgrade](guide/upgrades.md).
 - **Test bots**. `atoll-bots` puts players on a network started with `atoll up --offline-dev` and
@@ -194,7 +230,7 @@ an unmodified Java client, and several do not reach a network started with `atol
   [webhook destination](architecture/moderation-integrations.md) can post new and escalated cases and
   appeals to Discord without names or texts. The optional assist scores and summarizes a case for staff
   and never sanctions. Studio has number-only boards for support and players. Linking a Discord account
-  is not usable yet, and live support conversations do not exist.
+  was not usable then, and live support conversations do not exist.
 - **Game SDK (92)**. A game is one Rust type with lifecycle methods, built on the
   [SDK](../crates/atoll-game-sdk/README.md) with teams, kits, objectives, cooldowns, statistics and
   results. A two-team example plays a full round in the tests.
@@ -359,7 +395,7 @@ as not started there, but a large part of their code is on main (see
 | Server distros | 30 benchmarks | 28 dev |
 | Content creation | | 38 furniture, 48 scenes and cinematics, 49 NPCs and holograms, 50 content hot reload |
 | CMS and Studio | | 72 content editor UI (code on main), 73 model and mob editor (code on main) |
-| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support, 88 Discord and webhooks (code on main) |
+| Moderation and support | 83 chat pipeline, 90 privacy and dashboards | 87 live support |
 | Games | | 94 scaffolder |
 | AI workflow | 96 Tern (mob drafts are missing) | |
 | Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
@@ -372,11 +408,12 @@ the problem.
 
 ### Access and privacy
 
-- **A Discord link does not prove who owns the Discord account.** `discord.link.confirm` takes the
-  account ID as given. Staff sessions can no longer call it; only an API token of the integration can.
-  Whoever holds such a token and learns a player's code can still bind any Discord account to that
-  player. No installation can issue a code yet, so nobody can use this today. Do not treat a link as
+- **A Discord link proves control of both accounts at one moment.** It does not prove that one person
+  owns both, see [what is not proved](guide/discord.md#what-is-not-proved). Do not treat a link as
   proof of identity.
+- **Discord linking was never tried with Discord itself (88).** That needs a real application and a
+  public HTTPS address. The check on a running network signed its commands with a key of its own. The
+  player is not told in the game when a link is made; `/link discord` shows it.
 - **An erased player who came back before 23 December is not masked for the assist.** Since then a
   returning player is marked and the assist sends nothing about a case that names one. Players who
   came back earlier have no mark, and the store cannot tell who they are: their old names in open cases
@@ -418,12 +455,15 @@ On 23 December a person joined a network started with `atoll up` in online mode 
 client, for the first time. A script published a release with a font, six HUDs and a texture while they
 played.
 
-- **Chat arrives as `***` for many accounts (83).** A client that asks for filtered text gets every
-  message masked, its own included. The client sends the profanity setting of its Microsoft account
-  there, and that is often on. Bots never set it. A fix is written and not merged yet.
-- **A release can disconnect a player (60).** While the release reached the lobby, the player was moved
-  twice, first to a lobby without the pack, and lost the connection in the second the old lobby stopped.
-  A bot, which answers a pack at once, is moved once and stays connected. The cause is not known yet.
+- **Chat arrived as `***` for many accounts (83).** A client that asks for filtered text got every
+  message masked, its own included. Fixed on 25 December, see above: the same person then read their
+  chat as written.
+- **A release moved the player twice (60).** While the release reached the lobby, the player was moved
+  first to a lobby without the pack and then to one with it. A bot, which answers a pack at once, is
+  moved once. In a test on an open branch, a bot that answers as slowly as a client was moved twice
+  when a second old lobby stood empty. One second after the old lobby stopped, the client left and
+  joined again. Neither log shows who ended that connection, the client's log names no disconnect,
+  and the slow bots stayed connected, so the disconnect is not counted as a defect.
 - **The pack is downloaded again at every join.** Each offer carries a new pack ID, so the client's own
   cache of server packs never matches.
 - **`hud.show` answers success for a player who has left.** The operation only queues the command; the
@@ -432,7 +472,7 @@ played.
   boss bar, title and sidebar: with German texts a few seconds after a change of language, and on
   24 December at the GUI scales 1 to 4 and Auto.
 - **Not checked yet:** chat with "Only Show Secure Chat" (83). Atoll delivers chat unsigned, and
-  whether a client with that option shows it could not be told while every message was masked.
+  whether a client with that option shows it is not known.
 
 ### Not usable yet on a real installation
 
@@ -458,9 +498,9 @@ built. A point leaves this list once it has been seen working on a running netwo
   terrain, and a map can now be [edited in the game](guide/building.md), but the whole way from an
   import to a published map release has not been tried on a running network.
 - **Game builds cannot be published (54, 91).** No operation brings a game to an arena.
-- **Players have no web session (55, 84, 85, 88).** Appeals and reports over the web, friends and parties
-  outside the game and Discord linking need one, and no route creates it. In the game, `/appeal`,
-  `/report` and the social commands work.
+- **Players have no web session (55, 84, 85).** Appeals and reports over the web and friends and
+  parties outside the game need one, and no route creates it. In the game, `/appeal`, `/report` and the
+  social commands work. Discord linking needs none since 25 December.
 - **Some content types were installed and not tried (66).** `atoll up` installs every built-in content
   type at each start. A MOTD, a kit and a network settings entry were published on a running network;
   games, maps and rewards were not. Scenes (48) have no schema to install.
@@ -469,6 +509,19 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Rust 1.101: CI stays on 1.100.1 until one change raises it. The Clippy of 1.101.0 reports at least
+  `unnecessary_lazy_evaluations` in `crates/atoll-ui/src/shell/header.rs`; the engine checks passed on
+  it. A developer machine that updates its stable toolchain sees such findings before CI does.
+- Tests that can fail under load: five tests start whole installations or child processes and can run
+  into a time limit when the complete test set runs in parallel on a busy machine. Each passed when run
+  alone. In `crates/atoll/tests/up.rs` they are the restore drill, the bundled lobby's pack offer and
+  the staff member who spectates across servers; the others are the server lease test of `atoll-node`
+  and the `queue` scenario of `managed_games` in `atoll-server`.
+- A test of the staff console failed once in CI (25 December): a staff character that left during a
+  spectate and joined again at once was refused with "Access denied". The test waits until the game
+  servers have dropped the character, not until the proxy has. It passed eight of eight times alone
+  on a developer machine. Whether a player who reconnects within the same moment can see that refusal
+  is not checked yet.
 - Custom items: a refused use on an entity also stops the entity's own answer. A player who holds an
   item that is cooling down or not permitted cannot mount a horse or trade with a villager until they
   hold something else.

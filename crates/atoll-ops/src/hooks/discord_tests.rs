@@ -59,6 +59,8 @@ impl Authority for Staff {
 struct FakeDiscord {
     bodies: Mutex<Vec<(HeaderMap, Value)>>,
     limited: AtomicU32,
+    /// `Retry-After` of the 429 answers.
+    retry_after: Mutex<Option<&'static str>>,
 }
 
 async fn fake_discord(limited: u32) -> (Arc<FakeDiscord>, String) {
@@ -70,11 +72,19 @@ async fn fake_discord(limited: u32) -> (Arc<FakeDiscord>, String) {
         post(move |headers: HeaderMap, body: Bytes| async move {
             let value: Value = serde_json::from_slice(&body).unwrap();
             sink.bodies.lock().unwrap().push((headers, value));
+            let mut answer = HeaderMap::new();
             if sink.limited.load(Ordering::SeqCst) > 0 {
                 sink.limited.fetch_sub(1, Ordering::SeqCst);
-                (StatusCode::TOO_MANY_REQUESTS, "You are being rate limited.")
+                if let Some(delay) = *sink.retry_after.lock().unwrap() {
+                    answer.insert("retry-after", delay.parse().unwrap());
+                }
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    answer,
+                    "You are being rate limited.",
+                )
             } else {
-                (StatusCode::NO_CONTENT, "")
+                (StatusCode::NO_CONTENT, answer, "")
             }
         }),
     );
@@ -383,6 +393,42 @@ async fn exhausted_discord_delivery_alerts_and_leaves_the_case_untouched() {
     )
     .await;
     assert_eq!(claimed["case"]["status"], "claimed");
+}
+
+#[tokio::test]
+async fn a_rate_limited_delivery_waits_as_long_as_discord_asks_up_to_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let ctx = context(&store, network);
+    let registry = Registry::standard().unwrap();
+    let (discord, url) = fake_discord(u32::MAX).await;
+    let input = json!({
+        "url": url, "description": "Moderation channel", "format": "discord",
+        "events": ["case.opened"], "allow_private": true, "development_http": true,
+    });
+    let id = apply(&registry, &ctx, "webhook.create", input).await["id"].clone();
+    report(&store, network, PlayerRef::generate(), "Spams the lobby");
+    assert!(worker::ingest(&store).await.unwrap());
+
+    // Seconds Discord asks for, and the range the pause must fall into. The
+    // backoff of these attempts is 5, 10, 20 and 40 s plus up to a quarter.
+    let mut now = Timestamp::now();
+    for (asked, least, most) in [
+        ("120", 120, 121),
+        ("90.5", 90, 92),
+        ("86400", 300, 301),
+        ("soon", 40, 51),
+    ] {
+        *discord.retry_after.lock().unwrap() = Some(asked);
+        assert!(worker::deliver(&store, Arc::new(Audit), now).await.unwrap());
+        let item = history(&registry, &ctx, &id).await[0].clone();
+        assert_eq!(item["status"], "queued", "{asked}");
+        let next: Timestamp = serde_json::from_value(item["next_attempt_at"].clone()).unwrap();
+        let wait = next.into_jiff().as_second() - now.into_jiff().as_second();
+        assert!((least..=most).contains(&wait), "{asked}: {wait} s");
+        now = next;
+    }
 }
 
 #[tokio::test]

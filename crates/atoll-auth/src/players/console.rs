@@ -577,7 +577,7 @@ pub(super) fn confirm_link(
 /// at its next step, because the account no longer controls the character.
 pub(super) fn remove_link(tx: &mut WriteTx, subject: Subject) -> Result<String, ApiError> {
     withdraw_offer(tx, subject)?;
-    if !links::unlink_staff(tx, subject)? {
+    if !links::unlink(tx, subject, links::LOCAL_PROVIDER)? {
         return Ok("This character is not linked to a staff account.".into());
     }
     super::record(tx, subject, "player.unlink.staff")?;

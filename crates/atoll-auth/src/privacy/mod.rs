@@ -85,7 +85,6 @@ impl Default for Registry {
             atoll_social::privacy::TABLES,
             atoll_control::privacy::TABLES,
             atoll_kraken::privacy::TABLES,
-            atoll_ops::discord::TABLES,
             atoll_ops::assist::TABLES,
             privacy::DERIVED_TABLES,
             files::TABLES,

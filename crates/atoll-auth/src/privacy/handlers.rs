@@ -143,7 +143,6 @@ pub(super) fn builtins() -> Vec<Source> {
         super::cases::source(),
         super::appeals::source(),
         super::chat::source(),
-        super::integrations::discord(),
         Source {
             name: "social",
             tables: atoll_social::privacy::TABLES,
