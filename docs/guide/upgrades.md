@@ -119,7 +119,7 @@ restored node drops what is newer and starts every server again under a new
 generation. A node on another host is not part of the backup. It keeps what it
 saw last and refuses a control plane that went back behind that.
 
-Versions before this fix could end the start of a restored installation with
+Earlier versions could end the start of a restored installation with
 `Local node repeatedly exited` and "inconsistent assignment, identity or
 resource reservation". See
 [Troubleshooting](troubleshooting.md#a-restored-installation-does-not-start).
