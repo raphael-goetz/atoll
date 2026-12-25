@@ -24,7 +24,9 @@ use atoll_ai::{
     OpenAiCompatible, OperationProposal, Pricing, ProviderKind, ProviderSettings, Rejection,
     Reservation, Role, Step, StepResult, TurnError, Usage,
 };
-use atoll_kraken::{DiffTarget, DraftId, Kraken, ListFilter, ReleaseKind, Schema, builtin};
+use atoll_kraken::{
+    DraftId, Kraken, ListFilter, ReleaseKind, Schema, builtin, operations::DiffTarget,
+};
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, Impact, OperationId};
 use schemars::JsonSchema;
@@ -812,7 +814,7 @@ impl Turns {
 
 fn turn_key(ctx: &Context, id: OperationId) -> Result<TurnKey, ApiError> {
     let network = kraken::network(ctx)?.to_string();
-    Ok((network, ctx.principal.subject.clone(), id))
+    Ok((network, ctx.principal.id.clone(), id))
 }
 
 /// Takes a turn off the list when it ends, however it ends.
