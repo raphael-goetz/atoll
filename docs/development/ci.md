@@ -13,9 +13,16 @@ A newer run on the same ref cancels the previous one.
 | Weekly, Mondays 03:17 UTC | Skip | Skip | Run |
 
 An engine change touches the root `Cargo.toml` or `Cargo.lock`, anything under
-`vendor/`, or the directory of one of the six packages in the engine commands
-below. Markdown is excluded here too. Use **Run workflow** to check changes
-to a shared dependency against the engine before the weekly run.
+`vendor/`, the workflow `ci.yml` itself, or any crate except `atoll-mapview`,
+`atoll-studio` and `atoll-ui`. No package of the Engine job builds these three.
+Markdown is excluded here too. A test in `xtask` fails when a crate is left out
+that the job builds.
+
+The merge checks on the developer laptop compile three slow test programs
+without running them: `atoll --test up`, `atoll-testkit --test all` and the
+network tests of `atoll-build`. They run only in the Engine job. The test that
+compares the pages of Studio with those the host serves (`atoll --test studio`)
+is in this job too, so a change to Studio alone needs a local run of it.
 
 ## Rust version
 
