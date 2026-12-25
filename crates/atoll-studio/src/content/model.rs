@@ -236,15 +236,32 @@ impl Loaded {
 
     /// Non-fatal import and bake findings, in source order.
     pub(crate) fn findings(&self) -> Vec<Finding> {
+        // The importer reports missing textures in the order of the table.
+        let missing = self.model().textures.iter().filter(|t| t.hash.is_none());
+        let mut missing = missing.map(|t| t.name.as_str());
         let java = self.is_java();
-        let import = self.import.report.diagnostics.iter().map(|d| Finding {
-            severity: "warning",
-            path: d.path.clone(),
-            message: if java && d.code == DiagnosticCode::MissingTexture {
-                "The asset library has no such texture, so it is drawn as a checkerboard. The game's own textures are never in the library.".into()
+        let import = self.import.report.diagnostics.iter().map(move |d| {
+            let texture = if java && d.code == DiagnosticCode::MissingTexture {
+                missing.next()
             } else {
-                code_message(d.code).into()
-            },
+                None
+            };
+            let (severity, message) = match texture {
+                None => ("warning", code_message(d.code).to_owned()),
+                Some(name) if of_the_game(name) => (
+                    "info",
+                    format!("{name} is a texture of the game. The preview draws a checkerboard instead."),
+                ),
+                Some(name) => (
+                    "error",
+                    format!("The asset library has no texture {name}. No pack can be built with it, so servers will not take a release with this entry."),
+                ),
+            };
+            Finding {
+                severity,
+                path: d.path.clone(),
+                message,
+            }
         });
         let bake = self.baked.diagnostics.iter().map(|d| Finding {
             severity: "info",
@@ -298,6 +315,11 @@ impl Loaded {
         }
         Ok(out)
     }
+}
+
+/// Whether the client has this texture without a pack.
+pub(crate) fn of_the_game(resource: &str) -> bool {
+    resource.starts_with("minecraft:")
 }
 
 fn capitalize(reason: &str) -> String {

@@ -723,6 +723,7 @@ fn a_cut_out_overlay_covers_the_same_faces_of_an_earlier_element() {
 #[test]
 fn a_java_model_without_its_textures_is_drawn_and_says_so() {
     let source = br#"{"parent":"block/cube_all","textures":{"all":"minecraft:block/stone"}}"#;
+    let own = br#"{"parent":"block/cube_all","textures":{"all":"demo:block/none"}}"#;
     let none = std::collections::BTreeMap::new();
     let model = Loaded::from_java(source, &none, &std::collections::BTreeMap::new()).unwrap();
     let triangles = model.triangles(Motion::Rest).unwrap();
@@ -736,9 +737,23 @@ fn a_java_model_without_its_textures_is_drawn_and_says_so() {
     assert_eq!(row("Parts"), "1 element, 0 bones");
     assert_eq!(
         row("Texture minecraft:block/stone"),
-        "Not in the asset library. Drawn as a checkerboard"
+        "Part of the game. Drawn as a checkerboard"
     );
-    assert!(row("Problems found").contains("The asset library has no such texture"));
+    assert!(row("Problems found").contains("minecraft:block/stone is a texture of the game"));
+    assert_eq!(model.findings()[0].severity, "info");
+
+    let model = Loaded::from_java(own, &none, &std::collections::BTreeMap::new()).unwrap();
+    let rows = super::facts::facts(&model, &triangles);
+    assert!(rows.contains(&(
+        "Texture demo:block/none".to_owned(),
+        "Missing in the asset library. No pack can be built".to_owned()
+    )));
+    let findings = model.findings();
+    assert_eq!(
+        (findings[0].severity, findings[0].path.as_str()),
+        ("error", "/textures/all")
+    );
+    assert!(findings[0].message.contains("No pack can be built with it"));
 }
 
 #[test]
