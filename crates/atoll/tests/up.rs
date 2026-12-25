@@ -377,6 +377,11 @@ impl Ready {
     // Same operation, input and session as Studio's network overview.
     async fn instance(&self, owner: &Client, phase: &str) -> Result<Value> {
         let input = json!({"network_id":self.network_id});
+        // Right after a change of phase the last runtime report can be older.
+        let runtime = match phase {
+            "allocated" => "serving",
+            other => other,
+        };
         timeout(WAIT, async {
             loop {
                 let rows = owner
@@ -387,7 +392,7 @@ impl Ready {
                 let instance = &rows[0];
                 assert_eq!(instance["group_id"], json!(self.group_id));
                 if instance["phase"] == phase
-                    && (phase == "stopped" || !instance["runtime"].is_null())
+                    && (phase == "stopped" || instance["runtime"]["phase"] == runtime)
                 {
                     return Ok(instance.clone());
                 }
