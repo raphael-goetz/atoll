@@ -460,7 +460,14 @@ async fn a_destination_between_two_reports_keeps_the_player_who_loaded_its_pack(
         };
         let (edge, mut directory, _) =
             serve(key, &store, view(true), Default::default(), WAIT).await?;
-        let options = script("Patient", vec![vec![Status::Loaded], vec![]]);
+        // The second pack is loaded while its server has no matching report.
+        let options = BotOptions {
+            pack_delay: Duration::from_millis(600),
+            ..script(
+                "Patient",
+                vec![vec![Status::Loaded], vec![Status::Accepted, Status::Loaded]],
+            )
+        };
         let mut bot = Bot::connect(edge.addr, options).await?;
         let old = push(&mut bot, false).await?;
         // Both lobbies are equal. Start on the first one.
@@ -472,10 +479,9 @@ async fn a_destination_between_two_reports_keeps_the_player_who_loaded_its_pack(
         let (moved, watched) =
             tokio::join!(timeout(WAIT, edge.switches.switch(id, "second")), async {
                 pop(&mut bot, false, old.uuid).await?;
-                let next = push(&mut bot, false).await?;
+                push(&mut bot, false).await?;
                 directory.replace(Snapshot::new(2, view(false))?)?;
-                bot.respond_pack(next.uuid, Status::Loaded).await?;
-                sleep(Duration::from_millis(300)).await;
+                sleep(Duration::from_millis(900)).await;
                 directory.replace(Snapshot::new(3, view(true))?)?;
                 switched(&mut bot, &second).await
             });
