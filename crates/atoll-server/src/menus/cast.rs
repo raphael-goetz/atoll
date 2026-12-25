@@ -54,6 +54,8 @@ struct Reading {
 /// An open dialogue screen.
 struct Talk {
     token: DialogueToken,
+    /// The place the player talks at. The same NPC can stand elsewhere too.
+    figure: FigureId,
     npc: ContentId,
     node: usize,
 }
@@ -252,8 +254,7 @@ impl State {
             }
             FigureEvent::Unpaired(player, figure) => {
                 self.cast.readings.remove(&(player, figure));
-                let npc = self.cast.shown.get(&figure);
-                if self.cast.talks.get(&player).map(|talk| &talk.npc) == npc {
+                if (self.cast.talks.get(&player)).is_some_and(|talk| talk.figure == figure) {
                     self.cast.talks.remove(&player);
                 }
             }
@@ -353,6 +354,7 @@ impl State {
         };
         let talk = Talk {
             token,
+            figure,
             npc: id,
             node,
         };

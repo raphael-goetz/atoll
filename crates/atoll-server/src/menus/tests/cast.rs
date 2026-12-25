@@ -281,3 +281,96 @@ async fn figures_that_cannot_be_shown_are_left_out_and_the_rest_appears() -> Res
     engine.shutdown().await?;
     Ok(())
 }
+
+/// Where a bot joins, on an engine without any other content.
+async fn start_point(engine: &RunningEngine) -> Result<[f64; 3]> {
+    let probe = Bot::connect(engine.local_addr(), BotOptions::named("Probe")).await?;
+    let at = probe.position();
+    probe.disconnect().await?;
+    online(engine, 0).await;
+    Ok(at)
+}
+
+/// An NPC with two dialogue nodes at some places of a template.
+fn guide(
+    name: &str,
+    view_range: u16,
+    template: TemplateId,
+    places: &[[f64; 3]],
+) -> Result<atoll_kraken::builtin::Npc> {
+    let text = |text: &str| json!({"translations": {}, "packaged": text});
+    let placements: Vec<_> = places
+        .iter()
+        .map(|at| json!({"place": {"kind": "template", "template": template}, "position": at}))
+        .collect();
+    Ok(serde_json::from_value(json!({
+        "locales": {"network_default": "en", "required": [], "fallbacks": {}},
+        "name": text(name), "view_range": view_range, "placements": placements,
+        "dialogue": [
+            {"id": "welcome", "text": text("Welcome!"),
+                "choices": [{"label": text("Help"), "next": "help"}]},
+            {"id": "help", "text": text("Step on the plate.")}]
+    }))?)
+}
+
+/// The next figures this bot sees, with their positions.
+async fn spawned(bot: &mut Bot, count: usize) -> Result<Vec<(i32, [f64; 3])>> {
+    let mut figures = Vec::new();
+    let mut named = 0;
+    // The server knows a viewer before it sends the name.
+    while named < count {
+        let event = bot
+            .wait_for(|e| matches!(e, BotEvent::Figure(_)), WAIT)
+            .await?;
+        match event {
+            BotEvent::Figure(FigurePacket::Spawned {
+                entity, position, ..
+            }) => figures.push((entity, position)),
+            BotEvent::Figure(FigurePacket::Data { data, .. }) if data.name.is_some() => named += 1,
+            _ => {}
+        }
+    }
+    Ok(figures)
+}
+
+fn at(figures: &[(i32, [f64; 3])], z: f64) -> Result<i32> {
+    let found = figures.iter().find(|(_, at)| (at[2] - z).abs() < 0.01);
+    Ok(found.context("no figure there")?.0)
+}
+
+async fn gone(bot: &mut Bot, entity: i32) -> Result<()> {
+    bot.wait_for(
+        |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&entity)),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_goes_on_when_the_same_npc_elsewhere_leaves_the_view() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = engine(dir.path()).await?;
+    let [x, y, z] = start_point(&engine).await?;
+    let template = TemplateId::generate();
+    let npc = guide("Guide", 8, template, &[[x, y, z + 2.], [x, y, z - 6.]])?;
+    let npcs = BTreeMap::from([(ContentId::generate(), npc)]);
+    let (cast, events) = Cast::of(&engine, template, npcs, BTreeMap::new())?;
+    let mut state = state(Content::default());
+    state.cast = cast;
+    let _commands = start(&engine, state, None, Some(events));
+
+    let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+    bot.move_to(x, y, z).await?;
+    bot.look(0., 0.).await?;
+    let figures = spawned(&mut bot, 2).await?;
+    bot.interact(at(&figures, z + 2.)?).await?;
+    let screen = dialogue(&mut bot).await?;
+    bot.move_to(x + 3., y, z + 2.).await?;
+    gone(&mut bot, at(&figures, z - 6.)?).await?;
+    bot.answer_dialog(&screen.buttons[0].1).await?;
+    assert_eq!(dialogue(&mut bot).await?.text, "Step on the plate.");
+    bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
