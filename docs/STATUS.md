@@ -581,9 +581,11 @@ built. A point leaves this list once it has been seen working on a running netwo
 - Tests that can fail under load: three tests start whole installations or child processes and can run
   into a time limit when the complete test set runs in parallel on a busy machine. Each passed when run
   alone. They are the bundled lobby's pack offer in `crates/atoll/tests/up.rs`, the server lease test
-  of `atoll-node` and the `queue` scenario of `managed_games` in `atoll-server`. The restore drill and
-  the spectating staff member were counted among them until they failed alone, see above and
-  [Data loss and recovery](#data-loss-and-recovery).
+  of `atoll-node` and the `queue` scenario of `managed_games` in `atoll-server`. The lease test
+  (`spawned_processes_inherit_the_server_lease`) also fails without load now and then, with
+  `WouldBlock`: in 4 of 80 runs on 25 December. The cause is not found; run it again. The restore drill
+  and the spectating staff member were counted among these tests until they turned out to show real
+  defects, which are fixed.
 - A login that waits for the previous session of its account has two limits. With
   `[sanctions] cluster = true` the old session's disconnect is usually still on its way when the wait
   ends, so the login is refused once and the next attempt works. A player who cancels a waiting login
