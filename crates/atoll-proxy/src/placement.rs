@@ -147,6 +147,7 @@ impl Proxy {
                 source: None,
                 failed: &failed,
                 grant: grant.as_ref(),
+                evacuates: false,
             };
             let assignment = match self.assign(route.clone(), attempt).await {
                 Ok(assignment) => assignment,

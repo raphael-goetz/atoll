@@ -475,6 +475,7 @@ impl<'a> Session<'a> {
                 source,
                 failed,
                 grant: None,
+                evacuates: request.as_ref().is_some_and(Request::evacuates),
             };
             if let Some(offer) = follow
                 && !self
@@ -696,6 +697,7 @@ impl<'a> Session<'a> {
                             source: None,
                             failed: &self.recent,
                             grant: None,
+                            evacuates: false,
                         },
                     )
                     .await

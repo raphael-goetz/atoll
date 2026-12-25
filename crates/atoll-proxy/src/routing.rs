@@ -7,7 +7,7 @@ use std::{
 };
 
 use atoll_routing::{
-    Purpose, Rejection, RouteRequest, Target,
+    Decision, Purpose, Rejection, RouteRequest, Target,
     seats::{RequestId, SeatError},
 };
 use atoll_types::{InstanceId, moderation::Check};
@@ -30,6 +30,9 @@ pub(super) struct Attempt<'a> {
     pub(super) source: Option<SocketAddr>,
     pub(super) failed: &'a [(String, u64)],
     pub(super) grant: Option<&'a Target>,
+    /// The server this player leaves is being replaced. Tell a refusal that
+    /// stays from a destination worth waiting for.
+    pub(super) evacuates: bool,
 }
 
 pub(super) struct Assignment<'a> {
@@ -149,6 +152,7 @@ impl Proxy {
             source,
             failed,
             grant,
+            evacuates,
         } = attempt;
         let identity = registration.identity.as_ref();
         let member = registration.member()?;
@@ -206,6 +210,7 @@ impl Proxy {
         {
             return Err(error);
         }
+        let barred = denial.is_some();
         let mut denial = None;
         let pressure = self
             .seats
@@ -324,12 +329,26 @@ impl Proxy {
                 }
             }
         }
+        if evacuates && denial.is_none() && !full && lasting(&decision, barred) {
+            denial = Some(ProxyError::Denied);
+        }
         Err(denial.unwrap_or(if full {
             ProxyError::Full
         } else {
             ProxyError::Backend
         }))
     }
+}
+
+/// Whether waiting cannot help a player who has to leave: a rule refuses every
+/// destination, or a restriction bars the player from one that is open.
+fn lasting(decision: &Decision, barred: bool) -> bool {
+    decision.selected.is_none()
+        && (barred
+            || !decision
+                .rejected
+                .iter()
+                .any(|entry| matches!(entry.reason, Rejection::Unready | Rejection::Offline)))
 }
 
 #[cfg(test)]
@@ -339,6 +358,7 @@ mod tests {
         Admission, AdmissionPolicy, MojangVerifier, Profile, ProxyConfig, StaticDirectory,
     };
     use atoll_control::admission::Authority;
+    use atoll_routing::{CompiledPolicy, Rule, RuleSet};
     use std::net::Ipv4Addr;
     use tokio::sync::Notify;
 
@@ -350,6 +370,7 @@ mod tests {
             source: None,
             failed: &[],
             grant: None,
+            evacuates: false,
         }
     }
 
@@ -382,6 +403,86 @@ mod tests {
                 self.access.subscribe()
             })
         }
+    }
+
+    #[tokio::test]
+    async fn a_drain_tells_a_lasting_refusal_from_a_lobby_that_is_starting() -> anyhow::Result<()> {
+        let lobby = |name: &str, release: &str| Backend {
+            routing_group: "hub".into(),
+            release: Some(release.into()),
+            ..Backend::ready(name, 1, (Ipv4Addr::LOCALHOST, 25566).into(), 5)
+        };
+        // Only the old release is open to players.
+        let policy = Arc::new(CompiledPolicy::compile(
+            1,
+            &RuleSet {
+                rules: vec![Rule {
+                    name: "old".into(),
+                    release: Some("old".into()),
+                    ..Default::default()
+                }],
+            },
+        )?);
+        let starting = Backend {
+            ready: false,
+            ..lobby("other", "old")
+        };
+        let draining = Backend {
+            draining: true,
+            ..lobby("other", "old")
+        };
+        let elsewhere = Backend {
+            routing_group: "arena".into(),
+            ..starting.clone()
+        };
+        let route = RouteRequest {
+            group: Some("hub".into()),
+            purpose: Purpose::StaffMove,
+            protocol: PROTOCOL_VERSION,
+            excluded: vec!["old".into()],
+            ..Default::default()
+        };
+        for (other, evacuates, denied) in [
+            (None, true, true),
+            (None, false, false),
+            (Some(starting.clone()), true, false),
+            (Some(draining), true, true),
+            (Some(elsewhere), true, true),
+        ] {
+            let mut lobbies = vec![lobby("old", "old"), lobby("new", "new")];
+            lobbies.extend(other);
+            let (_publisher, live) = crate::DirectoryPublisher::new(
+                crate::Snapshot::new(1, lobbies)?.with_policy(policy.clone()),
+            );
+            let proxy = Proxy::new(
+                ProxyConfig::default(),
+                format!("{:032x}", rand::random::<u128>()),
+                Arc::new(live),
+                Arc::new(MojangVerifier::new()?),
+            )
+            .await?;
+            let player = proxy.switches.register(&Profile::offline("Player"))?;
+            let attempt = Attempt {
+                evacuates,
+                ..login(&player)
+            };
+            let error = proxy.assign(route.clone(), attempt).await.err();
+            assert_eq!(
+                matches!(error, Some(ProxyError::Denied)),
+                denied,
+                "{error:?}"
+            );
+            assert_eq!(
+                matches!(error, Some(ProxyError::Backend)),
+                !denied,
+                "{error:?}"
+            );
+        }
+        // A sanction on the open lobby stays, whatever else is starting.
+        let decision = policy.evaluate(&route, &[starting.candidate()], now());
+        assert!(!lasting(&decision, false));
+        assert!(lasting(&decision, true));
+        Ok(())
     }
 
     #[tokio::test]
