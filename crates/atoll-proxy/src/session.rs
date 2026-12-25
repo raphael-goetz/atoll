@@ -241,7 +241,9 @@ impl<'a> Session<'a> {
         {
             tracing::warn!("Sanction latency observation rejected");
         }
-        result.map_err(|_| ProxyError::Timeout)?
+        // A stalled client may read on. Farewell then tries once more and must
+        // give this reason, not a general one.
+        result.unwrap_or(Err(ProxyError::Restricted(reason)))
     }
 
     async fn process(&mut self) -> Result<(), ProxyError> {
