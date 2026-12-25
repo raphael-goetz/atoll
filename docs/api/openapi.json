@@ -29093,13 +29093,23 @@
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "State": {
+            "description": "How far the command got when the operation answered.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waits for the server. Nothing has changed on the player's screen yet.",
+                "type": "string"
+              }
+            ]
+          },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
           }
         },
-        "description": "Acceptance of a console command for delivery by the owning node.",
+        "description": "Acceptance for delivery, not proof that the player saw anything.",
         "properties": {
           "accepted_at": {
             "$ref": "#/components/schemas/hud.clear.Output/$defs/Timestamp",
@@ -29115,20 +29125,30 @@
             "$ref": "#/components/schemas/hud.clear.Output/$defs/InstanceId",
             "description": "Target instance."
           },
+          "rejection": {
+            "description": "Where a later rejection by the server becomes visible.",
+            "type": "string"
+          },
           "sequence": {
             "description": "Per-instance delivery order.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/hud.clear.Output/$defs/State",
+            "description": "Always `queued`: the server runs the command after this answer."
           }
         },
         "required": [
           "instance_id",
           "generation",
           "sequence",
-          "accepted_at"
+          "accepted_at",
+          "state",
+          "rejection"
         ],
-        "title": "ConsoleReceipt",
+        "title": "Receipt",
         "type": "object"
       },
       "hud.get.Input": {
@@ -30046,13 +30066,23 @@
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "State": {
+            "description": "How far the command got when the operation answered.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waits for the server. Nothing has changed on the player's screen yet.",
+                "type": "string"
+              }
+            ]
+          },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
           }
         },
-        "description": "Acceptance of a console command for delivery by the owning node.",
+        "description": "Acceptance for delivery, not proof that the player saw anything.",
         "properties": {
           "accepted_at": {
             "$ref": "#/components/schemas/hud.show.Output/$defs/Timestamp",
@@ -30068,20 +30098,30 @@
             "$ref": "#/components/schemas/hud.show.Output/$defs/InstanceId",
             "description": "Target instance."
           },
+          "rejection": {
+            "description": "Where a later rejection by the server becomes visible.",
+            "type": "string"
+          },
           "sequence": {
             "description": "Per-instance delivery order.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/hud.show.Output/$defs/State",
+            "description": "Always `queued`: the server runs the command after this answer."
           }
         },
         "required": [
           "instance_id",
           "generation",
           "sequence",
-          "accepted_at"
+          "accepted_at",
+          "state",
+          "rejection"
         ],
-        "title": "ConsoleReceipt",
+        "title": "Receipt",
         "type": "object"
       },
       "instance.console.send.Input": {
@@ -55251,13 +55291,23 @@
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "State": {
+            "description": "How far the command got when the operation answered.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waits for the server. Nothing has changed on the player's screen yet.",
+                "type": "string"
+              }
+            ]
+          },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
           }
         },
-        "description": "Acceptance of a console command for delivery by the owning node.",
+        "description": "Acceptance for delivery, not proof that the player saw anything.",
         "properties": {
           "accepted_at": {
             "$ref": "#/components/schemas/menu.close.Output/$defs/Timestamp",
@@ -55273,20 +55323,30 @@
             "$ref": "#/components/schemas/menu.close.Output/$defs/InstanceId",
             "description": "Target instance."
           },
+          "rejection": {
+            "description": "Where a later rejection by the server becomes visible.",
+            "type": "string"
+          },
           "sequence": {
             "description": "Per-instance delivery order.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/menu.close.Output/$defs/State",
+            "description": "Always `queued`: the server runs the command after this answer."
           }
         },
         "required": [
           "instance_id",
           "generation",
           "sequence",
-          "accepted_at"
+          "accepted_at",
+          "state",
+          "rejection"
         ],
-        "title": "ConsoleReceipt",
+        "title": "Receipt",
         "type": "object"
       },
       "menu.open.Input": {
@@ -55372,13 +55432,23 @@
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "State": {
+            "description": "How far the command got when the operation answered.",
+            "oneOf": [
+              {
+                "const": "queued",
+                "description": "Waits for the server. Nothing has changed on the player's screen yet.",
+                "type": "string"
+              }
+            ]
+          },
           "Timestamp": {
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
           }
         },
-        "description": "Acceptance of a console command for delivery by the owning node.",
+        "description": "Acceptance for delivery, not proof that the player saw anything.",
         "properties": {
           "accepted_at": {
             "$ref": "#/components/schemas/menu.open.Output/$defs/Timestamp",
@@ -55394,20 +55464,30 @@
             "$ref": "#/components/schemas/menu.open.Output/$defs/InstanceId",
             "description": "Target instance."
           },
+          "rejection": {
+            "description": "Where a later rejection by the server becomes visible.",
+            "type": "string"
+          },
           "sequence": {
             "description": "Per-instance delivery order.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/menu.open.Output/$defs/State",
+            "description": "Always `queued`: the server runs the command after this answer."
           }
         },
         "required": [
           "instance_id",
           "generation",
           "sequence",
-          "accepted_at"
+          "accepted_at",
+          "state",
+          "rejection"
         ],
-        "title": "ConsoleReceipt",
+        "title": "Receipt",
         "type": "object"
       },
       "mob.clear.Input": {
@@ -70048,7 +70128,7 @@
                 "type": "string"
               },
               "uuid": {
-                "description": "Fresh protocol identifier for this push, never a storage key.",
+                "description": "Protocol identifier of the first push on a connection. The same layer\nalways gets the same one, because clients cache downloads under it.",
                 "format": "uuid",
                 "type": "string"
               }
@@ -70460,7 +70540,7 @@
                 "type": "string"
               },
               "push": {
-                "description": "Unique layer push ID.",
+                "description": "Layer push ID, equal for the same content on every first push of a\nconnection. Together with `session` it names one push.",
                 "format": "uuid",
                 "type": "string"
               },
@@ -93364,7 +93444,7 @@
     },
     "/v1/operations/hud.clear": {
       "post": {
-        "description": "Queue removal of one or all HUDs shown with hud.show for an online player",
+        "description": "Queue removal of one or all HUDs shown with hud.show for an online player. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection",
         "operationId": "hud.clear",
         "parameters": [
           {
@@ -93487,7 +93567,7 @@
             "session": []
           }
         ],
-        "summary": "Queue removal of one or all HUDs shown with hud.show for an online player",
+        "summary": "Queue removal of one or all HUDs shown with hud.show for an online player. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection",
         "x-capability": "instance.console",
         "x-idempotent": false,
         "x-risk": "write",
@@ -93755,7 +93835,7 @@
     },
     "/v1/operations/hud.show": {
       "post": {
-        "description": "Queue a released HUD for an online player on a running instance under a caller-selected slot",
+        "description": "Queue a released HUD for an online player on a running instance under a caller-selected slot. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection",
         "operationId": "hud.show",
         "parameters": [
           {
@@ -93878,7 +93958,7 @@
             "session": []
           }
         ],
-        "summary": "Queue a released HUD for an online player on a running instance under a caller-selected slot",
+        "summary": "Queue a released HUD for an online player on a running instance under a caller-selected slot. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection",
         "x-capability": "instance.console",
         "x-idempotent": false,
         "x-risk": "write",
@@ -105060,7 +105140,7 @@
     },
     "/v1/operations/menu.close": {
       "post": {
-        "description": "Queue closing the menu an online player has open",
+        "description": "Queue closing the menu an online player has open. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection",
         "operationId": "menu.close",
         "parameters": [
           {
@@ -105183,7 +105263,7 @@
             "session": []
           }
         ],
-        "summary": "Queue closing the menu an online player has open",
+        "summary": "Queue closing the menu an online player has open. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection",
         "x-capability": "instance.console",
         "x-idempotent": false,
         "x-risk": "write",
@@ -105193,7 +105273,7 @@
     },
     "/v1/operations/menu.open": {
       "post": {
-        "description": "Queue opening a released menu page for an online player on a running instance",
+        "description": "Queue opening a released menu page for an online player on a running instance. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection",
         "operationId": "menu.open",
         "parameters": [
           {
@@ -105316,7 +105396,7 @@
             "session": []
           }
         ],
-        "summary": "Queue opening a released menu page for an online player on a running instance",
+        "summary": "Queue opening a released menu page for an online player on a running instance. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection",
         "x-capability": "instance.console",
         "x-idempotent": false,
         "x-risk": "write",
@@ -110649,7 +110729,7 @@
     },
     "/v1/operations/pack.delivery": {
       "post": {
-        "description": "Returns public URLs, digests, Java SHA-1 hashes and fresh push UUIDs. Obtain a new offer for each connection or retry.",
+        "description": "Returns public URLs, digests, Java SHA-1 hashes and push UUIDs. The same layer always has the same push UUID, because clients cache a download under it. Use it once per connection.",
         "operationId": "pack.delivery",
         "parameters": [
           {
