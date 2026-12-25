@@ -357,8 +357,8 @@ pub(crate) fn render(
                         [t[0], t[1], t[2]]
                     }
                     None => {
-                        MISSING[((u * 2.).floor() as i64 + (v * 2.).floor() as i64).rem_euclid(2)
-                            as usize]
+                        let odd = |c: f64| (c * 2.).floor().rem_euclid(2.) >= 1.;
+                        MISSING[usize::from(odd(u) != odd(v))]
                     }
                 };
                 depth[slot] = inv_z;
