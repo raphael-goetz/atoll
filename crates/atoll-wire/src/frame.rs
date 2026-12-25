@@ -152,6 +152,11 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         }
     }
 
+    /// The underlying stream. Bytes read from it are lost to this reader.
+    pub fn get_ref(&self) -> &R {
+        &self.stream
+    }
+
     /// Enable AES/CFB8 for the next byte, including bytes buffered by the reader.
     pub fn set_encryption(&mut self, key: &[u8; 16], iv: &[u8; 16]) -> Result<(), WireError> {
         if self.cipher.is_some() {

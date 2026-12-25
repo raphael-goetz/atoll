@@ -487,6 +487,36 @@ async fn a_player_who_reconnects_at_once_waits_for_their_old_session() -> Result
 }
 
 #[tokio::test]
+async fn a_cancelled_login_does_not_use_up_the_place_of_the_next_one() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        let address = network.client.socket.peer_addr()?;
+        // Only the kept place leads back to this server. It is no lobby.
+        let (mut game, moved) = network.prepare().await?;
+        network.transfer(&mut game).await?;
+        moved.await??;
+
+        let mut cancelled = login(address).await?;
+        let early = timeout(Duration::from_millis(200), cancelled.receive()).await;
+        assert!(early.is_err(), "answered while the old session was open");
+        drop(cancelled);
+        let mut back = login(address).await?;
+        let early = timeout(Duration::from_millis(200), back.receive()).await;
+        assert!(early.is_err(), "answered while the old session was open");
+        drop(std::mem::replace(&mut network.client, back));
+
+        let mut server = Peer::backend(&network.target, 256).await?;
+        server.send(edge::known_packs()?).await?;
+        assert!(matches!(
+            decode_login(&network.client.receive().await?)?,
+            LoginPacket::Success { .. }
+        ));
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn a_player_enters_a_hosted_engine_and_local_commands_never_reach_a_backend() -> Result {
     timeout(DEADLINE, async {
         let mut network = Network::start().await?;

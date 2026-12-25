@@ -426,7 +426,7 @@ impl Proxy {
             self.check_authority().await?;
             let mut registration = self
                 .switches
-                .admit(&profile, self.patience(), deadline)
+                .admit(&profile, self.patience(), deadline, || client.gone())
                 .await?;
             if let Some(edge) = &self.sanctions {
                 let transfer = matches!(intent, Intent::Transfer(_));

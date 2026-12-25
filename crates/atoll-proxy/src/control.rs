@@ -3,6 +3,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    io::ErrorKind,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -580,12 +581,14 @@ impl SwitchHandle {
     /// Register a new login. A player whose client reconnects at once can be
     /// faster than the end of their own old session, so wait `patience` for
     /// it. One profile never has two sessions. The time spent here is added to
-    /// `deadline`, because the later steps of a login count on theirs.
+    /// `deadline`, because the later steps of a login count on theirs. A login
+    /// whose client is `gone` by then must not use up the player's place.
     pub(crate) async fn admit(
         &self,
         profile: &Profile,
         patience: Duration,
         deadline: &watch::Sender<tokio::time::Instant>,
+        mut gone: impl FnMut() -> bool,
     ) -> Result<Registration, ProxyError> {
         let (started, planned) = (Instant::now(), *deadline.borrow());
         deadline.send_replace(planned + patience);
@@ -599,6 +602,9 @@ impl SwitchHandle {
                 if let Some(mut ending) = ending {
                     // The channel closes when the old session unregisters.
                     while ending.changed().await.is_ok() {}
+                    if gone() {
+                        return Err(ProxyError::Io(ErrorKind::UnexpectedEof.into()));
+                    }
                 }
                 match self.register(profile) {
                     // Another login of this profile was faster.
@@ -881,7 +887,7 @@ mod tests {
         // The login limit ends before the old session does.
         let limit = started + held / 2;
         let deadline = watch::Sender::new(limit);
-        let login = handle.admit(&profile, Duration::from_secs(60), &deadline);
+        let login = handle.admit(&profile, Duration::from_secs(60), &deadline, || false);
         let (admitted, ()) = tokio::join!(crate::within(&deadline, login), async {
             tokio::time::sleep(held).await;
             drop(old);
