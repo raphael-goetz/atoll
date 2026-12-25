@@ -75,6 +75,8 @@ impl PackStore {
 pub struct BotOptions {
     /// Player name sent at login.
     pub name: String,
+    /// Language of the client, such as `de_de`.
+    pub locale: String,
     /// Handshake protocol. Override the pin to test a server's version rejection.
     pub protocol: i32,
     /// Emit [`BotEvent::Effect`] for damage, equipment, entity state and sounds.
@@ -122,6 +124,7 @@ impl Default for BotOptions {
     fn default() -> Self {
         Self {
             name: "AtollBot".into(),
+            locale: "en_us".into(),
             protocol: PROTOCOL_VERSION,
             observe_effects: false,
             connect_timeout: Duration::from_secs(10),
@@ -229,6 +232,8 @@ pub enum BotEvent {
         /// The message as plain text.
         text: String,
     },
+    /// An NPC, a text display or a dialog screen.
+    Figure(atoll_wire::figures::FigurePacket),
     /// A system message or overlay.
     SystemMessage(String),
     /// A boss bar appeared with this identifier.
@@ -577,6 +582,12 @@ impl Bot {
     /// Leave the death screen, see [`BotOptions::auto_respawn`].
     pub async fn respawn(&self) -> Result<(), BotError> {
         self.send(serverbound::respawn()?, Change::Respawn).await
+    }
+
+    /// Press a button of a dialog screen, by its custom click ID.
+    pub async fn answer_dialog(&self, id: &str) -> Result<(), BotError> {
+        self.send(atoll_wire::figures::answer(id)?, Change::None)
+            .await
     }
 
     /// Close an open window, as the client does on Escape.

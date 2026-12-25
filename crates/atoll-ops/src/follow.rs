@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use atoll_control::{self as domain, Boundary, ProvisionContent};
 use atoll_kraken::{
     Kraken, ReleaseManifest,
-    builtin::{BindingCatalog, PACK_SCHEMAS},
+    builtin::{BindingCatalog, in_pack},
     client::Compiler,
     distribution::{ConsumerKind, Grant, Snapshot},
 };
@@ -261,7 +261,7 @@ pub fn needs_pack(store: &Store, network: NetworkId, release: ReleaseId) -> Resu
         .release(release)?
         .content
         .values()
-        .any(|row| PACK_SCHEMAS.contains(&row.schema.as_str())))
+        .any(|row| in_pack(&row.schema, row.schema_version)))
 }
 
 // The servers read the item registry from the Java build, and players need
@@ -420,7 +420,7 @@ mod tests {
     use atoll_kraken::{
         DraftEdit,
         builtin::{
-            BLOCK, FONT, GAME, HUD, ITEM, KIT, MENU, MESSAGE, MOB, MOTD, MapImport,
+            BLOCK, FONT, GAME, HOLOGRAM, HUD, ITEM, KIT, MENU, MESSAGE, MOB, MOTD, MapImport,
             NETWORK_SETTINGS, NPC, REWARD, RIG, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER,
             TAB_LIST,
         },
@@ -503,7 +503,8 @@ mod tests {
         let component = map.payload["component"].clone();
         let mut rows = vec![map.clone()];
         let version = |schema: &str| match schema {
-            MENU | NPC => atoll_kraken::builtin::INTERACTION_VERSION,
+            MENU => atoll_kraken::builtin::INTERACTION_VERSION,
+            NPC => atoll_kraken::builtin::NPC_VERSION,
             _ => 1,
         };
         let mut add = |schema: &str, payload: Value| {
@@ -621,8 +622,15 @@ mod tests {
             NPC,
             json!({"locales": locales, "name": text("Guide"),
                 "skin": {"path": "demo:guide.png", "hash": hash},
+                "placements": [{"place": {"kind": "map", "map": "harbor"},
+                    "position": [0.5, 64.0, 0.5], "yaw": 90.0}],
                 "dialogue": [{"id": "welcome", "text": text("Welcome!"), "choices": [
                     {"label": text("Show"), "action": {"kind": "open_menu", "menu": menu}}]}]}),
+        );
+        add(
+            HOLOGRAM,
+            json!({"locales": locales, "lines": [text("Harbor")], "placements": [{"place":
+                {"kind": "map", "map": "harbor"}, "position": [0.5, 67.0, 0.5]}]}),
         );
         rows
     }

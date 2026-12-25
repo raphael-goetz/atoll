@@ -32,6 +32,9 @@ Lines already in the file run too, so start with an empty file. A file that
 got shorter is read from its start again. Lines run one after another: a walk
 or a `wait` holds up the lines after it.
 
+`--locale TAG` sets the language of all bots, `en_us` by default. Start the tool
+twice with different names to compare two languages.
+
 `--packs accept` answers resource pack offers as loaded, without downloading
 them; the default is `decline`. The packs of published content are required,
 so a bot that declines one while it joins or changes servers is disconnected.
@@ -73,6 +76,8 @@ hide anything itself, so a `chat` line shows that the server sent it.
 | `NAME hotbar 0-8` | Select a hotbar slot. |
 | `NAME use` | Use the held item, without a target block. |
 | `NAME attack ENTITY` | Attack an entity by its ID, see `seen` and `mob`. For a mob, first turn to it with `look`: the view decides which box is hit. |
+| `NAME interact ENTITY` | Use an NPC or hologram by its ID, see `npc` and `hologram`. Look at it first. |
+| `NAME answer NUMBER` | Press a button of the open dialogue, counted from 0. |
 | `NAME respawn` | Leave the death screen. |
 | `NAME leave`, `NAME join` | Disconnect, or connect again to `--host`. |
 | `wait SECS` | Pause the file. |
@@ -106,6 +111,9 @@ Text is plain, without colors.
 | `actionbar`, `title`, `bossbar` | Text on the screen. Repeats are left out. |
 | `window` | Contents of a window or the inventory: ID, kind, title, filled slots. |
 | `slot` | One slot changed later. |
+| `npc` | The name of an NPC, with its entity ID, position and the skin's texture in the pack, or null for the default look. With `removed` it left view. |
+| `hologram` | The lines of a floating text, with its position and the entity ID to click, or null if it has no action. With `removed` it left view. |
+| `dialogue` | A dialogue opened, with title, text and the labels of its buttons. With `closed` the server closed it. |
 | `closed` | The server closed the window. |
 | `gamemode`, `health`, `died` | The bot's own state. |
 | `camera` | The entity the bot looks through; `own` is true for itself. |
@@ -175,7 +183,17 @@ client reported the pack as loaded, so this check needs `--packs accept`:
 This sound follows the player, so the line names the bot's own `entity`. A
 sound at a fixed place has a `position` instead.
 
+An NPC and its dialogue. The first line has the entity ID for the click. The
+bot has to stand near the NPC and look at it:
+
+```sh
+echo 'Player1 look 0 0' >> commands.txt
+echo 'Player1 interact 1042' >> commands.txt
+echo 'Player1 answer 1' >> commands.txt
+```
+
 The tool does not print item cooldowns, what the server did with a use or a
 click, block changes away from the bot's feet, sidebars, or entities other
-than players. It never downloads the pack, so it cannot tell whether a model,
+than players, mobs, NPCs and holograms. It never downloads the pack, so it
+cannot tell whether a model,
 texture or recording is right. Check those with a Minecraft client.

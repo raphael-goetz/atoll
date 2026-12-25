@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use atoll_auth::{Authenticator, Scope, registry};
 use atoll_kraken::{
     Kraken,
-    builtin::{MESSAGE, VERSION},
+    builtin::{BindingCatalog, MESSAGE, VERSION},
     distribution::{ConsumerKind, EntryRule, Grant},
 };
 use atoll_mcp::OperationServer;
@@ -253,7 +253,9 @@ async fn agent_drafts_and_staff_review_publish_promote_and_restore() {
     let cms = Kraken::new(store, network);
     let install = "kraken.schema.install_builtins";
     let installed = staff_change(&ops, &owner, install, json!({})).await;
-    assert_eq!(installed["added"].as_array().unwrap().len(), 20);
+    let types = BindingCatalog::default().schemas();
+    let types: Vec<_> = types.iter().map(|schema| &schema.id).collect();
+    assert_eq!(installed["added"], json!(types));
     let repeated = staff_change(&ops, &owner, install, json!({})).await;
     assert_eq!(repeated["added"], json!([]));
     let payload = json!({

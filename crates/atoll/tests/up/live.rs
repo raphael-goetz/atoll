@@ -220,11 +220,16 @@ async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
         .await?
         .with_scope(Scope::Network(ready.network_id));
     let listed = read(&staff, "kraken.schema.list", json!({"limit": 32})).await?;
-    let types: std::collections::BTreeSet<_> = listed["items"]
+    ensure!(
+        listed["next_cursor"].is_null(),
+        "more types than one page: {listed}"
+    );
+    // A new network has each type in its current version only.
+    let types: std::collections::BTreeMap<String, u64> = listed["items"]
         .as_array()
         .context("missing schema list")?
         .iter()
-        .filter_map(|row| row["schema"].as_str().map(String::from))
+        .filter_map(|row| Some((row["schema"].as_str()?.to_owned(), row["version"].as_u64()?)))
         .collect();
     let again = change(&staff, "kraken.schema.install_builtins", json!({})).await?;
     ensure!(again["added"] == json!([]), "{again}");
@@ -234,10 +239,9 @@ async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
     let draft = draft(&staff, "dev").await?;
     let staged = std::cell::Cell::new(0_u64);
     let add = async |key: &str, schema: &str, payload: Value| -> Result<Value> {
-        let version = match schema {
-            "atoll.menu" | "atoll.npc" => 2,
-            _ => 1,
-        };
+        let version = types
+            .get(schema)
+            .with_context(|| format!("{schema} is not installed"))?;
         let input = json!({
             "draft_id": draft, "expected": staged.get(), "key": key,
             "schema": schema, "version": version, "payload": payload
@@ -303,11 +307,16 @@ async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
     let menu = json!({"locales": locales(), "pages": [{"title": line("Travel"), "rows": 1,
         "slots": [{"index": 4, "item": item, "label": line("Token")}]}]});
     let menu = add("hub:travel", "atoll.menu", menu).await?;
+    let place =
+        |position: [i32; 3]| json!({"place": {"kind": "map", "map": "duel"}, "position": position});
     let npc = json!({"locales": locales(), "name": line("Guide"),
-        "skin": asset("hub:skins/guide.png"),
+        "skin": asset("hub:skins/guide.png"), "placements": [place([0, 64, 0])],
         "dialogue": [{"id": "welcome", "text": line("Hello"), "choices": [
             {"label": line("Travel"), "action": {"kind": "open_menu", "menu": menu}}]}]});
     add("hub:guide", "atoll.npc", npc).await?;
+    let sign = json!({"locales": locales(), "lines": [line("Harbor"), line("Click to travel")],
+        "placements": [place([2, 64, 0])], "on_click": {"kind": "open_menu", "menu": menu}});
+    add("hub:sign", "atoll.hologram", sign).await?;
 
     self::publish(&staff, &draft, staged.get()).await?;
 
@@ -328,7 +337,10 @@ async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
         }
     }
     // A map comes from a published world only, and a game needs a map.
-    let missing: Vec<_> = types.difference(&published).collect();
+    let missing: Vec<_> = types
+        .keys()
+        .filter(|schema| !published.contains(*schema))
+        .collect();
     ensure!(
         missing == ["atoll.game", "atoll.map"],
         "not published: {missing:?}"

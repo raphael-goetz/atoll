@@ -8,7 +8,7 @@ lobby on its own. You never type a release ID or a hash.
 
 Once per network, install the schemas: `kraken.schema.install_packs` for
 items, blocks, fonts, HUDs, mobs and sounds, and
-`kraken.schema.install_interactions` for menus and NPCs. Repeating a call is
+`kraken.schema.install_interactions` for menus, NPCs and holograms. Repeating a call is
 safe.
 
 1. In Studio, open Kraken and create a draft in `dev`, or call

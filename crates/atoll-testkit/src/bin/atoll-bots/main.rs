@@ -40,6 +40,7 @@ Options (defaults in brackets):
   --host ADDR          Java address of the proxy [127.0.0.1:25565]
   --names LIST         player names, separated by commas
   --commands FILE      file with one command per line, followed as it grows
+  --locale TAG         language of the clients, such as de_de [en_us]
   --packs ANSWER       accept or decline resource packs [decline]
   --pack-delay MS      time from accepting a pack to reporting it as loaded [0]
   --load-delay MS      time from entering a world to reporting it as loaded [0]
@@ -50,7 +51,7 @@ Options (defaults in brackets):
 Commands:
   <name|all> say TEXT | command TEXT | look YAW PITCH | walk DX DZ | jump
   <name|all> click SLOT [left|right|shift] | close | hotbar 0-8 | use
-  <name|all> attack ENTITY | respawn | leave | join
+  <name|all> attack ENTITY | interact ENTITY | answer NUMBER | respawn | leave | join
   <name|all> chat-mode enabled|commands|hidden
   wait SECS
   quit
@@ -76,6 +77,7 @@ struct Args {
     names: Vec<String>,
     commands: PathBuf,
     accept: bool,
+    locale: String,
     pack_delay: Duration,
     load_delay: Duration,
     stay: Option<Duration>,
@@ -90,6 +92,7 @@ impl Args {
         let (mut accept, mut stay, mut text_filtering) = (false, None, false);
         let (mut pack_delay, mut load_delay) = (Duration::ZERO, Duration::ZERO);
         let mut chat_mode = ChatMode::Enabled;
+        let mut locale = "en_us".to_owned();
         let mut input = std::env::args().skip(1);
         while let Some(flag) = input.next() {
             if flag == "--help" || flag == "-h" {
@@ -114,6 +117,7 @@ impl Args {
                         _ => bail!("--packs takes accept or decline"),
                     }
                 }
+                "--locale" => locale = value,
                 "--pack-delay" => pack_delay = delay(&flag, &value)?,
                 "--load-delay" => load_delay = delay(&flag, &value)?,
                 "--chat-mode" => {
@@ -148,6 +152,7 @@ impl Args {
             names,
             commands: commands.context("--commands is missing, see --help")?,
             accept,
+            locale,
             pack_delay,
             load_delay,
             stay,
@@ -213,6 +218,7 @@ struct Note {
 struct House {
     host: String,
     accept: bool,
+    locale: String,
     pack_delay: Duration,
     load_delay: Duration,
     /// Packs each bot has downloaded, kept while it is away.
@@ -283,6 +289,7 @@ impl House {
         Self {
             host: args.host.clone(),
             accept: args.accept,
+            locale: args.locale.clone(),
             pack_delay: args.pack_delay,
             load_delay: args.load_delay,
             stores: args
@@ -349,6 +356,7 @@ impl House {
             observe_chunks: true,
             lenient: true,
             auto_respawn: false,
+            locale: self.locale.clone(),
             text_filtering: self.text_filtering,
             chat_mode: self.chat_mode,
             ..BotOptions::named(name)
@@ -547,6 +555,12 @@ impl Live {
                 self.uses += 1;
                 let (yaw, pitch) = self.facing();
                 self.bot.use_item_facing(0, self.uses, yaw, pitch).await?;
+            }
+            Action::Interact(entity) => self.bot.interact(*entity).await?,
+            Action::Answer(number) => {
+                let id = lock(&self.view).button(*number);
+                let id = id.context("no such button on an open dialogue")?;
+                self.bot.answer_dialog(&id).await?;
             }
             Action::Attack(entity) => self.bot.attack(*entity).await?,
             Action::Respawn => {

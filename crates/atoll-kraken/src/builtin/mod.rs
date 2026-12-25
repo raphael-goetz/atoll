@@ -62,6 +62,9 @@ pub const VERSION: u32 = 1;
 /// Version of the menu and NPC schemas. Version 1 could not name an operation
 /// and needed grants that no built-in role holds. Its entries stay valid.
 pub const INTERACTION_VERSION: u32 = 2;
+/// Version of the NPC schema. Version 3 adds places, a view range and slim
+/// arms, and makes the skin optional. Entries of the first two stay valid.
+pub const NPC_VERSION: u32 = 3;
 /// Permanent custom item identity.
 pub const ITEM: &str = "atoll.item";
 /// Custom block definition.
@@ -78,9 +81,15 @@ pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
 pub const MOB: &str = "atoll.mob";
 /// Animated Blockbench model that mobs refer to by permanent ID.
 pub const RIG: &str = "atoll.rig";
-/// Schemas whose definitions become part of a Java pack. A release without
-/// any of them needs no pack.
+/// Schemas whose definitions become part of a Java pack. See [in_pack] for
+/// NPCs, which only join it since [NPC_VERSION].
 pub const PACK_SCHEMAS: [&str; 8] = [FONT, HUD, BLOCK, ITEM, RIG, MOB, SOUND, SOUND_EMITTER];
+/// Whether an entry of this schema and version becomes part of a Java pack.
+/// A release without any of them needs no pack.
+pub fn in_pack(schema: &str, version: u32) -> bool {
+    PACK_SCHEMAS.contains(&schema) || schema == NPC && version >= NPC_VERSION
+}
+
 /// Localized rich text with an entry-specific signature.
 pub const MESSAGE: &str = "atoll.message";
 /// Per-viewer sidebar.
@@ -244,12 +253,25 @@ impl BindingCatalog {
         let mut network = definition::<NetworkSettings>(NETWORK_SETTINGS, "Network settings");
         network.json_schema[GROUPS] = json!(self.groups);
         schemas.push(network);
-        for mut schema in [
-            definition::<Menu>(MENU, "Menu"),
-            definition::<Npc>(NPC, "NPC"),
+        for (mut schema, version) in [
+            (definition::<Menu>(MENU, "Menu"), INTERACTION_VERSION),
+            (definition::<Npc>(NPC, "NPC"), NPC_VERSION),
+            (definition::<Hologram>(HOLOGRAM, "Hologram"), VERSION),
         ] {
-            schema.version = INTERACTION_VERSION;
-            schema.migrations = BTreeMap::from([(VERSION, "unchanged".into())]);
+            schema.version = version;
+            schema.migrations = (VERSION..version)
+                .map(|older| (older, "unchanged".into()))
+                .collect();
+            // The action type is shared, and its text belongs to the installed
+            // menu schema, which must not change.
+            let clickers = match schema.id.as_str() {
+                NPC => Some("click the NPC or choose the reply in its dialogue"),
+                HOLOGRAM => Some("click the hologram"),
+                _ => None,
+            };
+            if let Some(clickers) = clickers {
+                describe_approval(&mut schema.json_schema, clickers);
+            }
             schema.json_schema[BINDINGS] = json!(self.viewer);
             schema.json_schema[ACTIONS] = json!(self.actions);
             schemas.push(schema);
@@ -278,6 +300,18 @@ impl BindingCatalog {
                 &self.public,
             ),
         ]
+    }
+}
+
+/// Say in the field text of `run_operation` who an approval covers.
+fn describe_approval(schema: &mut Json, clickers: &str) {
+    let variants = schema.pointer_mut("/$defs/Action/oneOf");
+    for variant in variants.and_then(Json::as_array_mut).into_iter().flatten() {
+        if variant["properties"]["kind"]["const"] == "run_operation" {
+            variant["description"] = json!(format!(
+                "Invoke an explicitly approved operation with exactly its declared inputs. The approval holds for every player who can {clickers}."
+            ));
+        }
     }
 }
 

@@ -101,11 +101,11 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     .await;
 
     let installed = change(&staff, "kraken.schema.install_builtins", json!({})).await;
-    assert_eq!(installed["added"].as_array().unwrap().len(), 20);
+    assert_eq!(installed["added"].as_array().unwrap().len(), 21);
     let schemas = collect(&staff, "kraken.schema.list", json!({"limit":1}))
         .await
         .unwrap();
-    assert_eq!(schemas.len(), 20);
+    assert_eq!(schemas.len(), 21);
     open(
         &base,
         &explorer,

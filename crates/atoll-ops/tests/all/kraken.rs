@@ -800,7 +800,10 @@ async fn a_host_with_the_first_menu_schema_gets_the_second_and_keeps_its_menus()
 
     let install = "kraken.schema.install_interactions";
     let added = staff.change(install, json!({})).await;
-    assert_eq!(added["added"], json!([builtin::MENU, builtin::NPC]));
+    assert_eq!(
+        added["added"],
+        json!([builtin::MENU, builtin::NPC, builtin::HOLOGRAM])
+    );
     assert_eq!(staff.change(install, json!({})).await["added"], json!([]));
 
     // The menu of the first version is still valid as it is. It takes the new

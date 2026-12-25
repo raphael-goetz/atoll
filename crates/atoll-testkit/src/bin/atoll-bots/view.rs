@@ -5,6 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 use atoll_testkit::{BotEvent, InteractionChange};
 use atoll_wire::{
     blocks::ChunkColumn,
+    figures::{FigureData, FigurePacket},
     hud::HudPacket,
     menus::{WindowPacket, WindowStack},
     player::PlayerPacket,
@@ -51,6 +52,10 @@ pub(crate) struct View {
     overlay: bool,
     bars: HashMap<Uuid, String>,
     players: HashMap<i32, Uuid>,
+    /// NPCs and holograms in view, by entity ID.
+    figures: HashMap<i32, Figure>,
+    /// Custom click IDs of the open dialogue's buttons.
+    buttons: Vec<String>,
     /// Boxes of one spawn that are still arriving, with their positions.
     arriving: Vec<(i32, [f64; 3])>,
     /// Boxes of each visible mob.
@@ -75,6 +80,14 @@ fn bottom(dimension: &str) -> Option<i32> {
         "minecraft:the_nether" | "minecraft:the_end" => Some(0),
         _ => None,
     }
+}
+
+struct Figure {
+    npc: bool,
+    position: [f64; 3],
+    skin: Option<String>,
+    /// Entity that takes the clicks of a hologram.
+    click: Option<i32>,
 }
 
 #[derive(Default)]
@@ -157,6 +170,71 @@ impl View {
         Some(window)
     }
 
+    /// Custom click ID of a button of the open dialogue, counted from zero.
+    /// The client closes the screen on a press.
+    pub(crate) fn button(&mut self, number: usize) -> Option<String> {
+        let id = self.buttons.get(number).cloned()?;
+        self.buttons.clear();
+        Some(id)
+    }
+
+    fn figure(&mut self, packet: FigurePacket, lines: &mut Vec<Line>) {
+        match packet {
+            FigurePacket::Spawned {
+                entity,
+                kind,
+                position,
+                ..
+            } => {
+                let figure = Figure {
+                    npc: kind == "mannequin",
+                    position: round(position),
+                    skin: None,
+                    click: None,
+                };
+                self.figures.insert(entity, figure);
+            }
+            // Both appear in a line once their text is known.
+            FigurePacket::Data { entity, data } => {
+                let Some(figure) = self.figures.get_mut(&entity) else {
+                    return;
+                };
+                let FigureData { name, text, skin } = data;
+                if let Some(skin) = skin {
+                    figure.skin = skin;
+                }
+                if let Some(name) = name.filter(|_| figure.npc) {
+                    lines.push((
+                        "npc",
+                        json!({
+                            "entity": entity, "name": name, "position": figure.position,
+                            "skin": figure.skin,
+                        }),
+                    ));
+                }
+                if let Some(text) = text {
+                    let shown: Vec<&str> = text.split('\n').collect();
+                    lines.push((
+                        "hologram",
+                        json!({"entity": figure.click, "lines": shown, "position": figure.position}),
+                    ));
+                }
+            }
+            FigurePacket::Dialog(screen) => {
+                let labels: Vec<&String> = screen.buttons.iter().map(|(label, _)| label).collect();
+                lines.push((
+                    "dialogue",
+                    json!({"title": screen.title, "text": screen.text, "answers": labels}),
+                ));
+                self.buttons = screen.buttons.into_iter().map(|(_, id)| id).collect();
+            }
+            FigurePacket::DialogClosed => {
+                self.buttons.clear();
+                lines.push(("dialogue", json!({"closed": true})));
+            }
+        }
+    }
+
     fn who(&self, uuid: Uuid) -> Value {
         self.names
             .get(&uuid)
@@ -235,7 +313,12 @@ impl View {
         }
         match event {
             BotEvent::Interaction(InteractionChange::Spawned(id, position)) => {
-                self.arriving.push((id, position));
+                // The box of a hologram has the ID after its text. All other
+                // boxes belong to mobs.
+                match self.figures.get_mut(&(id - 1)) {
+                    Some(figure) if !figure.npc => figure.click = Some(id),
+                    _ => self.arriving.push((id, position)),
+                }
             }
             BotEvent::Player(packet) => self.player(packet, &mut lines),
             BotEvent::GameMode(mode) => self.mode(mode.into(), &mut lines),
@@ -310,6 +393,7 @@ impl View {
             }
             BotEvent::Hud(packet) => self.hud(packet, &mut lines),
             BotEvent::Window(packet) => self.window(packet, &mut lines),
+            BotEvent::Figure(packet) => self.figure(packet, &mut lines),
             BotEvent::EntitySpawned {
                 entity_id,
                 uuid,
@@ -323,6 +407,18 @@ impl View {
             }
             BotEvent::EntitiesRemoved(ids) => {
                 for id in ids {
+                    if let Some(figure) = self.figures.remove(&id) {
+                        let (kind, id) = if figure.npc {
+                            ("npc", Some(id))
+                        } else {
+                            ("hologram", figure.click)
+                        };
+                        let position = figure.position;
+                        lines.push((
+                            kind,
+                            json!({"entity": id, "position": position, "removed": true}),
+                        ));
+                    }
                     if let Some(uuid) = self.players.remove(&id) {
                         lines.push(("gone", json!({"entity": id, "player": self.who(uuid)})));
                     }
@@ -377,6 +473,8 @@ impl View {
                 self.window = None;
                 self.windows.clear();
                 self.players.clear();
+                self.figures.clear();
+                self.buttons.clear();
                 self.mobs.clear();
                 self.actionbar = None;
                 self.bars.clear();
@@ -698,6 +796,64 @@ mod tests {
         let close = BotEvent::Window(WindowPacket::Close(3));
         assert_eq!(kinds(&mut view, close), ["closed"]);
         assert_eq!(view.window, None);
+    }
+
+    #[test]
+    fn figures_print_their_text_and_dialogues_keep_their_buttons() {
+        let mut view = View::new(HashMap::new(), "accept");
+        let spawned = |entity, kind| {
+            BotEvent::Figure(FigurePacket::Spawned {
+                entity,
+                kind,
+                position: [1.0, 64.0, 2.0],
+                yaw: 0.0,
+            })
+        };
+        let data = |entity, data| BotEvent::Figure(FigurePacket::Data { entity, data });
+        assert!(kinds(&mut view, spawned(5, "mannequin")).is_empty());
+        assert!(kinds(&mut view, spawned(6, "text_display")).is_empty());
+        let look = FigureData {
+            skin: Some(Some("atoll:npc/ab".into())),
+            ..FigureData::default()
+        };
+        assert!(kinds(&mut view, data(5, look)).is_empty());
+        let name = FigureData {
+            name: Some("Guide".into()),
+            ..FigureData::default()
+        };
+        let (lines, _) = view.observe(data(5, name));
+        assert_eq!(
+            lines,
+            [(
+                "npc",
+                json!({"entity": 5, "name": "Guide", "position": [1.0, 64.0, 2.0],
+                    "skin": "atoll:npc/ab"})
+            )]
+        );
+        let click = InteractionChange::Spawned(7, [1.0, 64.0, 2.0]);
+        assert!(kinds(&mut view, BotEvent::Interaction(click)).is_empty());
+        let text = FigureData {
+            text: Some("One\nTwo".into()),
+            ..FigureData::default()
+        };
+        let (lines, _) = view.observe(data(6, text));
+        assert_eq!(lines[0].0, "hologram");
+        assert_eq!(lines[0].1["lines"], json!(["One", "Two"]));
+        assert_eq!(lines[0].1["entity"], 7);
+
+        let screen = atoll_wire::figures::DialogScreen {
+            title: "Guide".into(),
+            text: "Hello".into(),
+            buttons: vec![("Yes".into(), "a:0".into()), ("No".into(), "a:1".into())],
+        };
+        let (lines, _) = view.observe(BotEvent::Figure(FigurePacket::Dialog(screen)));
+        assert_eq!(lines[0].1["answers"], json!(["Yes", "No"]));
+        assert_eq!(view.button(1).as_deref(), Some("a:1"));
+        assert_eq!(view.button(1), None);
+        assert_eq!(
+            kinds(&mut view, BotEvent::EntitiesRemoved(vec![5, 6])),
+            ["npc", "hologram"]
+        );
     }
 
     #[test]

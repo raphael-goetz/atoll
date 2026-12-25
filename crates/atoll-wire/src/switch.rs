@@ -613,7 +613,7 @@ mod tests {
                         chat_mode,
                         text_filtering,
                     };
-                    let packet = serverbound::client_information_with(settings, in_play)?;
+                    let packet = serverbound::client_information_with("en_us", settings, in_play)?;
                     state.observe(&packet, in_play)?;
                     assert_eq!(state.full_chat(), Some(full), "{settings:?}");
                 }

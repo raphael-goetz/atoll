@@ -73,7 +73,7 @@ pub use bindings::atoll::game::types::{
     BlockPos, GameEvent, HostError, MatchInfo, Player, PlayerId, RoundOutcome, Setting, Signal,
     TimerFired, Vec3,
 };
-pub use bindings::atoll::game::{blocks, host, messages, scores, teleport, timers};
+pub use bindings::atoll::game::{blocks, figures, host, messages, scores, teleport, timers};
 /// The raw callback interface. Implement [`Game`] instead unless you need it.
 pub use bindings::exports::atoll::game::callbacks::Guest as RawGame;
 pub use game::{Ctx, Game};

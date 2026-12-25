@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_content::{
-    AssetHash, AssetRef, CarrierFamily, ContentId, ContentSet, Definition, GlyphAdvances, Key,
+    AssetHash, AssetRef, CarrierFamily, ContentId, ContentSet, Definition, GlyphAdvances, Key, Npc,
     Recording, Sound, SoundSource,
 };
 use atoll_model::RuntimeRig;
@@ -16,7 +16,7 @@ use super::{
     fonts::{Bitmap, vanilla_font},
     layers, overlay,
 };
-use crate::assets::{self, DeclaredKind, Limits, TexturePurpose};
+use crate::assets::{self, AssetMetadata, DeclaredKind, Limits, TexturePurpose};
 
 pub(super) struct Renderer<'a> {
     pub(super) content: &'a ContentSet,
@@ -285,6 +285,11 @@ impl<'a> Renderer<'a> {
                         models.insert((*id, when.clone()), carriers::application(&model, rotation));
                     }
                 }
+                Definition::Npc(npc) => {
+                    if let Some(skin) = &npc.skin {
+                        self.skin(skin, &format!("{path}/skin"))?;
+                    }
+                }
                 Definition::Font(font) => self.font(*id, key, font, &path)?,
                 Definition::Sound(sound) => {
                     let event = self.sound(sound, key, &path, |id| &entries[&id].1.key)?;
@@ -321,6 +326,28 @@ impl<'a> Renderer<'a> {
             }),
             path,
         )
+    }
+
+    // The client maps a skin onto the player model by fixed pixel positions.
+    fn skin(&mut self, skin: &AssetRef, path: &str) -> Result<(), Diagnostic> {
+        let bytes = self.read(skin, path, DiagnosticCode::MissingAsset)?;
+        let kind = DeclaredKind::Texture {
+            purpose: TexturePurpose::General,
+            mcmeta: None,
+        };
+        let (_, metadata) =
+            assets::image::validate(&bytes, kind, &self.limits).map_err(|e| invalid(path, e))?;
+        if !matches!(&metadata, AssetMetadata::Texture { image, .. }
+            if (image.width, image.height) == (64, 64))
+        {
+            return Err(Diagnostic::error(
+                DiagnosticCode::InvalidAsset,
+                path,
+                "An NPC skin must be 64 by 64 pixels",
+            ));
+        }
+        let name = file(&Npc::texture(skin), "textures", ".png");
+        self.put(name, bytes, path)
     }
 
     fn sound(

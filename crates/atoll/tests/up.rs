@@ -10,6 +10,7 @@ mod live;
 mod support;
 
 use std::{
+    collections::HashMap,
     fs,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
@@ -2480,7 +2481,11 @@ async fn publish_entries(
     let draft = &created["draft_id"];
     let mut ids = Vec::new();
     for (key, schema, payload) in entries {
-        let version = if *schema == "atoll.menu" { 2 } else { 1 };
+        let version = match *schema {
+            "atoll.menu" => 2,
+            "atoll.npc" => 3,
+            _ => 1,
+        };
         let added = change(
             staff,
             "kraken.draft.add",
@@ -2783,6 +2788,187 @@ async fn a_menu_shows_the_network_and_moves_scales_and_equips_a_player() -> Resu
     }
     other.disconnect().await?;
     bot.disconnect().await?;
+    network.shutdown().await
+}
+
+/// Wait until the bot sees an NPC with this name and a text with these lines.
+/// Returns the NPC's entity and the texture of its skin, which the server sends
+/// once the player has the pack.
+async fn cast(bot: &mut Bot, name: &str, lines: &str) -> Result<(i32, String)> {
+    use atoll_wire::figures::FigurePacket;
+
+    let (mut npc, mut skins, mut read) = (None, HashMap::new(), false);
+    loop {
+        if let (Some(entity), true) = (npc, read)
+            && let Some(skin) = skins.remove(&entity)
+        {
+            return Ok((entity, skin));
+        }
+        let event = bot
+            .wait_for(
+                |e| matches!(e, BotEvent::Figure(FigurePacket::Data { .. })),
+                WAIT,
+            )
+            .await
+            .with_context(|| format!("waiting for {name} ({npc:?}) and {lines:?} ({read})"))?;
+        if let BotEvent::Figure(FigurePacket::Data { entity, data }) = event {
+            if data.name.as_deref() == Some(name) {
+                npc = Some(entity);
+            }
+            read |= data.text.as_deref() == Some(lines);
+            if let Some(Some(skin)) = data.skin {
+                skins.insert(entity, skin);
+            }
+        }
+    }
+}
+
+/// Click an NPC and read its dialogue: the text, and each reply with the ID
+/// that its button sends.
+async fn talk(bot: &mut Bot, npc: i32) -> Result<(String, Vec<(String, String)>)> {
+    use atoll_wire::figures::FigurePacket;
+
+    bot.interact(npc).await?;
+    let event = bot
+        .wait_for(
+            |e| matches!(e, BotEvent::Figure(FigurePacket::Dialog(_))),
+            WAIT,
+        )
+        .await
+        .context("waiting for the dialogue")?;
+    let BotEvent::Figure(FigurePacket::Dialog(screen)) = event else {
+        anyhow::bail!("no dialogue");
+    };
+    Ok((screen.text, screen.buttons))
+}
+
+// Step 49: an NPC and a hologram at a place of the lobby's template. Two
+// players read them in their own languages, and a reply runs an operation
+// only after the network approved it.
+#[tokio::test]
+async fn an_npc_in_the_lobby_talks_and_runs_an_approved_operation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let range = free_ports(22_100..22_200)?;
+    let (network, ready) =
+        Network::start_with_args(dir.path(), true, &["--game-ports", &range]).await?;
+    let scope = Scope::Network(ready.network_id);
+    let staff = ready.studio(&password).await?.with_scope(scope);
+    let id = json!({"network_id": ready.network_id});
+    for schemas in ["install_packs", "install_interactions"] {
+        change(&staff, &format!("kraken.schema.{schemas}"), json!({})).await?;
+    }
+    let mut image = Vec::new();
+    let mut encoder = png::Encoder::new(&mut image, 64, 64);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&[180; 64 * 64 * 4])?;
+    writer.finish()?;
+    let skin = register(&staff, "hub:skins/guide.png", "texture", image).await?;
+
+    let probe = Bot::connect(ready.public, collector("Probe")).await?;
+    let [x, y, z] = probe.position();
+    probe.disconnect().await?;
+
+    // The operation that the reply names: it starts a server of this group.
+    let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
+    let lobby = templates[0]["id"].clone();
+    let manifest = templates[0]["revisions"]["1"].clone();
+    let network_id = json!(ready.network_id);
+    let input = json!({"network_id": network_id, "name": "arcade"});
+    let template = replanned(&staff, "template.create", input).await?;
+    let input =
+        json!({"network_id": network_id, "template_id": template["id"], "manifest": manifest});
+    replanned(&staff, "template.publish", input).await?;
+    let input = json!({
+        "network_id": network_id, "name": "arcade", "environment": "dev", "kind": "lobby",
+        "template_id": template["id"], "revision": 1, "policy": {"fixed": {"replicas": 0}},
+    });
+    let group = replanned(&staff, "group.create", input).await?;
+
+    let text = |en: &str, de: &str| json!({"translations": {"en": en, "de": de}, "packaged": en});
+    let locales = json!({"network_default": "en", "required": ["en", "de"]});
+    let place = |position: [f64; 3]| json!([{"place": {"kind": "template", "template": lobby}, "position": position, "yaw": 180}]);
+    let npc = |_: &[Value]| {
+        json!({
+            "locales": locales, "name": text("Guide", "Führer"),
+            "skin": {"path": skin["path"], "hash": skin["hash"]},
+            "placements": place([x, y, z + 2.]),
+            "dialogue": [
+                {"id": "welcome", "text": text("Welcome, <player>!", "Willkommen, <player>!"),
+                 "choices": [
+                    {"label": text("Open the arcade", "Arcade öffnen"), "action": {
+                        "kind": "run_operation", "operation": "group.scale",
+                        "parameters": {"replicas": 1}}},
+                    {"label": text("Help", "Hilfe"), "next": "help"}]},
+                {"id": "help", "text": text("Ask me again.", "Frag noch einmal.")}],
+        })
+    };
+    let sign = |_: &[Value]| {
+        json!({
+            "locales": locales, "placements": place([x + 2., y + 1., z + 2.]),
+            "lines": [text("Hello <player>", "Hallo <player>"), text("Have fun", "Viel Spaß")],
+        })
+    };
+    let (release, _) = publish_entries(
+        &staff,
+        &[
+            ("hub:guide", "atoll.npc", &npc),
+            ("hub:welcome", "atoll.hologram", &sign),
+        ],
+    )
+    .await?;
+    ready.serving_release(&staff, &release).await?;
+
+    let mut viewer = Bot::connect(ready.public, collector("Viewer")).await?;
+    let german = BotOptions {
+        locale: "de_de".into(),
+        ..collector("Zweiter")
+    };
+    let mut other = Bot::connect(ready.public, german).await?;
+    let (guide, texture) = cast(&mut viewer, "Guide", "Hello Viewer\nHave fun").await?;
+    let wanted = format!("atoll:npc/{}", skin["hash"].as_str().context("no hash")?);
+    ensure!(texture == wanted, "{texture}");
+    let (same, _) = cast(&mut other, "Führer", "Hallo Zweiter\nViel Spaß").await?;
+
+    for bot in [&mut viewer, &mut other] {
+        bot.look(0., 0.).await?;
+    }
+    let (said, replies) = talk(&mut other, same).await?;
+    ensure!(said == "Willkommen, Zweiter!", "{said}");
+    ensure!(replies[1].0 == "Hilfe", "{replies:?}");
+
+    // Naming the operation in a release does not approve it.
+    let approval = json!({"operation": "group.scale", "action": {
+        "capability": "network.scale", "fixed": {"group_id": group["id"]},
+        "bind": {"network_id": "network"},
+        "parameters": {"replicas": {"kind": "integer", "min": 0, "max": 1}}}});
+    for expected in ["not enabled on this network", "Done."] {
+        let (said, replies) = talk(&mut viewer, guide).await?;
+        ensure!(said == "Welcome, Viewer!", "{said}");
+        viewer.answer_dialog(&replies[0].1).await?;
+        viewer
+            .wait_for(
+                |e| matches!(e, BotEvent::SystemMessage(line) if line.contains(expected)),
+                WAIT,
+            )
+            .await
+            .with_context(|| format!("waiting for {expected:?}"))?;
+        if expected != "Done." {
+            change(&staff, "menu.actions.approve", approval.clone()).await?;
+        }
+    }
+    let arcade = Ready {
+        group_id: serde_json::from_value(group["id"].clone())?,
+        ..ready.clone()
+    };
+    arcade
+        .until(&staff, "the arcade server", |row, _| {
+            row["phase"] == "ready"
+        })
+        .await?;
+    viewer.disconnect().await?;
+    other.disconnect().await?;
     network.shutdown().await
 }
 

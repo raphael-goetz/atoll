@@ -60,7 +60,7 @@ pub fn login_acknowledged() -> Result<Vec<u8>, WireError> {
 /// Like a real client, the packet ends with the particle preference that the
 /// pinned codec does not model. Vanilla servers require it.
 pub fn client_information() -> Result<Vec<u8>, WireError> {
-    client_information_with(ClientSettings::default(), false)
+    client_information_with("en_us", ClientSettings::default(), false)
 }
 
 /// Which chat a client asks for, in wire order.
@@ -85,14 +85,15 @@ pub struct ClientSettings {
     pub text_filtering: bool,
 }
 
-/// [`client_information`] with these settings, for configuration or, as after
-/// a change in the options screen, for play.
+/// [`client_information`] with this language, such as `de_de`, and settings,
+/// for configuration or, as after a change in the options screen, for play.
 pub fn client_information_with(
+    locale: &str,
     settings: ClientSettings,
     in_play: bool,
 ) -> Result<Vec<u8>, WireError> {
     let mut packet = encode(&config::SClientInformationConfig {
-        locale: "en_us",
+        locale,
         view_distance: 4,
         chat_mode: VarInt(settings.chat_mode as i32),
         chat_colors: true,

@@ -6,7 +6,9 @@ use std::{
 
 use atoll_wire::{
     ConfigPacket, FrameReader, FrameWriter, LoginPacket, PlayPacket, WireError, decode_config,
-    decode_login, decode_play, edge, exchange, packs,
+    decode_login, decode_play, edge, exchange,
+    figures::FigurePacket,
+    packs,
     serverbound::{self, ChatMode, ClientSettings},
     switch,
 };
@@ -162,6 +164,7 @@ pub(super) async fn connect(
     play.pack_store = options.pack_store;
     play.lenient = options.lenient;
     play.auto_respawn = options.auto_respawn;
+    play.locale = options.locale;
     play.settings = ClientSettings {
         chat_mode: options.chat_mode,
         text_filtering: options.text_filtering,
@@ -254,6 +257,8 @@ struct Play {
     players: HashMap<i32, (Uuid, [f64; 3])>,
     observe_effects: bool,
     interactions: HashSet<i32>,
+    figures: HashSet<i32>,
+    locale: String,
 }
 
 impl Play {
@@ -284,7 +289,21 @@ impl Play {
             players: HashMap::new(),
             observe_effects: false,
             interactions: HashSet::new(),
+            figures: HashSet::new(),
+            locale: "en_us".into(),
         }
+    }
+
+    // Names of other entities look the same on the wire.
+    fn figure(&mut self, packet: FigurePacket) {
+        match &packet {
+            FigurePacket::Spawned { entity, .. } => {
+                self.figures.insert(*entity);
+            }
+            FigurePacket::Data { entity, .. } if !self.figures.contains(entity) => return,
+            _ => {}
+        }
+        self.emit(BotEvent::Figure(packet));
     }
 
     fn emit(&self, event: BotEvent) {
@@ -373,7 +392,11 @@ impl Play {
 
     async fn configure(&mut self, reader: &mut Reader) -> Result<(), BotError> {
         self.writer
-            .write(serverbound::client_information_with(self.settings, false)?)
+            .write(serverbound::client_information_with(
+                &self.locale,
+                self.settings,
+                false,
+            )?)
             .await?;
         loop {
             let frame = self.next(reader).await?;
@@ -498,7 +521,7 @@ impl Play {
             Change::ChatMode(mode) => {
                 // A later configuration repeats the new setting.
                 self.settings.chat_mode = mode;
-                serverbound::client_information_with(self.settings, true)?
+                serverbound::client_information_with(&self.locale, self.settings, true)?
             }
             _ => action.packet,
         };
@@ -521,7 +544,7 @@ impl Play {
         Ok(())
     }
 
-    fn decode(&self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
+    fn decode(&mut self, bytes: &[u8]) -> Result<PlayPacket, WireError> {
         use atoll_wire::migration::{Notice, observe};
         if let Some(notice) = observe(bytes)? {
             self.emit(match notice {
@@ -547,6 +570,11 @@ impl Play {
         }
         match atoll_wire::player::decode(bytes) {
             Ok(Some(player)) => self.emit(BotEvent::Player(player)),
+            Err(error) if !self.lenient => return Err(error),
+            _ => {}
+        }
+        match atoll_wire::figures::decode(bytes) {
+            Ok(Some(packet)) => self.figure(packet),
             Err(error) if !self.lenient => return Err(error),
             _ => {}
         }
@@ -664,6 +692,7 @@ impl Play {
                 for id in &ids {
                     self.players.remove(id);
                     self.interactions.remove(id);
+                    self.figures.remove(id);
                 }
                 self.emit(BotEvent::EntitiesRemoved(ids));
             }
@@ -783,7 +812,7 @@ mod tests {
         drop(play);
         drop(reader);
         for expected in [
-            serverbound::client_information_with(settings, false)?,
+            serverbound::client_information_with("en_us", settings, false)?,
             packs::response(base, Status::Accepted, false)?,
             packs::response(base, Status::Downloaded, false)?,
             packs::response(base, Status::Loaded, false)?,

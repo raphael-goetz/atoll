@@ -12,6 +12,7 @@ mod config;
 mod console;
 mod distro;
 mod edits;
+mod figures;
 mod hud;
 mod instance;
 pub mod items;
@@ -67,6 +68,10 @@ pub use edits::{
     EditWriteError, UnknownBlock, block_name, block_of_state, canonical_entity, export_display,
     import_display, same_block, same_display, state_from_name, state_name, state_with, states_with,
     turn_state,
+};
+pub use figures::{
+    Body, Dialogue, DialogueToken, FigureContent, FigureError, FigureEvent, FigureId, FigureSpec,
+    FigureStats, Figures, MAX_CHOICES, MAX_FIGURES,
 };
 pub use hud::{HudContent, HudDeliveryError, HudScope, Huds, ShownHud};
 pub use lobby::{ChunkCacheStats, LobbyConfig, SubsystemWork};

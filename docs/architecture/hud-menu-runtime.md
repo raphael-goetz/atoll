@@ -258,7 +258,8 @@ human confirmation. The built-in roles developer and admin have
 `network.write`, so they can approve when they also hold the operation's
 grant.
 
-**An approval opens the operation to every player who can open the menu.** It
+**An approval opens the operation to every player who can open the menu or
+click the NPC, the reply in its dialogue or the hologram that names it.** It
 cannot be limited to some players until ranks can set permission nodes.
 
 ```json
@@ -284,7 +285,7 @@ counts the runs of all players of the network. For operations with the grant
 `instance.console` it is normally 10. Both are kept in memory and
 start again with the control plane. `menu.actions.list` shows all approvals and
 `menu.actions.revoke` removes one from the next click on. An approval stays
-until it is revoked and holds for every menu of the network.
+until it is revoked and holds for every menu, NPC and hologram of the network.
 
 - The operation runs as the principal `menu-actions:<network ID>` in the scope
   of the network, with the one grant that the approval names and no other.
@@ -357,19 +358,81 @@ follow the menu's locale: the one given to `menu.open`, otherwise the client's.
 The server knows the names in 17 languages. For any other language the client
 shows its own translation.
 
+### NPCs, holograms and dialogues
+
+A server shows the [`atoll.npc` and `atoll.hologram`
+entries](../development/kraken-interactions.md#npc) of its release that are
+placed on its server template or on the map of one of its matches, to the
+players in that world and within `view_range`. A map is named by its permanent
+ID, or by its map name if the match was created from a map without an ID. An
+entry that cannot be shown is logged and left out, and the server starts with
+the rest. The engine part is `crates/atoll-pumpkin/src/figures.rs`, the content
+part `crates/atoll-server/src/menus/cast.rs`.
+
+- **NPC.** The client's own player-like display entity (`mannequin`), with a
+  nameplate in the viewer's language. The skin is an image in the release's
+  pack. The server sends neither a name nor an account ID for it, so the client
+  asks no account service. A viewer whose pack is not loaded sees the default
+  look, and the skin as soon as the pack is there.
+- **Hologram.** A text display. Each viewer gets the lines in their language.
+  With `on_click` an interaction entity covers the text. Its size is estimated
+  from the widest translation.
+- **Text.** Names, lines and dialogues take the same [bindings](#bound-text) as
+  menus. The server looks once a second and sends only what changed.
+- **Dialogue.** The client's dialog screen, with a button for each reply. A
+  button answers with an ID that is random for each screen, never with a
+  command. The server takes one answer to the screen it sent last. The screen
+  closes when the NPC goes out of view or is withdrawn. A node without replies
+  shows only the button to close it.
+
+A click passes the checks of [hitboxes](actor-runtime.md): the player was shown the
+figure, is alive and not a spectator, stands in the same world, and looks at it
+within reach. As for actors, walls do not stop a click: the server does not
+check whether a block stands between the player and the figure. A reply in a
+dialogue is refused from a dead player or a spectator, but the distance is not
+checked again. A player who walks away can go on replying, also on the next
+screens that a reply opens, until the NPC is out of their view.
+
+After that a click on a figure and a reply in a dialogue run like a click on a
+menu slot, with the same allowance, permission nodes, approvals, waiting times
+and refusals. For the control plane the entry stands in place of
+the menu. A reply is named by its node and position, and the slot 255 means the
+figure itself. A click that arrives after the figure is gone has no effect. A
+new release replaces the server, so nothing of an old release can be clicked.
+
+| Limit | Value |
+| --- | --- |
+| Places per entry | 16 |
+| NPCs and holograms per map or template, over a release | 128 |
+| Places of all NPCs and holograms of a release | 1024 |
+| Lines per hologram, units per line | 16, 256 |
+| Text of a hologram or nameplate, encoded for the client | 4 KiB |
+| Dialogue nodes, replies per node | 64, 8 |
+| Nodes from the opening to an end, for a placed NPC | 16 |
+| View range in blocks | 4 to 128 |
+
+A game gets the `emit_event` action of a figure like that of a menu. With the
+capability `figures` it can show and remove a figure by content ID in the world
+of its own match, at the places the entry names for that map. An entry with
+`hidden` stays away until then. Both hold until the world closes, so the next
+match starts as authored. There is one exception: a change that the game
+queues just before its match is reset can still apply to the new world.
+
 ### Operator commands
 
 `menu.open` (menu, page, optional locale) and `menu.close`
 (`crates/atoll-ops/src/menu_live.rs`) queue reserved console lines
 (`atoll:menu `) with the console permission, like `hud.show`.
 
-`kraken.schema.install_interactions` installs the `atoll.menu` and `atoll.npc`
-schemas with the default viewer bindings and action catalog on a running host,
+`kraken.schema.install_interactions` installs the `atoll.menu`, `atoll.npc`
+and `atoll.hologram` schemas with the default viewer bindings and action catalog on a running host,
 so menu drafts can be created there (item icons also need
 `kraken.schema.install_packs`). In Studio, **Install built-in types**
-in the content explorer of Kraken CMS installs all types. Repeating it changes nothing. A differing
-registered version is a conflict. The two schemas are at version 2. A host
-with version 1 gets version 2 next to it, and its entries stay valid. To use
+in the content explorer of Kraken CMS installs all types. Repeating it changes
+nothing. A differing registered version is a conflict. `atoll.menu` is at
+version 2, `atoll.npc` at version 3 and `atoll.hologram` at version 1. A host
+with an earlier version gets the new one next to it, and its entries stay
+valid. To use
 the new actions in one of them, move it with the `version` field of
 `kraken.draft.patch`, see [Upgrades](../guide/upgrades.md#after-the-upgrade-add-the-second-menu-schema).
 

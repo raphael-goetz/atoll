@@ -88,10 +88,29 @@ fn missing() -> ApiError {
 }
 
 fn schema(tx: &impl ReadTransaction, network: NetworkId, id: &str, version: u32) -> Result<Schema> {
-    Ok(tx
-        .get(storage::SCHEMAS, &(network, id.to_owned(), version))?
-        .ok_or_else(missing)?
-        .value)
+    if let Some(row) = tx.get(storage::SCHEMAS, &(network, id.to_owned(), version))? {
+        return Ok(row.value);
+    }
+    if id.len() > 128 || !crate::schema::valid_id(id) {
+        return Err(missing());
+    }
+    let catalog = tx.get(CATALOG, &network)?.map(|row| row.value);
+    let versions: Vec<_> = catalog
+        .into_iter()
+        .flatten()
+        .filter_map(|(schema, version)| (schema == id).then(|| version.to_string()))
+        .collect();
+    let message = if versions.is_empty() {
+        format!(
+            "The content type {id} is not installed in this network. kraken.schema.list shows the installed types"
+        )
+    } else {
+        format!(
+            "Version {version} of the content type {id} is not installed in this network. Installed: {}",
+            versions.join(", ")
+        )
+    };
+    Err(ApiError::new(ErrorCode::NotFound, message))
 }
 
 /// A query using a single snapshot. A host-supplied distribution grant restricts
