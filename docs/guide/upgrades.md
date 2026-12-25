@@ -110,7 +110,9 @@ atoll up --data-dir /var/lib/atoll/control-restored
 `--verify-only` decrypts and checks a generation without writing anything.
 Restore refuses a non-empty target, a missing or wrong recovery key, and any
 object or file whose digest does not match; it names each problem and leaves
-the target empty again. Every persistent world is rebuilt from its
+the target empty again. The one exception is `node/dev/cursor.json`: restore
+leaves this file out without checking it, while `--verify-only` still names a
+damaged one. Every persistent world is rebuilt from its
 checkpoint.
 
 The backup runs while the network does, so the files of the local node can be
