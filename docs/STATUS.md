@@ -1,12 +1,21 @@
 # Project status
 
-_Last updated 25 December 2026, around noon. It describes `main`; work on open branches is not included._
+_Last updated 25 December 2026, in the afternoon. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
 
 ## Landed on 25 December
 
+- **A player who is still arriving, and a player who reconnects at once (60)**. `menu.open`,
+  `menu.close`, `hud.show` and `hud.clear` answer a conflict with `reason: "arriving"` in its details
+  while the player's client still loads the world. Nothing is queued then, and the caller plans again a
+  moment later. Before, the answer was "not on this instance" although `player.directory` already
+  listed the player there. A login now waits for the previous session of the same account to end: a
+  quarter of the login limit, at most three seconds. Before, it was refused at once with "Access
+  denied". One account never has two sessions, and a new login never replaces a live one. Two tests
+  that failed in CI showed both; CI now reports every failing test program of a push.
+  [Limits](#other-limits-and-follow-ups).
 - **Chat reads as written for every client (83)**. A client that asks for filtered text got every
   message as `***`, its own included. Stock clients copy that flag from the profanity filter of the
   player's Microsoft account. The flag
@@ -544,20 +553,14 @@ built. A point leaves this list once it has been seen working on a running netwo
   of `atoll-node` and the `queue` scenario of `managed_games` in `atoll-server`. The restore drill and
   the spectating staff member were counted among them until they failed alone, see above and
   [Data loss and recovery](#data-loss-and-recovery).
-- **The main branch fails one test in CI since 25 December (60).** `menu.open`, `menu.close`,
-  `hud.show` and `hud.clear` refuse a player who is "not on this instance" for a moment after the
-  join, while `player.directory` already lists the player on that server. A test that opens a menu
-  right after a join (`an_open_page_counts_the_players_on_every_server_of_the_group` in
-  `crates/atoll/tests/up.rs`) was refused six times in a row on CI's machine. How long the moment
-  lasts is not measured; ten seconds after a move the operations were accepted on a running network.
-  Since 25 December this test program runs in CI only, not in the merge checks on a developer
-  machine, so the failure showed after the merge. It also stopped the CI run, so the test programs
-  after it did not run on that push.
-- A test of the staff console failed once in CI (25 December): a staff character that left during a
-  spectate and joined again at once was refused with "Access denied". The test waits until the game
-  servers have dropped the character, not until the proxy has. It passed eight of eight times alone
-  on a developer machine. Whether a player who reconnects within the same moment can see that refusal
-  is not checked yet.
+- A login that waits for the previous session of its account has two limits. With
+  `[sanctions] cluster = true` the old session's disconnect is usually still on its way when the wait
+  ends, so the login is refused once and the next attempt works. A player who cancels a waiting login
+  and connects again can lose the place that a running match keeps for 30 seconds, and then lands in
+  a lobby.
+- The refusal for a player who is still arriving reads badly in Studio ("Try again in a moment Nothing
+  was queued. Plan again in a moment."), and the descriptions of the four operations do not name
+  `reason: "arriving"` yet.
 - Custom items: a refused use on an entity also stops the entity's own answer. A player who holds an
   item that is cooling down or not permitted cannot mount a horse or trade with a villager until they
   hold something else.
