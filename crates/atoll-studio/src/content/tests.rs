@@ -680,6 +680,47 @@ fn every_side_of_a_java_model_shows_its_own_texture_upright_and_not_mirrored() {
 }
 
 #[test]
+fn a_cut_out_overlay_covers_the_same_faces_of_an_earlier_element() {
+    let cube = |texture: &str| {
+        let faces: Value = SIDES
+            .iter()
+            .map(|side| ((*side).to_owned(), json!({ "texture": texture })))
+            .collect();
+        json!({"from": [0, 0, 0], "to": [16, 16, 16], "faces": faces})
+    };
+    let source = json!({
+        "textures": {"base": "demo:block/base", "over": "demo:block/over"},
+        "elements": [cube("#base"), cube("#over")]
+    });
+    // The overlay paints its upper half and leaves the lower half open.
+    let (_, base) = painted(0);
+    let (_, mut over) = painted(1);
+    over.rgba[8..].fill(0);
+    let hash = |text: &str| {
+        blake3::hash(text.as_bytes())
+            .to_hex()
+            .as_str()
+            .parse()
+            .unwrap()
+    };
+    let textures = std::collections::BTreeMap::from([
+        ("demo:block/base".to_owned(), (hash("base"), base)),
+        ("demo:block/over".to_owned(), (hash("over"), over)),
+    ]);
+    let bytes = serde_json::to_vec(&source).unwrap();
+    let model = Loaded::from_java(&bytes, &std::collections::BTreeMap::new(), &textures).unwrap();
+    for side in SIDES {
+        let (seen, light) = quarters(&model, side);
+        let lit = |[r, g, b, a]: [u8; 4]| {
+            let lit = |c: u8| (f64::from(c) * light).round() as u8;
+            [lit(r), lit(g), lit(b), a]
+        };
+        let expected = [mark(1, 0), mark(1, 1), mark(0, 2), mark(0, 3)].map(lit);
+        assert_eq!(seen, expected, "{side} face");
+    }
+}
+
+#[test]
 fn a_java_model_without_its_textures_is_drawn_and_says_so() {
     let source = br#"{"parent":"block/cube_all","textures":{"all":"minecraft:block/stone"}}"#;
     let none = std::collections::BTreeMap::new();

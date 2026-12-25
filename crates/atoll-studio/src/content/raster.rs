@@ -332,7 +332,9 @@ pub(crate) fn render(
                 let (l0, l1, l2) = (w0 / area, w1 / area, w2 / area);
                 let inv_z = l0 * a[2] + l1 * b[2] + l2 * c[2];
                 let slot = y * width + x;
-                if inv_z <= depth[slot] {
+                // At equal depth the later element wins, as in game. Cut-out
+                // overlays share the faces of the element under them.
+                if inv_z < depth[slot] {
                     continue;
                 }
                 let u =

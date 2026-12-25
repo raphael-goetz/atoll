@@ -230,3 +230,18 @@ fn a_broken_model_points_at_the_field() {
         }
     }
 }
+
+#[test]
+fn elements_keep_the_order_of_the_file() {
+    let elements: Vec<_> = (0..12)
+        .map(|y| {
+            json!({"from": [0, y, 0], "to": [16, 16, 16],
+            "faces": {"up": {"texture": "#all"}}})
+        })
+        .collect();
+    let source = json!({"textures": {"all": "demo:block/a"}, "elements": elements});
+    let baked = bake(&import(&source).unwrap().model, BakeProfile::Java26_4_1).unwrap();
+    let display = baked.nodes[0].display.as_ref().unwrap();
+    let order: Vec<f64> = display.elements.iter().map(|e| e.from[1]).collect();
+    assert_eq!(order, (0..12).map(f64::from).collect::<Vec<_>>());
+}

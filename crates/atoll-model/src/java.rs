@@ -418,7 +418,9 @@ fn convert<R: FnMut(&str) -> Option<(AssetHash, Resolution)>>(
     }
     let centered = |point: [f64; 3]| point.map(|c| c - CENTER);
     Ok(Cube {
-        uuid: index.to_string(),
+        // The baker orders elements by this text, and the order counts where
+        // two elements share a face.
+        uuid: format!("{index:06}"),
         name: String::new(),
         from: centered(element.from),
         to: centered(element.to),
