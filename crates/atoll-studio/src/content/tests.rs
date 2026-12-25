@@ -405,6 +405,8 @@ fn the_text_table_says_what_the_picture_shows() {
             ),
             row("Parts", "1 element, 1 bone"),
             row("Texture red", "16 × 16 pixels"),
+            row("Clip spin", "1 s, loops"),
+            row("Clip bob", "1 s, loops"),
             row("Problems found", "None"),
         ]
     );

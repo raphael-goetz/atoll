@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::Cms;
 use crate::content::{
     self, Findings, ModelPicker, Shared, Upload,
+    facts::ModelFacts,
     raster::Camera,
     rig::{self as timeline, RigInspector, Timeline, TimelineControls},
     viewport::{Placeholder, Viewport},
@@ -191,6 +192,11 @@ fn Workbench(
     });
     let frame = timeline::evaluate(&loaded.0, &timeline.read());
     let images = use_hook(|| Shared::new(loaded.0.images.clone()));
+    // The table describes the model, so it does not change with the pose.
+    let rest = use_hook(|| {
+        let rest = loaded.0.triangles(atoll_model::rig::Motion::Rest);
+        Shared::new(rest.unwrap_or_default())
+    });
     rsx! {
         div { class: "ce-workbench",
             match frame {
@@ -204,7 +210,8 @@ fn Workbench(
                     Banner { tone: AlertTone::Danger, title: "This pose cannot be sampled", body: error }
                 },
             }
-            TimelineControls { loaded, timeline }
+            TimelineControls { loaded: loaded.clone(), timeline }
+            ModelFacts { loaded, triangles: rest }
         }
     }
 }

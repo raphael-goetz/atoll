@@ -2,6 +2,7 @@
 //! parts, the textures and the problems of the model that is drawn. It reads
 //! the imported model and the triangles of the picture, never the file.
 
+use atoll_model::LoopMode;
 use dioxus::prelude::*;
 
 use super::{
@@ -10,12 +11,12 @@ use super::{
 };
 
 /// At most two decimals, without trailing zeros.
-fn short(value: f64) -> String {
+pub(crate) fn short(value: f64) -> String {
     let text = format!("{value:.2}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-fn count(n: usize, one: &str) -> String {
+pub(crate) fn count(n: usize, one: &str) -> String {
     let plural = if n == 1 { "" } else { "s" };
     format!("{} {one}{plural}", atoll_ui::format_number(n))
 }
@@ -86,6 +87,17 @@ pub(crate) fn facts(loaded: &Loaded, triangles: &[Triangle]) -> Vec<(String, Str
         };
         rows.push((format!("Texture {name}"), value));
     }
+    for clip in &loaded.model().animations {
+        let end = match clip.loop_mode {
+            LoopMode::Once => "plays once",
+            LoopMode::Loop => "loops",
+            LoopMode::Hold => "holds its last pose",
+        };
+        rows.push((
+            format!("Clip {}", clip.name),
+            format!("{} s, {end}", short(clip.length)),
+        ));
+    }
     let mut problems: Vec<String> = Vec::new();
     for finding in loaded.findings() {
         if !problems.contains(&finding.message) {
@@ -103,13 +115,19 @@ pub(crate) fn facts(loaded: &Loaded, triangles: &[Triangle]) -> Vec<(String, Str
 
 #[component]
 pub(crate) fn ModelFacts(loaded: Shared<Loaded>, triangles: Shared<Vec<Triangle>>) -> Element {
+    rsx! { Rows { caption: "The preview as text", rows: facts(&loaded.0, &triangles.0) } }
+}
+
+/// A table of label and value.
+#[component]
+pub(crate) fn Rows(caption: String, rows: Vec<(String, String)>) -> Element {
     rsx! {
-        div { class: "ui-data-scroll", role: "region", aria_label: "The preview as text", tabindex: "0",
+        div { class: "ui-data-scroll", role: "region", aria_label: "{caption}", tabindex: "0",
             table {
-                caption { "The preview as text" }
+                caption { "{caption}" }
                 thead { tr { th { scope: "col", "Property" } th { scope: "col", "Value" } } }
                 tbody {
-                    for (index, (label, value)) in facts(&loaded.0, &triangles.0).into_iter().enumerate() {
+                    for (index, (label, value)) in rows.into_iter().enumerate() {
                         tr { key: "{index}", th { scope: "row", "{label}" } td { "{value}" } }
                     }
                 }
