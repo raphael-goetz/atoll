@@ -728,7 +728,7 @@ pub(crate) mod tests {
     // description, including just-closed locked ones, until the child execs.
     static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
         SPAWNS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
