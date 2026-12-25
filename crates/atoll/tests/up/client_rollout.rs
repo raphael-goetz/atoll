@@ -161,13 +161,15 @@ impl Lobbies {
 
     /// Publish a release with a pack and wait until the last old lobby has
     /// stopped and some time has passed. Every player must stay connected,
-    /// move once and end on the release with its pack.
-    async fn release(&self, players: &[&Player]) -> Result<String> {
+    /// move once and end on the release with its pack. Also returns the
+    /// lifetime that was replaced first.
+    async fn release(&self, players: &[&Player]) -> Result<(String, (Value, Value))> {
         let (ready, staff) = (&self.ready, &self.staff);
         let release = publish_font(staff).await?;
         println!("{:?} published {release}", self.started.elapsed());
         let deadline = Instant::now() + Duration::from_secs(240);
         let mut last = Value::Null;
+        let mut leaving = None;
         loop {
             let rows = ready.instances(staff).await?;
             let state: Vec<_> = rows
@@ -187,6 +189,19 @@ impl Lobbies {
             if state != last {
                 println!("{:?} {state}", self.started.elapsed());
                 last = state.clone();
+            }
+            // The lobbies are replaced one after the other.
+            if leaving.is_none() {
+                leaving = rows
+                    .iter()
+                    .find(|row| {
+                        self.old.contains(&lifetime(row))
+                            && (row["retiring"] == true
+                                || ["draining", "saving", "stopped"]
+                                    .iter()
+                                    .any(|phase| row["phase"] == *phase))
+                    })
+                    .map(lifetime);
             }
             for player in players {
                 player.connected()?;
@@ -236,7 +251,7 @@ impl Lobbies {
             ensure!(moves == 1, "{moves} moves instead of one");
             player.bot.chat("still here").await?;
         }
-        Ok(release)
+        Ok((release, leaving.context("no old lobby was seen leaving")?))
     }
 
     /// What the proxy recorded about pushes of this release.
@@ -256,8 +271,15 @@ impl Lobbies {
 async fn a_slow_client_skips_an_empty_lobby_that_is_replaced_next() -> Result<()> {
     let lobbies = Lobbies::start(21_650..21_690).await?;
     let player = lobbies.join("Solo", &PackStore::default()).await?;
-    seated(&lobbies.ready, &lobbies.staff, 1).await?;
-    lobbies.release(&[&player]).await?;
+    let seats = seated(&lobbies.ready, &lobbies.staff, 1).await?;
+    let target = &seats[0]["target"];
+    let joined = (target["replica"].clone(), target["generation"].clone());
+    let (_, first) = lobbies.release(&[&player]).await?;
+    // On the lobby that is replaced last there is nothing to skip.
+    ensure!(
+        joined == first,
+        "Solo joined {joined:?}, but {first:?} was replaced first"
+    );
     player.leave().await?;
     lobbies.network.shutdown().await
 }
@@ -276,7 +298,7 @@ async fn slow_clients_on_both_lobbies_move_once_and_stay_through_a_pack_rollout(
         seats[0]["target"]["replica"] != seats[1]["target"]["replica"],
         "{seats:?}"
     );
-    let release = lobbies.release(&[&first, &second]).await?;
+    let (release, _) = lobbies.release(&[&first, &second]).await?;
 
     // A player who comes back has the pack already. The proxy's records
     // still tell the two pushes apart, by connection.

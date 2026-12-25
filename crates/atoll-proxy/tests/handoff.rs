@@ -748,7 +748,7 @@ async fn a_join_that_takes_too_long_ends_with_a_reason() -> Result {
             }
         }
         assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
-        log.ended("");
+        log.ended("connection timed out");
         Ok(())
     })
     .await?
