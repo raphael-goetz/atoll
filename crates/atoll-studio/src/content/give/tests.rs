@@ -1,5 +1,6 @@
 //! The form against a real host: an item and two blocks are published, a
 //! group follows the environment and a stand-in node reports its server.
+#![allow(clippy::unwrap_used, reason = "test fixtures")]
 
 use std::rc::Rc;
 
