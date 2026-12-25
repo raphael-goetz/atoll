@@ -210,7 +210,7 @@ async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior_and_can_be_spaw
         assert!(from < after, "{part}");
     }
     assert!(
-        crate::style::STUDIO_CSS
+        include_str!("../../../style.rs")
             .contains(".ce-mob-tables > .ui-data-scroll { max-block-size:none }")
     );
 
