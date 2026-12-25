@@ -1762,3 +1762,78 @@ async fn verify_says_when_an_entry_was_released_after_the_draft_was_opened() {
         assert!(!sentence.contains("A review request uses"), "{sentence}");
     }
 }
+
+/// Asks for a plan until one turn was cancelled while it was planning, with
+/// the provider's answer already there. Returns the number of turns it took.
+async fn cancel_while_planning(user: &User<'_>) -> u64 {
+    for taken in 1..=PLANNING_TRIES {
+        let id = json!(OperationId::generate());
+        let turn = user.turn(json!({"mode":"operate","prompt":"Open a draft","turn_id":id}));
+        let mut turn = std::pin::pin!(turn);
+        let planning = loop {
+            tokio::select! {
+                biased;
+                // Rare: the plan was ready before anybody could look.
+                _ = &mut turn => break false,
+                () = tokio::task::yield_now() => {}
+            }
+            let look = json!({"turn_id":id});
+            let now = user.call("assistant.progress", Mode::DryRun, look).await;
+            if now.unwrap()["step"] == "planning" {
+                break true;
+            }
+        };
+        if !planning {
+            continue;
+        }
+        let cancel = json!({"turn_id":id});
+        let ended = user.call("assistant.cancel", Mode::DryRun, cancel).await;
+        assert_eq!(ended.unwrap()["cancelled"], true);
+        let error = turn.await.unwrap_err();
+        assert!(error.message.contains("You cancelled"), "{error:?}");
+        return taken;
+    }
+    panic!("no turn was seen while it planned");
+}
+
+const PLANNING_TRIES: u64 = 20;
+
+async fn opens_drafts() -> FakeProvider {
+    let open = json!({"operation":"kraken.draft.create",
+        "input":{"environment":"dev","name":"By Tern"}});
+    let answers = (0..=PLANNING_TRIES).map(|_| Reply::Answer(open.to_string()));
+    FakeProvider::start(answers).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_turn_cancelled_while_it_plans_leaves_no_plan() {
+    let f = Fixture::new();
+    let fake = opens_drafts().await;
+    let user = f.user(&ALL);
+    user.configure(local(&fake)).await;
+    let input = json!({"mode":"operate","prompt":"Open a draft"});
+    let kept = user.turn(input).await.unwrap()["planned"]["plan"]["plan_id"].clone();
+    cancel_while_planning(&user).await;
+    // The audit has the ID of each plan that Tern asked for, the last one of
+    // the cancelled turn.
+    let rows = f.audit.0.lock().unwrap().clone();
+    let last = rows
+        .iter()
+        .filter_map(|row| {
+            serde_json::from_str::<Value>(row).unwrap()["metadata"]["plan_id"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .next_back()
+        .unwrap();
+    assert_ne!(json!(last), kept);
+    let find = async |id: Value| {
+        user.call("plan.get", Mode::DryRun, json!({"plan_id":id}))
+            .await
+    };
+    find(kept).await.unwrap();
+    assert_eq!(
+        find(json!(last)).await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
+}

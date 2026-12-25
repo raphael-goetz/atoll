@@ -28,7 +28,7 @@ use atoll_kraken::{
     DraftId, Kraken, ListFilter, ReleaseKind, Schema, builtin, operations::DiffTarget,
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, ContentId, ErrorCode, Impact, OperationId};
+use atoll_types::{ApiError, ContentId, ErrorCode, Impact, OperationId, PlanId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -767,11 +767,14 @@ impl Running {
         self.state().0 = step;
     }
 
-    /// Returns once somebody cancelled this turn.
+    /// Returns once somebody cancelled this turn. Never while it plans: the
+    /// worker would store its plan anyway, and only the finished turn knows
+    /// which plan to delete.
     async fn cancelled(&self) {
         let mut seen = self.cancelled.subscribe();
         // The sender lives as long as this turn.
-        if seen.wait_for(|cancelled| *cancelled).await.is_err() {
+        let gone = seen.wait_for(|cancelled| *cancelled).await.is_err();
+        if gone || self.state().0 == TurnStep::Planning {
             std::future::pending::<()>().await;
         }
     }
@@ -1742,6 +1745,18 @@ async fn verify(
     })
 }
 
+/// Delete the plan of a cancelled turn. If that fails, the plan expires.
+async fn forget(ctx: &Context, planned: &Planned) {
+    let Ok(id) = serde_json::from_value::<PlanId>(planned.plan["plan_id"].clone()) else {
+        return;
+    };
+    let ctx = ctx.clone();
+    let deleted = tokio::task::spawn_blocking(move || crate::discard_plan(&ctx, id)).await;
+    if !matches!(deleted, Ok(Ok(()))) {
+        tracing::warn!("the plan of a cancelled turn could not be deleted");
+    }
+}
+
 struct TakeTurn;
 
 impl Operation for TakeTurn {
@@ -1772,15 +1787,23 @@ impl ReadOperation for TakeTurn {
             outcome = self.take(&host, ctx, input, running) => Some(outcome),
             () = running.cancelled() => None,
         };
-        // Whatever the turn still produced is thrown away.
-        outcome
-            .filter(|_| !*running.cancelled.borrow())
-            .unwrap_or_else(|| {
+        let cancelled = *running.cancelled.borrow();
+        match outcome {
+            Some(outcome) if !cancelled => outcome,
+            // Whatever the turn still produced is thrown away. Its plan would
+            // wait in the reviewers' list, although nobody has its token.
+            thrown => {
+                if let Some(Ok(turn)) = thrown
+                    && let Some(planned) = turn.planned
+                {
+                    forget(ctx, &planned).await;
+                }
                 Err(ApiError::new(
                     ErrorCode::Conflict,
                     "You cancelled this request. Nothing was staged",
                 ))
-            })
+            }
+        }
     }
 }
 
