@@ -391,7 +391,7 @@ async fn a_dialogue_goes_on_when_the_same_npc_elsewhere_leaves_the_view() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spectators_and_the_dead_cannot_reply_in_an_open_dialogue() -> Result<()> {
+async fn spectators_and_the_dead_can_neither_click_nor_reply() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let engine = engine(dir.path()).await?;
     let [x, y, z] = start_point(&engine).await?;
@@ -420,6 +420,8 @@ async fn spectators_and_the_dead_cannot_reply_in_an_open_dialogue() -> Result<()
         .await?;
     bot.answer_dialog(&screen.buttons[0].1).await?;
     refused(shared, 1).await?;
+    bot.interact(npc).await?;
+    refused(shared, 2).await?;
     // The refusal does not use the screen up.
     engine
         .run_console_command("gamemode survival Viewer")
@@ -436,8 +438,70 @@ async fn spectators_and_the_dead_cannot_reply_in_an_open_dialogue() -> Result<()
     )
     .await?;
     bot.answer_dialog(&screen.buttons[0].1).await?;
-    refused(shared, 2).await?;
+    refused(shared, 3).await?;
+    bot.interact(npc).await?;
+    refused(shared, 4).await?;
     bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_figure_in_reach_and_the_own_open_dialogue_take_a_click() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = engine(dir.path()).await?;
+    let [x, y, z] = start_point(&engine).await?;
+    let template = TemplateId::generate();
+    let npcs = BTreeMap::from([
+        (
+            ContentId::generate(),
+            guide("Near", 5, template, &[[x, y, z + 2.]])?,
+        ),
+        (
+            ContentId::generate(),
+            guide("Far", 32, template, &[[x, y, z + 8.]])?,
+        ),
+    ]);
+    let (cast, events) = Cast::of(&engine, template, npcs, BTreeMap::new())?;
+    let mut state = state(Content::default());
+    state.cast = cast;
+    let commands = start(&engine, state, None, Some(events));
+    let (_, shared) = commands.runtime.as_ref().context("no menu runtime")?;
+
+    let mut viewer = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+    let mut other = Bot::connect(engine.local_addr(), BotOptions::named("Other")).await?;
+    for bot in [&mut viewer, &mut other] {
+        bot.move_to(x, y, z).await?;
+        bot.look(0., 0.).await?;
+    }
+    let figures = spawned(&mut viewer, 2).await?;
+    let (near, far) = (at(&figures, z + 2.)?, at(&figures, z + 8.)?);
+
+    // Seen and looked at, but too far away.
+    viewer.interact(far).await?;
+    refused(shared, 1).await?;
+    // Not shown any more.
+    other.move_to(x - 6., y, z).await?;
+    gone(&mut other, near).await?;
+    other.interact(near).await?;
+    refused(shared, 2).await?;
+
+    viewer.interact(near).await?;
+    let screen = dialogue(&mut viewer).await?;
+    let reply = &screen.buttons[0].1;
+    // The screen of somebody else, and replies the screen does not have.
+    other.answer_dialog(reply).await?;
+    refused(shared, 3).await?;
+    let (token, _) = reply.rsplit_once('/').context("no reply number")?;
+    for (number, count) in [("1", 4), ("99", 5), ("-1", 6)] {
+        viewer.answer_dialog(&format!("{token}/{number}")).await?;
+        refused(shared, count).await?;
+    }
+    viewer.answer_dialog(reply).await?;
+    assert_eq!(dialogue(&mut viewer).await?.text, "Step on the plate.");
+
+    viewer.disconnect().await?;
+    other.disconnect().await?;
     engine.shutdown().await?;
     Ok(())
 }
