@@ -787,6 +787,26 @@ fn publish_release(store: &Store, network: NetworkId, name: &str) -> Result<Rele
     Ok(cms.publish(draft.id, candidate.digest, author)?.release)
 }
 
+/// Advance a rollout until it is complete, as control's scheduler would. A
+/// step can find that the server has switched but is not ready for players yet.
+/// The agent does not poll after the step that completes the rollout.
+async fn complete_rollout(host: &Host, agent: &mut Agent) -> Result {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let group = change(&host.owner, "group.rollout.advance", host.group.clone()).await?;
+        if group["rollout"]["status"] == "completed" {
+            return Ok(());
+        }
+        assert_eq!(group["rollout"]["status"], "running", "{group}");
+        assert!(
+            Instant::now() < deadline,
+            "rollout never completed: {group}"
+        );
+        agent.tick().await?;
+        sleep(Duration::from_millis(35)).await;
+    }
+}
+
 // One server process gets a game build and a release: first one after the
 // other, then both in the same poll. Each must arrive whole.
 async fn dev_updates(
@@ -913,8 +933,7 @@ async fn dev_updates(
     let second = publish_release(store, network, "second")?;
     roll(second, &mut serving).await?;
     dev.until(agent, settled(second, 1, builds[0].0)).await?;
-    let group = change(owner, "group.rollout.advance", dev.group.clone()).await?;
-    assert_eq!(group["rollout"]["status"], "completed", "{group}");
+    complete_rollout(&dev, agent).await?;
 
     // Nothing polls between these two changes.
     let third = publish_release(store, network, "third")?;
