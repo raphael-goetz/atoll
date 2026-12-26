@@ -632,7 +632,7 @@ impl Operation for Configure {
     const NAME: &'static str = "backup.configure";
     const SUMMARY: &'static str =
         "Set the backup repository, recipient key, interval and retention";
-    const DESCRIPTION: &'static str = "Deleting generations and reattaching after restore need staff confirmation. Apply commits the settings before setup starts. Use an empty, unlinked directory or an existing repository with this recipient.";
+    const DESCRIPTION: &'static str = "This can delete backups. Setting or changing the destination or recipient, reducing retention or the limit, deleting generations and reattaching after restore need staff confirmation with ops.production. Apply commits the settings before setup starts. Use an empty, unlinked directory or an existing repository with this recipient. Retention runs even when creation is disabled.";
     const CAPABILITY: &'static str = "backups.manage";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = true;
@@ -849,7 +849,17 @@ impl Mutation for Configure {
             warnings.push("Reattach this restored installation. Writing, retention and privacy expiry resume under these settings. Preserve a separate recovery copy first".into());
         }
         let mut approvals = Vec::new();
-        if suspended || !plan.removed.is_empty() {
+        let protected = current.as_ref().is_none_or(|old| {
+            let previous = old.value.retention;
+            let next = input.retention;
+            moved
+                || old.value.recipient != input.recipient
+                || next.hourly < previous.hourly
+                || next.daily < previous.daily
+                || next.weekly < previous.weekly
+                || next.max_bytes.unwrap_or(u64::MAX) < previous.max_bytes.unwrap_or(u64::MAX)
+        });
+        if suspended || protected || !plan.removed.is_empty() {
             approvals.push("ops.production".into());
         }
         if !plan.removed.is_empty() {

@@ -125,6 +125,24 @@ async fn installation_backups_are_hidden_and_refused_in_a_scope() {
 }
 
 #[tokio::test]
+async fn redirection_and_reduction_need_staff_even_with_an_empty_repository() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let key = RecoveryKey::generate().unwrap();
+    let path = host._dir.path().join("repo");
+    host.change(&owner, "backup.configure", settings(&path, &key, 24))
+        .await
+        .unwrap();
+    for input in [
+        settings(&path, &key, 1),
+        settings(&path.with_file_name("new"), &key, 24),
+    ] {
+        let plan = planned(&host, &owner, "backup.configure", input).await;
+        assert_eq!(plan.impact.approvals, ["ops.production"]);
+    }
+}
+
+#[tokio::test]
 async fn a_restore_cannot_displace_newer_recovery_points_until_reattached() {
     let host = Host::new();
     let owner = host.client(OWNER);
@@ -398,6 +416,25 @@ async fn each_abandoned_repository_must_settle_its_own_erasure() {
     switch("second").await;
     atoll_ops::backups::tick(&host.store, now + 10800).unwrap();
     assert!(settled());
+}
+
+#[tokio::test]
+async fn a_different_directory_needs_approval_even_for_a_copy() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let key = RecoveryKey::generate().unwrap();
+    let a = host._dir.path().join("first");
+    let b = host._dir.path().join("second");
+    host.change(&owner, "backup.configure", settings(&a, &key, 1))
+        .await
+        .unwrap();
+    for dir in ["objects", "generations"] {
+        std::fs::create_dir_all(b.join(dir)).unwrap();
+    }
+    let marker = "atoll-backup.json";
+    std::fs::copy(a.join(marker), b.join(marker)).unwrap();
+    let plan = planned(&host, &owner, "backup.configure", settings(&b, &key, 1)).await;
+    assert_eq!(plan.impact.approvals, ["ops.production"]);
 }
 
 #[tokio::test]
