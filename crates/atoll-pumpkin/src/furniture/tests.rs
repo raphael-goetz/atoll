@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 use atoll_content::{ContentSet, ItemRegistry};
 use atoll_model::RuntimeDisplay;
 use pumpkin_core::entity::player::simulated_player::SimulatedPlayer;
-use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl};
 use serde_json::json;
 
 use super::*;
@@ -105,10 +105,7 @@ impl Fixture {
         .await?;
         let owner = join(&engine, "Owner").await?;
         // Everything here is within the protected spawn. Operators may build.
-        owner
-            .player()
-            .permission_lvl
-            .store(pumpkin_util::permission::PermissionLvl::Four);
+        owner.player().permission_lvl.store(PermissionLvl::Four);
         // Compared with the records, whatever the last run left.
         let runtime = runtime(&engine)?;
         until(&engine, "chunk compared", &[], move |_| {
@@ -465,6 +462,10 @@ async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result 
         );
     })
     .await?;
+    // Nor may the owner fill more blocks with it than they may place.
+    let result = run(owner, actor(first)?, FurnitureRuntime::turn).await?;
+    assert_eq!(result, Err(Refusal::Build));
+    owner.set_gamemode(GameMode::Survival)?;
     let result = run(owner, actor(first)?, FurnitureRuntime::turn).await?;
     assert_eq!(result, Err(Refusal::Room));
     on_tick(engine, |world| {
@@ -537,6 +538,52 @@ async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result 
     }
     world.change(FurnitureRuntime::remove).await??;
     assert_eq!(world.benches(), 3);
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
+/// The protected spawn ends beside the piece. Its owner is no operator, so the
+/// turn would fill a cell in which they may not place a block.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_turn_into_the_protected_spawn_is_refused_to_the_owner() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Fixture::start(dir.path()).await?;
+    let engine = &world.engine;
+    let level = Arc::clone(&engine.server.worlds.load()[0]);
+    give(engine, &world.owner, 1)?;
+    let player = world.owner.player();
+    let protected = |level: &World, cell| level.is_in_spawn_protection(player, &position(cell));
+    let operator = player.permission_lvl.swap(PermissionLvl::Zero);
+    // Walk south from the spawn to the first row outside of it.
+    let row = (0..64)
+        .find(|z| !protected(&level, [4, FLOOR + 1, *z]))
+        .ok_or("no border of the protected spawn")?;
+    let spot = [4, FLOOR + 1, row];
+    assert!(row > 0 && protected(&level, [4, FLOOR + 1, row - 1]));
+    player.permission_lvl.store(operator);
+    // Owned by the player, whoever let them place it there.
+    let shared = runtime(engine)?;
+    let (&definition, kind) = shared.content.kinds.iter().next().ok_or("no kind")?;
+    let piece = FurnitureRecord {
+        id: Uuid::new_v4(),
+        definition,
+        revision: kind.revision,
+        model: kind.shape.model.hash.clone(),
+        item: kind.item,
+        owner: player.gameprofile.id,
+        cell: spot,
+        height: f64::from(spot[1]),
+        turn: 0.,
+        cells: absolute(kind, spot, 0.),
+        stage: FurnitureStage::Ready,
+    };
+    shared.put(&piece);
+    shared.claim(piece.id, &piece.cells);
+    shared.show(&piece);
+    player.permission_lvl.store(PermissionLvl::Zero);
+    let turned = world.change(FurnitureRuntime::turn).await?;
+    assert_eq!(turned, Err(Refusal::Build));
+    assert_eq!(engine.placed_furniture(), [piece]);
     world.engine.shutdown().await?;
     Ok(())
 }

@@ -836,6 +836,11 @@ impl FurnitureRuntime {
         let step = kind.shape.rotation.step().ok_or(Refusal::Fixed)?;
         let turn = kind.shape.rotation.snap(old.turn + step);
         let cells = absolute(kind, old.cell, turn);
+        // Owning a piece is no right to fill more blocks with it.
+        let new = &cells - &old.cells;
+        if !new.is_empty() && !Self::may_build(&world, player, &new) {
+            return Err(Refusal::Build);
+        }
         if !self.fits(&world, &cells, Some(old.id)) {
             return Err(Refusal::Room);
         }
