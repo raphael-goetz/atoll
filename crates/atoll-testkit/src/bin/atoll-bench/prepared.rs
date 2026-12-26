@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 
 /// Copy a prepared directory for one session, without anything an earlier
-/// session left behind: worlds, which hold the player data, logs and the cache
-/// of player names. The server generates its world again, as Atoll does.
+/// session left behind: worlds, which hold the player data, logs, the cache of
+/// player names and the operator, allow and ban lists. The server generates its
+/// world again, as Atoll does. Prepare the directory without plugins or personal
+/// data, because everything else is copied.
 pub(crate) fn copy(source: &Path, target: &Path) -> Result<PathBuf> {
     ensure!(
         source.is_dir(),
@@ -108,7 +110,16 @@ fn copy_all(source: &Path, target: &Path, top: bool) -> Result<()> {
 fn leftover(name: &str, path: &Path) -> bool {
     matches!(
         name,
-        "world" | "world_nether" | "world_the_end" | "logs" | "crash-reports" | "usercache.json"
+        "world"
+            | "world_nether"
+            | "world_the_end"
+            | "logs"
+            | "crash-reports"
+            | "usercache.json"
+            | "ops.json"
+            | "whitelist.json"
+            | "banned-players.json"
+            | "banned-ips.json"
     ) || name.ends_with(".log")
         || path.join("level.dat").exists()
 }
@@ -164,6 +175,10 @@ mod tests {
             "logs/latest.log",
             "paper.log",
             "usercache.json",
+            "ops.json",
+            "whitelist.json",
+            "banned-players.json",
+            "banned-ips.json",
         ] {
             let path = source.join(file);
             std::fs::create_dir_all(path.parent().context("parent")?)?;
@@ -173,7 +188,17 @@ mod tests {
         let has = |file: &str| target.join(file).exists();
         assert!(has("paper.jar") && has("server.properties"));
         assert!(has("plugins/bStats/config.yml") && has("libraries/a/world/keep.jar"));
-        for left in ["world", "arena", "logs", "paper.log", "usercache.json"] {
+        for left in [
+            "world",
+            "arena",
+            "logs",
+            "paper.log",
+            "usercache.json",
+            "ops.json",
+            "whitelist.json",
+            "banned-players.json",
+            "banned-ips.json",
+        ] {
             assert!(!has(left), "{left}");
         }
         // A second session never starts in the first one's copy.
