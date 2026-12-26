@@ -5,9 +5,15 @@
 use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use atoll_content::{ContentSet, ItemRegistry};
-use atoll_model::RuntimeDisplay;
+use atoll_model::{
+    RuntimeDisplay,
+    rig::{Affine, Motion},
+};
 use pumpkin_core::entity::player::simulated_player::SimulatedPlayer;
-use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl};
+use pumpkin_util::{
+    math::{vector2::Vector2, vector3::Vector3},
+    permission::PermissionLvl,
+};
 use serde_json::json;
 
 use super::*;
@@ -501,13 +507,6 @@ async fn pieces_stand_on_blocks_and_slabs_and_belong_to_their_owner() -> Result 
         .write()
         .map_err(|_| "inventory")? = kept;
 
-    // An item that left the inventory after the click places nothing.
-    let empty = {
-        let player = Arc::clone(owner.player());
-        tokio::task::spawn_blocking(move || take_item(&player, Hand::Left, ContentId::generate()))
-    };
-    assert!(!empty.await?, "took an item that nobody has");
-
     // Two clicks at once give one item.
     let target = actor(first)?;
     let (one, two) = tokio::join!(
@@ -832,6 +831,35 @@ async fn a_change_whose_player_cannot_be_saved_keeps_the_cells_until_it_is_certa
     Ok(())
 }
 
+/// The player drops the item while the placement waits for the lock on player
+/// saves. The piece stands by then and goes away again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_item_that_left_the_hand_after_the_click_places_nothing() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Fixture::start(dir.path()).await?;
+    let engine = &world.engine;
+    give(engine, &world.owner, 1)?;
+    let writes = engine.server.player_data_storage.writes.lock().await;
+    let drop_item = async {
+        while world.solid().await? != [SPOT, EAST] {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let inventory = world.owner.player().inventory();
+        let held = usize::from(inventory.get_selected_slot());
+        let mut slots = inventory.main_inventory.write().map_err(|_| "inventory")?;
+        let dropped = std::mem::replace(&mut slots[held], ItemStack::EMPTY.clone());
+        drop((slots, writes));
+        Result::Ok(dropped)
+    };
+    let (placed, dropped) = tokio::join!(world.place(), drop_item);
+    assert_eq!(dropped?.item_count, 1);
+    assert_eq!(placed?, Err(Refusal::Hand));
+    assert!(engine.placed_furniture().is_empty() && world.solid().await?.is_empty());
+    assert!(engine.actors().list().is_empty());
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
 /// Vehicles in the world. The actors of pieces are not entities of the world.
 fn vehicles(world: &Arc<World>) -> usize {
     let entities = world.entities.load();
@@ -874,6 +902,19 @@ async fn a_seat_takes_one_player_after_the_other_and_nobody_is_left_behind() -> 
     engine.checkpoint().await?;
     let left = tempfile::tempdir()?;
     copy(live.path(), left.path())?;
+    let level = Arc::clone(&engine.server.worlds.load()[0].level);
+    let saved = level.get_entity_chunk(Vector2::new(0, 0)).await;
+    let saved: Vec<String> = saved
+        .data
+        .lock()
+        .map_err(|_| "entities")?
+        .iter()
+        .filter_map(|entity| entity.get_string("id").map(ToString::to_string))
+        .collect();
+    assert!(
+        !saved.iter().any(|id| id.contains("item_display")),
+        "{saved:?}"
+    );
 
     world
         .owner
@@ -1022,6 +1063,17 @@ fn a_map_gives_back_every_direction_and_height() -> Result {
             stage: FurnitureStage::Ready,
         };
         let transform = kind.transform(turn);
+        // The map draws the model where the engine shows the placed piece.
+        let rig = Rig::new(stand(&kind.rig, &kind.shape, turn))?;
+        let still = Affine::trs([0.; 3], [0.; 3], [1.; 3]);
+        let pose = rig.pose(still, Motion::Rest)?;
+        let shown = pose.worlds().last().ok_or("no model")?;
+        for (row, expected) in transform.iter().enumerate() {
+            let [x, y, z] = shown.linear[row];
+            for (value, expected) in [x, y, z, shown.translation[row]].iter().zip(expected) {
+                assert!((value - f64::from(*expected)).abs() < 1e-5, "{turn}");
+            }
+        }
         let back = kind.from_map(placed.id, definition, placed.origin(), transform);
         assert_eq!(back, Some(placed));
     }
@@ -1071,14 +1123,20 @@ async fn a_new_world_gets_the_pieces_of_its_map_once() -> Result {
         .ok_or("no piece")?;
     from_map.map = vec![piece.clone()];
     let engine = start(from_map.clone()).await?;
-    assert_eq!(engine.placed_furniture(), [piece]);
+    assert_eq!(engine.placed_furniture(), std::slice::from_ref(&piece));
     assert_eq!(engine.actors().list().len(), 1);
     engine.checkpoint().await?;
     engine.shutdown().await?;
-    // From now on the world's own records count.
-    from_map.map.clear();
+    // From now on the world's own records count. Every start reads the pieces
+    // of the map again and names them anew.
+    from_map.map[0].id = Uuid::new_v4();
+    let engine = start(from_map.clone()).await?;
+    assert_eq!(engine.placed_furniture(), std::slice::from_ref(&piece));
+    let clear = engine.remove_furniture(FurnitureTarget::Piece(piece.id));
+    assert_eq!(clear.ok_or("no furniture")?.await?.removed, 1);
+    engine.shutdown().await?;
     let engine = start(from_map).await?;
-    assert_eq!(engine.placed_furniture().len(), 1);
+    assert!(engine.placed_furniture().is_empty(), "came back");
     engine.shutdown().await?;
     Ok(())
 }
@@ -1110,10 +1168,19 @@ async fn each_match_shows_the_pieces_of_its_map() -> Result {
         revision: 1,
         snapshot: None,
     };
+    // One piece in every match, and none in the world where players wait.
     let shown = async |count: usize| -> Result {
         let actors = engine.actors();
-        until(&engine, "pieces of every match", &[], move |_| {
-            actors.list().len() == count
+        let server = Arc::clone(&engine.server);
+        until(&engine, "a piece in every match", &[], move |_| {
+            let mut places = actors.places();
+            places.sort_by_key(|(world, _)| *world);
+            let worlds = server.worlds.load();
+            let mut matches: Vec<_> = worlds.iter().skip(1).map(|world| world.uuid).collect();
+            matches.sort();
+            matches.len() == count
+                && places.iter().map(|(world, _)| *world).eq(matches)
+                && places.iter().all(|(_, at)| *at == [4.5, 11., 8.5])
         })
         .await
     };

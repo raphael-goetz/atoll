@@ -142,6 +142,12 @@ impl RigInstance {
         }
     }
 
+    /// World the actor stands in.
+    #[must_use]
+    pub const fn world(&self) -> WorldId {
+        self.world
+    }
+
     /// Check eligibility before sampling a cosmetic pose. Hosts must still
     /// call [Self::plan_for] to release viewers that left on this tick.
     pub fn has_viewer(&self, viewers: &ViewerIndex, ready: impl Fn(&Viewer) -> bool) -> bool {

@@ -569,6 +569,20 @@ impl Actors {
             .collect()
     }
 
+    /// World and position of every live actor.
+    #[cfg(test)]
+    pub(crate) fn places(&self) -> Vec<(Uuid, [f64; 3])> {
+        let state = lock(&self.inner.state);
+        let live = state.actors.values().filter(|actor| !actor.removing);
+        live.flat_map(|actor| {
+            let at = actor.instance.transform.translation;
+            let world = actor.instance.world();
+            let worlds = state.worlds.iter().filter(move |(_, id)| **id == world);
+            worlds.map(move |(uuid, _)| (*uuid, at))
+        })
+        .collect()
+    }
+
     /// Destination state after the last tick: a clip name, or `None` at rest.
     pub fn state(&self, actor: ActorId) -> Result<Option<String>, ActorError> {
         let state = lock(&self.inner.state);
