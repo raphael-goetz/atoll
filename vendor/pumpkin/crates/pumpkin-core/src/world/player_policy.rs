@@ -1,10 +1,25 @@
 //! Optional world-local player decisions for embedding hosts.
 
 use crate::entity::player::Player;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_util::{Hand, math::position::BlockPos};
 
 /// Installed once before admission. Calls are synchronous. Implementations
 /// must only consult local data, never invoke guest code or wait on I/O.
 pub trait PlayerPolicy: Send + Sync {
+    /// Called with the authoritative hand after the item hook and reach
+    /// checks. A host may consume a click and suppress its vanilla result.
+    fn use_item(
+        &self,
+        _player: &Player,
+        _hand: Hand,
+        _stack: &ItemStack,
+        _at: Option<BlockPos>,
+        _sequence: i32,
+    ) -> bool {
+        true
+    }
+
     /// Whether exhaustion and starvation are active.
     fn hunger(&self) -> bool {
         true

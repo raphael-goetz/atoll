@@ -38,6 +38,18 @@ impl JavaClient {
             return;
         }
 
+        if let Some(policy) = player.world().player_policy.get()
+            && !policy.use_item(player, hand, &item_in_hand, None, use_item.sequence.0)
+        {
+            let slot = if hand == Hand::Right {
+                usize::from(inventory.get_selected_slot())
+            } else {
+                PlayerInventory::OFF_HAND_SLOT
+            };
+            player.sync_hand_slot(slot, item_in_hand);
+            return;
+        }
+
         let mut consume_event =
             crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent::new(
                 player.clone(),
