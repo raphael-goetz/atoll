@@ -84,6 +84,9 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
     let mut chase = GameManifest::new("chase", "1");
     chase.capabilities.extend(Capability::ALL);
     games.host().activate(chase, &fs::read(guests.play)?)?;
+    games
+        .results()
+        .set_dir(root.path().join("results"), (InstanceId::generate(), 1));
     let id = server
         .create_match(MatchTemplate {
             map: "chase".into(),
@@ -93,6 +96,10 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
         })
         .await?
         .id;
+    let stone = atoll_pumpkin::game_block_state("minecraft:stone").ok_or("no stone")?;
+    for x in 0..=2 {
+        server.set_match_block(id, [x, -61, 0], stone).await?;
+    }
     games.attach(id, 1, "chase")?;
     let driver = games.spawn(server.commands());
     let mut runner = join_chase(&server, &games, id, "Runner").await?;
@@ -109,8 +116,16 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
         return Err("missing sprint bar".into());
     };
     let mut late = join_chase(&server, &games, id, "Late").await?;
-    late.wait_for(|e| matches!(e, BotEvent::GameMode(3)), WAIT)
-        .await?;
+    let (mut watching, mut sees_runner) = (false, false);
+    late.wait_for(
+        |e| {
+            watching |= matches!(e, BotEvent::GameMode(3));
+            sees_runner |= spawned(e);
+            watching && sees_runner
+        },
+        WAIT,
+    )
+    .await?;
     // Both inventory operations would remove the stick from the hand.
     // Only the accepted use of that hand can trigger the guest's sprint.
     runner.quick_move(36).await?;
@@ -147,10 +162,6 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
     pursuer.wait_for(spawned, WAIT).await?;
 
     // Arrange a one-hit duel. The hit itself comes from a real socket.
-    let stone = atoll_pumpkin::game_block_state("minecraft:stone").ok_or("no stone")?;
-    for x in 0..=2 {
-        server.set_match_block(id, [x, -61, 0], stone).await?;
-    }
     let (_, ready) = server
         .commands()
         .try_enqueue(move |ctx| {
@@ -167,10 +178,9 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
         .wait()
         .await?;
     assert!(ready);
-    let placed =
-        |e: &BotEvent| matches!(e, BotEvent::PositionSync { position, .. } if position[1] == -60.0);
-    runner.wait_for(placed, WAIT).await?;
-    pursuer.wait_for(placed, WAIT).await?;
+    let placed = |x| move |e: &BotEvent| matches!(e, BotEvent::PositionSync { position, .. } if *position == [x, -60.0, 0.5]);
+    runner.wait_for(placed(0.5), WAIT).await?;
+    pursuer.wait_for(placed(2.5), WAIT).await?;
     pursuer.attack(body).await?;
     let mut hits = Vec::new();
     runner
@@ -194,7 +204,7 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
     runner
         .wait_for(|e| matches!(e, BotEvent::GameMode(0)), WAIT)
         .await?;
-    runner.wait_for(placed, WAIT).await?;
+    runner.wait_for(placed(0.5), WAIT).await?;
     pursuer.wait_for(spawned, WAIT).await?;
 
     // Ending the round releases the late watcher and the runner's kit lock.
