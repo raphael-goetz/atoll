@@ -86,7 +86,7 @@ impl Target<'_> {
         {
             return Err(ProxyError::Backend);
         }
-        self.gate.verify().await
+        self.gate.settled().await
     }
 }
 

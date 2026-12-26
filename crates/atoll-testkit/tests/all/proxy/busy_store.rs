@@ -11,8 +11,14 @@ use atoll_proxy::{
 };
 use atoll_pumpkin::{Engine, ManagedArrival, RunningEngine};
 use atoll_store::{Storage, Store};
-use atoll_testkit::{Bot, BotEvent, BotOptions};
+use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
 use atoll_types::InstanceId;
+use axum::{
+    extract::Request,
+    http::StatusCode,
+    middleware::{self, Next},
+    response::IntoResponse,
+};
 use serde_json::json;
 use tokio::{
     net::TcpListener,
@@ -39,6 +45,8 @@ struct Fixture {
     loaded: mpsc::UnboundedReceiver<()>,
     /// While false, the server keeps its proofs to itself.
     prove: watch::Sender<bool>,
+    /// While false, the control plane answers no request of the proxy.
+    answer: watch::Sender<bool>,
     _root: tempfile::TempDir,
 }
 
@@ -98,6 +106,18 @@ async fn network(login: Duration) -> Result<Fixture> {
         ..Default::default()
     })?;
     let (router, token) = local_authority(store.clone(), node.network, InstanceId::generate());
+    let answer = watch::Sender::new(true);
+    let open = answer.subscribe();
+    let router = router.layer(middleware::from_fn(move |request: Request, next: Next| {
+        let open = *open.borrow();
+        async move {
+            if open {
+                next.run(request).await
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        }
+    }));
     let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let endpoint = format!("http://{}", control.local_addr()?);
     let api = tokio::spawn(async move { axum::serve(control, router).await });
@@ -142,6 +162,7 @@ async fn network(login: Duration) -> Result<Fixture> {
         api,
         loaded,
         prove,
+        answer,
         _root: root,
     })
 }
@@ -276,6 +297,32 @@ async fn a_player_who_leaves_while_the_store_is_busy_is_noticed() -> Result {
     .await?;
     release.send(())?;
     writer.await??;
+    network.api.abort();
+    Ok(())
+}
+
+/// Silence is not a ban. The player waits for the answer and stays connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_without_a_server_waits_until_the_control_plane_answers() -> Result {
+    let network = network(LOGIN).await?;
+    let mut bot = Bot::connect(network.edge.addr, BotOptions::named("Unverified")).await?;
+    network.seated(&mut bot).await?;
+    network.answer.send_replace(false);
+    timeout(WAIT, network.server.shutdown()).await??;
+    let kicked = bot
+        .wait_for(
+            |event| matches!(event, BotEvent::Disconnect { .. }),
+            Duration::from_secs(3),
+        )
+        .await;
+    assert!(matches!(kicked, Err(BotError::Timeout(_))), "{kicked:?}");
+    network.answer.send_replace(true);
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        Duration::from_secs(15),
+    )
+    .await?;
+    bot.disconnect().await?;
     network.api.abort();
     Ok(())
 }

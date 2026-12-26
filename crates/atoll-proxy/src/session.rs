@@ -34,9 +34,15 @@ use crate::{
     placement::{ATTEMPTS, PAUSE, RECHECK, Target},
     revoked,
     routing::{Attempt, Standing},
+    sanctions::UNVERIFIED,
     transport::Peer,
     waiting::{Pulse, Waiting, enqueue},
 };
+
+/// How long a player without a server waits until the authority confirms that
+/// they may go on. A client gives up after 30 seconds without a keep-alive, and
+/// nobody sends one before the waiting room.
+pub(super) const VERIFY_PATIENCE: Duration = Duration::from_secs(20);
 
 /// How long a player in the waiting room waits for a place in the queue while
 /// the authority does not answer.
@@ -443,19 +449,8 @@ impl<'a> Session<'a> {
         self.registration.moving();
         self.play.departing();
         self.play.target.server = None;
-        if let Some(identity) = &self.registration.identity {
-            identity.checkpoint().await?;
-        }
-        let target = self
-            .play
-            .proxy
-            .waiting_room(
-                &self.profile,
-                self.registration.identity.as_ref(),
-                Check::Fallback,
-            )
-            .await;
-        let target = match target {
+        self.play.target.admission = None;
+        let target = match self.shelter(Instant::now() + VERIFY_PATIENCE).await {
             Ok(target) => target,
             Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
             Err(_) => {
@@ -505,10 +500,10 @@ impl<'a> Session<'a> {
                 Ok(Err(error)) => {
                     if request.is_some() {
                         proxy.metrics.switch_failures.increment(1);
-                        if let ProxyError::Restricted(reason) = error
+                        if let Some(reason) = refusal(&error)
                             && !request.as_ref().is_some_and(Request::evacuates)
                         {
-                            self.play.client.link.send(limbo::status(&reason)?).await?;
+                            self.play.client.link.send(limbo::status(reason)?).await?;
                         }
                     }
                     Self::report(request, Err(SwitchError::Denied));
@@ -700,10 +695,12 @@ impl<'a> Session<'a> {
         self.play.proxy.metrics.switch_failures.increment(1);
         tracing::debug!("Destination preparation failed, preserving current session");
         let failure = match error {
-            ProxyError::Restricted(reason) => {
+            ProxyError::Restricted(_) | ProxyError::Unverified => {
                 // A drain repeats every second, and the player asked for nothing.
-                if !request.as_ref().is_some_and(Request::evacuates) {
-                    self.play.client.link.send(limbo::status(&reason)?).await?;
+                if !request.as_ref().is_some_and(Request::evacuates)
+                    && let Some(reason) = refusal(&error)
+                {
+                    self.play.client.link.send(limbo::status(reason)?).await?;
                 }
                 SwitchError::Denied
             }
@@ -738,6 +735,50 @@ impl<'a> Session<'a> {
             self.recent.clear();
         }
         self.recent.push(key);
+    }
+
+    /// Wait until the authority confirms that this session still owns the
+    /// player and that the proxy knows every decision about them. A player
+    /// without a server goes nowhere before that.
+    async fn verified(&mut self, deadline: Instant) -> Result<(), ProxyError> {
+        let Some(identity) = &self.registration.identity else {
+            return Ok(());
+        };
+        let mut told = false;
+        loop {
+            match self.play.apart(identity.checkpoint()).await? {
+                Err(ProxyError::Unverified) if Instant::now() < deadline => {
+                    if !told {
+                        tracing::warn!("The authority does not answer, a player waits for it");
+                        told = true;
+                    }
+                    self.play.apart(sleep(PAUSE)).await?;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    /// The waiting room, as soon as the player may enter it.
+    async fn shelter(&mut self, deadline: Instant) -> Result<Target<'a>, ProxyError> {
+        loop {
+            self.verified(deadline).await?;
+            let room = self
+                .play
+                .proxy
+                .waiting_room(
+                    &self.profile,
+                    self.registration.identity.as_ref(),
+                    Check::Fallback,
+                )
+                .await;
+            match room {
+                Err(ProxyError::Unverified) if Instant::now() < deadline => {
+                    self.play.apart(sleep(PAUSE)).await?;
+                }
+                result => return result,
+            }
+        }
     }
 
     /// Drop the server that failed and leave the client where it can wait.
@@ -783,11 +824,10 @@ impl<'a> Session<'a> {
             self.recent.clear();
         }
         self.abandon(failed_config).await?;
-        if let Some(identity) = &self.registration.identity {
-            match self.play.apart(identity.checkpoint()).await? {
-                Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
-                result => result?,
-            }
+        let deadline = Instant::now() + VERIFY_PATIENCE;
+        match self.verified(deadline).await {
+            Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
+            result => result?,
         }
         for attempt in 0..=ATTEMPTS {
             let target = if self.play.waiting.is_none()
@@ -830,14 +870,7 @@ impl<'a> Session<'a> {
                     }
                 }
             } else {
-                match proxy
-                    .waiting_room(
-                        &self.profile,
-                        self.registration.identity.as_ref(),
-                        Check::Fallback,
-                    )
-                    .await
-                {
+                match self.shelter(deadline).await {
                     Ok(target) => target,
                     Err(ProxyError::Restricted(reason)) => {
                         return self.play.disconnect(&reason).await;
@@ -864,6 +897,15 @@ impl<'a> Session<'a> {
             }
         }
         Err(ProxyError::Backend)
+    }
+}
+
+/// What the player reads about a move that the network's rules stopped.
+fn refusal(error: &ProxyError) -> Option<&str> {
+    match error {
+        ProxyError::Restricted(reason) => Some(reason),
+        ProxyError::Unverified => Some(UNVERIFIED),
+        _ => None,
     }
 }
 
@@ -952,7 +994,9 @@ impl Play<'_> {
         }
         let german = self.client.state.locale().starts_with("de_");
         let reason = match error {
-            ProxyError::Restricted(reason) => reason.as_str(),
+            ProxyError::Restricted(_) | ProxyError::Unverified => {
+                refusal(error).unwrap_or(UNVERIFIED)
+            }
             _ if german => "Die Verbindung zum Server ist abgebrochen. Bitte verbinde dich erneut.",
             _ => "The connection to the server was interrupted. Reconnect to continue.",
         };
@@ -1088,6 +1132,10 @@ impl Play<'_> {
                     .kick(atoll_wire::packs::disconnect(false, false)?, false)
                     .await;
             }
+            // The new server waits for nobody. The waiting room does.
+            Err(ProxyError::Unverified) if self.target.server.is_some() => {
+                return Err(ProxyError::Backend);
+            }
             result => result?,
         }
         self.entered = true;
@@ -1109,7 +1157,10 @@ impl Play<'_> {
             let epoch = registration.member()?.epoch;
             let deadline = Instant::now() + PAUSE;
             loop {
-                self.target.check().await?;
+                self.target.check().await.map_err(|error| match error {
+                    ProxyError::Unverified => ProxyError::Backend,
+                    error => error,
+                })?;
                 let server = self.target.server.as_ref().ok_or(ProxyError::Backend)?;
                 // The authority reads the same directory, in its own
                 // transaction. Repeating a confirmation has no effect.

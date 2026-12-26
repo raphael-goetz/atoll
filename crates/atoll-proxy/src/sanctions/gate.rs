@@ -13,15 +13,20 @@ use atoll_wire::switch::ClientPacket;
 use tokio::{
     sync::{mpsc, watch},
     task::spawn_blocking,
+    time::{Instant, sleep},
 };
 
 use super::{
-    Edge, Request,
+    Edge, Failure, Request,
     authority::support::Shown,
     replica::Shared,
     support::{self, Answer, Desk},
 };
-use crate::{Backend, Profile, ProxyError, commands, control::Registration};
+use crate::{
+    Backend, Profile, ProxyError, commands,
+    control::Registration,
+    placement::{PAUSE, RECHECK},
+};
 
 pub(super) type Binding = (PlayerRef, SessionEpoch, InstanceId);
 
@@ -34,8 +39,20 @@ pub(crate) struct Identity {
     context: CheckContext,
 }
 
+/// What a player reads when nobody can say whether they may go on.
+pub(crate) const UNVERIFIED: &str = "Unable to verify access";
+
 fn unavailable() -> ProxyError {
-    ProxyError::Restricted("Unable to verify access".into())
+    ProxyError::Restricted(UNVERIFIED.into())
+}
+
+/// Only silence is worth another question. A conflict means that this session
+/// no longer owns the player.
+fn failed(failure: Failure) -> ProxyError {
+    match failure {
+        Failure::Unavailable => ProxyError::Unverified,
+        Failure::Gap => unavailable(),
+    }
 }
 
 impl Edge {
@@ -140,7 +157,7 @@ impl Identity {
         self.shared
             .checkpoint(self.player, epoch)
             .await
-            .map_err(|_| unavailable())
+            .map_err(failed)
     }
 
     async fn remember(&self) {
@@ -287,6 +304,19 @@ impl Gate {
         Ok(())
     }
 
+    /// The same for a player who is on the way already. This proxy is behind
+    /// for a moment after every new decision of the network, which is no
+    /// reason to send anybody back.
+    pub(crate) async fn settled(&self) -> Result<(), ProxyError> {
+        let deadline = Instant::now() + PAUSE;
+        loop {
+            match self.verify().await {
+                Err(ProxyError::Unverified) if Instant::now() < deadline => sleep(RECHECK).await,
+                result => return result,
+            }
+        }
+    }
+
     /// The backend has accepted this player. Rotate the registry epoch before
     /// exposing Join Game or an actionable destination to a staff caller.
     pub(crate) async fn arrive(
@@ -294,13 +324,15 @@ impl Gate {
         registration: &mut Registration,
         locale: &str,
     ) -> Result<(), ProxyError> {
+        if let Some(route) = &mut self.0 {
+            route.context.locale = locale.to_owned();
+        }
+        self.settled().await?;
         let Some(route) = &mut self.0 else {
             return Ok(());
         };
         let identity = registration.identity.as_mut().ok_or(ProxyError::Denied)?;
         let context = &mut route.context;
-        context.locale = locale.to_owned();
-        verify(&route.shared, context).await?;
         let server = context.server.ok_or_else(unavailable)?;
         if server != identity.holding || identity.context.server.is_some() {
             let (subject, epoch, proxy) = route
@@ -314,7 +346,7 @@ impl Gate {
                     addresses: context.addresses.clone(),
                 })
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(failed)?;
             if subject != context.subject || proxy != identity.holding {
                 return Err(unavailable());
             }
@@ -323,7 +355,10 @@ impl Gate {
         identity.context = context.clone();
         identity.live.send_replace(context.clone());
         identity.remember().await;
-        verify(&route.shared, context).await?;
+        self.settled().await?;
+        let Some(Route { context, .. }) = &self.0 else {
+            return Ok(());
+        };
         registration.publish(context.subject, context.epoch.ok_or_else(unavailable)?);
         Ok(())
     }
@@ -621,7 +656,7 @@ pub(super) async fn verify(shared: &Shared, context: &CheckContext) -> Result<()
         return Err(ProxyError::Restricted(reason(&decision)));
     }
     if local.catching_up() {
-        return Err(unavailable());
+        return Err(ProxyError::Unverified);
     }
     Ok(())
 }
@@ -634,7 +669,7 @@ fn reason(decision: &EdgeDecision) -> String {
         .map(|e| e.message.as_str())
         .collect();
     if messages.is_empty() {
-        "Unable to verify access".into()
+        UNVERIFIED.into()
     } else {
         messages.join("\n")
     }

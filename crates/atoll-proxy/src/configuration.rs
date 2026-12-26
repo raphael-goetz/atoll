@@ -9,15 +9,16 @@ use atoll_wire::{
     limbo, serverbound,
     switch::{self, BackendPacket, ClientPacket, ClientState},
 };
-use tokio::time::{Instant, sleep_until, timeout, timeout_at};
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 
 use crate::{
     ProxyError,
     control::Registration,
     packs::Viewer,
-    placement::{Server, Target},
+    placement::{PAUSE, Server, Target},
     revoked,
     sanctions::Gate,
+    session::VERIFY_PATIENCE,
     transport::{Peer, Phase},
 };
 
@@ -366,7 +367,13 @@ impl Client {
             self.link.send(packet.clone()).await?;
         }
         self.finish(None).await?;
-        gate.arrive(registration, self.state.locale()).await?;
+        let deadline = Instant::now() + VERIFY_PATIENCE;
+        loop {
+            match gate.arrive(registration, self.state.locale()).await {
+                Err(ProxyError::Unverified) if Instant::now() < deadline => sleep(PAUSE).await,
+                result => break result?,
+            }
+        }
         self.spawn().await
     }
 
