@@ -287,7 +287,12 @@ pub(crate) mod fixture {
         settings.port = 0;
         settings.capabilities.dynamic_light = true;
         let server = crate::Engine::start(settings).await?;
-        for (case, expected) in [("complete", 0), ("block-only", 1), ("missing-block", 2)] {
+        for (case, expected) in [
+            ("complete", 0),
+            ("block-only", 1),
+            ("missing-block", 2),
+            ("gaps", 3),
+        ] {
             let source = directory.path().join(case);
             let mut chunk = terrain();
             let light = chunk
@@ -305,6 +310,12 @@ pub(crate) mod fixture {
                     // An import retained the completion flag but lost the emitter's layer.
                     light.block_light.fill(LightContainer::Empty(0));
                 }
+                "gaps" => {
+                    // Both layers survived around the emitter, but the section
+                    // below it was dropped during export.
+                    light.block_light[8] = LightContainer::Empty(0);
+                    light.sky_light[8] = LightContainer::Empty(0);
+                }
                 _ => {}
             }
             write_snapshot(&source, &chunk)?;
@@ -321,6 +332,9 @@ pub(crate) mod fixture {
             let pos = pumpkin_util::math::position::BlockPos::new(9, 80, 8);
             assert_eq!(world.get_block_light_level(&pos), Some(14), "{case}");
             assert_eq!(world.get_sky_light_level(&pos), 15, "{case}");
+            let below = pumpkin_util::math::position::BlockPos::new(9, 79, 8);
+            assert_eq!(world.get_block_light_level(&below), Some(13), "{case}");
+            assert_eq!(world.get_sky_light_level(&below), 15, "{case}");
             assert_eq!(server.subsystem_work().stored_relights, expected, "{case}");
         }
         server.shutdown().await?;
