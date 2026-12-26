@@ -4814,14 +4814,7 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
     }
     let dir = tempfile::tempdir()?;
     let password = bootstrap(dir.path(), true).await?;
-    let first = (22_900_u16..23_000)
-        .step_by(5)
-        .find(|first| {
-            (*first..first + 5)
-                .all(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
-        })
-        .context("no free block of ports")?;
-    let range = format!("{first}-{}", first + 4);
+    let range = free_ports(23_200..23_290)?;
     let (mut command, fixture) = up(dir.path(), true, true)?;
     if fixture.is_none() && !cfg!(feature = "embed-studio") {
         let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/studio");
