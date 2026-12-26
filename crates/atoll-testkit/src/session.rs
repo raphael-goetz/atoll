@@ -844,6 +844,7 @@ mod tests {
         let settings = ClientSettings {
             chat_mode: ChatMode::Commands,
             text_filtering: true,
+            ..ClientSettings::default()
         };
         play.settings = settings;
         play.pack_responses = vec![
