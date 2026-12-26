@@ -1,0 +1,163 @@
+use super::*;
+use atoll_model::{TextureSource, import_bbmodel};
+
+#[test]
+fn embedded_shroud_imports_and_matches_the_equipped_geometry() -> Result<()> {
+    let files = pictures()?;
+    let project = import_bbmodel(&files["ghost.bbmodel"], |source| {
+        let TextureSource::Embedded(png) = source else {
+            return None;
+        };
+        assert_eq!(png, files["textures/item/shroud.png"]);
+        blake3::hash(png).to_hex().as_str().parse().ok()
+    })?;
+    assert!(project.report.diagnostics.is_empty(), "{}", project.report);
+    assert_eq!(project.model.textures.len(), 1);
+    let cubes = project
+        .model
+        .bones
+        .iter()
+        .flat_map(|b| &b.cubes)
+        .collect::<Vec<_>>();
+    let java: serde_json::Value = serde_json::from_slice(&files["models/ghost.json"])?;
+    let elements = java["elements"]
+        .as_array()
+        .context("missing ghost geometry")?;
+    assert_eq!(cubes.len(), elements.len());
+    for (cube, element) in cubes.iter().zip(elements) {
+        assert_eq!(element["from"], serde_json::json!(cube.from));
+        assert_eq!(element["to"], serde_json::json!(cube.to));
+        assert!(
+            cube.from
+                .iter()
+                .chain(&cube.to)
+                .all(|p| (-16.0..=32.).contains(p))
+        );
+    }
+    let scale: [f64; 3] = serde_json::from_value(java["display"]["head"]["scale"].clone())?;
+    assert!(scale.iter().all(|s| (0.0..=4.).contains(s)));
+    Ok(())
+}
+
+fn directory() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(LOOK)
+}
+
+#[test]
+fn artwork_and_bindings_are_reproducible_from_source_and_committed_audio() -> Result<()> {
+    let dir = directory();
+    let files = assemble(&dir, false)?;
+    for (name, data) in &files {
+        if !name.ends_with(".ogg") {
+            let committed = fs::read(dir.join(name)).with_context(|| format!("reading {name}"))?;
+            assert!(
+                data == &committed,
+                "{name} drifted, run cargo xtask ghost-look"
+            );
+        }
+    }
+    let bytes = files.values().map(Vec::len).sum::<usize>() as u64
+        + dir.join("README.md").metadata()?.len();
+    assert!(bytes <= 2 * 1024 * 1024);
+    let mut silhouettes = std::collections::BTreeSet::new();
+    for i in 0..KEYS.len() {
+        let mask: Vec<_> = props::key(i)
+            .cubes
+            .iter()
+            .map(|part| (part.from.map(f64::to_bits), part.to.map(f64::to_bits)))
+            .collect();
+        assert!(silhouettes.insert(mask), "key {i} only differs by colour");
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    key: atoll_kraken::ContentKey,
+    version: u32,
+    schema: String,
+    payload: serde_json::Value,
+}
+
+#[test]
+fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles() -> Result<()> {
+    use atoll_kraken::{
+        BuildOutput, DraftEdit, Kraken,
+        builtin::{FONT, HUD},
+    };
+    use atoll_pack::compiler::{CompileOptions, Target, compile};
+    use atoll_store::{Storage, Store};
+    use atoll_types::{AccountId, NetworkId};
+    use serde_json::{Value, json};
+    use zip::ZipArchive;
+
+    let dir = directory();
+    let tmp = tempfile::tempdir()?;
+    let store = Store::open(tmp.path())?;
+    let cms = Kraken::new(store.clone(), NetworkId::generate());
+    cms.register_items()?;
+    cms.register_huds()?;
+    cms.register_sounds()?;
+    let assets: BTreeMap<String, String> =
+        serde_json::from_slice(&fs::read(dir.join("assets.json"))?)?;
+    for (key, hash) in &assets {
+        let path = key
+            .strip_prefix("ghost_house:")
+            .context("wrong namespace")?;
+        let bytes = fs::read(dir.join(path))?;
+        assert_eq!(&store.blobs().put(&bytes)?.to_string(), hash, "{key}");
+    }
+    let entries: Vec<Entry> = serde_json::from_slice(&fs::read(dir.join("entries.json"))?)?;
+    let mut pins = Vec::new();
+    let mut face = None;
+    for entry in entries {
+        let row = cms
+            .create(entry.key, &entry.schema, entry.version, entry.payload)
+            .map_err(|error| anyhow::anyhow!("{error} — {}", error.details))?;
+        if row.schema == FONT {
+            face = Some(row.id);
+        }
+        if row.key.as_str() == "ghost_house:ghost" {
+            assert_eq!(row.payload["components"]["equippable"]["slot"], "head");
+        }
+        pins.push(DraftEdit::Pin(row.reference()));
+    }
+    assert_eq!(pins.len(), 30);
+    // A real HUD needs the font ID issued by this installation of Kraken.
+    let font = face.context("missing font")?;
+    let title=cms.create("ghost_house:caught".parse()?,HUD,1,json!({
+        "surface":"title","width":101,"layers":[{"x":0,"y":0,"glyph":{"font":font,"glyph":"caught"}}]
+    }))?;
+    pins.push(DraftEdit::Pin(title.reference()));
+    let draft = cms.create_draft("dev", "The manor", AccountId::generate())?;
+    let draft = cms.save_draft(draft.id, draft.edit_version, &pins)?;
+    let frozen = cms.submit_with(draft.id, draft.edit_version, |_| Ok(BuildOutput::default()))?;
+    let set = cms.hud_content(
+        &frozen.manifest.content,
+        serde_json::from_value(json!(assets))?,
+    )?;
+    let pack = compile(&set, store.blobs(), CompileOptions::new(Target::Java26_4_1))
+        .map_err(|e| anyhow::anyhow!("{:?}", e.diagnostics))?;
+    pack.verify()?;
+    assert_eq!(pack.manifest.allocations.item_models.len(), 18);
+    let hud = pack.manifest.hud_registry(&pack.registry)?;
+    let line = hud.preview(title.id, "en-US", &Default::default())?;
+    assert_eq!(line.runs.len(), 1);
+    assert_eq!(line.runs[0].advance, 101.);
+    let mut zip = ZipArchive::new(std::io::Cursor::new(&pack.zip))?;
+    let mut read =
+        |name: &str| -> Result<Value> { Ok(serde_json::from_reader(zip.by_name(name)?)?) };
+    let ghost = read("assets/ghost_house/models/item/ghost.json")?;
+    assert_eq!(ghost["display"]["head"], ghost::display()["head"]);
+    let sounds = read("assets/ghost_house/sounds.json")?;
+    for cue in sound::CUES {
+        let event = &sounds[format!("sound/{}", cue.key)];
+        assert_eq!(event["subtitle"], cue.subtitle);
+        assert_eq!(
+            event["sounds"][0]["name"],
+            format!("ghost_house:{}", cue.key)
+        );
+    }
+    Ok(())
+}

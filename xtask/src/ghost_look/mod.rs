@@ -1,5 +1,6 @@
 //! Rebuild Ghost House artwork without the client, a renderer or a network.
 mod art;
+mod content;
 mod face;
 mod ghost;
 mod icons;
@@ -88,75 +89,52 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn assemble(dir: &Path, encode: bool) -> Result<Files> {
+    let mut files = pictures()?;
+    for cue in sound::CUES {
+        let name = format!("sounds/{}.ogg", cue.key);
+        let data = if encode {
+            #[cfg(feature = "ghost-sounds")]
+            {
+                cue.ogg().with_context(|| format!("encoding {}", cue.key))?
+            }
+            #[cfg(not(feature = "ghost-sounds"))]
+            bail!("use cargo run -p xtask --features ghost-sounds -- ghost-look --sounds")
+        } else {
+            fs::read(dir.join(&name)).with_context(|| format!("reading {name}"))?
+        };
+        files.insert(name, data);
+    }
+    content::bind(&mut files)?;
+    Ok(files)
+}
+
 pub(super) fn run(root: &Path, args: &[&str]) -> Result<()> {
     let dir = root.join(LOOK);
-    let files = match args {
-        [] => pictures()?,
-        #[cfg(feature = "ghost-sounds")]
-        ["--sounds"] => {
-            let mut files = pictures()?;
-            for cue in sound::CUES {
-                let clip = cue.ogg().with_context(|| format!("encoding {}", cue.key))?;
-                files.insert(format!("sounds/{}.ogg", cue.key), clip);
-            }
-            files
-        }
-        #[cfg(not(feature = "ghost-sounds"))]
-        ["--sounds"] => {
-            bail!("use cargo run -p xtask --features ghost-sounds -- ghost-look --sounds")
-        }
+    let encode = match args {
+        [] => false,
+        ["--sounds"] => true,
         ["--sheet", folder] => return sheet::write(Path::new(folder)),
         _ => bail!("usage: cargo xtask ghost-look [--sounds | --sheet DIR]"),
     };
+    let mut files = assemble(&dir, encode)?;
     let bytes = files.values().map(Vec::len).sum::<usize>();
     ensure!(bytes <= 2 * 1024 * 1024, "Ghost House assets exceed 2 MiB");
+    // Publish the digests last so a failure cannot expose new references
+    // before their files have been written.
+    let assets = files.remove("assets.json").context("missing asset map")?;
+    let entries = files.remove("entries.json").context("missing entries")?;
     for (name, data) in &files {
+        if !encode && name.ends_with(".ogg") {
+            continue;
+        }
         save(&dir.join(name), data).with_context(|| format!("writing {name}"))?;
     }
-    println!("Ghost House — {} files, {bytes} bytes", files.len());
+    save(&dir.join("assets.json"), &assets)?;
+    save(&dir.join("entries.json"), &entries)?;
+    println!("Ghost House — {} files, {bytes} bytes", files.len() + 2);
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use atoll_model::{TextureSource, import_bbmodel};
-
-    #[test]
-    fn embedded_shroud_imports_and_matches_the_equipped_geometry() -> Result<()> {
-        let files = pictures()?;
-        let project = import_bbmodel(&files["ghost.bbmodel"], |source| {
-            let TextureSource::Embedded(png) = source else {
-                return None;
-            };
-            assert_eq!(png, files["textures/item/shroud.png"]);
-            blake3::hash(png).to_hex().as_str().parse().ok()
-        })?;
-        assert!(project.report.diagnostics.is_empty(), "{}", project.report);
-        assert_eq!(project.model.textures.len(), 1);
-        let cubes = project
-            .model
-            .bones
-            .iter()
-            .flat_map(|b| &b.cubes)
-            .collect::<Vec<_>>();
-        let java: serde_json::Value = serde_json::from_slice(&files["models/ghost.json"])?;
-        let elements = java["elements"]
-            .as_array()
-            .context("missing ghost geometry")?;
-        assert_eq!(cubes.len(), elements.len());
-        for (cube, element) in cubes.iter().zip(elements) {
-            assert_eq!(element["from"], serde_json::json!(cube.from));
-            assert_eq!(element["to"], serde_json::json!(cube.to));
-            assert!(
-                cube.from
-                    .iter()
-                    .chain(&cube.to)
-                    .all(|p| (-16.0..=32.).contains(p))
-            );
-        }
-        let scale: [f64; 3] = serde_json::from_value(java["display"]["head"]["scale"].clone())?;
-        assert!(scale.iter().all(|s| (0.0..=4.).contains(s)));
-        Ok(())
-    }
-}
+mod tests;
