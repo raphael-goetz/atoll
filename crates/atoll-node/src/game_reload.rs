@@ -151,6 +151,32 @@ pub fn read_game_reload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reload;
+
+    #[test]
+    fn a_release_and_a_game_build_wait_side_by_side() -> Result<(), Error> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().canonicalize()?;
+        let game = || read_game_reload(&directory, BlobId::digest(b"two"), BlobId::digest(b"v2"));
+        let offer = reload::Reload {
+            instance: InstanceId::generate(),
+            generation: 1,
+            expected: atoll_types::ReleaseId::generate(),
+            release: atoll_types::ReleaseId::generate(),
+            source: Err("Not staged.".into()),
+        };
+        let path = directory.join(reload::FILE);
+        crate::local::publish(&path, &offer)?;
+        std::fs::write(directory.join(COMPONENT), b"two")?;
+        std::fs::write(directory.join(MANIFEST), b"v2")?;
+        assert_eq!(reload::Reload::read(&path), Some(offer.clone()));
+        assert_eq!(game()?, (b"two".to_vec(), b"v2".to_vec()));
+        std::fs::remove_file(&path)?;
+        assert!(game().is_ok());
+        crate::local::publish(&path, &offer)?;
+        assert!(game().is_ok());
+        Ok(())
+    }
 
     #[test]
     fn an_interrupted_replacement_never_mixes_two_builds() -> Result<(), Error> {

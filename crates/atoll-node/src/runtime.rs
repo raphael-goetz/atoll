@@ -1189,6 +1189,85 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn one_reply_carries_a_game_build_and_a_release_and_each_waits_for_its_own_receipt()
+    -> io::Result<()> {
+        use atoll_control::{DevAction, DevReport};
+        use atoll_types::ReleaseId;
+        let (mut launch, mut link, mut runtime, mut report) = linked_pair()?;
+        launch
+            .requirements
+            .as_mut()
+            .ok_or_else(refused)?
+            .development = true;
+        runtime.requirements.development = true;
+        let root = tempfile::tempdir()?;
+        let (offers, commands) = (root.path().join(reload::FILE), root.path().join(DEV_FILE));
+        link.reload_file = Some(offers.clone());
+        link.dev_file = Some(commands.clone());
+        let next = Reload {
+            instance: launch.instance,
+            generation: launch.generation,
+            expected: ReleaseId::generate(),
+            release: ReleaseId::generate(),
+            source: Ok(crate::ReloadSource {
+                environment: "dev".into(),
+                projection: atoll_store::BlobId::digest(b"projection"),
+                manifest: None,
+                capabilities: Default::default(),
+            }),
+        };
+        let command = DevCommand {
+            instance_id: launch.instance,
+            generation: launch.generation,
+            sequence: 1,
+            action: DevAction::Reload {
+                build: atoll_store::BlobId::digest(b"guest"),
+                manifest: atoll_store::BlobId::digest(b"manifest"),
+                restart: None,
+            },
+        };
+        crate::local::publish(&offers, &next)?;
+        crate::local::publish(&commands, &command)?;
+        link.active = Some(next.expected);
+        report.release = link.active;
+        report.dev = Some(DevReport::default());
+        report
+            .capabilities
+            .extend([DEV_CAPABILITY, atoll_control::RELOAD_CAPABILITY].map(str::to_owned));
+        let mut lines = Vec::new();
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert_eq!(runtime.reload(), Some(&next));
+        assert_eq!(runtime.take_dev_command(), Some(command));
+
+        // The game build is done first. The release stays on offer.
+        let mut game_first = report.clone();
+        game_first.dev = Some(DevReport {
+            sequence: 1,
+            accepted: true,
+            ..Default::default()
+        });
+        exchange(
+            &mut runtime,
+            &mut link,
+            &launch,
+            &game_first,
+            false,
+            &mut lines,
+        )
+        .await?;
+        assert_eq!(runtime.reload(), Some(&next));
+        assert_eq!(runtime.take_dev_command(), None);
+
+        // The release is active first. The game build stays on offer.
+        report.release = Some(next.release);
+        exchange(&mut runtime, &mut link, &launch, &report, false, &mut lines).await?;
+        assert!(runtime.reload().is_none());
+        assert_eq!(runtime.take_dev_command(), Some(command));
+        assert_eq!(link.active, Some(next.release));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn a_legacy_monitor_gets_an_ordinary_report_during_a_save() -> io::Result<()> {
         let (mut launch, mut link, mut runtime, report) = linked_pair()?;
         launch.requirements.as_mut().ok_or_else(refused)?.writable = true;
