@@ -161,6 +161,7 @@ fn expired(at: Timestamp, now: Timestamp, duration: Duration) -> bool {
 
 #[derive(Default)]
 struct Scan {
+    erasure_only: bool,
     found: bool,
     rows: Vec<Value>,
     expired: usize,
@@ -231,9 +232,10 @@ impl Scan {
                 result => result?,
             };
             let click = serde_json::from_slice::<MenuClick>(&bytes).ok();
-            let due = click.as_ref().is_none_or(|c| {
-                expired(c.at, limits.now, Duration::from_millis(CLICK_LIFETIME_MS))
-            });
+            let due = !self.erasure_only
+                && click.as_ref().is_none_or(|c| {
+                    expired(c.at, limits.now, Duration::from_millis(CLICK_LIFETIME_MS))
+                });
             self.expired += usize::from(due);
             if let Some(click) = &click
                 && subject.is_some_and(|p| p.player == click.player)
@@ -259,9 +261,10 @@ impl Scan {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
                 result => serde_json::from_slice::<LiveFile>(&result?).ok(),
             };
-            let due = file
-                .as_ref()
-                .is_none_or(|file| expired(file.at, limits.now, LIVE_FOR));
+            let due = !self.erasure_only
+                && file
+                    .as_ref()
+                    .is_none_or(|file| expired(file.at, limits.now, LIVE_FOR));
             self.expired += usize::from(due);
             if let (Some(file), Some(who)) = (&file, subject)
                 && let Some(place) = file.values.queue.get(&who.player)
@@ -316,11 +319,12 @@ impl Scan {
                     }
                 };
                 let record = serde_json::from_slice::<GameRecord>(&bytes).ok();
-                let due = record.as_ref().is_some_and(|r| fences.expired(r))
-                    || record
-                        .as_ref()
-                        .and_then(|r| r.sealed_at)
-                        .map_or(modified <= cutoff, |at| at <= limits.results_after);
+                let due = !self.erasure_only
+                    && (record.as_ref().is_some_and(|r| fences.expired(r))
+                        || record
+                            .as_ref()
+                            .and_then(|r| r.sealed_at)
+                            .map_or(modified <= cutoff, |at| at <= limits.results_after));
                 self.expired += usize::from(due);
                 if due && purge {
                     remove(&path)?;
@@ -440,6 +444,7 @@ fn stage(
     store: &Store,
     limits: Limits,
     jobs: &[(BlobId, Erasure)],
+    sweep: bool,
 ) -> io::Result<HashSet<PathBuf>> {
     let mut receipts = HashSet::new();
     let fences = store
@@ -457,8 +462,16 @@ fn stage(
             .filter(|(_, job)| !job.staged)
             .map(|(_, job)| job)
             .collect();
-        let mut scan = Scan::default();
-        scan.partials(root, limits.now, true)?;
+        if !sweep && jobs.is_empty() {
+            continue;
+        }
+        let mut scan = Scan {
+            erasure_only: !sweep,
+            ..Scan::default()
+        };
+        if sweep {
+            scan.partials(root, limits.now, true)?;
+        }
         scan.commands(root, limits.now, None, Some(&requests))?;
         scan.buffers(root, limits, None, Some(&requests))?;
         scan.rounds(root, limits, network, &fences, None, true)?;
@@ -506,16 +519,19 @@ fn collect(
     now: Timestamp,
     jobs: &[(BlobId, Erasure)],
     mut receipts: HashSet<PathBuf>,
+    sweep: bool,
 ) -> io::Result<HashSet<BlobId>> {
     let mut pending = HashSet::new();
     for root in group.roots.keys() {
         let dir = root.join(PENDING);
         if !exists(&dir, true)? {
-            player_files::clean(root, &[], now).map_err(|_| invalid())?;
+            if sweep {
+                player_files::clean(root, &[], now).map_err(|_| invalid())?;
+            }
             continue;
         }
         let _guard = journal_lock(&dir)?;
-        apply_pending(root, now, true)?;
+        apply_pending(root, now, sweep)?;
         for path in json_files(&dir)? {
             receipts.remove(&path);
             let id = path
@@ -577,6 +593,25 @@ fn uncovered(inventory: &Inventory, jobs: &[(BlobId, Erasure)]) -> HashSet<Netwo
 /// Collect eligible files outside the store writer. Missing installations
 /// block acknowledgments for committed erasures, even after a restart.
 pub fn deliver(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io::Result<Delivery> {
+    deliver_with(store, limits, jobs, true)
+}
+
+/// Finish only pending erasures. The first retention sweep after recovery
+/// waits for staff to review any extensions to preservation deadlines.
+pub fn deliver_erasures(
+    store: &Store,
+    limits: Limits,
+    jobs: &[(BlobId, Erasure)],
+) -> io::Result<Delivery> {
+    deliver_with(store, limits, jobs, false)
+}
+
+fn deliver_with(
+    store: &Store,
+    limits: Limits,
+    jobs: &[(BlobId, Erasure)],
+    sweep: bool,
+) -> io::Result<Delivery> {
     let mut inventory = store
         .read(|tx| Ok(Inventory::open(tx, store.data_dir(), None)?))
         .map_err(|_| invalid())?;
@@ -590,8 +625,11 @@ pub fn deliver(store: &Store, limits: Limits, jobs: &[(BlobId, Erasure)]) -> io:
         if group.failed || blocked.contains(&network) {
             continue;
         }
-        let result = stage(network, group, store, limits, jobs)
-            .and_then(|receipts| collect(group, limits.now, jobs, receipts));
+        if !sweep && !jobs.iter().any(|(_, job)| job.network == network) {
+            continue;
+        }
+        let result = stage(network, group, store, limits, jobs, sweep)
+            .and_then(|receipts| collect(group, limits.now, jobs, receipts, sweep));
         match result {
             Ok(ids) => pending.extend(ids),
             Err(_) => group.failed = true,
@@ -668,7 +706,12 @@ fn apply_pending(root: &Path, now: Timestamp, sweep: bool) -> io::Result<bool> {
     if selectors.is_empty() && !sweep {
         return Ok(true);
     }
-    if !player_files::clean(root, &selectors, now).map_err(|_| invalid())? {
+    let clean = if sweep {
+        player_files::clean(root, &selectors, now)
+    } else {
+        player_files::erase_only(root, &selectors)
+    };
+    if !clean.map_err(|_| invalid())? {
         return Ok(false);
     }
     for path in &paths {

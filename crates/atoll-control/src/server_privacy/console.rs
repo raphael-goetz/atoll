@@ -111,6 +111,7 @@ impl Scan {
         }
         let now = SystemTime::try_from(now.into_jiff()).map_err(|_| invalid())?;
         visit(directory, now, |path, published, due| {
+            let due = due && !self.erasure_only;
             self.expired += usize::from(due);
             if due && purge.is_some() {
                 return remove(&path);

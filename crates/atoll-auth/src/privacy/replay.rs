@@ -9,7 +9,7 @@ use atoll_ops::{
 };
 use atoll_store::{
     ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
-    backup::{Erasure, ErasureKey, REPLAY},
+    backup::{Erasure, ErasureKey, REPLAY, REVIEW_PENDING},
 };
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId, PlayerId, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ use crate::{accounts, audit, players};
 mod tests;
 
 // Keep startup fenced if the process dies after committing the final deletion
-// but before sweeping expired exceptions and collecting private export files.
+// but before delivering world erasures and collecting private export files.
 pub(super) const CLEANUP: Table<(), ()> = Table::new("privacy.replay_cleanup", 1);
 
 const SEQUENCE: Table<(), u64> = Table::new("privacy.erasure_sequence", 1);
@@ -327,18 +327,23 @@ impl Registry {
                 work.push((sequence, id));
                 Ok(())
             })?;
-            Ok((work, tx.get(CLEANUP, &())?.is_some()))
+            Ok((
+                work,
+                tx.get(CLEANUP, &())?.is_some() || tx.get(REVIEW_PENDING, &())?.is_some(),
+            ))
         })?;
         if pending.is_empty() && !cleanup {
             return Ok(0);
         }
         pending.sort_unstable();
         let total = pending.len();
-        let key = store
-            .erasure_key()
+        let key = (total > 0)
+            .then(|| store.erasure_key())
+            .transpose()
             .map_err(|_| failed("the erasure key", 0, total))?;
         let mut applied = 0;
         for (sequence, id) in pending {
+            let key = key.as_ref().ok_or_else(unavailable)?;
             let mut owner = "the decision";
             let committed = store
                 .write(|tx| {
@@ -353,7 +358,7 @@ impl Registry {
                         || rules.sequence != sequence
                         || sequence <= tx.get(SEQUENCE, &())?.map_or(0, |r| r.value)
                         || rules.key_check
-                            != rules.check(&key, job, entry.erased_at, entry.expire_at)?
+                            != rules.check(key, job, entry.erased_at, entry.expire_at)?
                     {
                         return Err(unavailable().into());
                     }
@@ -366,7 +371,7 @@ impl Registry {
                         return Err(unavailable().into());
                     }
                     owner = "the restored directory";
-                    let found = rules.resolve(tx, &key)?;
+                    let found = rules.resolve(tx, key)?;
                     owner = "game_results";
                     atoll_control::privacy::restore_selectors(
                         tx,
@@ -386,7 +391,7 @@ impl Registry {
                             tx,
                             entry.erased_at,
                             rules.policy,
-                            &key,
+                            key,
                             rules.holds,
                             account_only,
                         )?;
@@ -413,12 +418,18 @@ impl Registry {
                 .map_err(|_| failed(owner, applied, total))?;
             applied += usize::from(committed);
         }
-        self.maintain(store, Timestamp::now())
-            .map_err(|_| failed("retention and private exports", applied, total))?;
+        files::collect(store).map_err(|_| failed("private exports", applied, total))?;
+        super::world::finish_erasures(store, Timestamp::now())
+            .map_err(|_| failed("world", applied, total))?;
         store.write(|tx| {
             if !tx.scan(atoll_ops::privacy::WORLD_ERASURES)?.is_empty() {
                 return Err(failed("world", applied, total).into());
             }
+            let review_until = Timestamp::now()
+                .checked_add(days(1))
+                .ok_or_else(unavailable)?;
+            tx.put(super::retention::REVIEW_UNTIL, &(), &review_until, None)?;
+            tx.delete(REVIEW_PENDING, &(), None)?;
             tx.delete(CLEANUP, &(), None)
         })?;
         Ok(applied)

@@ -325,7 +325,7 @@ pub fn inspect(
 ) -> Result<(bool, Vec<Value>)> {
     let action = if export { Action::Export } else { Action::Find };
     let mut rows = Vec::new();
-    let mut found = lists::scan(instance, Some(who), now, action, &mut rows)?.0;
+    let mut found = lists::scan(instance, Some(who), Some(now), action, &mut rows)?.0;
     let root = instance.join("world");
     if directory(&root)? {
         found |= world(&root, who, action, &mut rows)?;
@@ -353,6 +353,16 @@ fn lock(file: File) -> Result<Option<File>> {
 /// an engine is still writing. The caller must retain the selectors and retry
 /// after drain, before the next process opens this instance.
 pub fn clean(instance: &Path, pending: &[Selector], now: Timestamp) -> Result<bool> {
+    clean_inner(instance, pending, Some(now))
+}
+
+/// Deliver committed erasures during the restore review period without
+/// expiring unrelated cache entries or native restrictions.
+pub fn erase_only(instance: &Path, pending: &[Selector]) -> Result<bool> {
+    clean_inner(instance, pending, None)
+}
+
+fn clean_inner(instance: &Path, pending: &[Selector], now: Option<Timestamp>) -> Result<bool> {
     let file = instance.join(".atoll.lock");
     if present(&file)? {
         tree::regular(&file)?;

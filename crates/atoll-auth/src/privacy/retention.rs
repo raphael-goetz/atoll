@@ -27,6 +27,13 @@ use crate::{audit, invalid, preview};
 type RecordKey = (String, String);
 const HOLDS: Table<RecordKey, Hold> = Table::new("privacy.holds", 1);
 const NEXT: Table<(), Timestamp> = Table::new("privacy.next_sweep", 1);
+pub(super) const REVIEW_UNTIL: Table<(), Timestamp> = Table::new("privacy.restore_review_until", 1);
+
+/// Retention is paused until this instant after a restore, so staff can
+/// reconcile hold renewals that did not make it into the snapshot.
+pub fn restore_review_until(tx: &impl ReadTransaction) -> atoll_store::Result<Option<Timestamp>> {
+    Ok(tx.get(REVIEW_UNTIL, &())?.map(|row| row.value))
+}
 
 #[derive(Serialize, Deserialize)]
 struct Hold {
@@ -393,8 +400,11 @@ fn hold(
     now: Timestamp,
 ) -> Result<(RecordKey, atoll_store::Record<Hold>), ApiError> {
     let mut found = None;
+    let reviewing = restore_review_until(tx)?.is_some_and(|until| now < until);
     tx.visit(HOLDS, |key, row| {
-        if row.value.exception.id == id && row.value.active(now) {
+        if row.value.exception.id == id
+            && (row.value.active(now) || (reviewing && !row.value.released))
+        {
             found = Some((key, row));
         }
         Ok(())
@@ -525,10 +535,11 @@ impl Registry {
         for source in &self.sources {
             eligible.insert(source.name.to_owned(), (source.preview)(tx, &limits)?);
         }
+        let reviewing = restore_review_until(tx)?.is_some_and(|until| now < until);
         let mut protected: Vec<_> = limits
             .holds
             .into_values()
-            .filter(|h| h.active(now))
+            .filter(|h| h.active(now) || (reviewing && !h.released))
             .map(|h| h.exception)
             .collect();
         protected.sort_by_key(|h| h.review_at);
@@ -541,10 +552,14 @@ impl Registry {
 
     pub(super) fn maintain(&self, store: &Store, now: Timestamp) -> Result<(), ApiError> {
         // Exclusive writer fences concurrent schedulers and policy updates.
-        let ran = store.write(|tx| {
-            let cleanup = tx.get(super::replay::CLEANUP, &())?.is_some();
-            if !cleanup && tx.get(NEXT, &())?.is_some_and(|next| next.value > now) {
-                return Ok(false);
+        let sweep = store.write(|tx| {
+            if tx.get(NEXT, &())?.is_some_and(|next| next.value > now) {
+                return Ok(None);
+            }
+            if restore_review_until(tx)?.is_some_and(|until| now < until) {
+                // Receipt delivery must continue, including for newly approved
+                // erasures. Changing policy or restarting cannot end the pause.
+                return Ok(Some(false));
             }
             let limits = Retention::load(tx, now)?;
             let mut removed = 0;
@@ -586,13 +601,18 @@ impl Registry {
                     .ok_or_else(unavailable)?,
                 None,
             )?;
-            Ok(true)
+            Ok(Some(true))
         })?;
-        if ran {
+        if let Some(sweep) = sweep {
             // Only after references have durably disappeared. Garbage after
             // an interrupted collection is reclaimed by the next run.
             files::collect(store)?;
-            if let Err(error) = world::collect(store, now) {
+            let delivery = if sweep {
+                world::collect(store, now)
+            } else {
+                world::finish_erasures(store, now)
+            };
+            if let Err(error) = delivery {
                 if error.code != atoll_types::ErrorCode::Unavailable {
                     return Err(error);
                 }

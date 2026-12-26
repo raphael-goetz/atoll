@@ -154,6 +154,12 @@ fn cache_cutoff_is_exclusive_and_erasure_revokes_operator_and_allowlist_entries(
     assert_eq!(inspect(instance, who, now, true)?.1.len(), 2);
     assert!(clean(instance, &[], now)?);
     assert_eq!(json_file(&cache)?, json!([{"uuid":TWO, "expiresOn":later}]));
+    replace_json(
+        &cache,
+        &json!([{"uuid":ONE,"expiresOn":now},{"uuid":TWO,"expiresOn":now}]),
+    )?;
+    assert!(erase_only(instance, &[who])?);
+    assert_eq!(json_file(&cache)?, json!([{"uuid":TWO, "expiresOn":now}]));
     assert!(clean(instance, &[who], later)?);
     assert_eq!(json_file(&cache)?, json!([]));
     for name in ["ops.json", "whitelist.json"] {

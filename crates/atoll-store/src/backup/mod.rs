@@ -169,12 +169,16 @@ impl From<crate::BlobError> for BackupError {
 /// Set in restored installations until an operator reviews the destination.
 pub const SUSPENDED: crate::Table<(), ()> = crate::Table::new("backup.suspended", 1);
 
+/// A restored installation still needs its first-start review window.
+pub const REVIEW_PENDING: crate::Table<(), ()> = crate::Table::new("backup.review_pending", 1);
+
 impl crate::Store {
     fn suspend_backups(&self) -> crate::Result<()> {
         use crate::{ReadTransaction, Storage, Table, WriteTransaction};
 
         const CONFIG: Table<(), serde_json::Value> = Table::new("backup.config", 1);
         self.write(|tx| {
+            tx.put(REVIEW_PENDING, &(), &(), None)?;
             if tx.get(CONFIG, &())?.is_some() {
                 tx.put(SUSPENDED, &(), &(), None)?;
             }

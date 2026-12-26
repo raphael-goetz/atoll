@@ -18,6 +18,7 @@ const OTHER: &str = "
     auth.audit_head auth.audit_pruned auth.audit_pruned_through
     auth.roles auth.role_names auth.agent_policy
     privacy.policy privacy.next_sweep privacy.holds privacy.erasure_sequence
+    privacy.restore_review_until backup.review_pending
     backup.config backup.status backup.binding backup.suspended backup.unverified
     assistant.settings assistant.ledger moderation.assist.settings
     secrets.values discord.applications webhooks.cursor

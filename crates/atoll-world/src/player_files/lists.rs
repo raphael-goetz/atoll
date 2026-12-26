@@ -40,7 +40,7 @@ fn expired(name: &str, entry: &Value, now: Timestamp) -> Result<bool> {
 pub(super) fn scan(
     instance: &Path,
     who: Option<Selector>,
-    now: Timestamp,
+    now: Option<Timestamp>,
     action: Action,
     rows: &mut Vec<Value>,
 ) -> Result<(bool, usize)> {
@@ -66,7 +66,10 @@ pub(super) fn scan(
                 && entry["uuid"]
                     .as_str()
                     .is_some_and(|id| who.is_some_and(|w| w.matches(id)));
-            let expired = expired(name, &entry, now)?;
+            let expired = match now {
+                Some(at) => expired(name, &entry, at)?,
+                None => false,
+            };
             due += usize::from(expired);
             found |= selected;
             if selected && !expired && action == Action::Export {
@@ -98,7 +101,7 @@ pub(super) fn scan(
 
 /// Entries that the next exclusive writer can remove from native lists.
 pub fn expired_lists(instance: &Path, now: Timestamp) -> Result<usize> {
-    Ok(scan(instance, None, now, Action::Find, &mut Vec::new())?.1)
+    Ok(scan(instance, None, Some(now), Action::Find, &mut Vec::new())?.1)
 }
 
 fn anonymized(entry: &Value) -> bool {

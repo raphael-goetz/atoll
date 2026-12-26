@@ -102,12 +102,23 @@ pub(super) fn source() -> Source {
 }
 
 pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
+    deliver(store, now, true)
+}
+
+pub(super) fn finish_erasures(store: &Store, now: Timestamp) -> Result<(), ApiError> {
+    deliver(store, now, false)
+}
+
+fn deliver(store: &Store, now: Timestamp, sweep: bool) -> Result<(), ApiError> {
     // The store has one process owner. Serialize manual and scheduled sweeps
     // so an old snapshot can never re-deliver an acknowledged job.
     static SWEEP: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = SWEEP.lock().map_err(|_| unavailable())?;
     let (requests, policy) =
         store.read(|tx| Ok((tx.scan(PENDING)?, limits(&Retention::load(tx, now)?)?)))?;
+    if !sweep && requests.is_empty() {
+        return Ok(());
+    }
     let mut keys = Vec::new();
     let mut jobs = Vec::new();
     for (job, row) in requests {
@@ -115,10 +126,15 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
         jobs.push((BlobId::digest(job.to_string().as_bytes()), row.value));
     }
     let inaccessible = |_| ApiError::new(ErrorCode::Unavailable, "Saved player data needs review");
-    let mut delivery = files::deliver(store, policy, &jobs).map_err(inaccessible)?;
+    let mut delivery = if sweep {
+        files::deliver(store, policy, &jobs)
+    } else {
+        files::deliver_erasures(store, policy, &jobs)
+    }
+    .map_err(inaccessible)?;
     store.write(|tx| {
         let complete = delivery.verify(tx, &jobs).map_err(inaccessible)?;
-        Retention::load(tx, now)?.reconcile_world_holds(tx, &delivery.active, complete)?;
+        Retention::load(tx, now)?.reconcile_world_holds(tx, &delivery.active, sweep && complete)?;
         for ((key, version), (id, mut request)) in keys.into_iter().zip(jobs) {
             if delivery.deferred.contains(&id) {
                 continue;

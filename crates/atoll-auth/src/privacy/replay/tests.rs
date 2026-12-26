@@ -113,9 +113,17 @@ fn damaged_instructions_block_world_changes_and_cleanup_survives_the_final_commi
         .write(|tx| tx.put(REPLAY, &job, &original, None))
         .unwrap();
 
-    let mut failing = Registry::default();
-    failing.sources[0].retain = |_, _| Err(unavailable());
-    assert!(failing.replay(&restored).is_err());
+    let blocked = restored.data_dir().join("blobs/private-exports");
+    std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    std::fs::write(&blocked, b"blocked").unwrap();
+    assert!(
+        registry
+            .replay(&restored)
+            .unwrap_err()
+            .message
+            .contains("private exports")
+    );
+    std::fs::remove_file(blocked).unwrap();
     restored
         .read(|tx| {
             assert!(tx.get(REPLAY, &job)?.is_none());
@@ -449,12 +457,12 @@ fn decisions_restore_only_matching_evidence_holds_with_their_original_deadlines(
             })
             .unwrap()
     };
-    let (kept, expired, removed) = (resolved(), resolved(), resolved());
+    let (kept, expired, renewed, removed) = (resolved(), resolved(), resolved(), resolved());
     let restored = snapshot(&source, &root);
     let later = resolved();
     let review = now.checked_add(days(2)).unwrap();
     let end = now.checked_sub(days(1)).unwrap();
-    let held = source
+    let (held, renew) = source
         .write(|tx| {
             let limits = Retention::load(tx, at)?;
             let hold = |tx: &mut WriteTx, id, review, until| {
@@ -469,7 +477,10 @@ fn decisions_restore_only_matching_evidence_holds_with_their_original_deadlines(
             };
             hold(tx, expired, end, Some(end))?;
             hold(tx, later, review, None)?;
-            Ok(hold(tx, kept, review, None)?)
+            Ok((
+                hold(tx, kept, review, None)?,
+                hold(tx, renewed, end, Some(end))?,
+            ))
         })
         .unwrap();
     let erased = now.checked_sub(days(2)).unwrap();
@@ -479,7 +490,10 @@ fn decisions_restore_only_matching_evidence_holds_with_their_original_deadlines(
     restored
         .read(|tx| {
             assert!(cases::get(tx, network, kept)?.has_evidence());
-            for gone in [expired, removed, later] {
+            for pending in [expired, renewed] {
+                assert!(cases::get(tx, network, pending)?.has_evidence());
+            }
+            for gone in [removed, later] {
                 assert!(cases::get(tx, network, gone).is_err());
             }
             let report = registry.report(tx, now)?;
@@ -488,16 +502,81 @@ fn decisions_restore_only_matching_evidence_holds_with_their_original_deadlines(
                 .iter()
                 .filter(|h| h.source == "cases")
                 .collect();
-            assert_eq!(cases.len(), 1);
-            assert_eq!(cases[0].id, held);
-            assert!(cases[0].reason == Grounds::LegalObligation);
-            assert_eq!(cases[0].review_at, review);
+            assert_eq!(cases.len(), 3);
+            let kept = cases.iter().find(|h| h.id == held).unwrap();
+            assert!(kept.reason == Grounds::LegalObligation);
+            assert_eq!(kept.review_at, review);
+            assert!(cases.iter().any(|h| h.id == renew && h.until == Some(end)));
             let expiry = tx.get(files::BACKUPS, &job)?.unwrap().value;
             assert_eq!(expiry.erased_at, erased);
             assert_eq!(expiry.expire_at, erased.checked_add(days(30)).unwrap());
             Ok(())
         })
         .unwrap();
+    let deadline = restored
+        .read(super::super::restore_review_until)
+        .unwrap()
+        .unwrap();
+    assert!(deadline >= now.checked_add(days(1)).unwrap());
+    restored
+        .write(|tx| {
+            Ok(super::super::retention::change(
+                tx,
+                atoll_ops::privacy::Change::Renew {
+                    id: renew,
+                    reason: Grounds::LegalObligation,
+                    review_at: review,
+                },
+            )?)
+        })
+        .unwrap();
+    registry
+        .maintain(
+            &restored,
+            deadline
+                .checked_sub(std::time::Duration::from_secs(1))
+                .unwrap(),
+        )
+        .unwrap();
+    restored
+        .read(|tx| {
+            assert!(cases::get(tx, network, expired)?.has_evidence());
+            Ok(())
+        })
+        .unwrap();
+    registry.maintain(&restored, deadline).unwrap();
+    restored
+        .read(|tx| {
+            assert!(cases::get(tx, network, expired).is_err());
+            assert!(cases::get(tx, network, renewed)?.has_evidence());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn even_an_empty_replay_starts_one_durable_review_period() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    store
+        .write(|tx| tx.put(REVIEW_PENDING, &(), &(), None))
+        .unwrap();
+    let mut registry = Registry::default();
+    registry.sources[0].retain = |_, _| Err(unavailable());
+    assert_eq!(registry.replay(&store).unwrap(), 0);
+    let until = store
+        .read(super::super::restore_review_until)
+        .unwrap()
+        .unwrap();
+    drop(store);
+    let store = Store::open(root.path()).unwrap();
+    assert_eq!(registry.replay(&store).unwrap(), 0);
+    assert_eq!(
+        store.read(super::super::restore_review_until).unwrap(),
+        Some(until)
+    );
+    registry.maintain(&store, Timestamp::now()).unwrap();
+    assert!(registry.maintain(&store, until).is_err());
 }
 
 #[test]

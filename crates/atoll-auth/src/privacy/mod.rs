@@ -42,7 +42,7 @@ use serde_json::{Value, json};
 use crate::{Service, accounts, agent, audit, forbidden, global_staff, players, preview, roles};
 
 pub(crate) use retention::audit_cutoff;
-pub use retention::{Disposition, Retention};
+pub use retention::{Disposition, Retention, restore_review_until};
 
 /// Verified identity. Only a confirmed installation link can supply an account.
 #[derive(Clone, Copy)]

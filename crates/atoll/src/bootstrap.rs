@@ -50,6 +50,13 @@ pub(super) fn prepare(store: Store) -> Result<Store, ApiError> {
     if applied != 0 {
         tracing::info!(applied, "Replayed privacy erasures from backup");
     }
+    if let Some(until) = store.read(atoll_auth::privacy::restore_review_until)?
+        && until > atoll_types::Timestamp::now()
+    {
+        eprintln!(
+            "Restored backup. Retention is paused for 24 hours after first start, until {until}. Review and renew any extended holds before then."
+        );
+    }
     atoll_ops::assistant::charge_lost_requests(&store)?;
     Ok(store)
 }
