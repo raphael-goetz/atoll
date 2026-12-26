@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AssetRef, ContentId, Inspect, Key, Kind, RichText, Vec3, escape};
 
+mod particles;
+
 /// A sound event. Its entry key supplies the event name in the pack.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -509,6 +511,9 @@ impl Scene {
                     cx.reference("", *sound, Kind::Sound);
                 }),
                 Track::Particle { cues } => self.inspect_cues(cx, cues, |cx, _, burst| {
+                    if !particles::supported(&burst.particle) {
+                        cx.unsupported("/particle", "Choose a particle with default options such as minecraft:flame");
+                    }
                     cx.position("/position", &burst.position);
                     if !(1..=MAX_PARTICLES).contains(&burst.count) {
                         cx.invalid("/count", format!("Particle count must be between 1 and {MAX_PARTICLES}"));
@@ -751,6 +756,37 @@ mod tests {
                 "/tracks/7/kind",
             ],
         );
+    }
+
+    #[test]
+    fn scene_particle_errors_name_the_cue_in_the_draft_and_release() {
+        let scene = |particle: &str| -> Scene {
+            serde_json::from_value(json!({
+                "duration_ticks": 10, "cancellation": "skippable",
+                "tracks": [{"kind": "particle", "cues": [
+                    {"tick": 0, "value": {"particle": "minecraft:flame", "position": [0,1,0], "count": 2}},
+                    {"tick": 5, "value": {"particle": particle, "position": [0,2,0], "count": 3}}
+                ]}]
+            }))
+            .unwrap()
+        };
+        // The client has a default power for dragon breath, but no default
+        // colour and scale for dust. The cue supplies no extra options.
+        let valid = scene("minecraft:dragon_breath");
+        assert!(valid.analyze().1.is_empty());
+        assert!(set(Definition::Scene(valid)).validate().is_empty());
+        for name in ["minecraft:dust", "minecraft:missing", "demo:flame"] {
+            let invalid = scene(name);
+            let errors = invalid.analyze().1;
+            assert_eq!(errors.len(), 1, "{name}");
+            let path = "/tracks/0/cues/1/value/particle";
+            assert_eq!(errors[0].path, path);
+            check_paths(
+                &set(Definition::Scene(invalid)),
+                DiagnosticCode::UnsupportedCombination,
+                &[path],
+            );
+        }
     }
 
     #[test]
