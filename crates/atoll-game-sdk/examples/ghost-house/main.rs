@@ -58,7 +58,11 @@ impl Seat {
 // Watching suppresses interaction packets. A deliberate look down for one
 // second still works in spectator mode. Look up to arm the next knock.
 fn knock(ctx: &Ctx, s: &mut Seat, haunting: &mut Haunting, cooldown: u64) {
-    if s.ghost || s.until.is_some() || !matches!(s.life, Life::Dead | Life::Escaped) {
+    if s.ghost
+        || s.pending_body
+        || s.until.is_some()
+        || !matches!(s.life, Life::Dead | Life::Escaped)
+    {
         return;
     }
     if !ctx.look(s.id).is_ok_and(|v| v.y < -0.97) {
@@ -261,7 +265,7 @@ impl Game for House {
             return;
         };
         if !r.seats[i].active() {
-            combat::watch(ctx, id);
+            r.seats[i].pending_body = !combat::watch(ctx, id);
             return;
         }
         combat::spawn(ctx, &r.seats[i], r);
@@ -298,6 +302,7 @@ impl Game for House {
             self.gear.prepare(ctx);
             haunting.released = self.gear.released();
         }
+        combat::resume(ctx, r, &self.gear);
         if r.phase == Phase::End {
             if !r.committed {
                 combat::settle(ctx, r);

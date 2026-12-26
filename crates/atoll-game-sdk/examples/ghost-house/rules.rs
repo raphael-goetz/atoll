@@ -143,6 +143,9 @@ pub(super) struct Seat {
     pub(super) ghost: bool,
     pub(super) life: Life,
     pub(super) until: Option<u64>,
+    // A real death waits for the Respawn click. A crowded boundary can
+    // also defer the transition into spectator mode until another sample.
+    pub(super) pending_body: bool,
     pub(super) kind: Option<Kind>,
     pub(super) power: Power,
     pub(super) pos: Vec3,
@@ -175,7 +178,7 @@ pub(super) struct Seat {
 
 impl Seat {
     pub(super) fn active(&self) -> bool {
-        self.life == Life::Alive && self.until.is_none()
+        self.life == Life::Alive && self.until.is_none() && !self.pending_body
     }
     pub(super) fn has_key(&self) -> bool {
         self.found && !self.opened && self.life == Life::Alive
@@ -362,6 +365,7 @@ impl Round {
                     name,
                     ghost,
                     life: Life::Alive,
+                    pending_body: false,
                     until: None,
                     kind: None,
                     power: Power::default(),
@@ -451,6 +455,7 @@ impl Round {
             .position(|s| s.name == name && s.until.is_some_and(|end| now < end))?;
         self.seats[i].id = id;
         self.seats[i].until = None;
+        self.seats[i].pending_body = false;
         self.seats[i].resume_at = now + 1;
         self.seats[i].previous = self.seats[i].pos;
         self.seats[i].swings = None;

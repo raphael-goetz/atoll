@@ -1396,3 +1396,48 @@ fn the_wall_knocks_privately_and_occludes_the_dust() {
     );
     assert!(super::abilities::status(&state(&g).seats[0], 1023).contains("blocks"));
 }
+
+#[test]
+fn a_real_death_waits_for_respawn_and_never_credits_a_second_kill() {
+    for protected in [true, false] {
+        let mut g = round(3);
+        if !protected {
+            begin_hunt(&mut g);
+        }
+        let now = if protected { 11 } else { 901 };
+        let s = &state(&g).seats[1];
+        let (id, mut hp, place) = (s.id, s.hp, s.pos);
+        hp.current = 0.0;
+        g.mock().health.insert(id, hp);
+        down(&mut g, 1, 0);
+        down(&mut g, 1, 0);
+        g.tick(now);
+        assert!(state(&g).seats[1].pending_body);
+        assert!(!state(&g).seats[1].active());
+        assert!(!g.mock().take().iter().any(|a| matches!(
+            a,
+            Action::Watch(..) | Action::Revive(..) | Action::SetHealth(..)
+        )));
+        hp.current = hp.maximum;
+        g.mock().health.insert(id, hp);
+        g.tick(now + 1);
+        let calls = g.mock().take();
+        assert!(!state(&g).seats[1].pending_body);
+        if protected {
+            assert!(calls.contains(&Action::Revive(id, place)));
+            assert!(state(&g).seats[1].active());
+            assert_eq!(state(&g).seats[0].kills, 0);
+        } else {
+            assert!(calls.contains(&Action::Watch(id, true)));
+            assert_eq!(state(&g).seats[1].life, Life::Dead);
+            assert_eq!(state(&g).seats[0].kills, 1);
+        }
+        g.tick(now + 2);
+        assert!(
+            !g.mock()
+                .take()
+                .iter()
+                .any(|a| matches!(a, Action::Watch(..) | Action::Revive(..)))
+        );
+    }
+}

@@ -69,9 +69,51 @@ pub(super) fn spawn(ctx: &Ctx, s: &Seat, round: &Round) {
     }
 }
 
-pub(super) fn watch(ctx: &Ctx, id: PlayerId) {
-    check(ctx, ctx.watch(id, true));
+pub(super) fn watch(ctx: &Ctx, id: PlayerId) -> bool {
+    if let Err(error) = ctx.watch(id, true) {
+        check(ctx, Err(error));
+        return false;
+    }
     check(ctx, ctx.hide(id, None, true));
+    true
+}
+
+fn awaiting_click(ctx: &Ctx, id: PlayerId) -> bool {
+    ctx.health(id).is_ok_and(|hp| hp.current <= 0.0)
+}
+
+// Never ask the engine to watch or revive a dead body. An intercepted
+// hit, in contrast, leaves one point of health and gets an immediate
+// answer. Retry a refused transition without counting another death.
+pub(super) fn resume(ctx: &Ctx, round: &mut Round, gear: &Gear) {
+    for i in 0..round.seats.len() {
+        let s = &mut round.seats[i];
+        if !s.pending_body || s.until.is_some() || awaiting_click(ctx, s.id) {
+            continue;
+        }
+        if s.life != Life::Alive || round.phase == Phase::End {
+            if watch(ctx, s.id) {
+                s.pending_body = false;
+                gear.equip(ctx, s, round.phase);
+                check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
+            }
+            continue;
+        }
+        if let Err(error) = ctx.revive(s.id, s.pos) {
+            check(ctx, Err(error));
+            continue;
+        }
+        s.pending_body = false;
+        s.resume_at = ctx.tick() + 1;
+        s.previous = s.pos;
+        s.swings = None;
+        s.hp.current = s.hp.maximum;
+        gear.enter(ctx, s, round.phase);
+        spawn(ctx, &round.seats[i], round);
+        if round.phase == Phase::Hiding {
+            conceal(ctx, round, i);
+        }
+    }
 }
 
 // Blindness alone leaves a small clear radius. Conceal nearby players too,
@@ -107,7 +149,10 @@ fn eliminate(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) -> bool 
         || (ghost && round.phase != Phase::Escape)
     {
         // Fall damage can still reach a player during a protected phase.
-        check(ctx, ctx.revive(down.player, round.seats[i].pos));
+        let s = &mut round.seats[i];
+        s.opening = None;
+        s.pending_body =
+            awaiting_click(ctx, down.player) || ctx.revive(down.player, s.pos).is_err();
         return false;
     }
     if let Some(attacker) = down.attacker.and_then(|id| round.seat(id)) {
@@ -123,9 +168,11 @@ fn eliminate(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) -> bool 
     s.opening = None;
     score(ctx, s.id, Score::Deaths, 1);
     stat(ctx, s.id, "deaths", 1);
-    gear.equip(ctx, s, round.phase);
-    watch(ctx, s.id);
-    check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
+    s.pending_body = awaiting_click(ctx, s.id) || !watch(ctx, s.id);
+    if !s.pending_body {
+        gear.equip(ctx, s, round.phase);
+        check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
+    }
     let message = if ghost {
         "Your hunt is over. You can watch."
     } else {

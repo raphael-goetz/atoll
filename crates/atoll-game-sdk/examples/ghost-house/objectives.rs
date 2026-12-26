@@ -120,7 +120,7 @@ pub(super) fn progress(ctx: &Ctx, round: &mut Round, manor: &Manor) -> u16 {
                 s.life = Life::Escaped;
                 combat::stat(ctx, s.id, "escapes", 1);
                 combat::score(ctx, s.id, Score::Escapes, 1);
-                combat::watch(ctx, s.id);
+                s.pending_body = !combat::watch(ctx, s.id);
                 changed |= 1 << i;
             }
             _ => {}
