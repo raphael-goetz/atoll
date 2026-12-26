@@ -877,6 +877,23 @@ fn each_side_gets_instructions_and_a_catch_finishes_before_the_verdict() {
             .any(|a| matches!(a, Action::Title(Some(id), Some(card))
         if *id == haunted && card.text.contains("lock") && card.subtitle.contains("1–6")))
     );
+    assert!(
+        start
+            .iter()
+            .any(|a| matches!(a, Action::Message(Some(id), text)
+        if *id == haunted && text.contains("At zero") && text.contains("slot 9")))
+    );
+    g.tick(120);
+    g.tick(121);
+    let hints = g.mock().take();
+    for seat in [ghost, haunted] {
+        assert!(
+            hints
+                .iter()
+                .any(|a| matches!(a, Action::ActionBar(Some(id), text)
+            if *id == seat && text.contains("/pictures off")))
+        );
+    }
     begin_hunt(&mut g);
     down(&mut g, 1, 0);
     g.tick(901);

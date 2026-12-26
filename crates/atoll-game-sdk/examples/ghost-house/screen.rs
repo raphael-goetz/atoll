@@ -16,7 +16,7 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
             let hint = if s.kind.is_some() {
                 "Hide. Use slot 1 when the hunt starts."
             } else {
-                "Hide. Right-click a gift in slots 1–6."
+                "Right-click a gift in slots 1–6. Then hide."
             };
             (format!("{colour} {goal}"), hint)
         };
@@ -54,6 +54,10 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
             "Run to the garden gate or cellar tunnel."
         } else if s.opened {
             "Your lock is open. Help the others."
+        } else if phase == Phase::Hiding && s.found {
+            "At zero, find the glint. Use slot 9 on the lock and keep aiming."
+        } else if phase == Phase::Hiding {
+            "At zero, look for a glint and right-click the floor to take your key."
         } else if s.found {
             "Find the glint. Right-click with slot 9 and keep aiming."
         } else {
@@ -161,13 +165,16 @@ pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round) {
     {
         "Lock in reach · Right-click slot 9 and keep aiming".into()
     } else if round.phase == Phase::Hiding {
-        if s.ghost {
+        if (6 * SECOND..10 * SECOND).contains(&now.saturating_sub(round.started)) {
+            "Type /pictures off to skip the scare picture and lightning".into()
+        } else if s.ghost {
             "Hunt at zero · Strike with 1 · Right-click 2–5 for powers".into()
         } else if let Some(kind) = s.kind {
             format!(
-                "{} · {} · Find somewhere to hide",
+                "{} · Hide now · Find the {} {} at zero",
                 kind.name(),
-                COLOURS[s.colour].0
+                COLOURS[s.colour].0,
+                if s.found { "lock" } else { "key" }
             )
         } else {
             format!(
