@@ -641,13 +641,20 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     );
 }
 
+mod checkpoints;
+
 #[tokio::test]
 async fn every_handler_checkpoint_survives_restart_before_publication() {
     const JOBS: Table<JobId, Value> = Table::new("ops.jobs", 1);
     const STAGING: Table<JobId, Value> = Table::new("ops.jobs.staging", 1);
     const FILES: Table<JobId, Value> = Table::new("privacy.files", 1);
     let dir = tempfile::tempdir().unwrap();
-    let f = Fixture::seed(&Host::open(&dir)).await;
+    let (f, records) = {
+        let host = Host::open(&dir);
+        let f = Fixture::seed(&host).await;
+        let records = checkpoints::Records::seed(&host, &f).await;
+        (f, records)
+    };
     let network = f.game.subject().network;
     let input = json!({"reference": f.reference, "reason": "subject_request"});
     let mut download = None;
@@ -676,7 +683,7 @@ async fn every_handler_checkpoint_survives_restart_before_publication() {
             (serde_json::from_value::<JobRef>(receipt).unwrap(), sources)
         };
         let mut progress = 0;
-        for source in sources {
+        for source in &sources {
             let host = Host::open(&dir);
             let staff = host.staff(&f.owner, Some(network));
             assert_eq!(
@@ -742,6 +749,17 @@ async fn every_handler_checkpoint_survives_restart_before_publication() {
         let host = Host::open(&dir);
         assert!(!host.step());
         let staff = host.staff(&f.owner, Some(network));
+        if operation == "privacy.erase" {
+            // The store committed and revoked access. The managed world
+            // has not yet acknowledged the handoff after this restart.
+            let pending = host.status(&staff, job).await;
+            assert_eq!(pending.state, State::Running);
+            assert_eq!(pending.progress, 99);
+            assert!(host.auth.player_context(&f.game).is_err());
+            host.registry
+                .run_maintenance(&host.store, Timestamp::now())
+                .unwrap();
+        }
         let status = host.status(&staff, job).await;
         assert_eq!(status.state, State::Committed);
         assert_eq!(status.progress, 100);
@@ -752,6 +770,7 @@ async fn every_handler_checkpoint_survives_restart_before_publication() {
             .unwrap();
         assert_eq!(receipt["items"].as_array().unwrap().len(), 1);
         if let Some(previous) = download {
+            records.check_erased(&host, &f);
             assert!(host.auth.player_context(&f.game).is_err());
             assert!(
                 host.read(&staff, "privacy.download", json!(previous))
@@ -766,10 +785,7 @@ async fn every_handler_checkpoint_survives_restart_before_publication() {
             let bytes = STANDARD
                 .decode(archive["archive_base64"].as_str().unwrap())
                 .unwrap();
-            assert_eq!(
-                unpack(&bytes).0["sections"]["accounts"]["display_name"],
-                "OwnAccount"
-            );
+            records.check_archive(&bytes, &sources);
             download = Some(job);
         }
     }
