@@ -703,6 +703,7 @@ fn erasure_settles_a_held_appeal_without_deciding_the_sanction() {
             assert!(appeals::list(tx, net.network, true, 10)?.is_empty());
             let closed = cases::get(tx, net.network, case)?;
             assert_eq!(closed.status, Status::Resolved);
+            assert!(atoll_store::insights::open_cases(tx, net.network)?.is_empty());
             assert!(matches!(closed.timeline.last().unwrap().kind,
             EventKind::AppealSettledByErasure { appeal: id } if id == appeal));
             assert_eq!(
