@@ -91,7 +91,7 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
             if ["-type", "-kind", "tern-model", "tern-draft"]
                 .iter()
                 .any(|end| id.ends_with(end))
-                || ["ce-appearance", "ce-mob"].contains(&id)
+                || ["ce-appearance", "ce-mob", "insights-group"].contains(&id)
             {
                 "change"
             } else {
@@ -482,7 +482,7 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
 }
 
 /// A session for a new account holding one built-in role in `network`.
-async fn member(
+pub(crate) async fn member(
     owner: &Client,
     store: &Store,
     base: &str,
