@@ -37,12 +37,13 @@ below use the existing server link. They never require a public debug port.
 
 ## See what the server sees
 
-The developer and admin roles include `dev.debug`. Choose a connected
-player and run `dev.overlay.set` in a staff session.
+The developer and admin roles include `dev.debug`. In a staff session, read
+`viewers` from `dev.profile.get` and choose the connection number that
+appeared when the viewer joined. The list shows up to 256 Java logins.
 
 ```sh
 atoll ops call dev.overlay.set --review --input \
-  '{"network_id":"<network>","group_id":"<group>","instance_id":"<instance>","generation":1,"player":"<uuid>","enabled":true}'
+  '{"network_id":"<network>","group_id":"<group>","instance_id":"<instance>","generation":1,"connection":17,"enabled":true}'
 ```
 
 Only that player sees the outlines. Lime shows interaction areas, orange
@@ -50,7 +51,8 @@ shows collision shapes, and light blue marks map regions. Move closer to
 inspect nearby actors, furniture and custom blocks. The action bar shows
 tick time, entity and chunk counts, resident memory where available, the
 release suffix and the viewer's game build prefix. Set `enabled` to
-`false` to clear it. A reconnect also clears it.
+`false` with the same connection number to clear it. A reconnect clears it
+and assigns a new number. Delayed commands for the old login are refused.
 
 ## Find slow ticks
 

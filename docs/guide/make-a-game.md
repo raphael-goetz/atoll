@@ -47,8 +47,9 @@ A game that starts but cannot be won passes startup and fails playability. If
 a limit ended the test, the report names it.
 
 The test runs in a world of its own that is deleted afterwards. It gives no
-rewards and stores no results. Games on a development server store their
-results as `dev.<key>`, apart from the released game. Atoll does not pay out
+rewards and stores no results. Scaffolded development games store results
+as `dev.<key>`. Development results never count toward released game bests,
+even when a template uses the released name. Atoll does not pay out
 rewards yet, on any server.
 
 ## On the command line
@@ -153,15 +154,23 @@ Replace the placeholders and generation in both commands. The first queues
 the change. Check the second until its `sequence` matches the first. On
 success, `accepted` is true and `build` shows the component for new matches.
 On refusal the previous build stays available. A reload needs `network.write`.
-Using a game key also needs `content.read` and `maps.read`. Reading the profile
+Deploying or reloading by game key also needs `content.read`, `maps.read`,
+`maps.release` and permission to release the selected map. Reading the profile
 needs `dev.debug`. You can also see the build and acknowledgement in
 `instance.list` under `runtime.dev`.
 
 Current matches keep their builds. To try the change with the players in a
 specific match, add `"match_id": 1` to the reload input, using the number from
-`runtime.arena.matches`. A successful swap aborts the active round and starts
+`runtime.arena.matches`. This requires confirmation by staff with
+`ops.production`. Review the round and player count in the plan. Queue-owned
+matches cannot be restarted this way. If the round ends or changes before
+delivery, the server refuses the swap. A successful swap aborts the active round and starts
 a new one in the same world with the same players. The guest starts fresh.
 Its private state and timers do not carry over.
+
+On a development server, omit `build` from `arena.match.game` to use the
+current default, as the queue does. An explicit digest selects those exact
+bytes, including when you select the original build after a reload.
 
 To try a previously pinned build, replace `"key":"hill"` with `"revision":1`.
 Choose a revision of this server's template with the same map selectors and
