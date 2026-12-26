@@ -253,7 +253,13 @@ impl Round<'_> {
                 book.settled(&claim, false);
             }
         }
-        for p in &lease.roster {
+        // A match that closes gave its tickets back before. They may have the next match.
+        let waiting: &[_] = if lease.view.phase == MatchPhase::Closing {
+            &[]
+        } else {
+            &lease.roster
+        };
+        for p in waiting {
             if let Some(ticket) = book
                 .entries
                 .get_mut(&p.member.player)
