@@ -69,6 +69,46 @@ pub(crate) fn dev_command(path: &std::path::Path) -> Option<DevCommand> {
     instruction(path)
 }
 
+/// The instruction files of one generation, as last read from its directory.
+#[derive(Clone, Default)]
+pub(crate) struct Instructions {
+    arena: Option<ArenaCommand>,
+    dev: Option<DevCommand>,
+    reload: Option<reload::Instruction>,
+}
+
+impl Instructions {
+    pub(crate) fn read(directory: &std::path::Path) -> Self {
+        Self {
+            arena: arena_command(&directory.join(ARENA_FILE)),
+            dev: dev_command(&directory.join(DEV_FILE)),
+            reload: reload::Instruction::read(&directory.join(reload::FILE)),
+        }
+    }
+}
+
+/// Remove an overlay instruction that this report acknowledges.
+pub(crate) fn remove_acknowledged(
+    directory: &std::path::Path,
+    launch: &Launch,
+    report: &RuntimeReport,
+) {
+    let path = directory.join(DEV_FILE);
+    if launch.requirements.as_ref().is_some_and(|r| r.development)
+        && report.capabilities.contains(DEV_CAPABILITY)
+        && let Some(dev) = &report.dev
+        && let Some(command) = dev_command(&path)
+        && command.instance_id == launch.instance
+        && command.generation == launch.generation
+        && matches!(command.action, atoll_control::DevAction::Overlay { .. })
+        && command.sequence <= dev.sequence
+        && let Err(error) = std::fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(kind = ?error.kind(), "Could not remove acknowledged overlay instruction");
+    }
+}
+
 fn instruction<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
     let metadata = path.symlink_metadata().ok()?;
     if !metadata.is_file() || metadata.len() > MAX_INSTRUCTION as u64 {
@@ -466,9 +506,8 @@ impl Pending {
 /// kill deadline live even if a peer never sends the rest of a frame.
 pub(crate) struct MonitorLink {
     pending: Option<Pending>,
-    pub(crate) arena_file: Option<std::path::PathBuf>,
-    pub(crate) dev_file: Option<std::path::PathBuf>,
-    pub(crate) reload_file: Option<std::path::PathBuf>,
+    /// The current instruction files. It must not wait for the disk.
+    pub(crate) instructions: Box<dyn Fn() -> Instructions + Send>,
     /// Only a pin offered on this stream may replace the active launch pin.
     offered: Option<atoll_types::ReleaseId>,
     active: Option<atoll_types::ReleaseId>,
@@ -489,9 +528,7 @@ impl MonitorLink {
             .map_err(|_| io::Error::other("cannot issue runtime credential"))?;
         let now = Instant::now();
         Ok(Self {
-            arena_file: None,
-            dev_file: None,
-            reload_file: None,
+            instructions: Box::new(Instructions::default),
             offered: None,
             active: launch.requirements.as_ref().and_then(|r| r.release),
             pending: Some(Pending {
@@ -639,15 +676,13 @@ impl MonitorLink {
         };
         let mut reply = Vec::new();
         self.offered = None;
+        let instructions = (self.instructions)();
         if !draining
             && report.phase.accepting()
             && report
                 .capabilities
                 .contains(atoll_control::RELOAD_CAPABILITY)
-            && let Some(request) = self
-                .reload_file
-                .as_deref()
-                .and_then(reload::Instruction::read)
+            && let Some(request) = instructions.reload
             && request.valid_for((launch.instance, launch.generation))
             && Some(request.expected()) == self.active
         {
@@ -667,8 +702,7 @@ impl MonitorLink {
             && report.phase.accepting()
             && report.capabilities.contains(ARENA_CAPABILITY)
             && let Some(arena) = &report.arena
-            && let Some(path) = &self.arena_file
-            && let Some(command) = arena_command(path)
+            && let Some(command) = instructions.arena
             && command.instance_id == launch.instance
             && command.generation == launch.generation
             && arena
@@ -679,28 +713,17 @@ impl MonitorLink {
         {
             write_instruction(&mut reply, ARENA, &command)?;
         }
-        if launch.requirements.as_ref().is_some_and(|r| r.development)
+        if !draining
+            && report.phase.accepting()
+            && launch.requirements.as_ref().is_some_and(|r| r.development)
             && report.capabilities.contains(DEV_CAPABILITY)
             && let Some(dev) = &report.dev
-            && let Some(path) = &self.dev_file
-            && let Some(command) = dev_command(path)
+            && let Some(command) = instructions.dev
             && command.instance_id == launch.instance
             && command.generation == launch.generation
+            && dev.sequence.checked_add(1) == Some(command.sequence)
         {
-            if matches!(command.action, atoll_control::DevAction::Overlay { .. })
-                && command.sequence <= dev.sequence
-            {
-                if let Err(error) = std::fs::remove_file(path)
-                    && error.kind() != io::ErrorKind::NotFound
-                {
-                    tracing::warn!(kind = ?error.kind(), "Could not remove acknowledged overlay instruction");
-                }
-            } else if !draining
-                && report.phase.accepting()
-                && dev.sequence.checked_add(1) == Some(command.sequence)
-            {
-                write_instruction(&mut reply, DEV, &command)?;
-            }
+            write_instruction(&mut reply, DEV, &command)?;
         }
         let mut offered = 0;
         if !draining && report.capabilities.contains(CONSOLE_CAPABILITY) {
@@ -776,7 +799,7 @@ fn can_follow(old: RuntimePhase, next: RuntimePhase) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::monitor::tests::launch;
 
@@ -1102,7 +1125,12 @@ mod tests {
         }
     }
 
-    fn linked_pair() -> io::Result<(Launch, MonitorLink, RuntimeLink, RuntimeReport)> {
+    fn files(directory: &std::path::Path) -> Box<dyn Fn() -> Instructions + Send> {
+        let directory = directory.to_owned();
+        Box::new(move || Instructions::read(&directory))
+    }
+
+    pub(crate) fn linked_pair() -> io::Result<(Launch, MonitorLink, RuntimeLink, RuntimeReport)> {
         let mut launch = launch()?;
         launch.startup_ms = 10_000;
         let mut link = MonitorLink::bind(&launch)?;
@@ -1147,7 +1175,7 @@ mod tests {
         let (launch, mut link, mut runtime, mut report) = linked_pair()?;
         let root = tempfile::tempdir()?;
         let path = root.path().join(reload::FILE);
-        link.reload_file = Some(path.clone());
+        link.instructions = files(root.path());
         let next = Reload {
             instance: launch.instance,
             generation: launch.generation,
@@ -1234,8 +1262,7 @@ mod tests {
         runtime.requirements.development = true;
         let root = tempfile::tempdir()?;
         let (offers, commands) = (root.path().join(reload::FILE), root.path().join(DEV_FILE));
-        link.reload_file = Some(offers.clone());
-        link.dev_file = Some(commands.clone());
+        link.instructions = files(root.path());
         let next = Reload {
             instance: launch.instance,
             generation: launch.generation,
@@ -1359,7 +1386,7 @@ mod tests {
         let (launch, mut link, mut runtime, mut report) = linked_pair()?;
         let root = tempfile::tempdir()?;
         let path = root.path().join(ARENA_FILE);
-        link.arena_file = Some(path.clone());
+        link.instructions = files(root.path());
         report.arena = Some(ArenaReport {
             capacity: 1,
             ..Default::default()

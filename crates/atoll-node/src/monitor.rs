@@ -8,6 +8,7 @@
 //! to the recorded PID and process start time.
 
 mod console;
+mod disk;
 #[cfg(target_os = "linux")]
 mod isolation;
 mod limits;
@@ -33,11 +34,15 @@ use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
 use crate::runtime::{self, CONSOLE_CAPABILITY, MonitorLink};
+use disk::Disk;
 use limits::Limits;
 use logs::Capture;
 
 /// Lease inherited by the server process tree. See the module documentation.
 const SERVER_LOCK: &str = "server.lock";
+
+/// Pause between two turns of the monitor and of its disk threads.
+const TURN: Duration = Duration::from_millis(25);
 
 /// Exit receipt for a generation whose monitor died, recorded once no process
 /// of that generation can still run.
@@ -498,8 +503,13 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     if directory.join("stop").exists() {
         return state.finish(directory, "cancelled");
     }
+    let publisher = directory.to_owned();
+    let Ok(disk) = Disk::start(directory, &launch, move |state| state.publish(&publisher)) else {
+        return state.finish(directory, "monitor_error");
+    };
     drop(probe);
     let Ok(mut child) = launch.spawn(directory, server_lease.as_ref(), input) else {
+        drop(disk);
         return state.finish(directory, "spawn_failed");
     };
     // The child holds its inherited copy from the moment it exists.
@@ -511,7 +521,7 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     let result = if readers.is_ok() {
         Watch {
             launch: &launch,
-            directory,
+            disk: &disk,
             limits: limits.as_ref(),
             system: &mut system,
             state: &mut state,
@@ -546,6 +556,8 @@ pub fn supervise(directory: &Path) -> io::Result<()> {
     } else {
         result.unwrap_or("monitor_error")
     };
+    // The exit receipt must follow the last sample.
+    drop(disk);
     state.finish(directory, reason)
 }
 
@@ -599,9 +611,11 @@ fn start_logs(
     ])
 }
 
+/// Everything here runs on the thread that answers the server, so none of it
+/// may wait for the disk. File access belongs to [Disk].
 struct Watch<'a> {
     launch: &'a Launch,
-    directory: &'a Path,
+    disk: &'a Disk,
     limits: Option<&'a Limits>,
     system: &'a mut System,
     state: &'a mut Status,
@@ -617,9 +631,7 @@ impl Watch<'_> {
         let mut stopping = None;
         let mut requested = false;
         let mut last_line = None;
-        link.arena_file = Some(self.directory.join(crate::runtime::ARENA_FILE));
-        link.reload_file = Some(self.directory.join(crate::reload::FILE));
-        link.dev_file = Some(self.directory.join(crate::runtime::DEV_FILE));
+        link.instructions = self.disk.instructions();
         let mut next_probe = started;
         let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, self.launch.port));
         loop {
@@ -628,7 +640,7 @@ impl Watch<'_> {
             }
             let now = Instant::now();
             let mut changed = false;
-            if !requested && self.directory.join("stop").try_exists()? {
+            if !requested && self.disk.stop_requested()? {
                 requested = true;
                 self.state.ready = false;
                 stopping.get_or_insert(now);
@@ -642,7 +654,7 @@ impl Watch<'_> {
                     .as_ref()
                     .is_some_and(|r| r.capabilities.contains(CONSOLE_CAPABILITY))
             {
-                console::pending(self.directory, last_line.as_deref())
+                self.disk.lines(last_line.as_deref())
             } else {
                 Vec::new()
             };
@@ -656,8 +668,10 @@ impl Watch<'_> {
                 &mut outbox,
             ) {
                 Ok(Some(report)) => {
-                    if let Some(last) = console::delivered(&spooled[..offered - outbox.len()]) {
-                        last_line = Some(last);
+                    let delivered = &spooled[..offered - outbox.len()];
+                    if let Some((last, _)) = delivered.last() {
+                        last_line = Some(last.clone());
+                        self.disk.delivered(delivered);
                     }
                     changed |= self.state.runtime.as_ref().is_none_or(|old| {
                         old.phase != report.phase
@@ -731,26 +745,12 @@ impl Watch<'_> {
             if changed
                 || last_sample.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
             {
-                // A detached monitor can outlive its agent or supervise a
-                // runtime which never advertises console support.
-                if atoll_control::server_privacy::pending_commands(
-                    self.directory,
-                    std::time::SystemTime::now(),
-                    false,
-                )
-                .is_err()
-                {
-                    tracing::warn!("could not expire pending console lines");
-                }
                 self.sample(child);
                 self.state.logs(self.capture);
-                // A transient status-write failure must not stop a working server.
-                if self.state.publish(self.directory).is_err() {
-                    tracing::warn!(instance = %self.launch.instance, "could not publish process sample");
-                }
+                self.disk.publish(self.state);
                 last_sample = Some(now);
             }
-            thread::sleep(Duration::from_millis(25));
+            thread::sleep(TURN);
         }
     }
 
@@ -1002,6 +1002,80 @@ pub(crate) mod tests {
             ..launch.clone()
         };
         assert!(!launch.repeats(&moved));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_blocked_disk_does_not_keep_the_server_waiting() -> io::Result<()> {
+        use std::sync::mpsc;
+
+        let directory = tempfile::tempdir()?;
+        let dir = directory.path().to_owned();
+        let (mut launch, mut link, mut server, mut report) = runtime::tests::linked_pair()?;
+        let endpoint = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        launch.port = endpoint.local_addr()?.port();
+        launch.grace_ms = 60_000;
+        // `cat` stands in for the server process until its input closes.
+        let mut child = {
+            let _serial = serial();
+            spawn(
+                Command::new("cat")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null()),
+                None,
+            )?
+        };
+        let input = child.stdin.take();
+        // Each write reports its start, then waits until the test lets it end.
+        let (started, writes) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let disk = Disk::start(&dir, &launch, move |state: &Status| {
+            let _ = started.send(state.clone());
+            let _ = gate.recv();
+            Ok(())
+        })?;
+        let monitor = thread::spawn(move || -> io::Result<_> {
+            let mut state = Status::new(&launch);
+            state.runtime = Some(RuntimeReport::default());
+            let reason = Watch {
+                launch: &launch,
+                disk: &disk,
+                limits: None,
+                system: &mut System::new().map_err(io::Error::other)?,
+                state: &mut state,
+                capture: &Capture::default(),
+            }
+            .run(&mut child, &mut link)?;
+            child.wait()?;
+            drop(disk);
+            Ok((reason, state))
+        });
+        // The first sample is stuck from here on.
+        let first = writes.recv().map_err(io::Error::other)?;
+        assert!(!first.drained);
+        for _ in 0..5 {
+            report.metrics.tick_count += 1;
+            server.report(&report).await?;
+        }
+        // A stop still arrives, and so does the closed admission.
+        File::create_new(dir.join("stop"))?;
+        while !server.draining() {
+            report.metrics.tick_count += 1;
+            server.report(&report).await?;
+        }
+        report.phase = RuntimePhase::Draining;
+        server.report(&report).await?;
+        assert!(writes.try_recv().is_err(), "no write ends before the first");
+        // The disk recovers. The newest state follows the stuck one.
+        release.send(()).map_err(io::Error::other)?;
+        let next = writes.recv().map_err(io::Error::other)?;
+        assert!(next.drained || !next.ready);
+        drop(release);
+        drop(input);
+        let (reason, state) = monitor.join().map_err(|_| io::Error::other("monitor"))??;
+        assert_eq!(reason, "process_exit");
+        assert!(state.drained);
         Ok(())
     }
 
