@@ -792,6 +792,7 @@ async fn local_recovery(
         "group.create",
         json!({
             "network_id":network,"name":"integrated","environment":"dev","kind":"lobby",
+            "placement":{"required_labels":["fixture"]},
             "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":1}}
         }),
     )
@@ -815,11 +816,52 @@ async fn local_recovery(
         })
         .await?;
     assert_eq!(next[0].assignment.restarts, 1);
+    agent.shutdown().await?;
+    drop(agent);
+
+    // A restore leaves the previous host's sample in control. Make that
+    // sample ineligible without waiting for its lease to expire. Only the
+    // restored node knows that its current labels permit the restart.
+    let node = next[0].assignment.node_id;
+    let reference = json!({"network_id":network,"node_id":node});
+    let mut previous = owner
+        .read::<Vec<HealthSample>>("node.health", &reference)
+        .await?
+        .output
+        .pop()
+        .ok_or("missing inventory")?
+        .heartbeat;
+    previous.labels.clear();
+    previous.instances.clear();
+    let client = Client::new(origin)?
+        .with_scope(Scope::Network(network))
+        .bearer(token);
+    change(&client, "node.heartbeat", json!(previous)).await?;
+    let marker = root.path().join("dev/restored");
+    fs::remove_file(root.path().join("dev/cursor.json"))?;
+    fs::write(&marker, "backup")?;
+    let mut agent = open()?;
+    agent.tick().await?;
+    // Interrupt recovery after inventory publication, before any exit reports.
+    assert!(marker.exists());
+    drop(agent);
+    let mut agent = open()?;
+    let restored = host
+        .until(&mut agent, |items| {
+            ready(items) && items[0].assignment.generation == 3
+        })
+        .await?;
+    assert!(!marker.exists());
+    assert_eq!(restored[0].assignment.id, next[0].assignment.id);
+    assert_eq!(restored[0].assignment.restarts, 2);
+    assert!(restored[0].transitions.iter().any(|t| {
+        t.generation == 2 && t.phase == Phase::Failed && t.reason == atoll_node::MONITOR_LOST
+    }));
     host.scale(0).await?;
     let stopped = host
         .until(&mut agent, |items| items[0].phase == Phase::Stopped)
         .await?;
-    assert_eq!(stopped[0].assignment.restarts, 1);
+    assert_eq!(stopped[0].assignment.restarts, 2);
     agent.shutdown().await?;
     Ok(())
 }

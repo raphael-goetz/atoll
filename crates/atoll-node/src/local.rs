@@ -36,7 +36,7 @@ pub(super) struct Processes {
     cursor: u64,
     /// Whether the records come from a backup and were not matched with the
     /// assignments yet. See [`Processes::reconcile`].
-    restored: bool,
+    pub(super) restored: bool,
 }
 
 /// Written by a restore, next to the instance directories.
@@ -318,9 +318,14 @@ impl Processes {
     /// A server that control wants to run can have ended for any reason after
     /// the snapshot. Control never heard of it, and to the restored network
     /// it was lost like all others.
-    pub(super) fn reconcile(&mut self, assignments: &[Work], config: &Config) -> Result<(), Error> {
+    /// Return whether the marker can go once the node has sent its reports.
+    pub(super) fn reconcile(
+        &mut self,
+        assignments: &[Work],
+        config: &Config,
+    ) -> Result<bool, Error> {
         if !self.restored {
-            return Ok(());
+            return Ok(false);
         }
         let begun = |work: &&Work| !matches!(work.phase, Phase::Assigned | Phase::Preparing);
         let started: BTreeSet<_> = assignments
@@ -356,11 +361,13 @@ impl Processes {
             let launch = launch(work, std::env::current_exe()?, config);
             monitor::lost(&directory, Status::new(&launch))?;
         }
-        if settled {
-            fs::remove_file(self.root.join(RESTORED))?;
-            File::open(&self.root)?.sync_all()?;
-            self.restored = false;
-        }
+        Ok(settled)
+    }
+
+    pub(super) fn finish_restore(&mut self) -> Result<(), Error> {
+        fs::remove_file(self.root.join(RESTORED))?;
+        File::open(&self.root)?.sync_all()?;
+        self.restored = false;
         Ok(())
     }
 
@@ -556,7 +563,7 @@ mod tests {
 
         // Without a restore both are refused, as signs of a double assignment.
         let (mut processes, lease) = Processes::open(root.path(), "control", &config)?;
-        processes.reconcile(&assignments, &config)?;
+        assert!(!processes.reconcile(&assignments, &config)?);
         assert!(matches!(processes.status(&again), Err(Error::Assignment)));
         assert!(processes.status(&started)?.is_none());
         assert!(matches!(processes.stop(&started), Err(Error::Assignment)));
@@ -578,11 +585,13 @@ mod tests {
         held.try_lock()?;
 
         let (mut processes, _lease) = Processes::open(root.path(), "control", &config)?;
-        processes.reconcile(&assignments, &config)?;
+        assert!(!processes.reconcile(&assignments, &config)?);
         assert!(marker.exists() && live.exists() && processes.retiring());
         fs::remove_dir_all(&live)?;
         drop(held);
-        processes.reconcile(&assignments, &config)?;
+        assert!(processes.reconcile(&assignments, &config)?);
+        assert!(marker.exists() && processes.retiring());
+        processes.finish_restore()?;
         assert!(!marker.exists() && !processes.retiring());
         assert!(!directory.exists());
         assert!(processes.status(&again)?.is_none());

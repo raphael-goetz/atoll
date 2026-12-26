@@ -401,8 +401,16 @@ impl Agent {
             }
         }
         self.processes.reap()?;
-        self.processes
+        let settled = self
+            .processes
             .reconcile(&snapshot.assignments, &self.config)?;
+        // A restored inventory can be expired or describe a different host.
+        // Refresh it before control decides whether to restart each lost
+        // generation. Keep the marker across a failed heartbeat or report.
+        if self.local_forwarding.is_some() && self.processes.restored && self.heartbeat_due() {
+            self.snapshot = Some(snapshot);
+            return self.heartbeat().await;
+        }
         let mut changed = self.processes.retire_absent(&snapshot.assignments)?;
         // Release confirmed exits before admitting any new starts.
         for work in snapshot
@@ -420,12 +428,11 @@ impl Agent {
             changed |= self.run_instance(work).await?;
         }
         self.processes.checkpoint(snapshot.generation)?;
+        if settled {
+            self.processes.finish_restore()?;
+        }
         self.snapshot = Some(snapshot);
-        if changed
-            || self
-                .last_sample
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
-        {
+        if changed || self.heartbeat_due() {
             self.heartbeat().await?;
         }
         // Operator reads must never stall supervision. A host without the
@@ -548,6 +555,11 @@ impl Agent {
             }
         }
         Ok(())
+    }
+
+    fn heartbeat_due(&self) -> bool {
+        self.last_sample
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
     }
 
     /// Publish current host pressure and generation-specific process samples.
