@@ -397,19 +397,8 @@ fn newer_stores_are_refused_and_dumps_round_trip() -> TestResult {
     Ok(())
 }
 
-// A migration that rewrites rows two at a time. The test can make it fail
-// after a number of batches to simulate a crash.
-static FAIL_AFTER: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
-
+// A migration that rewrites rows two at a time.
 fn batch(tx: &mut WriteTx, cursor: Option<Value>) -> atoll_store::Result<Option<Value>> {
-    let mut guard = FAIL_AFTER.lock().map_err(|_| Error::Corrupt("lock"))?;
-    if let Some(left) = guard.as_mut() {
-        if *left == 0 {
-            return Err(Error::Corrupt("simulated crash"));
-        }
-        *left -= 1;
-    }
-    drop(guard);
     let start = cursor.and_then(|c| c.as_u64()).unwrap_or(0);
     let rows = tx.scan(ROWS)?;
     let mut done = 0;
@@ -423,12 +412,12 @@ fn batch(tx: &mut WriteTx, cursor: Option<Value>) -> atoll_store::Result<Option<
     Ok((next < rows.len() as u64).then(|| json!(next)))
 }
 
-const PLAN: &[StoreMigration] = &[StoreMigration {
+const STEP: StoreMigration = StoreMigration {
     id: "fixture.mark-migrated",
     summary: "Mark every fixture row as migrated",
     reversibility: Reversibility::Rollback,
     batch,
-}];
+};
 
 fn seeded() -> Result<(tempfile::TempDir, Store), Box<dyn std::error::Error>> {
     let data = tempfile::tempdir()?;
@@ -442,40 +431,140 @@ fn seeded() -> Result<(tempfile::TempDir, Store), Box<dyn std::error::Error>> {
     Ok((data, store))
 }
 
-#[test]
-fn interrupted_migration_resumes_and_matches_a_clean_upgrade() -> TestResult {
+fn exercise_upgrade(previous: &[StoreMigration], step: StoreMigration) -> TestResult {
+    let mut plan = previous.to_vec();
+    plan.push(step);
     let (_clean_dir, clean) = seeded()?;
-    *FAIL_AFTER.lock().map_err(|_| "lock")? = None;
-    assert_eq!(clean.run_migrations(PLAN)?, ["fixture.mark-migrated"]);
-    let expected: Vec<Value> = clean
-        .read(|tx| tx.scan(ROWS))?
-        .into_iter()
-        .map(|(_, row)| row.value)
-        .collect();
+    clean.run_migrations(&plan)?;
+    let expected = clean.read(|tx| tx.scan(ROWS))?;
+    assert!(
+        expected
+            .iter()
+            .all(|(_, row)| row.value["migrated"] == true)
+    );
 
     let (dir, store) = seeded()?;
-    *FAIL_AFTER.lock().map_err(|_| "lock")? = Some(2);
-    assert!(store.run_migrations(PLAN).is_err());
-    *FAIL_AFTER.lock().map_err(|_| "lock")? = None;
-    let state = store.migration_status(PLAN)?;
-    assert!(state[0].interrupted && !state[0].done);
-    // Reopen as after a crash, then resume.
+    store.run_migrations(previous)?;
+    let before = store.read(|tx| tx.scan(ROWS))?;
+    let repo_dir = tempfile::tempdir()?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(repo_dir.path(), &key.recipient())?;
+    let backup = store.backup(&repo, &options(1_000))?;
+    assert!(repo.verify(&backup.id, Some(&key))?.problems.is_empty());
+
+    // Fail inside the third transaction, after it has rewritten its rows.
+    let mut interrupted = plan.clone();
+    interrupted[previous.len()].batch = |tx, cursor| {
+        let next = batch(tx, cursor)?;
+        if next == Some(json!(6)) {
+            return Err(Error::Corrupt("interrupted batch"));
+        }
+        Ok(next)
+    };
+    assert!(matches!(
+        store.run_migrations(&interrupted),
+        Err(Error::Corrupt("interrupted batch"))
+    ));
     drop(store);
     let store = Store::open(dir.path())?;
-    assert_eq!(store.run_migrations(PLAN)?, ["fixture.mark-migrated"]);
-    let resumed: Vec<Value> = store
-        .read(|tx| tx.scan(ROWS))?
-        .into_iter()
-        .map(|(_, row)| row.value)
-        .collect();
-    assert_eq!(resumed, expected);
-    assert!(store.migration_status(PLAN)?[0].done);
-    assert!(store.run_migrations(PLAN)?.is_empty());
-    // A binary that does not know this migration refuses the store.
+    assert!(store.migration_status(&plan)?[previous.len()].interrupted);
+    assert_eq!(store.read(|tx| tx.scan(ROWS))?[4..], before[4..]);
     assert!(matches!(
-        store.migration_status(&[]),
+        store.run_migrations(previous),
         Err(Error::UnknownMigration(_))
     ));
+    assert_eq!(store.run_migrations(&plan)?, [step.id]);
+    // Include record revisions, which would expose a batch run twice.
+    assert_eq!(store.read(|tx| tx.scan(ROWS))?, expected);
+    assert!(store.run_migrations(&plan)?.is_empty());
+    drop(store);
+
+    let old = Store::open(dir.path())?;
+    match step.reversibility {
+        Reversibility::Rollback => {
+            if !previous.is_empty() {
+                // Both migrations allow one step back, never two.
+                assert!(matches!(
+                    old.run_migrations(&[]),
+                    Err(Error::UnknownMigration(_))
+                ));
+            }
+            assert!(old.run_migrations(previous)?.is_empty());
+            assert_eq!(old.read(|tx| tx.scan(ROWS))?, expected);
+            old.write(|tx| tx.put(ROWS, "later", &json!({"i": 7}), Some(0)).map(drop))?;
+            drop(old);
+            let again = Store::open(dir.path())?;
+            assert!(again.run_migrations(&plan)?.is_empty());
+            assert_eq!(
+                again.read(|tx| tx.get(ROWS, "later"))?.map(|row| row.value),
+                Some(json!({"i": 7}))
+            );
+        }
+        Reversibility::RequiresRestore => {
+            assert!(matches!(
+                old.run_migrations(previous),
+                Err(Error::UnknownMigration(_))
+            ));
+            drop(old);
+            let target = tempfile::tempdir()?;
+            repo.restore(Some(&backup.id), &key, target.path())?;
+            let restored = Store::open(target.path())?;
+            assert!(restored.run_migrations(previous)?.is_empty());
+            assert_eq!(restored.read(|tx| tx.scan(ROWS))?, before);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rollback_to_the_original_binary_keeps_writes_across_reupgrade() -> TestResult {
+    exercise_upgrade(&[], STEP)
+}
+
+const PREVIOUS: &[StoreMigration] = &[StoreMigration {
+    id: "fixture.previous",
+    summary: "Previous release",
+    reversibility: Reversibility::Rollback,
+    batch: |_, _| Ok(None),
+}];
+
+#[test]
+fn rollback_accepts_only_the_declared_previous_plan() -> TestResult {
+    exercise_upgrade(PREVIOUS, STEP)
+}
+
+#[test]
+fn irreversible_migration_goes_back_through_the_verified_generation() -> TestResult {
+    exercise_upgrade(
+        PREVIOUS,
+        StoreMigration {
+            reversibility: Reversibility::RequiresRestore,
+            ..STEP
+        },
+    )
+}
+
+#[test]
+fn legacy_rollback_without_a_target_does_not_authorize_an_old_reader() -> TestResult {
+    let (dir, store) = seeded()?;
+    drop(store);
+    let db = redb::Database::create(dir.path().join(atoll_store::DATABASE))?;
+    let tx = db.begin_write()?;
+    tx.open_table(redb::TableDefinition::<&str, &[u8]>::new(
+        "__atoll.migrations",
+    ))?
+    .insert(
+        STEP.id,
+        br#"{"done":true,"cursor":null,"reversibility":"rollback"}"#.as_slice(),
+    )?;
+    tx.commit()?;
+    drop(db);
+    let store = Store::open(dir.path())?;
+    assert!(matches!(
+        store.run_migrations(&[]),
+        Err(Error::UnknownMigration(_))
+    ));
+    assert!(store.run_migrations(&[STEP])?.is_empty());
     Ok(())
 }
 

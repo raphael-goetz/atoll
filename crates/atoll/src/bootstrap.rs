@@ -41,7 +41,7 @@ pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
 }
 
 /// Bring an opened store up to date. Every command that opens one does this
-/// first, and it refuses a store that a newer version has migrated.
+/// first, and refuses migrations incompatible with this version.
 pub(super) fn prepare(store: Store) -> Result<Store, ApiError> {
     // Resume or run store migrations before anything reads the data.
     store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;

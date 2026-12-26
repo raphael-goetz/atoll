@@ -12,11 +12,13 @@
 //! [requires restore](Reversibility::RequiresRestore) can only be undone by
 //! restoring that backup with the previous binary.
 
+use std::collections::BTreeMap;
+
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Error, Result, Store, WriteTx};
+use crate::{Error, Result, Storage, Store, WriteTx};
 
 pub(crate) const PROGRESS: TableDefinition<&str, &[u8]> =
     TableDefinition::new("__atoll.migrations");
@@ -25,8 +27,9 @@ pub(crate) const PROGRESS: TableDefinition<&str, &[u8]> =
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reversibility {
-    /// The previous binary still reads the migrated data, so stopping the new
-    /// binary and starting the old one is enough.
+    /// The binary with exactly the preceding migration plan can still read
+    /// and write the result. Its writes must also work on re-upgrade without
+    /// rerunning this migration. Use only for a single step between releases.
     Rollback,
     /// The previous binary cannot read the migrated data. Going back means
     /// restoring the backup taken before the upgrade.
@@ -56,6 +59,57 @@ struct Progress {
     done: bool,
     cursor: Option<Value>,
     reversibility: Reversibility,
+    // Only the final batch grants compatibility. A missing declaration (an
+    // older record) grants nothing, even when the previous plan was empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rollback_to: Option<Vec<String>>,
+}
+
+fn history(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    plan: &[StoreMigration],
+) -> Result<BTreeMap<String, Progress>> {
+    let mut recorded = BTreeMap::new();
+    for row in table.iter()? {
+        let (id, bytes) = row?;
+        let progress: Progress = serde_json::from_slice(bytes.value())?;
+        if progress.done != progress.cursor.is_none() {
+            return Err(Error::Corrupt("inconsistent migration cursor"));
+        }
+        recorded.insert(id.value().to_owned(), progress);
+    }
+
+    // Only an exact, completed prefix can be a rollback target. In
+    // particular, never run new batches from a different branch on top.
+    let mut complete = true;
+    for step in plan {
+        if let Some(progress) = recorded.get(step.id) {
+            if !complete || progress.reversibility != step.reversibility {
+                return Err(Error::Corrupt("inconsistent migration history"));
+            }
+            complete = progress.done;
+        } else {
+            complete = false;
+        }
+    }
+    for (id, progress) in &recorded {
+        if plan.iter().any(|step| step.id == id) {
+            continue;
+        }
+        if !complete
+            || recorded.len() != plan.len() + 1
+            || !progress.done
+            || progress.reversibility != Reversibility::Rollback
+            || !progress.rollback_to.as_ref().is_some_and(|ids| {
+                ids.iter()
+                    .map(String::as_str)
+                    .eq(plan.iter().map(|step| step.id))
+            })
+        {
+            return Err(Error::UnknownMigration(id.clone()));
+        }
+    }
+    Ok(recorded)
 }
 
 /// State of one declared migration.
@@ -72,38 +126,29 @@ pub struct MigrationState {
 }
 
 impl Store {
-    /// Report each declared migration, refusing a store that records a
-    /// migration this binary does not declare.
+    /// Report each declared migration. Refuse an unknown migration unless
+    /// its final batch explicitly allowed this binary's complete plan.
     pub fn migration_status(&self, plan: &[StoreMigration]) -> Result<Vec<MigrationState>> {
+        for (index, step) in plan.iter().enumerate() {
+            if step.id.is_empty() || plan[..index].iter().any(|prev| prev.id == step.id) {
+                return Err(Error::Corrupt("invalid migration identifier"));
+            }
+        }
         let tx = self.db.begin_read()?;
         let recorded = match tx.open_table(PROGRESS) {
-            Ok(table) => {
-                let mut rows = Vec::new();
-                for row in table.iter()? {
-                    let (id, bytes) = row?;
-                    let progress: Progress = serde_json::from_slice(bytes.value())?;
-                    rows.push((id.value().to_owned(), progress));
-                }
-                rows
-            }
-            Err(redb::TableError::TableDoesNotExist(_)) => Vec::new(),
+            Ok(table) => history(&table, plan)?,
+            Err(redb::TableError::TableDoesNotExist(_)) => BTreeMap::new(),
             Err(error) => return Err(error.into()),
         };
-        if let Some((id, _)) = recorded
-            .iter()
-            .find(|(id, _)| !plan.iter().any(|step| step.id == id))
-        {
-            return Err(Error::UnknownMigration(id.clone()));
-        }
         Ok(plan
             .iter()
             .map(|step| {
-                let progress = recorded.iter().find(|(id, _)| id == step.id);
+                let progress = recorded.get(step.id);
                 MigrationState {
                     id: step.id.into(),
                     reversibility: step.reversibility,
-                    done: progress.is_some_and(|(_, p)| p.done),
-                    interrupted: progress.is_some_and(|(_, p)| !p.done),
+                    done: progress.is_some_and(|p| p.done),
+                    interrupted: progress.is_some_and(|p| !p.done),
                 }
             })
             .collect())
@@ -113,55 +158,39 @@ impl Store {
     /// one from its committed cursor. Returns the identifiers that ran.
     pub fn run_migrations(&self, plan: &[StoreMigration]) -> Result<Vec<&'static str>> {
         let mut ran = Vec::new();
-        for (step, state) in plan.iter().zip(self.migration_status(plan)?) {
+        for (index, state) in self.migration_status(plan)?.iter().enumerate() {
             if state.done {
                 continue;
             }
-            loop {
-                let finished = self.migration_batch(step)?;
-                if finished {
-                    break;
-                }
-            }
-            ran.push(step.id);
+            while !self.migration_batch(plan, index)? {}
+            ran.push(plan[index].id);
         }
         Ok(ran)
     }
 
-    fn migration_batch(&self, step: &StoreMigration) -> Result<bool> {
-        let mut writer = WriteTx {
-            tx: self.db.begin_write()?,
-            appended: false,
-        };
-        let cursor = {
-            let table = writer.tx.open_table(PROGRESS)?;
-            let row = table.get(step.id)?;
-            match row {
-                Some(row) => serde_json::from_slice::<Progress>(row.value())?.cursor,
-                None => None,
+    fn migration_batch(&self, plan: &[StoreMigration], index: usize) -> Result<bool> {
+        let step = &plan[index];
+        self.write(|writer| {
+            // Another caller can have committed since migration_status.
+            let previous = history(&writer.tx.open_table(PROGRESS)?, plan)?.remove(step.id);
+            if previous.as_ref().is_some_and(|p| p.done) {
+                return Ok(true);
             }
-        };
-        let next = match (step.batch)(&mut writer, cursor) {
-            Ok(next) => next,
-            Err(error) => {
-                writer.tx.abort()?;
-                return Err(error);
-            }
-        };
-        let progress = Progress {
-            done: next.is_none(),
-            cursor: next,
-            reversibility: step.reversibility,
-        };
-        let bytes = serde_json::to_vec(&progress)?;
-        writer
-            .tx
-            .open_table(PROGRESS)?
-            .insert(step.id, bytes.as_slice())?;
-        writer.tx.commit()?;
-        if writer.appended {
-            self.commits.send_replace(());
-        }
-        Ok(progress.done)
+            let cursor = (step.batch)(writer, previous.and_then(|p| p.cursor))?;
+            let done = cursor.is_none();
+            let progress = Progress {
+                done,
+                cursor,
+                reversibility: step.reversibility,
+                rollback_to: (done && step.reversibility == Reversibility::Rollback)
+                    .then(|| plan[..index].iter().map(|s| s.id.to_owned()).collect()),
+            };
+            let bytes = serde_json::to_vec(&progress)?;
+            writer
+                .tx
+                .open_table(PROGRESS)?
+                .insert(step.id, bytes.as_slice())?;
+            Ok(done)
+        })
     }
 }
