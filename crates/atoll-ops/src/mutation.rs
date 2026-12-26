@@ -78,19 +78,32 @@ pub(crate) struct VerifiedReview {
     pub(crate) grants: Vec<String>,
 }
 
-/// Correlate refusals with calls for the same player without recording the
-/// reference itself. Invalid references and self requests have no target.
+/// Correlate requests for the same player without recording the reference
+/// itself. A lookup by name or UUID uses its authorized result instead.
 pub(super) fn player_target(name: &str, input: &Value) -> Option<String> {
-    let subject = match name {
-        "observe.start" => input.get("target")?,
-        crate::privacy::EXPORT_JOB | crate::privacy::ERASE_JOB => input,
+    let reference = match name {
+        "observe.start" => input.get("target")?.get("reference")?,
+        "player.resolve"
+        | "player.history"
+        | "player.sessions"
+        | crate::privacy::EXPORT_JOB
+        | crate::privacy::ERASE_JOB => input.get("reference")?,
         _ => return None,
     };
-    let player = subject
-        .get("reference")?
-        .as_str()?
-        .parse::<PlayerRef>()
-        .ok()?;
+    reference_target(reference)
+}
+
+pub(super) fn resolved_target(name: &str, output: &Value) -> Option<String> {
+    let reference = match name {
+        "player.lookup" => output,
+        "player.resolve" => output.get("reference")?,
+        _ => return None,
+    };
+    reference_target(reference)
+}
+
+fn reference_target(value: &Value) -> Option<String> {
+    let player = value.as_str()?.parse::<PlayerRef>().ok()?;
     Some(resource_target(&[player.to_string()]))
 }
 

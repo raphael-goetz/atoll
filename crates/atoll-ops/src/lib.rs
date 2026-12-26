@@ -577,7 +577,7 @@ impl Registry {
                 .audit_access(
                     ctx,
                     &entry.descriptor,
-                    target,
+                    target.or_else(|| mutation::resolved_target(name, result.as_ref().ok()?)),
                     result.as_ref().err().map(|e| e.code),
                     plan,
                     grants,

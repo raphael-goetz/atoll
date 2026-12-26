@@ -330,8 +330,34 @@ async fn names_can_move_between_profiles_but_references_cannot() {
         .await
         .unwrap();
     let rows = audit["items"].as_array().unwrap();
-    assert!(rows.iter().any(|row| row["outcome"] == "success"));
-    assert!(rows.iter().any(|row| row["outcome"] == "denied"));
+    let digest = |reference: PlayerRef| atoll_ops::audit::resource_target(&[reference.to_string()]);
+    for (outcome, player) in [
+        ("success", reference),
+        ("success", reused.reference),
+        ("success", separate.reference),
+        ("denied", reference),
+    ] {
+        let expected = digest(player);
+        assert!(
+            rows.iter()
+                .any(|row| row["outcome"] == outcome && row["target"] == expected)
+        );
+    }
+    for operation in ["player.lookup", "player.history", "player.sessions"] {
+        let audit = f
+            .query(&global, "audit.query", json!({"operation":operation}))
+            .await
+            .unwrap();
+        let expected = digest(reference);
+        assert!(
+            audit["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["target"] == expected && row["outcome"] == "success")
+        );
+        assert!(!audit.to_string().contains(&reference.to_string()));
+    }
     let encoded = audit.to_string();
     for marker in [
         original.player.to_string(),
