@@ -1,0 +1,640 @@
+//! Deterministic input and presentation for the tick-by-tick test. The
+//! separate server run checks vanilla physics, reach, equipment and terrain.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, PoisonError, RwLock},
+};
+
+use atoll_game_host::{
+    Effect, GameMatch, MatchInput, PlayerAction as Action, Presentation as Cue, WorldView,
+};
+use atoll_ops::games::{Act, MomentKind};
+use uuid::Uuid;
+
+use super::{Bot, Fault};
+
+// The virtual world starts empty, like the space the bots walk through. Keep
+// writes visible to later block and movement queries without growing forever.
+const MAX_BLOCKS: usize = 65_536;
+
+#[derive(Default)]
+struct Blocks(RwLock<BTreeMap<[i32; 3], u16>>);
+
+impl WorldView for Blocks {
+    fn state(&self, name: &str) -> Option<u16> {
+        atoll_pumpkin::game_block_state(name)
+    }
+
+    fn block(&self, pos: [i32; 3]) -> Option<(u16, bool)> {
+        let map = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let id = map.get(&pos).copied().unwrap_or(0);
+        Some((id, atoll_pumpkin::game_passable(id)))
+    }
+}
+
+impl Blocks {
+    fn set(&self, pos: [i32; 3], state: u16) -> Result<(), Fault> {
+        let mut map = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        if state == 0 {
+            map.remove(&pos);
+        } else if map.len() >= MAX_BLOCKS && !map.contains_key(&pos) {
+            return Err(Fault {
+                detail: "the game changed too many blocks in the simulation".into(),
+                limit: Some(format!("blocks: {MAX_BLOCKS}")),
+            });
+        } else {
+            map.insert(pos, state);
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Body {
+    pub(super) look: [f64; 3],
+    health: f32,
+    maximum: f32,
+    side: u8,
+    down: bool,
+    watching: bool,
+    held: bool,
+    selected: u8,
+    cooldowns: BTreeMap<String, u64>,
+}
+
+impl Default for Body {
+    fn default() -> Self {
+        Self {
+            look: [0.0, 0.0, 1.0],
+            health: 20.0,
+            maximum: 20.0,
+            side: 0,
+            down: false,
+            watching: false,
+            held: false,
+            selected: 0,
+            cooldowns: BTreeMap::new(),
+        }
+    }
+}
+
+impl Bot {
+    pub(super) fn snapshot(&self, game: &mut GameMatch) {
+        game.set_position(self.uuid, self.at);
+        let body = &self.body;
+        game.set_condition(self.uuid, body.look, body.health, body.maximum);
+    }
+
+    pub(super) fn held(&self) -> bool {
+        self.body.held || self.body.down
+    }
+
+    fn active(&self) -> bool {
+        !self.body.watching && !self.body.down
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Arena {
+    blocks: Arc<Blocks>,
+    denied: [[bool; 16]; 16],
+    intercept: bool,
+}
+
+impl Arena {
+    pub(super) fn attach(&self, game: &mut GameMatch) {
+        game.set_world(self.blocks.clone());
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        bots: &mut [Bot],
+        tick: u64,
+        effect: &Effect,
+    ) -> Result<(), Fault> {
+        match effect {
+            Effect::SetBlock { pos, state } => self.blocks.set(*pos, *state)?,
+            Effect::Present(cue) => present(bots, cue),
+            Effect::Player(action) => self.update(bots, tick, action),
+            Effect::Clear(only) => {
+                for bot in bots {
+                    if only.is_none_or(|id| id == bot.uuid) {
+                        bot.body = Body::default();
+                    }
+                }
+                if only.is_none() {
+                    self.denied = [[false; 16]; 16];
+                    self.intercept = false;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, bots: &mut [Bot], tick: u64, action: &Action) {
+        match *action {
+            Action::Allow { from, to, damage } => {
+                self.denied[usize::from(from)][usize::from(to)] = !damage;
+            }
+            Action::Intercept { enabled } => self.intercept = enabled,
+            _ => {}
+        }
+        for bot in bots {
+            let body = &mut bot.body;
+            match *action {
+                Action::Side { player, team } if player == bot.uuid => body.side = team,
+                Action::Watch { player, enabled } if player == bot.uuid => {
+                    body.watching = enabled;
+                    body.down = false;
+                }
+                Action::Revive { player, at } if player == bot.uuid => {
+                    body.watching = false;
+                    body.down = false;
+                    body.health = body.maximum;
+                    bot.at = at;
+                    bot.goal = None;
+                }
+                Action::Hold { player, still } if player == bot.uuid => body.held = still,
+                Action::Health {
+                    player,
+                    current,
+                    maximum,
+                } if player == bot.uuid => {
+                    body.health = current;
+                    body.maximum = maximum;
+                }
+                Action::Heal { player, amount } if player == bot.uuid => {
+                    body.health = (body.health + amount).min(body.maximum);
+                }
+                Action::Push { player, velocity }
+                    if player == bot.uuid && !body.held && !body.down =>
+                {
+                    for (axis, by) in bot.at.iter_mut().zip(velocity) {
+                        *axis += by;
+                    }
+                }
+                Action::Cooldown {
+                    player,
+                    ref item,
+                    ticks,
+                } if player == bot.uuid => {
+                    body.cooldowns.retain(|_, until| *until > tick);
+                    if ticks == 0 {
+                        body.cooldowns.remove(item);
+                    } else {
+                        body.cooldowns.insert(item.clone(), tick + u64::from(ticks));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The script selects a hand, never an item identity or a damage value.
+    /// The server run checks the same attempts against the live inventory.
+    pub(super) fn inputs(
+        &self,
+        game: &GameMatch,
+        bots: &mut [Bot],
+        act: &Act,
+        settings: &BTreeMap<String, String>,
+        tick: u64,
+    ) -> Vec<MatchInput> {
+        let mut inputs = Vec::new();
+        if let Act::Hit { target } = act {
+            if let Some(index) = usize::from(*target).checked_sub(1) {
+                self.hits(bots, index, &mut inputs);
+            }
+            return inputs;
+        }
+        for bot in bots.iter_mut().filter(|b| b.chosen && b.active()) {
+            let player = bot.uuid;
+            let slot = match act {
+                Act::UseItem { slot } => {
+                    if *slot != 40 {
+                        bot.body.selected = *slot;
+                    }
+                    *slot
+                }
+                Act::UseBlock { at } => {
+                    let Some(pos) = at.block(settings) else {
+                        continue;
+                    };
+                    inputs.push(MatchInput::BlockUsed { player, pos });
+                    bot.body.selected
+                }
+                _ => continue,
+            };
+            let Some(stack) = game
+                .loadout(player)
+                .and_then(|kit| kit.slots.iter().find(|it| it.slot == slot))
+            else {
+                continue;
+            };
+            if bot
+                .body
+                .cooldowns
+                .get(&stack.item)
+                .is_none_or(|until| tick >= *until)
+            {
+                inputs.push(MatchInput::ItemUsed {
+                    player,
+                    item: stack.item.clone(),
+                    slot,
+                });
+            }
+        }
+        inputs
+    }
+
+    /// Each scripted hit deals one point. The real server calculates damage
+    /// from the weapon, attack timing, armour and active effects.
+    fn hits(&self, bots: &mut [Bot], index: usize, inputs: &mut Vec<MatchInput>) {
+        let Some((before, after)) = bots.split_at_mut_checked(index) else {
+            return;
+        };
+        let Some((victim, rest)) = after.split_first_mut().filter(|(bot, _)| bot.active()) else {
+            return;
+        };
+        let player = victim.uuid;
+        let side = usize::from(victim.body.side);
+        for bot in before.iter().chain(rest.iter()) {
+            if !bot.chosen || !bot.active() || self.denied[usize::from(bot.body.side)][side] {
+                continue;
+            }
+            let attacker = Some(bot.uuid);
+            inputs.push(MatchInput::Hit {
+                player,
+                attacker,
+                damage: 1.0,
+            });
+            let body = &mut victim.body;
+            body.health -= 1.0;
+            if body.health <= 0.0 {
+                body.down = self.intercept;
+                body.health = if self.intercept { 1.0 } else { body.maximum };
+                inputs.push(MatchInput::Down { player, attacker });
+                break;
+            }
+        }
+    }
+}
+
+/// Preserve who received a cue. A bot can wait for screen text or a sound
+/// name, but only if it was one of that cue's recipients.
+fn present(bots: &mut [Bot], cue: &Cue) {
+    let mut tell = |viewer: Option<Uuid>, text: &str| {
+        for bot in &mut *bots {
+            if viewer.is_none_or(|id| id == bot.uuid) {
+                bot.ears.push(text);
+            }
+        }
+    };
+    match cue {
+        Cue::Play { viewer, name, .. } => tell(*viewer, name),
+        Cue::Title {
+            viewer,
+            card: Some(card),
+        } => {
+            tell(*viewer, &card.subtitle);
+            tell(*viewer, &card.text);
+        }
+        Cue::ActionBar { viewer, text } => tell(*viewer, text),
+        Cue::BossBar {
+            viewer,
+            value: Some(bar),
+            ..
+        } => tell(*viewer, &bar.text),
+        _ => {}
+    }
+}
+
+fn who(bots: &[Bot], id: Uuid) -> &str {
+    bots.iter()
+        .find(|bot| bot.uuid == id)
+        .map_or("somebody", |bot| bot.name.as_str())
+}
+
+pub(super) fn describe_cue(bots: &[Bot], cue: &Cue) -> (MomentKind, String) {
+    use MomentKind::{Particles, Rules, Screen, Sound};
+    let to = |id: &Option<Uuid>| id.map_or("all", |id| who(bots, id));
+    match cue {
+        Cue::Play {
+            viewer,
+            name,
+            channel,
+            ..
+        } => (
+            Sound,
+            format!("sound to {}: {name} ({channel:?})", to(viewer)),
+        ),
+        Cue::Stop {
+            viewer,
+            name,
+            channel,
+        } => (
+            Sound,
+            format!(
+                "stop {} for {} ({channel:?})",
+                name.as_deref().unwrap_or("all sounds"),
+                to(viewer)
+            ),
+        ),
+        Cue::Title { viewer, card } => (
+            Screen,
+            match card {
+                Some(card) => format!("title to {}: {} / {}", to(viewer), card.text, card.subtitle),
+                None => format!("clear the title for {}", to(viewer)),
+            },
+        ),
+        Cue::ActionBar { viewer, text } => {
+            (Screen, format!("action bar to {}: {text}", to(viewer)))
+        }
+        Cue::BossBar {
+            viewer,
+            slot,
+            value,
+        } => (
+            Screen,
+            match value {
+                Some(bar) => format!(
+                    "bar {slot} to {}: {} ({:.0}%, {:?})",
+                    to(viewer),
+                    bar.text,
+                    bar.progress * 100.0,
+                    bar.color
+                ),
+                None => format!("remove bar {slot} for {}", to(viewer)),
+            },
+        ),
+        Cue::Dust {
+            viewer,
+            start,
+            end,
+            count,
+            color,
+            ..
+        } => {
+            let line = end.map_or_else(String::new, |to| format!(" to {to:?}"));
+            (
+                Particles,
+                format!(
+                    "{count} dust particles #{color:06x} for {} at {start:?}{line}",
+                    to(viewer)
+                ),
+            )
+        }
+        Cue::Restrict(limits) => {
+            let names: Vec<_> = [
+                (limits.no_hunger, "hunger"),
+                (limits.no_healing, "natural healing"),
+                (limits.no_drops, "drops"),
+                (limits.no_breaking, "breaking"),
+                (limits.no_placing, "placing"),
+            ]
+            .into_iter()
+            .filter_map(|(off, name)| off.then_some(name))
+            .collect();
+            (
+                Rules,
+                if names.is_empty() {
+                    "standard match rules".into()
+                } else {
+                    format!("disabled {}", names.join(", "))
+                },
+            )
+        }
+        Cue::Sky { time, climate } => (Rules, format!("time {time}, weather {climate:?}")),
+        Cue::Lightning { at } => (Rules, format!("lightning at {at:?}")),
+    }
+}
+
+pub(super) fn describe_action(bots: &[Bot], action: &Action) -> (MomentKind, String) {
+    let name = |id| who(bots, id);
+    let change = |on| if on { "on" } else { "off" };
+    let text = match *action {
+        Action::Effect {
+            player,
+            kind,
+            ticks,
+            level,
+        } => format!(
+            "{} gets {kind:?} level {level} for {ticks} ticks",
+            name(player)
+        ),
+        Action::Health {
+            player,
+            current,
+            maximum,
+        } => format!("{} has {current}/{maximum} health", name(player)),
+        Action::Heal { player, amount } => format!("{} heals {amount} points", name(player)),
+        Action::Push { player, velocity } => format!("push {} by {velocity:?}", name(player)),
+        Action::Hold { player, still } => format!("hold {} {}", name(player), change(still)),
+        Action::Hide {
+            player,
+            viewer,
+            hidden,
+        } => format!(
+            "{} hidden from {} {}",
+            name(player),
+            viewer.map_or("all", name),
+            change(hidden)
+        ),
+        Action::Glow {
+            player,
+            viewer,
+            glowing,
+        } => format!(
+            "{} glow for {} {}",
+            name(player),
+            name(viewer),
+            change(glowing)
+        ),
+        Action::Side { player, team } => format!("{} joins side {team}", name(player)),
+        Action::Allow { from, to, damage } => {
+            format!("damage from side {from} to {to} {}", change(damage))
+        }
+        Action::Intercept { enabled } => format!("intercept lethal hits {}", change(enabled)),
+        Action::Watch { player, enabled } => {
+            format!("{} watching {}", name(player), change(enabled))
+        }
+        Action::Revive { player, at } => format!("revive {} at {at:?}", name(player)),
+        Action::Lock {
+            player,
+            slot,
+            locked,
+        } => format!("{} slot {slot} lock {}", name(player), change(locked)),
+        Action::Cooldown {
+            player,
+            ref item,
+            ticks,
+        } => format!("{} sees a {ticks} tick cooldown on {item}", name(player)),
+    };
+    (MomentKind::Player, text)
+}
+
+pub(super) fn describe_input(bots: &[Bot], input: &MatchInput) -> String {
+    let name = |id| who(bots, id);
+    match *input {
+        MatchInput::ItemUsed {
+            player,
+            ref item,
+            slot,
+        } => format!("{} uses {item} from slot {slot}", name(player)),
+        MatchInput::BlockUsed { player, pos } => {
+            format!("{} uses the block at {pos:?}", name(player))
+        }
+        MatchInput::Hit {
+            player,
+            attacker,
+            damage,
+        } => format!(
+            "{} hits {} for {damage}",
+            attacker.map_or("world", name),
+            name(player)
+        ),
+        MatchInput::Down { player, attacker } => format!(
+            "{} downed by {}",
+            name(player),
+            attacker.map_or("world", name)
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_game_host::play::TitleCard;
+
+    #[test]
+    fn only_a_chosen_active_opponent_can_down_the_target() {
+        let mut bots = [Bot::new(0), Bot::new(1), Bot::new(2)];
+        let player = bots[0].uuid;
+        let attacker = bots[1].uuid;
+        let watcher = bots[2].uuid;
+        let mut arena = Arena::default();
+        for bot in &mut bots {
+            bot.chosen = true;
+        }
+        let mut inputs = Vec::new();
+        arena.update(
+            &mut bots,
+            0,
+            &Action::Health {
+                player,
+                current: 1.0,
+                maximum: 10.0,
+            },
+        );
+        arena.update(
+            &mut bots,
+            0,
+            &Action::Side {
+                player: attacker,
+                team: 1,
+            },
+        );
+        arena.update(
+            &mut bots,
+            0,
+            &Action::Watch {
+                player: watcher,
+                enabled: true,
+            },
+        );
+        arena.update(
+            &mut bots,
+            0,
+            &Action::Allow {
+                from: 1,
+                to: 0,
+                damage: false,
+            },
+        );
+        arena.update(&mut bots, 0, &Action::Intercept { enabled: true });
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert!(inputs.is_empty());
+        arena.update(
+            &mut bots,
+            1,
+            &Action::Allow {
+                from: 1,
+                to: 0,
+                damage: true,
+            },
+        );
+        arena.hits(&mut bots, 0, &mut inputs);
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert_eq!(
+            inputs,
+            [
+                MatchInput::Hit {
+                    player,
+                    attacker: Some(attacker),
+                    damage: 1.0
+                },
+                MatchInput::Down {
+                    player,
+                    attacker: Some(attacker)
+                },
+            ]
+        );
+        assert!(!bots[0].active());
+        arena.update(
+            &mut bots,
+            2,
+            &Action::Revive {
+                player,
+                at: [3.0, 64.0, 2.0],
+            },
+        );
+        assert!(bots[0].active());
+        assert_eq!(bots[0].body.health, 10.0);
+        assert_eq!(bots[0].at, [3.0, 64.0, 2.0]);
+    }
+
+    #[test]
+    fn a_private_title_only_advances_its_own_bot() {
+        let mut bots = [Bot::new(0), Bot::new(1)];
+        let cue = Cue::Title {
+            viewer: Some(bots[1].uuid),
+            card: Some(TitleCard {
+                text: "Ready".into(),
+                subtitle: "Use the wand".into(),
+                fade_in: 3,
+                stay: 60,
+                fade_out: 3,
+            }),
+        };
+        present(&mut bots, &cue);
+        assert!(!bots[0].ears.told("Ready"));
+        assert!(bots[1].ears.hear("Ready"));
+        assert!(bots[1].ears.told("Use the wand"));
+        assert_eq!(
+            describe_cue(&bots, &cue),
+            (
+                MomentKind::Screen,
+                "title to Bot2: Ready / Use the wand".into()
+            )
+        );
+    }
+
+    #[test]
+    fn virtual_block_queries_read_only_their_own_rounds_writes() {
+        let world = Blocks::default();
+        let other = Blocks::default();
+        let stone = world.state("minecraft:stone").unwrap();
+        let pos = [-1, 65, 2];
+        world.set(pos, stone).unwrap();
+        assert_eq!(world.block(pos), Some((stone, false)));
+        assert_eq!(other.block(pos), Some((0, true)));
+        world.set(pos, 0).unwrap();
+        assert_eq!(world.block(pos), Some((0, true)));
+        assert!(
+            world
+                .state("minecraft:candle[candles=3,lit=true]")
+                .is_some()
+        );
+    }
+}

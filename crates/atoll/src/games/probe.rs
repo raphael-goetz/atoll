@@ -23,6 +23,7 @@ use atoll_pumpkin::{Distro, Engine, EngineConfig, MatchTemplate, RunningEngine};
 use atoll_server::games::MatchGames;
 use atoll_testkit::{Bot, BotError, BotEvent, BotOptions};
 use atoll_types::InstanceId;
+use atoll_wire::{effects::Effect, hud::HudPacket, items::ItemPacket, sounds::SoundPacket};
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::broadcast::error::RecvError,
@@ -354,22 +355,32 @@ async fn host_round(
     let driver = games.spawn(server.commands());
     let log = Log::new();
     let mut players = Vec::new();
+    let status = || games.status(id).unwrap_or(MatchStatus::Running);
     for index in 0..usize::from(scenario.players) {
         let name = simulation::name(index);
         server.place_player(simulation::offline_uuid(&name), id)?;
-        let bot = Bot::connect(server.local_addr(), BotOptions::named(name.clone()))
+        let options = BotOptions {
+            observe_effects: true,
+            observe_sounds: true,
+            ..BotOptions::named(name.clone())
+        };
+        let bot = Bot::connect(server.local_addr(), options)
             .await
             .context("connecting a bot")?;
-        players.push(Player::new(bot, name, index == 0, log.clone()));
-    }
-    // The game learns about its players at the next tick.
-    let status = || games.status(id).unwrap_or(MatchStatus::Running);
-    let joined = Instant::now() + Duration::from_secs(10);
-    while games.with(id, |game| game.players().len()) < Some(players.len())
-        && status() == MatchStatus::Running
-        && Instant::now() < joined
-    {
-        sleep(POLL).await;
+        players.push(Player::new(bot, name, log.clone()));
+        // Join in script order even on a slow server. A game can give the
+        // first player a special role, and hit targets use this same order.
+        let joined = Instant::now() + Duration::from_secs(10);
+        while games.with(id, |game| game.players().len()) < Some(players.len())
+            && status() == MatchStatus::Running
+        {
+            if Instant::now() >= joined {
+                driver.abort();
+                block_in_place(|| games.detach(id));
+                bail!("a bot did not join the match in time");
+            }
+            sleep(POLL).await;
+        }
     }
     say(&Line::Progress(50))?;
     log.note(MomentKind::Transition, "round started");
@@ -477,31 +488,74 @@ impl Drop for Player {
     }
 }
 
+/// Text that scripts can wait for and the corresponding on-screen or sound cue.
+fn notice(event: &BotEvent) -> Option<(MomentKind, &'static str, &str)> {
+    match event {
+        BotEvent::SystemMessage(text) => Some((MomentKind::Message, "message", text)),
+        BotEvent::Heard(SoundPacket::Play { name, .. }) => Some((MomentKind::Sound, "sound", name)),
+        BotEvent::Hud(packet) => {
+            let (kind, text) = match packet {
+                HudPacket::Title(text) => ("title", text),
+                HudPacket::Subtitle(text) => ("subtitle", text),
+                HudPacket::ActionBar(text) => ("action bar", text),
+                HudPacket::BossAdded { title, .. } | HudPacket::BossTitle { title, .. } => {
+                    ("boss bar", title)
+                }
+                _ => return None,
+            };
+            Some((MomentKind::Screen, kind, text))
+        }
+        _ => None,
+    }
+}
+
 impl Player {
-    /// Listen to everything a bot is told. Only the first bot writes to the
-    /// timeline, or every message to all would be there once per bot.
-    fn new(mut bot: Bot, name: String, writes: bool, log: Log) -> Self {
+    /// Keep a private stream per bot. A title visible only to the second bot
+    /// must neither disappear from the report nor unblock the first one.
+    fn new(mut bot: Bot, name: String, log: Log) -> Self {
         let ears = Arc::new(Mutex::new(Ears::default()));
         let (heard, mut events) = (ears.clone(), bot.events().resubscribe());
         let listener = tokio::spawn(async move {
             loop {
                 match events.recv().await {
-                    Ok(BotEvent::SystemMessage(text)) => {
-                        if writes {
-                            log.note(MomentKind::Message, &format!("to {name}: {text}"));
-                        }
-                        heard
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .push(&text);
+                    Ok(BotEvent::Heard(SoundPacket::Stop { name: sound, .. })) => log.note(
+                        MomentKind::Sound,
+                        &format!("{name} stops {}", sound.as_deref().unwrap_or("all sounds")),
+                    ),
+                    Ok(BotEvent::Hud(HudPacket::ClearTitles)) => {
+                        log.note(MomentKind::Screen, &format!("{name} clears the title"))
                     }
+                    Ok(BotEvent::Hud(HudPacket::BossRemoved(_))) => {
+                        log.note(MomentKind::Screen, &format!("{name} loses a boss bar"))
+                    }
+                    Ok(BotEvent::Effect(Effect::Particles { kind, count })) => log.note(
+                        MomentKind::Particles,
+                        &format!("{name} sees {count} {kind} particles"),
+                    ),
+                    Ok(BotEvent::Item(ItemPacket::Cooldown { group, ticks })) => log.note(
+                        MomentKind::Kit,
+                        &format!("{name} sees a {ticks} tick cooldown on {group}"),
+                    ),
+                    Ok(BotEvent::GameMode(mode)) => log.note(
+                        MomentKind::Player,
+                        &format!("{name} enters game mode {mode}"),
+                    ),
                     Ok(BotEvent::Disconnect { reason }) => {
                         log.note(
                             MomentKind::Transition,
                             &format!("{name} was disconnected: {reason}"),
                         );
                     }
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Ok(event) => {
+                        if let Some((kind, label, text)) = notice(&event) {
+                            log.note(kind, &format!("{label} to {name}: {text}"));
+                            heard
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push(text);
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => break,
                 }
             }
@@ -518,7 +572,13 @@ impl Player {
         ears.told(text)
     }
 
-    async fn act(&mut self, act: &Act, manifest: &GuestManifest) -> Result<(), BotError> {
+    async fn act(
+        &mut self,
+        act: &Act,
+        manifest: &GuestManifest,
+        sequence: i32,
+        target: Option<i32>,
+    ) -> Result<(), BotError> {
         match act {
             Act::Walk { to } => {
                 let Some([x, y, z]) = to.position(&manifest.settings) else {
@@ -549,6 +609,24 @@ impl Player {
                 sleep(Duration::from_millis(u64::from(*ticks) * 50)).await;
                 Ok(())
             }
+            Act::UseItem { slot } => {
+                let offhand = *slot == 40;
+                if !offhand {
+                    self.bot.select_hotbar(i16::from(*slot)).await?;
+                }
+                self.bot.use_item(i32::from(offhand), sequence).await
+            }
+            Act::UseBlock { at } => {
+                let pos = at
+                    .block(&manifest.settings)
+                    .ok_or(atoll_wire::WireError::Invalid("invalid block target"))?;
+                self.bot.use_item_on(pos, sequence).await
+            }
+            Act::Hit { .. } => {
+                let entity =
+                    target.ok_or(atoll_wire::WireError::Invalid("invalid player target"))?;
+                self.bot.attack(entity).await
+            }
         }
     }
 }
@@ -562,16 +640,32 @@ async fn play(
 ) -> Result<(), Fault> {
     let shared = Arc::new(manifest.clone());
     for (index, step) in scenario.steps.iter().enumerate() {
+        let target = match step.act {
+            Act::Hit { target } => usize::from(target)
+                .checked_sub(1)
+                .and_then(|i| players.get(i))
+                .map(|p| p.bot.entity_id()),
+            _ => None,
+        };
+        // A validated script has at most 256 steps. A new sequence for each
+        // use keeps vanilla block acknowledgements in order.
+        let sequence = i32::try_from(index + 1).unwrap_or(i32::MAX);
         let mut acting = JoinSet::new();
         let mut idle = Vec::new();
         for (place, mut player) in std::mem::take(players).into_iter().enumerate() {
-            if step.told.as_ref().is_some_and(|text| !player.told(text)) {
+            if target == Some(player.bot.entity_id())
+                || step.told.as_ref().is_some_and(|text| !player.told(text))
+            {
                 idle.push((place, player));
                 continue;
             }
             let (act, manifest) = (step.act.clone(), shared.clone());
             acting.spawn(async move {
-                let done = tokio::time::timeout_at(deadline, player.act(&act, &manifest)).await;
+                let done = tokio::time::timeout_at(
+                    deadline,
+                    player.act(&act, &manifest, sequence, target),
+                )
+                .await;
                 (place, player, done)
             });
         }

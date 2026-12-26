@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::template::Issue;
 
 /// Version of the checks in a report. A report of another version is no evidence.
-pub const SUITE_VERSION: &str = "game-suite-v1";
+pub const SUITE_VERSION: &str = "game-suite-v2";
 /// Most entries of a report's timeline.
 pub const TIMELINE: usize = 240;
 /// Longest text in a timeline or a level, in characters.
@@ -65,7 +65,15 @@ impl Place {
             ],
             _ => return None,
         };
-        Some(std::array::from_fn(|i| at[i] + self.offset[i]))
+        let point = std::array::from_fn(|i| at[i] + self.offset[i]);
+        point.iter().all(|v| v.is_finite()).then_some(point)
+    }
+
+    /// The block containing this point, if inside the match world.
+    pub fn block(&self, settings: &BTreeMap<String, String>) -> Option<[i32; 3]> {
+        let [x, y, z] = self.position(settings)?.map(f64::floor);
+        (x.abs() <= 29_999_984.0 && z.abs() <= 29_999_984.0 && (-64.0..320.0).contains(&y))
+            .then_some([x as i32, y as i32, z as i32])
     }
 }
 
@@ -78,8 +86,8 @@ pub enum Act {
         /// Destination.
         to: Place,
     },
-    /// Wait for a message that contains this text and came after the last one
-    /// waited for.
+    /// Wait for a message, screen text or sound name containing this text
+    /// that came after the last one waited for.
     Hear {
         /// Part of the message.
         text: String,
@@ -89,14 +97,30 @@ pub enum Act {
         /// Ticks, 20 per second.
         ticks: u32,
     },
+    /// Use the item in this slot without a block target.
+    UseItem {
+        /// Hotbar slot 0 to 8, or 40 for the off hand.
+        slot: u8,
+    },
+    /// Use the block containing a point from the settings.
+    UseBlock {
+        /// Block under the crosshair.
+        at: Place,
+    },
+    /// Attack another bot once. The target never attacks itself.
+    Hit {
+        /// Bot number, from 1 to the number of bots in this scenario.
+        #[schemars(range(min = 1, max = 8))]
+        target: u8,
+    },
 }
 
 /// One step of a scenario. The next step starts when all chosen bots are done.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
-    /// Only the bots that were sent a message with this text, for example
-    /// their team. Every bot if absent.
+    /// Only bots that received this text in a message, on screen or in a
+    /// sound name, for example their team. Every bot if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<String>,
     /// What they do.
@@ -179,6 +203,26 @@ impl Scenario {
                             "wait 1 to 12000 ticks",
                         ));
                     }
+                    Act::UseItem { slot } if !matches!(slot, 0..=8 | 40) => {
+                        issues.push(Issue::new(
+                            format!("{path}/act/slot"),
+                            "use hotbar slot 0 to 8 or off hand 40",
+                        ));
+                    }
+                    Act::UseBlock { at } if at.block(settings).is_none() => {
+                        issues.push(Issue::new(
+                            format!("{path}/act/at/setting"),
+                            "name a point or box inside the match world",
+                        ));
+                    }
+                    Act::Hit { target }
+                        if self.players < 2 || !(1..=self.players).contains(target) =>
+                    {
+                        issues.push(Issue::new(
+                            format!("{path}/act/target"),
+                            "use at least two bots and name a bot number starting at 1",
+                        ));
+                    }
                     _ => {}
                 }
             }
@@ -221,6 +265,18 @@ pub enum MomentKind {
     Block,
     /// An NPC or hologram was shown or removed.
     Figure,
+    /// A sound started or stopped.
+    Sound,
+    /// A title, action bar or boss bar changed.
+    Screen,
+    /// A viewer saw particles.
+    Particles,
+    /// A player's condition, kit controls, side or visibility changed.
+    Player,
+    /// The match rules or environment changed.
+    Rules,
+    /// The game received an item, block or combat event.
+    Input,
 }
 
 /// One transition or effect of a run.
@@ -318,6 +374,42 @@ impl Finding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactions_validate_hands_blocks_and_target_membership() {
+        let settings = BTreeMap::from([("gate".to_owned(), "-0.1 64 1.8".to_owned())]);
+        let mut suite: Scenario = serde_json::from_value(serde_json::json!({
+            "players": 2,
+            "steps": [
+                {"act": {"do": "use_item", "slot": 8}},
+                {"act": {"do": "use_item", "slot": 40}},
+                {"act": {"do": "use_block", "at": {"setting": "gate"}}},
+                {"act": {"do": "hit", "target": 2}}
+            ],
+            "expect": {"end": "winner"}
+        }))
+        .unwrap();
+        assert!(suite.check(&settings).is_ok());
+        let Act::UseBlock { at } = &mut suite.steps[2].act else {
+            panic!("expected use_block");
+        };
+        assert_eq!(at.block(&settings), Some([-1, 64, 1]));
+        at.offset[1] = 256.0;
+        suite.steps[0].act = Act::UseItem { slot: 9 };
+        suite.steps[1].act = Act::UseItem { slot: 41 };
+        suite.steps[3].act = Act::Hit { target: 3 };
+        let issues = suite.check(&settings).unwrap_err();
+        let paths: Vec<_> = issues.iter().map(|issue| issue.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "/scenario/steps/0/act/slot",
+                "/scenario/steps/1/act/slot",
+                "/scenario/steps/2/act/at/setting",
+                "/scenario/steps/3/act/target",
+            ]
+        );
+    }
 
     #[test]
     fn steps_read_like_a_script_and_name_their_place() {

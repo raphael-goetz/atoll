@@ -1,10 +1,13 @@
 //! A round without a server: the bots walk through empty space, tick by tick,
 //! so equal input gives equal effects.
 
+mod interaction;
+
 use std::collections::BTreeMap;
 
 use atoll_game_host::{Effect, EndReason, GameHost, GameMatch, MatchError, MatchStatus};
 use atoll_ops::games::{Act, Moment, MomentKind, Part, Scenario, Step, clip};
+use interaction::{Arena, Body, describe_action, describe_cue, describe_input};
 use uuid::Uuid;
 
 /// Longest simulated round.
@@ -90,6 +93,7 @@ struct Bot {
     uuid: Uuid,
     name: String,
     at: [f64; 3],
+    body: Body,
     ears: Ears,
     chosen: bool,
     /// Where it walks to.
@@ -106,7 +110,7 @@ struct Script<'a> {
     left: u32,
 }
 
-impl Script<'_> {
+impl<'a> Script<'a> {
     /// Whether the bots only have to hear something next.
     fn listens(&self) -> bool {
         let next = self.steps.get(self.at);
@@ -114,7 +118,7 @@ impl Script<'_> {
     }
 
     /// Go on for one tick.
-    fn advance(&mut self, bots: &mut [Bot]) {
+    fn advance(&mut self, bots: &mut [Bot], active: bool) -> Option<&'a Act> {
         while let Some(step) = self.steps.get(self.at) {
             if !self.begun {
                 self.begun = true;
@@ -129,10 +133,8 @@ impl Script<'_> {
                     self.left = ticks;
                 }
             }
-            let mut walked = false;
             let done = match &step.act {
                 Act::Walk { .. } => {
-                    walked = true;
                     for bot in &mut *bots {
                         bot.walk();
                     }
@@ -150,24 +152,53 @@ impl Script<'_> {
                     self.left = self.left.saturating_sub(1);
                     self.left == 0
                 }
+                Act::UseItem { .. } | Act::UseBlock { .. } | Act::Hit { .. } => {
+                    if !active {
+                        return None;
+                    }
+                    self.at += 1;
+                    self.begun = false;
+                    return Some(&step.act);
+                }
             };
             if done {
                 self.at += 1;
                 self.begun = false;
             }
             // Walking and waiting take the tick.
-            if !done || walked || matches!(step.act, Act::Wait { .. }) {
-                return;
+            if !done || !matches!(step.act, Act::Hear { .. }) {
+                return None;
             }
         }
+        None
     }
 }
 
 impl Bot {
+    fn new(index: usize) -> Self {
+        let name = name(index);
+        Self {
+            uuid: offline_uuid(&name),
+            name,
+            at: [0.5, 64.0, 0.5],
+            body: Body::default(),
+            ears: Ears::default(),
+            chosen: false,
+            goal: None,
+            listens: false,
+        }
+    }
+
     fn walk(&mut self) {
+        if self.held() {
+            return;
+        }
         let Some(goal) = self.goal else { return };
         let way: [f64; 3] = std::array::from_fn(|i| goal[i] - self.at[i]);
         let distance = way[0].hypot(way[1]).hypot(way[2]);
+        if distance > 0.0 {
+            self.body.look = way.map(|axis| axis / distance);
+        }
         if distance <= PACE {
             self.at = goal;
             self.goal = None;
@@ -227,10 +258,10 @@ fn describe(bots: &[Bot], effect: &Effect) -> (MomentKind, String) {
             .map_or("somebody", |bot| bot.name.as_str())
     };
     match effect {
-        Effect::Present(_) => (MomentKind::Message, "match presentation".into()),
-        Effect::Player(_) => (MomentKind::Message, "player state changed".into()),
+        Effect::Present(cue) => describe_cue(bots, cue),
+        Effect::Player(action) => describe_action(bots, action),
         Effect::Clear(player) => (
-            MomentKind::Message,
+            MomentKind::Player,
             format!("cleared effects for {}", player.as_ref().map_or("all", who)),
         ),
         Effect::Broadcast { text } => (MomentKind::Message, format!("to all: {text}")),
@@ -267,10 +298,11 @@ fn describe(bots: &[Bot], effect: &Effect) -> (MomentKind, String) {
 fn receive(
     game: &mut GameMatch,
     bots: &mut [Bot],
+    arena: &mut Arena,
     tick: u64,
     digest: &mut blake3::Hasher,
     timeline: &mut Timeline,
-) {
+) -> Result<(), Fault> {
     for effect in game.take_effects() {
         digest.update(format!("{tick} {effect:?}\n").as_bytes());
         let (kind, text) = describe(bots, &effect);
@@ -292,9 +324,10 @@ fn receive(
                     bot.goal = None;
                 }
             }
-            _ => {}
+            _ => arena.apply(bots, tick, &effect)?,
         }
     }
+    Ok(())
 }
 
 /// Play one round of `game` with the bots of `scenario` doing `steps`.
@@ -308,20 +341,9 @@ pub(super) fn play(
     timeline: &mut Timeline,
 ) -> Result<Round, Fault> {
     let mut game = host.create_match(1, seed, game).map_err(Fault::start)?;
-    let mut bots: Vec<Bot> = (0..usize::from(scenario.players))
-        .map(|index| {
-            let name = name(index);
-            Bot {
-                uuid: offline_uuid(&name),
-                name,
-                at: [0.5, 64.0, 0.5],
-                ears: Ears::default(),
-                chosen: false,
-                goal: None,
-                listens: false,
-            }
-        })
-        .collect();
+    let mut arena = Arena::default();
+    arena.attach(&mut game);
+    let mut bots: Vec<Bot> = (0..usize::from(scenario.players)).map(Bot::new).collect();
     let mut script = Script {
         steps,
         settings,
@@ -332,24 +354,55 @@ pub(super) fn play(
     let mut digest = blake3::Hasher::new();
     for bot in &bots {
         game.player_joined(bot.uuid, &bot.name);
-        game.set_position(bot.uuid, bot.at);
+        bot.snapshot(&mut game);
     }
     game.tick();
-    receive(&mut game, &mut bots, 0, &mut digest, timeline);
+    receive(&mut game, &mut bots, &mut arena, 0, &mut digest, timeline)?;
     timeline.note(0, MomentKind::Transition, "round started");
     game.start_round();
     let mut tick = 0;
     loop {
-        receive(&mut game, &mut bots, tick, &mut digest, timeline);
+        receive(
+            &mut game,
+            &mut bots,
+            &mut arena,
+            tick,
+            &mut digest,
+            timeline,
+        )?;
         if let MatchStatus::Ended(reason) = game.status() {
             timeline.note(tick, MomentKind::Transition, reason.to_string());
             return Err(Fault::ended(reason));
         }
         let step = script.at;
-        script.advance(&mut bots);
+        if let Some(act) = script.advance(&mut bots, game.round_active()) {
+            let inputs = arena.inputs(&game, &mut bots, act, settings, tick);
+            for bot in &bots {
+                bot.snapshot(&mut game);
+            }
+            for input in inputs {
+                let text = describe_input(&bots, &input);
+                if game.input(input) {
+                    timeline.note(tick, MomentKind::Input, text);
+                }
+            }
+            // An input can finish the round or trap before the following tick.
+            receive(
+                &mut game,
+                &mut bots,
+                &mut arena,
+                tick,
+                &mut digest,
+                timeline,
+            )?;
+            if let MatchStatus::Ended(reason) = game.status() {
+                timeline.note(tick, MomentKind::Transition, reason.to_string());
+                return Err(Fault::ended(reason));
+            }
+        }
         // A walk that ends the round takes the tick in which it is announced.
         if !game.round_active() && script.listens() {
-            script.advance(&mut bots);
+            let _ = script.advance(&mut bots, false);
         }
         if script.at != step {
             let text = format!("bots finished step {} of {}", script.at, steps.len());
@@ -365,7 +418,7 @@ pub(super) fn play(
             });
         }
         for bot in &bots {
-            game.set_position(bot.uuid, bot.at);
+            bot.snapshot(&mut game);
         }
         game.tick();
         tick += 1;
