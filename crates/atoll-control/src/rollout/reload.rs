@@ -437,6 +437,16 @@ pub(super) fn reverse(
     Ok(summary)
 }
 
+fn ready_for_batch(i: &Instance, old: Lifetime, from: u64, now: Timestamp) -> bool {
+    old.matches(&i.assignment)
+        && i.assignment.revision == from
+        && i.serving_runtime(now).is_some_and(|r| {
+            r.release.is_some()
+                && r.release == i.content_release
+                && r.capabilities.contains(RELOAD_CAPABILITY)
+        })
+}
+
 /// A live batch is complete only after every participating generation has
 /// confirmed the exact requested release. A timeout starts with this batch,
 /// not with the process that may have been running for weeks.
@@ -457,16 +467,20 @@ pub(super) fn advance(
         .is_some_and(|elapsed| elapsed >= budget);
     let mut waiting = false;
     for slot in &rollout.slots {
-        let Some(lifetime) = slot.new else { continue };
+        let lifetime = slot.new.unwrap_or(slot.old);
         let active = observed
             .get(&lifetime.instance)
             .filter(|i| lifetime.matches(&i.assignment) && !i.phase.terminal());
         if rollback {
-            waiting |= active.is_some() && slot.state != SlotState::Done;
+            waiting |= slot.new.is_some() && active.is_some() && slot.state != SlotState::Done;
             continue;
         }
         let gate = match active {
             None => Some(GateFailure::Exited),
+            // A replacement process never inherits the authorization of
+            // the generation that passed the initial compatibility check.
+            Some(i) if slot.new.is_none() => (!ready_for_batch(i, lifetime, rollout.from, env.now))
+                .then_some(GateFailure::Interrupted),
             Some(i) if i.assignment.intent != Intent::Run => Some(GateFailure::Interrupted),
             Some(i)
                 if slot.state != SlotState::Done
@@ -522,6 +536,41 @@ mod tests {
     use super::*;
     use atoll_store::BlobId;
     use atoll_types::ContentId;
+
+    #[test]
+    fn a_queued_replica_must_still_serve_the_checked_pin_on_the_same_generation() {
+        let now = Timestamp::now();
+        let mut i: Instance = serde_json::from_value(json!({
+            "id": InstanceId::generate(), "group_id": GroupId::generate(),
+            "template_id": atoll_types::TemplateId::generate(), "node_id": NodeId::generate(),
+            "generation": 1, "revision": 3, "intent": "run", "port": 23302,
+            "phase": "ready", "runtime_at": now, "transitions": [],
+            "content_release": ReleaseId::generate()
+        }))
+        .unwrap();
+        let old = Lifetime::of(&i.assignment);
+        let mut report = crate::RuntimeReport {
+            phase: crate::RuntimePhase::Ready,
+            release: i.content_release,
+            ..Default::default()
+        };
+        report.metrics.tick_count = 2;
+        report.capabilities.insert(RELOAD_CAPABILITY.into());
+        i.runtime = Some(report);
+        assert!(ready_for_batch(&i, old, 3, now));
+        i.assignment.generation += 1;
+        assert!(!ready_for_batch(&i, old, 3, now));
+        let restarted = Lifetime::of(&i.assignment);
+        i.runtime.as_mut().unwrap().capabilities.clear();
+        assert!(!ready_for_batch(&i, restarted, 3, now));
+        i.runtime
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .insert(RELOAD_CAPABILITY.into());
+        i.content_release = Some(ReleaseId::generate());
+        assert!(!ready_for_batch(&i, restarted, 3, now));
+    }
 
     #[test]
     fn a_new_recording_keeps_the_block_effect_name_but_a_rename_does_not() {

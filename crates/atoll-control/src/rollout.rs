@@ -1144,7 +1144,9 @@ fn start_batch(
             .slots
             .get_mut(index as usize)
             .ok_or_else(|| missing("Unknown rollout slot"))?;
-        follow(s, slot, rollout.from);
+        if rollout.strategy != Strategy::Live {
+            follow(s, slot, rollout.from);
+        }
         if slot.state != SlotState::Queued {
             continue;
         }
