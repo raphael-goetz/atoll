@@ -43,6 +43,40 @@ impl Error {
 
 type Result<T = ()> = std::result::Result<T, Error>;
 
+const STAGE_PREFIX: &str = ".tmp-rollout-v1-";
+const STAGE_SUFFIX_LEN: usize = 16;
+
+fn staging(data: &Path) -> Result<TempDir> {
+    Ok(tempfile::Builder::new()
+        .prefix(STAGE_PREFIX)
+        .rand_bytes(STAGE_SUFFIX_LEN)
+        .tempdir_in(data)?)
+}
+
+/// A stopped process can leave a partial copy or, after the exchange, the
+/// old world. Reclaim only our staging directories under both writer locks
+/// and only after verifying the source of the next copy.
+fn reclaim(data: &Path) -> Result {
+    for entry in fs::read_dir(data)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(STAGE_PREFIX))
+            .is_some_and(|suffix| {
+                suffix.len() == STAGE_SUFFIX_LEN
+                    && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
+            })
+            && entry.file_type()?.is_dir()
+        {
+            let lease = File::open(entry.path())?;
+            lease.try_lock()?;
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn directory(path: &Path) -> Result {
     if !fs::symlink_metadata(path)?.is_dir() {
         return Err(Error::Mismatch);
@@ -128,11 +162,12 @@ pub(super) fn prepare(data: &Path, change: &WorldChange) -> Result {
     if generation != expected.generation || live_world_digest(&world)? != expected.digest {
         return Err(Error::Changed);
     }
+    reclaim(data)?;
     if matches!(change, WorldChange::Preserve(_)) {
         if saved.try_exists()? {
             return verify(&saved, expected);
         }
-        let stage = TempDir::new_in(data)?;
+        let stage = staging(data)?;
         let copy = stage.path().join(name);
         fs::create_dir(&copy)?;
         copy_tree(&source, &copy)?;
@@ -152,7 +187,8 @@ fn restore(
     expected: &Checkpoint,
     generation: u64,
 ) -> Result {
-    let stage = TempDir::new_in(data)?;
+    reclaim(data)?;
+    let stage = staging(data)?;
     let root = stage.path();
     let lease = File::open(root)?;
     lease.try_lock()?;
@@ -296,6 +332,36 @@ mod tests {
         )?;
         assert!(matches!(prepare(root, &check), Err(Error::Mismatch)));
         assert!(!root.join("rollout-checkpoint").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_retry_reclaims_only_abandoned_rollout_copies_under_the_writer_locks() -> Outcome {
+        let data = tempfile::tempdir()?;
+        let root = data.path();
+        let checkpoint = saved(root)?;
+        let partial = staging(root)?.keep();
+        fs::write(partial.join("unfinished"), "partial")?;
+        let other = root.join(".tmp-rollout-v1-unrelated");
+        fs::create_dir(&other)?;
+        fs::write(other.join("keep"), "outside")?;
+        let link = root.join(format!("{STAGE_PREFIX}0123456789abcdef"));
+        std::os::unix::fs::symlink(&other, &link)?;
+        let pin = WorldChange::Preserve(checkpoint.clone());
+        let writer = File::open(root.join("world"))?;
+        writer.try_lock()?;
+        assert!(matches!(prepare(root, &pin), Err(Error::Busy(_))));
+        assert!(partial.exists());
+        drop(writer);
+        prepare(root, &pin)?;
+        assert!(!partial.exists());
+
+        let old = staging(root)?.keep();
+        fs::write(old.join("newer-version"), "discarded by rollback")?;
+        prepare(root, &WorldChange::Restore(checkpoint))?;
+        assert!(!old.exists());
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(other.join("keep"))?, b"outside");
         Ok(())
     }
 
