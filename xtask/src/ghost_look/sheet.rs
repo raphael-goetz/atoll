@@ -14,13 +14,17 @@ fn enlarge(src: &Image, factor: i32) -> Image {
 fn grid(tiles: &[Image], columns: i32, width: i32) -> Image {
     let rows = (tiles.len() as i32 + columns - 1) / columns;
     Image::draw(columns * width, rows * width, |x, y| {
-        let i = (x / width + columns * (y / width)) as usize;
-        let bg = rgb(0x121823);
-        let Some(tile) = tiles.get(i) else { return bg };
+        let row = columns * (y / width);
+        let count = (tiles.len() as i32 - row).min(columns);
+        let x = x - (columns - count) * width / 2;
+        if !(0..count * width).contains(&x) {
+            return rgb(0x070810);
+        }
+        let tile = &tiles[(row + x / width) as usize];
         let u = (x % width) * tile.w / width;
         let v = (y % width) * tile.h / width;
         let c = tile.at(u, v);
-        if c[3] == 0 { bg } else { c }
+        if c[3] == 0 { rgb(0x121823) } else { c }
     })
 }
 
