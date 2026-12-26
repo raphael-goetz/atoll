@@ -269,6 +269,7 @@ impl<T: Clone> Prepared<T> {
         }
         if let Some(sample) = &self.sample {
             crate::scaling::record_idle(tx, sample, &s.desired)?;
+            crate::results::starts::reload(tx, &s.desired, sample)?;
             sample.commit(tx)?;
         }
         if let Some(routing) = &self.routing {
@@ -284,6 +285,7 @@ impl<T: Clone> Prepared<T> {
             scaling.commit(tx, network.id)?;
         }
         if let Some(console) = &self.console {
+            console.record_game(tx, &s.desired)?;
             console.commit(tx)?;
         }
         if let Some(results) = &self.results {

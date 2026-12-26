@@ -242,10 +242,12 @@ instances still report. The arena seals its instance ID and
 generation into the record key, because match numbers start again in every
 server process. Control stores every record once under its key
 (`control.game_results`), so a resubmission after a lost response or a crash
-stores nothing new. It refuses a key that names another instance than the
-reporting one, a generation that has not started, and a build that no
-revision of the instance's template pins, or that is pinned with a
-`game_manifest` of another game name.
+stores nothing new. A changed record under a stored key is refused. Control
+checks the generation, slot, assigned component, game name and version.
+For queued matches it records the confirmed roster when sending Start.
+On direct arenas the operator's `game place` and `game start` commands
+authorize the roster. Control cannot independently verify attendance there.
+Pending results need that start history, including after an upgrade.
 
 `game.results.list` returns the records newest first with group, instance and
 generation, filtered by group or game. `game.results.best` reads each player's

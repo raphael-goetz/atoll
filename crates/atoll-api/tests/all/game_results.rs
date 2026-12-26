@@ -180,6 +180,30 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
     assert_eq!(instances.len(), 1);
     let assignment = &instances[0];
     assert_eq!(assignment["node_id"], first.id);
+    for phase in ["preparing", "starting", "ready"] {
+        apply(
+            &first.client,
+            "node.report",
+            &json!({
+                "network_id":network, "node_id":first.id, "instance_id":assignment["id"],
+                "generation":assignment["generation"], "phase":phase, "reason":"node_acknowledged"
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    for command in [format!("game place 1 {PLAYER}"), "game start 1".into()] {
+        apply(
+            &owner,
+            "instance.console.send",
+            &json!({
+                "network_id":network, "group_id":group["id"], "instance_id":assignment["id"],
+                "generation":assignment["generation"], "command":command
+            }),
+        )
+        .await
+        .unwrap();
+    }
     let second = node(&owner, &origin, network, "second").await;
     let record = |round, ticks| record(assignment, &game, round, ticks);
 
@@ -210,8 +234,13 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
 
     let receipt = submit(&first, vec![record(1, 90)]).await.unwrap();
     assert_eq!(receipt, json!({"stored":1, "duplicates":0}));
-    // A retry after a lost response stores nothing new and keeps the first copy.
-    let receipt = submit(&first, vec![record(1, 10), record(2, 70)])
+    // A changed total invalidates the batch. An exact replay is safe.
+    assert!(
+        submit(&first, vec![record(1, 10), record(2, 70)])
+            .await
+            .is_err()
+    );
+    let receipt = submit(&first, vec![record(1, 90), record(2, 70)])
         .await
         .unwrap();
     assert_eq!(receipt, json!({"stored":1, "duplicates":1}));

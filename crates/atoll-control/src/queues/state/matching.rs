@@ -281,6 +281,20 @@ impl Round<'_> {
         let ack = arena
             .and_then(|r| r.last_command)
             .filter(|ack| Some(ack.sequence) == lease.sequence);
+        if lease.view.phase == MatchPhase::Starting
+            && let Some(slot) = lease.view.slot
+            && ack.is_some_and(|ack| ack.match_id != Some(slot))
+        {
+            crate::results::starts::retire_queue(
+                tx,
+                (
+                    self.network,
+                    lease.view.instance,
+                    lease.view.generation,
+                    slot,
+                ),
+            )?;
+        }
         if lease.arena()
             && lease.view.slot.is_none()
             && let Some(ack) = ack
@@ -374,6 +388,17 @@ impl Round<'_> {
                         if let Some(seq) =
                             self.submit(tx, instance, ArenaAction::Start { match_id })?
                         {
+                            if lease.game_sequence.is_some() {
+                                let snapshot = Snapshot::load(tx, self.network)?;
+                                crate::results::starts::queue(
+                                    tx,
+                                    &snapshot.desired,
+                                    &instance.assignment,
+                                    match_id,
+                                    self.now,
+                                    lease.roster.iter().map(|p| p.member.player),
+                                )?;
+                            }
                             lease.sequence = Some(seq);
                             lease.view.phase = MatchPhase::Starting;
                             lease.view.deadline = after(self.now, self.rules.prepare_seconds);
