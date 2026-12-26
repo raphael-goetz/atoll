@@ -214,7 +214,8 @@ impl Mutation for Deploy {
                     pack: None,
                     map: None,
                     world: WorldPolicy::ReadOnly,
-                    required_capabilities: ["games".to_owned()].into(),
+                    // `game` already asks for a runtime with a game host.
+                    required_capabilities: Default::default(),
                     resources: ResourceProfile {
                         steady: resources(500, 512),
                         startup: resources(1_000, 1_024),
@@ -237,7 +238,7 @@ impl Mutation for Deploy {
                     .iter()
                     .map(|(team, seats)| (team.clone(), seats.max))
                     .collect(),
-                capabilities: ["games".to_owned()].into(),
+                capabilities: Default::default(),
             },
         }
         .preview(tx, &store, scope, time)?
