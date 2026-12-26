@@ -80,6 +80,71 @@ fn request(input: Value) -> Call {
     }
 }
 
+#[tokio::test]
+async fn revocation_of_a_secondary_grant_withholds_evidence_in_the_audit_transaction() {
+    struct Revoked(&'static str);
+    impl Authority for Revoked {
+        fn check(&self, _: &Principal, grant: &str, tx: Option<&WriteTx>) -> Result<(), ApiError> {
+            if tx.is_some() && grant == self.0 {
+                return Err(ApiError::new(ErrorCode::Forbidden, "Role changed"));
+            }
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::standard().unwrap();
+    let network = NetworkId::generate();
+    let case = store
+        .write(|tx| {
+            Ok(atoll_moderation::cases::open(
+                tx,
+                network,
+                AccountId::generate(),
+                PlayerRef::generate(),
+                "Report".into(),
+                &["protected excerpt".into()],
+                Timestamp::now(),
+            )?)
+        })
+        .unwrap();
+    for (operation, revoked) in [
+        ("moderation.case.get", "moderation.evidence"),
+        ("moderation.assist.get", "moderation.read"),
+    ] {
+        let mut principal = Principal::new(
+            AccountId::generate().to_string(),
+            [
+                "moderation.read",
+                "moderation.evidence",
+                "moderation.assist",
+            ],
+        )
+        .authenticated(PrincipalKind::Staff, TokenId::generate(), Revoked(revoked));
+        principal.scope = format!("network:{network}");
+        let ctx = Context::new(principal)
+            .with_service(WriteServices::new(store.clone(), Audit { fail: false }));
+        let error = registry
+            .dispatch(&ctx, operation, request(json!({"id":case.case_id})))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+        let row = audit(&store, &ctx);
+        assert_eq!(row.outcome, Outcome::Denied);
+        assert_eq!(
+            row.target,
+            atoll_moderation::cases::audit_reference(case.case_id)
+        );
+        assert_eq!(row.metadata.reason, Some(ErrorCode::Forbidden));
+        assert!(
+            !serde_json::to_string(&row)
+                .unwrap()
+                .contains("protected excerpt")
+        );
+    }
+}
+
 async fn configuration(registry: &Registry, ctx: &Context) -> Configuration {
     let value = registry
         .dispatch(&ctx.fresh(), GET, Call::default())

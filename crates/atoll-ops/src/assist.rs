@@ -560,6 +560,14 @@ impl Operation for Get {
 }
 
 impl ReadOperation for Get {
+    fn read_grants(output: &CaseAssist) -> &'static [&'static str] {
+        if output.annotations.iter().any(|a| a.evidence && !a.withheld) {
+            &[READ, EVIDENCE]
+        } else {
+            &[READ]
+        }
+    }
+
     async fn execute(&self, ctx: &Context, input: CaseInput) -> Result<CaseAssist, ApiError> {
         let network = reader(ctx)?;
         let key = (network, input.id);

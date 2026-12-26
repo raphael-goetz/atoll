@@ -65,7 +65,10 @@ pub(super) fn player(ctx: &Context) -> Result<(NetworkId, PlayerRef), ApiError> 
 
 pub(super) fn audit_target(name: &str, input: &Value) -> Option<String> {
     let id = match name {
-        "moderation.case.get"
+        "moderation.assist.get"
+        | "moderation.assist.review"
+        | "moderation.assist.triage"
+        | "moderation.case.get"
         | "moderation.case.claim"
         | "moderation.case.comment"
         | "moderation.case.reassign"
@@ -313,6 +316,21 @@ impl Operation for Get {
 }
 
 impl ReadOperation for Get {
+    fn read_grants(output: &CaseView) -> &'static [&'static str] {
+        if !output.case.evidence.is_empty()
+            || output.case.timeline.iter().any(|event| {
+                matches!(
+                    event.kind,
+                    EventKind::EvidenceAttached { .. } | EventKind::EvidenceReferenced { .. }
+                )
+            })
+        {
+            &[EVIDENCE]
+        } else {
+            &[]
+        }
+    }
+
     async fn execute(&self, ctx: &Context, input: Lookup) -> Result<CaseView, ApiError> {
         let (network, _) = staff(ctx)?;
         let services = ctx.service::<WriteServices>()?;

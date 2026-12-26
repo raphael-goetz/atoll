@@ -129,6 +129,12 @@ pub trait Operation: Send + Sync + 'static {
 
 /// An asynchronous query. Only operations with [Risk::Read] may register here.
 pub trait ReadOperation: Operation {
+    /// Additional grants protecting the returned fields. The audit writer
+    /// verifies these together with the primary grant before releasing data.
+    fn read_grants(_: &Self::Output) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Execute a validated, authorized request without changing domain state.
     fn execute(
         &self,
@@ -177,9 +183,19 @@ pub enum RegistrationError {
 }
 
 type Response = Result<Value, ApiError>;
-type HandlerFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
+const NO_READ_GRANTS: &[&str] = &[];
+type HandlerResult = Result<(Value, &'static [&'static str]), ApiError>;
+type HandlerFuture = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
 type Handler =
     Box<dyn Fn(&Descriptor, Context, Call) -> Result<HandlerFuture, ApiError> + Send + Sync>;
+
+fn read<O: ReadOperation>(op: Arc<O>, ctx: Context, _: Call, input: O::Input) -> HandlerFuture {
+    Box::pin(async move {
+        let output = op.execute(&ctx, input).await?;
+        let grants = O::read_grants(&output);
+        Ok((encode(output)?, grants))
+    })
+}
 
 /// What decides who may start a registered change.
 #[derive(Clone, Copy, Debug)]
@@ -278,9 +294,7 @@ impl Registry {
         &mut self,
         operation: O,
     ) -> Result<(), RegistrationError> {
-        self.insert(operation, false, true, |op, ctx, _, input| {
-            Box::pin(async move { encode(op.execute(&ctx, input).await?) })
-        })
+        self.insert(operation, false, true, read::<O>)
     }
 
     /// Add a typed query that model-facing surfaces never list or call,
@@ -292,9 +306,7 @@ impl Registry {
         operation: O,
         budget: Option<std::time::Duration>,
     ) -> Result<(), RegistrationError> {
-        self.insert(operation, false, false, |op, ctx, _, input| {
-            Box::pin(async move { encode(op.execute(&ctx, input).await?) })
-        })?;
+        self.insert(operation, false, false, read::<O>)?;
         if let Some(entry) = self.entries.get_mut(O::NAME) {
             entry.budget = budget;
         }
@@ -309,9 +321,12 @@ impl Registry {
         let mcp_allowed = !O::SENSITIVE_INPUT && !O::ONE_TIME_OUTPUT && O::NAME != "plan.approve";
         self.insert(operation, true, mcp_allowed, |op, ctx, call, input| {
             Box::pin(async move {
-                tokio::task::spawn_blocking(move || mutation::run(op.as_ref(), &ctx, call, input))
-                    .await
-                    .map_err(|_| ApiError::new(ErrorCode::Internal, "Write worker stopped"))?
+                let output = tokio::task::spawn_blocking(move || {
+                    mutation::run(op.as_ref(), &ctx, call, input)
+                })
+                .await
+                .map_err(|_| ApiError::new(ErrorCode::Internal, "Write worker stopped"))??;
+                Ok((output, NO_READ_GRANTS))
             })
         })?;
         if let Some(entry) = self.entries.get_mut(O::NAME) {
@@ -516,6 +531,10 @@ impl Registry {
                 .map_err(|_| context::timeout())?
         }
         .await;
+        let (result, grants) = match result {
+            Ok((output, grants)) => (Ok(output), grants),
+            Err(error) => (Err(error), NO_READ_GRANTS),
+        };
         // KR-041 requires a write-free scan even for unsupported sources.
         // Keep access denials on the normal audit path.
         let denied = result.as_ref().is_err_and(|error| {
@@ -561,6 +580,7 @@ impl Registry {
                     target,
                     result.as_ref().err().map(|e| e.code),
                     plan,
+                    grants,
                 )
                 .await
                 .map_err(|error| ctx.annotate(error))?;

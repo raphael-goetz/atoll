@@ -275,6 +275,7 @@ impl WriteServices {
         target: Option<String>,
         reason: Option<ErrorCode>,
         plan: Option<(PlanId, String)>,
+        read_grants: &'static [&'static str],
     ) -> Result<(), ApiError> {
         let (plan_id, digest) = plan.unzip();
         let mut row = AuditRow {
@@ -311,7 +312,9 @@ impl WriteServices {
                 // A revocation may have committed while a read was running. Check
                 // again in the audit transaction before releasing its result.
                 let decision = if reason.is_none() {
-                    principal.authorize(capability, Some(tx))
+                    std::iter::once(capability)
+                        .chain(read_grants.iter().copied())
+                        .try_for_each(|grant| principal.authorize(grant, Some(tx)))
                 } else {
                     Ok(())
                 };
