@@ -167,6 +167,48 @@ pub enum Effect {
     },
 }
 
+impl Effect {
+    /// Check every named subject and viewer before binding this effect to
+    /// a connection. Global operations and teardown have no such target.
+    pub fn targets_current(&self, current: impl Fn(Uuid) -> bool) -> bool {
+        use crate::{PlayerAction as A, Presentation as P};
+        match self {
+            Effect::Message { player, .. }
+            | Effect::Teleport { player, .. }
+            | Effect::Equip { player, .. } => current(*player),
+            Effect::Player(action) => match action {
+                A::Side { player, .. }
+                | A::Health { player, .. }
+                | A::Heal { player, .. }
+                | A::Hold { player, .. }
+                | A::Push { player, .. }
+                | A::Effect { player, .. }
+                | A::Watch { player, .. }
+                | A::Revive { player, .. }
+                | A::Lock { player, .. }
+                | A::Cooldown { player, .. } => current(*player),
+                A::Hide { player, viewer, .. } => current(*player) && viewer.is_none_or(current),
+                A::Glow { player, viewer, .. } => current(*player) && current(*viewer),
+                A::Allow { .. } | A::Intercept { .. } => true,
+            },
+            Effect::Present(cue) => match cue {
+                P::Play { viewer, .. }
+                | P::Stop { viewer, .. }
+                | P::Title { viewer, .. }
+                | P::ActionBar { viewer, .. }
+                | P::BossBar { viewer, .. }
+                | P::Dust { viewer, .. } => viewer.is_none_or(current),
+                P::Restrict(_) | P::Sky { .. } | P::Lightning { .. } => true,
+            },
+            Effect::Broadcast { .. }
+            | Effect::SetBlock { .. }
+            | Effect::Figure { .. }
+            | Effect::Score { .. }
+            | Effect::Clear(_) => true,
+        }
+    }
+}
+
 /// A host call refused because the match was not granted its capability.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Refusal {

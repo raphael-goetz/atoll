@@ -547,6 +547,10 @@ impl GameMatch {
         }
         let data = self.data_mut();
         data.next_handle = data.next_handle.checked_add(1)?;
+        // A signal can queue private effects after the previous sample and
+        // before a disconnect and rejoin. Never bind those to the new handle.
+        data.effects
+            .retain(|effect| effect.targets_current(|target| target != uuid));
         let handle = data.next_handle;
         data.roster.insert(
             handle,

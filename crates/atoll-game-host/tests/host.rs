@@ -669,6 +669,22 @@ fn interactions_are_scoped_to_roster_grant_round_and_build() -> Result {
         })),
         "{effects:?}"
     );
+    game.signal("cue", "Pursuer");
+    assert!(game.input(click.clone()));
+    game.player_left(pursuer);
+    game.player_joined(pursuer, "Pursuer");
+    let queued = game.take_effects();
+    assert!(
+        queued
+            .iter()
+            .all(|effect| effect.targets_current(|id| id != pursuer))
+    );
+    assert!(queued.contains(&Effect::Clear(Some(pursuer))));
+    assert!(
+        queued
+            .iter()
+            .any(|effect| matches!(effect, Effect::Message { player, .. } if *player == runner))
+    );
     assert!(game.input(MatchInput::Down {
         player: runner,
         attacker: Some(pursuer)
