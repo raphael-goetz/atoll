@@ -4,6 +4,52 @@ use pumpkin_core::entity::player::{ClientMove, ClientMoveOutcome};
 use pumpkin_data::{effect::StatusEffect, potion::Effect};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_corrects_displacement_without_rewinding_a_turn() -> Result {
+    let f = Fixture::new().await?;
+    let mut bot = f.bot(4.)?;
+    f.apply(PlayerAction::Hold {
+        player: bot.id(),
+        still: true,
+    });
+    let turn = ClientMove {
+        position: None,
+        yaw: Some(31.),
+        pitch: Some(12.),
+        head_yaw: None,
+        on_ground: false,
+        horizontal_collision: false,
+    };
+    for position in [None, Some(bot.player.position())] {
+        assert_eq!(
+            bot.player
+                .apply_client_move(&f.server, ClientMove { position, ..turn }),
+            ClientMoveOutcome::Applied
+        );
+        assert!(!bot.player.is_awaiting_teleport());
+    }
+    assert_eq!(bot.player.rotation(), (31., 12.));
+    assert!(bot.read().await?.corrections.is_empty());
+    let step = ClientMove {
+        position: Some(Vector3::new(5., 65., 4.)),
+        ..turn
+    };
+    assert_eq!(
+        bot.player.apply_client_move(&f.server, step),
+        ClientMoveOutcome::Rejected
+    );
+    assert!(bot.player.is_awaiting_teleport());
+    let packets = bot.read().await?;
+    let [correction] = packets.corrections.as_slice() else {
+        return Err("expected one correction".into());
+    };
+    assert_eq!(
+        correction.resolve([5., 65., 4.], 80., -30.),
+        ([4., 65., 4.], 80., -30.)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Result {
     let f = Fixture::new().await?;
     let falling = f.bot(4.)?;

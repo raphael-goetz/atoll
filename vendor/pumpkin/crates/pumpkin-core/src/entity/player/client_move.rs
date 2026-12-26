@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use crate::block::entities::piston::PistonBlockEntity;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
+use pumpkin_protocol::PositionFlag;
 use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
     CEntityPositionSync, CHeadRot, CPlayerPosition, CUpdateEntityPos, CUpdateEntityPosRot,
@@ -152,18 +153,28 @@ impl Player {
     }
 
     pub(super) fn send_position_correction(&self) {
+        self.correct_position(false);
+    }
+
+    fn correct_position(&self, preserve_look: bool) {
         let entity = self.get_entity();
         let position = entity.pos.load();
         let teleport_id = self.start_teleport(position);
         match self.client.as_ref() {
             ClientPlatform::Java(_) => {
+                let (yaw, pitch, flags) = if preserve_look {
+                    // The client may have turned again while the correction was in flight.
+                    (0.0, 0.0, vec![PositionFlag::YRot, PositionFlag::XRot])
+                } else {
+                    (entity.yaw.load(), entity.pitch.load(), Vec::new())
+                };
                 self.send_teleport_packet(&CPlayerPosition::new(
                     teleport_id.into(),
                     position,
                     Vector3::new(0.0, 0.0, 0.0),
-                    entity.yaw.load(),
-                    entity.pitch.load(),
-                    Vec::new(),
+                    yaw,
+                    pitch,
+                    flags,
                 ));
             }
             ClientPlatform::Bedrock(client) => {
@@ -230,7 +241,10 @@ impl Player {
 
         if self.is_movement_locked.load(Ordering::Relaxed) {
             self.apply_and_broadcast_look(requested);
-            self.reject_client_move();
+            if target.is_none_or(|pos| pos == last_pos) {
+                return ClientMoveOutcome::Applied;
+            }
+            self.correct_position(true);
             return ClientMoveOutcome::Rejected;
         }
 
