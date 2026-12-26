@@ -301,6 +301,7 @@ pub(super) fn observe(
     health: &crate::InstanceHealth,
     cursor: u64,
     previous: Option<&crate::HealthSample>,
+    now: Timestamp,
 ) -> Result<Option<Value>, ApiError> {
     let Some(report) = health.runtime.as_ref().filter(|_| health.ready) else {
         return Ok(None);
@@ -376,7 +377,7 @@ pub(super) fn observe(
         // A temporary restore failure belongs to the individual runtime.
         // Keep the original reason for reversing the whole deployment.
         rollout.reason = report.reload_failure.as_ref().map(|f| f.message.clone());
-        return roll_back(s, id, GateFailure::Reload, Some(lifetime)).map(Some);
+        return roll_back(s, id, GateFailure::Reload, Some(lifetime), now).map(Some);
     }
     if current && revision == Some(target) && report.reload_failure.is_none() && confirmed {
         rollout.slots[index].state = SlotState::Done;
@@ -393,9 +394,10 @@ pub(super) fn reverse(
     mut rollout: Rollout,
     gate: GateFailure,
     lifetime: Option<Lifetime>,
+    now: Timestamp,
 ) -> Result<Value, ApiError> {
     rollout.cursor = Some(next_cursor(s)?);
-    rollout.switching_since = None;
+    rollout.switching_since = Some(now);
     rollout.failure = Some(RolloutFailure { gate, lifetime });
     if rollout.reason.is_none() {
         let reason = match gate {
@@ -426,6 +428,8 @@ pub(super) fn reverse(
     {
         RolloutStatus::RollingBack
     } else {
+        rollout.switching_since = None;
+        rollout.cursor = None;
         RolloutStatus::RolledBack
     };
     let summary = json!({
@@ -459,6 +463,10 @@ pub(super) fn advance(
     effects: &mut Effects,
 ) -> Result<(), ApiError> {
     let rollback = rollout.status == RolloutStatus::RollingBack;
+    if rollback && rollout.switching_since.is_none() {
+        // Rollbacks started before restore deadlines were recorded.
+        rollout.switching_since = Some(env.now);
+    }
     let budget =
         std::time::Duration::from_secs(u64::from(rollout.settings.limits.max_startup_seconds));
     let expired = rollout
@@ -466,13 +474,26 @@ pub(super) fn advance(
         .and_then(|start| env.now.duration_since(start))
         .is_some_and(|elapsed| elapsed >= budget);
     let mut waiting = false;
-    for slot in &rollout.slots {
+    let mut withdrawn = Vec::new();
+    for slot in &mut rollout.slots {
         let lifetime = slot.new.unwrap_or(slot.old);
         let active = observed
             .get(&lifetime.instance)
             .filter(|i| lifetime.matches(&i.assignment) && !i.phase.terminal());
         if rollback {
-            waiting |= slot.new.is_some() && active.is_some() && slot.state != SlotState::Done;
+            if slot.new.is_some() && slot.state != SlotState::Done {
+                match active {
+                    None => slot.state = SlotState::Done,
+                    Some(_) if !expired => waiting = true,
+                    Some(i) => {
+                        if i.assignment.intent == Intent::Run {
+                            drain(s, group.id, lifetime, Intent::Drain, env.now, effects)?;
+                        }
+                        slot.state = SlotState::Draining;
+                        withdrawn.push(lifetime);
+                    }
+                }
+            }
             continue;
         }
         let gate = match active {
@@ -496,7 +517,7 @@ pub(super) fn advance(
             Some(_) => None,
         };
         if let Some(gate) = gate {
-            let summary = roll_back(s, group.id, gate, Some(lifetime))?;
+            let summary = roll_back(s, group.id, gate, Some(lifetime), env.now)?;
             effects.events.push(json!({"rollback": summary}));
             *rollout = s
                 .desired
@@ -518,7 +539,13 @@ pub(super) fn advance(
     }
     rollout.cursor = None;
     rollout.switching_since = None;
-    rollout.status = if rollback {
+    rollout.status = if !withdrawn.is_empty() {
+        let reason = "The restore deadline passed. Unconfirmed servers are draining. Run group.reconcile after they exit.";
+        rollout.reason = Some(reason.into());
+        effects.impact.recovery.push(reason.into());
+        effects.events.push(json!({"restore_failed": withdrawn}));
+        RolloutStatus::RestoreFailed
+    } else if rollback {
         RolloutStatus::RolledBack
     } else {
         RolloutStatus::Completed

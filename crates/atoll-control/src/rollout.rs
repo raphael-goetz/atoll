@@ -166,6 +166,9 @@ pub enum RolloutStatus {
     Completed,
     /// The previous revision was restored.
     RolledBack,
+    /// Restoration timed out. Unconfirmed generations must drain and exit
+    /// before reconciliation can reuse their placement.
+    RestoreFailed,
     /// A failed writer upgrade needs its checkpoint restored. Scaling stays
     /// paused until an operator confirms the restore with a rollback.
     Halted,
@@ -769,6 +772,7 @@ pub(crate) fn roll_back(
     group_id: GroupId,
     gate: GateFailure,
     lifetime: Option<Lifetime>,
+    now: Timestamp,
 ) -> Result<Value, ApiError> {
     let group = group_mut(s, group_id)?;
     let mut rollout = group
@@ -778,7 +782,7 @@ pub(crate) fn roll_back(
         .ok_or_else(|| conflict("No running rollout"))?;
     group.revision = rollout.from;
     if rollout.strategy == Strategy::Live {
-        return reload::reverse(s, group_id, rollout, gate, lifetime);
+        return reload::reverse(s, group_id, rollout, gate, lifetime, now);
     }
     // A writer that already opened its world on the new revision cannot go
     // back without its checkpoint when the migration is not reversible.
@@ -858,6 +862,7 @@ pub(crate) fn check_heartbeat(
     tx: &impl ReadTransaction,
     s: &mut Snapshot,
     heartbeat: &Heartbeat,
+    now: Timestamp,
 ) -> Result<Vec<Value>, ApiError> {
     let mut rolled_back = Vec::new();
     let reversing = s.desired.groups.values().any(|g| {
@@ -883,7 +888,8 @@ pub(crate) fn check_heartbeat(
         };
         let group_id = a.group_id;
         let lifetime = Lifetime::of(a);
-        if let Some(summary) = reload::observe(s, health, heartbeat.generation, previous.as_ref())?
+        if let Some(summary) =
+            reload::observe(s, health, heartbeat.generation, previous.as_ref(), now)?
         {
             rolled_back.push(summary);
             continue;
@@ -903,7 +909,7 @@ pub(crate) fn check_heartbeat(
         if health.ready
             && let Some(failure) = failure
         {
-            rolled_back.push(roll_back(s, group_id, failure.into(), Some(lifetime))?);
+            rolled_back.push(roll_back(s, group_id, failure.into(), Some(lifetime), now)?);
         }
     }
     Ok(rolled_back)
@@ -914,6 +920,7 @@ pub(crate) fn check_report(
     s: &mut Snapshot,
     a: &Assignment,
     phase: Phase,
+    now: Timestamp,
 ) -> Result<Option<Value>, ApiError> {
     let replacement = s
         .desired
@@ -927,7 +934,7 @@ pub(crate) fn check_report(
         } else {
             GateFailure::Exited
         };
-        return roll_back(s, a.group_id, gate, Some(Lifetime::of(a))).map(Some);
+        return roll_back(s, a.group_id, gate, Some(Lifetime::of(a)), now).map(Some);
     }
     Ok(None)
 }
@@ -1023,7 +1030,18 @@ impl BeginRollout {
         // Both the rollback and the upgrade inputs must stay verifiable.
         before.validate_runtime(store, self.network_id)?;
         after.validate_runtime(store, self.network_id)?;
-        let observed = instances(tx, &s, self.group_id, now)?;
+        let mut observed = instances(tx, &s, self.group_id, now)?;
+        // A timed-out restoration relinquishes admission, never ownership.
+        // Following may proceed on the remaining servers. The planner still
+        // counts every draining assignment until it observes the exit.
+        if self.following.is_some()
+            || group
+                .rollout
+                .as_ref()
+                .is_some_and(|r| r.status == RolloutStatus::RestoreFailed)
+        {
+            observed.retain(|_, i| i.assignment.intent == Intent::Run);
+        }
         let serving: Vec<&Assignment> = observed
             .values()
             .filter(|i| !i.phase.terminal())
@@ -1322,7 +1340,7 @@ impl Change for AdvanceRollout {
             // Discard this step's partial effects. Only the rollback commits.
             let mut s = Snapshot::load(tx, self.network_id)?;
             let mut effects = Effects::new(&s, &group)?;
-            let summary = roll_back(&mut s, self.group_id, gate, lifetime)?;
+            let summary = roll_back(&mut s, self.group_id, gate, lifetime, now)?;
             effects.events.push(json!({"rollback": summary}));
             let output = s.desired.group(self.group_id)?.clone();
             let mut impact = effects.finish(output.rollout.as_ref());
@@ -1486,7 +1504,7 @@ impl Change for RollbackRollout {
         tx: &impl ReadTransaction,
         _: &Store,
         scope: Boundary,
-        _: Timestamp,
+        now: Timestamp,
     ) -> Result<Prepared<Group>, ApiError> {
         scope.network(self.network_id)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
@@ -1494,7 +1512,7 @@ impl Change for RollbackRollout {
         let mut effects = Effects::new(&s, &group)?;
         match group.rollout.as_ref().map(|r| r.status) {
             Some(RolloutStatus::Running) => {
-                let summary = roll_back(&mut s, self.group_id, GateFailure::Requested, None)?;
+                let summary = roll_back(&mut s, self.group_id, GateFailure::Requested, None, now)?;
                 effects.events.push(json!({"rollback": summary}));
             }
             Some(RolloutStatus::Halted) => {

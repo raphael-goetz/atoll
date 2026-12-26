@@ -1023,7 +1023,7 @@ impl Change for Report {
                 json!({"candidate":trial.candidate,"generation":trial.generation});
             s.dirty = true;
         }
-        if let Some(rollback) = crate::rollout::check_report(&mut s, &reported, self.phase)? {
+        if let Some(rollback) = crate::rollout::check_report(&mut s, &reported, self.phase, now)? {
             effects.changes["rollout_rolled_back"] = rollback;
         }
         let mut prepared = s.prepare(output, effects);

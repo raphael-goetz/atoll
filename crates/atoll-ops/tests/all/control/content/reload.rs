@@ -223,6 +223,70 @@ async fn rejection_reverses_the_instruction_without_draining_and_keeps_the_reaso
 }
 
 #[tokio::test]
+async fn a_missing_restore_drains_only_that_generation_and_releases_the_group() {
+    use atoll_control::{AdvanceRollout, Boundary, Change, RolloutStatus, SlotState};
+    use std::time::Duration;
+
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, _) = ready(&host).await;
+    let candidate = publish(&host, &f, "late");
+    pass(&host).await;
+    let assigned = f.node.poll(&host).await;
+    f.node
+        .client(&host)
+        .change(control::NODE_HEARTBEAT, heartbeat(&f, &assigned, candidate))
+        .await;
+    let op = host.operator();
+    let reversing = op.change("group.rollout.rollback", f.group.clone()).await;
+    let rollout = &reversing["rollout"];
+    let start: Timestamp = serde_json::from_value(rollout["switching_since"].clone()).unwrap();
+    let budget = rollout["settings"]["limits"]["max_startup_seconds"]
+        .as_u64()
+        .unwrap();
+    let deadline = start.checked_add(Duration::from_secs(budget)).unwrap();
+    let advance: AdvanceRollout = serde_json::from_value(f.group.clone()).unwrap();
+    let at = |now| {
+        host.store
+            .write(|tx| {
+                Ok(advance
+                    .preview(tx, &host.store, Boundary::Installation, now)?
+                    .commit(tx)?)
+            })
+            .unwrap()
+            .rollout
+            .unwrap()
+    };
+    assert_eq!(
+        at(deadline.checked_sub(Duration::from_millis(1)).unwrap()).status,
+        RolloutStatus::RollingBack
+    );
+    let failed = at(deadline);
+    assert_eq!(failed.status, RolloutStatus::RestoreFailed);
+    assert_eq!(failed.slots[0].state, SlotState::Draining);
+    assert!(failed.reason.unwrap().contains("group.reconcile"));
+    op.preview("group.scale", f.scale(1)).await.unwrap();
+    op.change("group.reconcile", f.group.clone()).await;
+    let pending = f.node.poll(&host).await;
+    let assignments = pending["assignments"].as_array().unwrap();
+    assert_eq!(assignments.len(), 1);
+    assert_eq!(assignments[0]["intent"], "drain");
+    assert_eq!(
+        assignments[0]["generation"],
+        assigned["assignments"][0]["generation"]
+    );
+    // Publishing may change the next boot pin, but cannot start a second
+    // writer while the missing owner could still be running.
+    publish(&host, &f, "later");
+    pass(&host).await;
+    assert_eq!(group(&host, &f).await["rollout"]["status"], "completed");
+    assert_eq!(
+        f.node.poll(&host).await["assignments"],
+        pending["assignments"]
+    );
+}
+
+#[tokio::test]
 async fn canceling_a_queued_switch_waits_for_a_fresh_tick_and_accepts_a_late_activation() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

@@ -161,10 +161,12 @@ impl Change for SetContentPolicy {
             .transpose()?;
         // Setting the policy again is how an operator releases a parked one.
         if let Some(policy) = &mut content {
-            policy.retry = group
-                .rollout
-                .as_ref()
-                .is_some_and(|r| r.status == crate::RolloutStatus::RolledBack);
+            policy.retry = group.rollout.as_ref().is_some_and(|r| {
+                matches!(
+                    r.status,
+                    crate::RolloutStatus::RolledBack | crate::RolloutStatus::RestoreFailed
+                )
+            });
         }
         let mut warnings = Vec::new();
         if content.as_ref().is_some_and(|c| c.accept_replacement) {
@@ -550,8 +552,10 @@ fn next(
     // environment moves again or an operator sets the policy again. One that
     // only a shutdown interrupted starts again.
     let rolled_back = group.rollout.as_ref().filter(|r| {
-        r.status == crate::RolloutStatus::RolledBack
-            && Some(r.to) == revision
+        matches!(
+            r.status,
+            crate::RolloutStatus::RolledBack | crate::RolloutStatus::RestoreFailed
+        ) && Some(r.to) == revision
             && r.failure
                 .as_ref()
                 .is_none_or(|f| f.gate != crate::GateFailure::Interrupted)
