@@ -271,6 +271,12 @@ fn io_code(error: &io::Error) -> ErrorCode {
 /// Resolve a workspace path without following links at any component.
 fn resolve(workspace: &Path, path: &str) -> Result<(PathBuf, fs::Metadata), ErrorCode> {
     let parts = workspace_path(path).map_err(|_| ErrorCode::Forbidden)?;
+    if parts
+        .first()
+        .is_some_and(|name| crate::world::private_entry(name))
+    {
+        return Err(ErrorCode::Forbidden);
+    }
     let root = workspace.canonicalize().map_err(|e| io_code(&e))?;
     let mut current = root.clone();
     let mut meta = fs::symlink_metadata(&current).map_err(|e| io_code(&e))?;
@@ -309,6 +315,9 @@ pub(crate) fn list(workspace: &Path, path: &str) -> Result<FileListing, ErrorCod
     let mut truncated = false;
     for entry in fs::read_dir(&dir).map_err(|e| io_code(&e))? {
         let entry = entry.map_err(|e| io_code(&e))?;
+        if path.is_empty() && crate::world::private_entry(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
         if entries.len() == MAX_LISTING {
             truncated = true;
             break;

@@ -969,6 +969,11 @@ async fn instance_access(
         "motd=hi\nrcon.password=hunter2\n",
     )?;
     fs::write(dir_outside(&host.root), "outside")?;
+    let private = ["rollout-checkpoint", ".tmp-rollout-v1-0123456789abcdef"];
+    for name in private {
+        fs::create_dir_all(data.join(name).join("players"))?;
+        fs::write(data.join(name).join("players/items"), "old save")?;
+    }
     let mut file = target.clone();
     file["path"] = json!("");
     let listing: FileListing = relayed(agent, reader.read("instance.files.list", &file))
@@ -980,6 +985,23 @@ async fn instance_access(
             .iter()
             .any(|e| e.name == "server.properties")
     );
+    for name in private {
+        assert!(listing.entries.iter().all(|e| e.name != name));
+        file["path"] = json!(format!("{name}/players"));
+        let listed = relayed(
+            agent,
+            reader.read::<FileListing>("instance.files.list", &file),
+        )
+        .await?;
+        assert!(matches!(listed, Err(e) if e.code == ErrorCode::Forbidden));
+        file["path"] = json!(format!("{name}/players/items"));
+        let read = relayed(
+            agent,
+            reader.read::<FileContent>("instance.files.read", &file),
+        )
+        .await?;
+        assert!(matches!(read, Err(e) if e.code == ErrorCode::Forbidden));
+    }
     file["path"] = json!("server.properties");
     let content: FileContent = relayed(agent, reader.read("instance.files.read", &file))
         .await??

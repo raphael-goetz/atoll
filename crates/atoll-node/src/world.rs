@@ -45,6 +45,16 @@ type Result<T = ()> = std::result::Result<T, Error>;
 
 const STAGE_PREFIX: &str = ".tmp-rollout-v1-";
 const STAGE_SUFFIX_LEN: usize = 16;
+const RETAINED: &str = "rollout-checkpoint";
+
+/// Names reserved at the root of the instance data directory. Deny
+/// alternate case spellings on case-insensitive filesystems as well.
+pub(super) fn private_entry(name: &str) -> bool {
+    name.eq_ignore_ascii_case(RETAINED)
+        || name
+            .get(..STAGE_PREFIX.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(STAGE_PREFIX))
+}
 
 fn staging(data: &Path) -> Result<TempDir> {
     Ok(tempfile::Builder::new()
@@ -151,7 +161,7 @@ pub(super) fn prepare_unless(
     {
         return Err(Error::Mismatch);
     }
-    let retained = data.join("rollout-checkpoint");
+    let retained = data.join(RETAINED);
     let name = format!("{}-{}", expected.generation, expected.digest);
     let saved = retained.join(&name);
     if retained.try_exists()? || retained.is_symlink() {
