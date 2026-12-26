@@ -17,7 +17,7 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   [Results](architecture/benchmarks.md#results).
   [Against Paper](architecture/performance.md#atoll-against-paper-and-velocity).
   [Limits](#other-limits-and-follow-ups).
-- **Content changes without a restart (50, part)**. Publish a change to an item, a menu, a HUD, a sound, an
+- **Content changes without a restart (50)**. Publish a change to an item, a menu, a HUD, a sound, an
   NPC, a piece of furniture or a mob, and a running server takes it over between two ticks. Everybody stays
   where they are and keeps their inventory. Each player sees a new look as soon as their client has the new
   pack; a change without new files needs no download. A release whose pack cannot be built is refused, and
@@ -25,8 +25,10 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
   new server, and the group and the Releases page say why. The way back to an older release works the same.
   An item whose definition was deleted stays as a placeholder and comes back with it. In the test two bots,
   one of them slow to load packs, stayed on their survival server through two changes, a refused release and
-  the way back. Checked by tests only.
-  [What players see](guide/publish-content.md#what-players-see-during-a-live-update).
+  the way back. Checked by tests only. The benchmark of the step misses its goal: with 100 animated
+  figures and 50 bots the content work of a tick takes 11.5 ms (p95), and the goal is 5 ms. No tick was
+  late. [What players see](guide/publish-content.md#what-players-see-during-a-live-update).
+  [Measurement](architecture/benchmarks.md#100-figures).
   [Limits](#other-limits-and-follow-ups).
 - **An erasure survives a restore (97, part)**. A backup repository keeps a sealed list of the erasures that
   came after its older generations. When such a generation is restored, Atoll repeats them in the database
@@ -668,7 +670,6 @@ an unmodified Java client, and several do not reach a network started with `atol
 
 | Area | In progress | Not started |
 |---|---|---|
-| Content creation | 50 content hot reload | |
 | Release | 99 acceptance and cost report | 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
