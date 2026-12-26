@@ -65,6 +65,7 @@ pub(super) struct Hunter {
     first: bool,
     intent: Intent,
     quiet_since: u64,
+    turn_until: u64,
     contact: Option<(PlayerId, u64, u32)>,
     camping: Option<u64>,
     trapped: u64,
@@ -85,10 +86,11 @@ impl Hunter {
             tuning,
             rng: Rng::new(seed),
             start,
-            next_spawn: start,
+            next_spawn: start + ticks(tuning.grace_seconds),
             first: true,
             intent: Intent::Roam,
             quiet_since: start,
+            turn_until: 0,
             contact: None,
             camping: None,
             trapped: 0,
@@ -119,7 +121,10 @@ impl Hunter {
                 }
             }
         }
-        self.first &= self.at.is_none();
+        if self.at.is_some() {
+            self.first = false;
+            self.intent = self.roam(manor, frame.people);
+        }
         self.quiet_since = frame.now;
     }
 
@@ -127,6 +132,7 @@ impl Hunter {
         self.at = None;
         self.next_spawn = now + ticks(seconds);
         self.intent = Intent::Roam;
+        self.turn_until = 0;
         self.contact = None;
         self.camping = None;
         self.trapped = 0;
@@ -211,6 +217,13 @@ impl Hunter {
             .filter(|p| self.senses(at, p))
             .min_by(|a, b| distance2(at, a.pos).total_cmp(&distance2(at, b.pos)))
         {
+            // Turn once on acquiring a trail. Rotating sight samples in a
+            // crowd must not keep restarting the pause.
+            if !matches!(self.intent, Intent::Follow { when, .. }
+                if now < when + ticks(self.tuning.lose_seconds))
+            {
+                self.turn_until = now + SECOND / 2;
+            }
             self.quiet_since = now;
             self.intent = Intent::Follow {
                 last: p.pos,
@@ -269,13 +282,19 @@ impl Hunter {
         };
     }
 
+    // The face and the motion use the same information. A hidden player
+    // cannot be betrayed by the direction of the eyes.
+    pub(super) fn goal(&self) -> Option<Vec3> {
+        match self.intent {
+            Intent::Visit { at, .. } => Some(at),
+            Intent::Follow { last, .. } => Some(last),
+            Intent::Search { goal, .. } => Some(goal),
+            Intent::Wait(_) | Intent::Roam => None,
+        }
+    }
+
     fn drift(&mut self, at: Vec3, frame: &Frame<'_>) {
-        let goal = match self.intent {
-            Intent::Visit { at, .. } => at,
-            Intent::Follow { last, .. } => last,
-            Intent::Search { goal, .. } => goal,
-            Intent::Wait(_) | Intent::Roam => return,
-        };
+        let Some(goal) = self.goal() else { return };
         let pace = if frame.lights {
             self.tuning.escape_speed
         } else if matches!(self.intent, Intent::Follow { .. }) {
@@ -330,6 +349,11 @@ impl Hunter {
             self.contact = None;
             return None;
         }
+        self.choose(manor, at, &frame);
+        if now < self.turn_until || self.resting(now) {
+            self.contact = None;
+            return None;
+        }
         let near = frame
             .people
             .iter()
@@ -354,7 +378,6 @@ impl Hunter {
         } else {
             self.contact = None;
         }
-        self.choose(manor, at, &frame);
         self.drift(at, &frame);
         None
     }

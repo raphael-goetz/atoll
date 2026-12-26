@@ -98,6 +98,14 @@ fn crowded_round(cooperative: bool) {
     if !cooperative {
         assert_eq!(busiest, 13);
     }
+    // Do not race the house's ten seconds of absence with a twenty-tick
+    // opening. Keep this crowd together until its first safe appearance.
+    if cooperative {
+        for _ in 0..200 {
+            game.tick();
+            frame(&mut game);
+        }
+    }
     let mut haunted = Vec::new();
     for &player in &roster {
         let kit = game.loadout(player).unwrap();
@@ -155,7 +163,7 @@ fn crowded_round(cooperative: bool) {
             assert_eq!(stats["ghost_rounds"], 1);
             assert!(!stats.contains_key("ghost_wins"));
         }
-        assert_eq!(stats["seconds_survived"], 21);
+        assert_eq!(stats["seconds_survived"], if cooperative { 31 } else { 21 });
     }
 }
 

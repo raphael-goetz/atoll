@@ -106,8 +106,8 @@ fn a_runner_is_found_but_sneaking_behind_a_wall_leaves_only_the_old_trail() {
         assert_eq!(caught, Some(1), "seed {seed}");
 
         let mut h = hunter(seed);
-        h.step(&map, scene(0, &[runner()]));
-        h.step(&map, scene(1, &[runner()]));
+        h.step(&map, scene(200, &[runner()]));
+        h.step(&map, scene(201, &[runner()]));
         for t in 2..=360 {
             let p = Person {
                 noise: Noise::Quiet,
@@ -115,9 +115,9 @@ fn a_runner_is_found_but_sneaking_behind_a_wall_leaves_only_the_old_trail() {
                 pos: point(0., (t - 1) as f64 * 0.065),
                 ..runner()
             };
-            assert_eq!(h.step(&map, scene(t, &[p])), None);
+            assert_eq!(h.step(&map, scene(200 + t, &[p])), None);
             match (t, h.intent) {
-                (2..=80, Intent::Follow { last, when: 1 }) => assert_eq!(last, point(0., 0.)),
+                (2..=80, Intent::Follow { last, when: 201 }) => assert_eq!(last, point(0., 0.)),
                 (81..=240, Intent::Search { centre, .. }) => assert_eq!(centre, point(0., 0.)),
                 (241.., Intent::Follow { .. } | Intent::Search { .. }) | (..=240, _) => {
                     panic!("seed {seed} tick {t}")
@@ -126,6 +126,31 @@ fn a_runner_is_found_but_sneaking_behind_a_wall_leaves_only_the_old_trail() {
             }
         }
     }
+}
+
+#[test]
+fn the_house_stays_away_for_ten_seconds_then_turns_before_it_moves() {
+    let mut map = manor();
+    map.ghosts.truncate(2);
+    let mut h = hunter(7);
+    for now in 0..200 {
+        h.step(&map, scene(now, &[runner()]));
+        assert!(h.at.is_none());
+    }
+    h.step(&map, scene(200, &[runner()]));
+    let at = h.at.unwrap();
+    assert!(distance2(at, runner().pos) >= 12. * 12.);
+    for now in 201..211 {
+        let p = Person {
+            pos: point(0., (now - 201) as f64 / 10.),
+            ..runner()
+        };
+        assert_eq!(h.step(&map, scene(now, &[p])), None);
+        assert_eq!(h.at, Some(at));
+        assert_eq!(h.goal(), Some(p.pos));
+    }
+    h.step(&map, scene(211, &[runner()]));
+    assert!(distance2(h.at.unwrap(), runner().pos) < distance2(at, runner().pos));
 }
 
 #[test]
@@ -162,14 +187,14 @@ fn an_occupied_return_point_is_never_used_even_when_every_site_is_blocked() {
         .iter()
         .map(|&pos| Person { pos, ..runner() })
         .collect::<Vec<_>>();
-    h.step(&map, scene(1, &occupants));
+    h.step(&map, scene(200, &occupants));
     assert_eq!(h.at, None);
-    h.step(&map, scene(2, &occupants[..2]));
+    h.step(&map, scene(201, &occupants[..2]));
     assert_eq!(h.at, Some(map.ghosts[2]));
-    h.withdraw(3, 12);
-    h.step(&map, scene(243, &occupants));
+    h.withdraw(202, 12);
+    h.step(&map, scene(442, &occupants));
     assert_eq!(h.at, None);
-    h.step(&map, scene(244, &occupants[..2]));
+    h.step(&map, scene(443, &occupants[..2]));
     assert_eq!(h.at, Some(map.ghosts[2]));
 }
 
@@ -192,13 +217,15 @@ fn a_snare_holds_for_three_seconds_and_only_lights_on_allows_banishment() {
             assert_eq!(h.at, Some(point(2., 0.)));
         }
         h.step(&map, scene(61, &people));
+        assert_eq!(h.at, Some(point(2., 0.)));
+        h.step(&map, scene(71, &people));
         assert!(h.at.is_some_and(|p| p.x < 2.0));
-        let mut f = scene(62, &people);
+        let mut f = scene(72, &people);
         f.lights = true;
         f.arrow = arrow;
         h.step(&map, f);
         assert!(h.at.is_none());
-        assert_eq!(h.next_spawn, 362);
+        assert_eq!(h.next_spawn, 372);
     }
 }
 
@@ -281,8 +308,8 @@ fn a_door_pause_gives_time_to_slip_past_without_building_up_a_touch() {
         assert_eq!(h.at, Some(at));
     }
     assert!(!h.resting(280));
-    for now in 280..287 {
+    for now in 280..297 {
         assert_eq!(h.step(&map, scene(now, &[person])), None);
     }
-    assert_eq!(h.step(&map, scene(287, &[person])), Some(1));
+    assert_eq!(h.step(&map, scene(297, &[person])), Some(1));
 }

@@ -1313,7 +1313,7 @@ fn the_host_can_require_a_human_or_let_all_sixteen_work_together() {
     assert!(state(&g).seats.iter().all(|s| !s.ghost && s.equipped));
     assert_eq!(state(&g).locks(), (0, 13));
     begin_hunt(&mut g);
-    for now in 901..=1040 {
+    for now in 901..=1240 {
         g.tick(now);
         let calls = g.mock().take();
         let samples = calls
@@ -1330,13 +1330,13 @@ fn the_host_can_require_a_human_or_let_all_sixteen_work_together() {
 }
 
 fn house_hunt(kind: Kind) -> Game {
-    let mut g = just_started(1, &[]);
+    let mut g = just_started(1, &[("hide_seconds", "35")]);
     g.tick(100);
     let start = state(&g).seats[0].pos;
     move_to(&mut g, 0, start);
     g.tick(101);
     use_item(&mut g, 0, kind.item(), kind as u8);
-    g.tick(1000);
+    g.tick(800);
     g.tick(1001);
     assert_eq!(state(&g).phase, Phase::Hunt);
     g.mock().take();
@@ -1354,7 +1354,8 @@ fn three_touches_use_the_same_catch_without_a_killer() {
     for damage in 1..=3 {
         let at = presence(&g).unwrap();
         move_to(&mut g, 0, at);
-        for t in now..now + 8 {
+        // Ten ticks to turn, then eight consecutive ticks of contact.
+        for t in now..now + 18 {
             g.tick(t);
         }
         let calls = g.mock().take();
@@ -1388,7 +1389,7 @@ fn three_touches_use_the_same_catch_without_a_killer() {
                     z: 10.,
                 },
             );
-            now += 247;
+            now += 257;
             g.tick(now - 1);
             assert!(presence(&g).is_none());
             g.tick(now);
@@ -1405,11 +1406,11 @@ fn disabling_the_capture_scare_also_applies_to_the_house() {
     move_to(&mut g, 0, at);
     g.tick(61);
     g.tick(960);
-    g.tick(961);
+    g.tick(1160);
     let ghost = presence(&g).unwrap();
     move_to(&mut g, 0, ghost);
     g.mock().take();
-    for tick in 1160..1168 {
+    for tick in 1161..1179 {
         g.tick(tick);
     }
     let calls = g.mock().take();
@@ -1505,14 +1506,14 @@ fn a_real_death_waits_for_respawn_and_never_credits_a_second_kill() {
 fn a_close_viewer_does_not_starve_every_fourth_person_of_dust() {
     let mut g = with_options(16, &[("house", "2")]);
     begin_hunt(&mut g);
-    g.tick(901);
+    g.tick(1100);
     let at = presence(&g).unwrap();
     let mut viewers = std::collections::BTreeSet::new();
     for i in 0..16 {
         let x = if i == 0 { at.x } else { at.x + 3.0 };
         move_to(&mut g, i, Vec3 { x, ..at });
     }
-    for now in 902..918 {
+    for now in 1101..1117 {
         g.tick(now);
         let mut draws = 0;
         for action in g.mock().take() {
@@ -1551,14 +1552,14 @@ fn the_house_cannot_track_two_different_routes_while_the_shade_is_hidden() {
         use_item(g, 0, Kind::Shade.item(), 0);
         g.mock().motion.insert(1, (false, true, 0));
     }
-    for now in 1002..=1101 {
+    for now in 1002..=1111 {
         let at = presence(&left).unwrap();
         for (g, dx) in [(&mut left, -3.), (&mut right, 3.)] {
             move_to(g, 0, Vec3 { x: at.x + dx, ..at });
             g.tick(now);
             g.mock().take();
         }
-        if now < 1101 {
+        if now < 1111 {
             assert_eq!(presence(&left), presence(&right));
         } else {
             assert!(presence(&left).unwrap().x < at.x);
@@ -1579,6 +1580,8 @@ fn a_trapper_can_pin_the_house_then_leave_the_snare() {
         assert_eq!(presence(&g), Some(at));
     }
     g.tick(1062);
+    assert_eq!(presence(&g), Some(at));
+    g.tick(1072);
     assert!(presence(&g).unwrap().x > at.x);
 }
 
