@@ -770,6 +770,9 @@ mod tests {
         };
         // Nothing can leave this directory, so each attempt has to stop.
         mode(0o500);
+        if fs::write(previous(data).join("probe"), "").is_ok() {
+            return; // The superuser may write everywhere.
+        }
         for _ in 0..3 {
             assert!(take_back(data).is_err());
             let staged = staging(data).unwrap();
