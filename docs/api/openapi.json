@@ -69398,6 +69398,11 @@
                   "restore"
                 ],
                 "type": "object"
+              },
+              {
+                "const": "restore_latest",
+                "description": "The original writer stopped without a final save. Verify and restore\nits last published checkpoint. No upgraded writer has started.",
+                "type": "string"
               }
             ]
           },
@@ -70142,11 +70147,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "world_recovery": {
+                "default": false,
+                "description": "Can verify, retain and restore a world checkpoint before launch.",
+                "type": "boolean"
               }
             },
             "required": [
               "network_id",
               "node_id",
+              "world_recovery",
               "generation",
               "labels",
               "architecture",
@@ -71383,6 +71394,11 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "world_recovery": {
+            "default": false,
+            "description": "Can verify, retain and restore a world checkpoint before launch.",
+            "type": "boolean"
           }
         },
         "required": [
