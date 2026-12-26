@@ -1,7 +1,7 @@
 # Ghost House
 
 Two to sixteen players enter a dark manor. The ghosts start in the attic.
-Everyone else has a colour, a missing key and one chance to get out together.
+Everyone else starts with a coloured key and one chance to get out together.
 Listen for a quickening heartbeat. When the candles go out, hide.
 
 ## Start a game
@@ -10,8 +10,8 @@ Listen for a quickening heartbeat. When the candles go out, hide.
    as `manor`. Leave the seed at 1 for a first game. From a source checkout,
    run `cargo xtask games` before starting Atoll.
 2. Select **Review the new game**, **Apply**, then **Test with bots**. Check
-   all five levels. The bots find a key, open a lock and escape. In the other
-   script the ghost catches the last player.
+   all five levels. The bots open a lock and escape. In the other script the
+   ghost catches the last player.
 3. **Deploy to development** starts `game-manor`. Use `game.get` to find its
    `group_id`. Read `queue.settings.get`, then use `queue.settings.set` to
    [map a host name to the group](../architecture/game-host.md#delivery-and-durable-results)
@@ -36,10 +36,12 @@ The item and the line above your hotbar show the cooldown.
 | 5 | Medic | Heal each haunted player within 5 blocks, including yourself, by 4 hearts. | 60 s |
 | 6 | Trapper | Lay one invisible snare. A trapped ghost slows for 3 seconds and your side learns where. | 50 s |
 
-During the hunt, look for a glint of your colour within six blocks. When
-**Key nearby** appears, right-click the floor under the glint. This works
-even while your gift recharges. Nobody else can take the key. Find the
-matching glint on a wall plate. Face it, use the key in
+Your key starts in slot 9. In a game with hidden keys, find it first. Look
+for a glint of your colour within six blocks. When **Key nearby** appears,
+right-click the floor under the glint. This works even while your gift
+recharges. Nobody else can take the key.
+
+Find the matching glint on a wall plate. Face it, use the key in
 slot 9 and keep still for 3 seconds. Looking away, moving over a block, using
 another item or taking a hit interrupts you.
 
@@ -96,7 +98,7 @@ each number. Cooldowns in the tables above are in seconds. Change them with
 | --- | --- |
 | `players`, `ghosts` | Up to 16 players. 0 draws one ghost per started eight players. Choose 1–3 to fix the count, capped at half the players. |
 | `colours`, `quota` | Use the first 2–4 colours of red, blue, yellow and green. Default 4 colours and 80% of keys. |
-| `keys`, `arrows` | 0 hides keys, 1 gives them out at the start. Give each survivor 0–5 arrows at escape, normally 2. |
+| `keys`, `arrows` | 1 gives out keys at the start by default. Choose 0 to hide them for a longer game. Give each survivor 0–5 arrows at escape, normally 2. |
 
 | How strong | Defaults and meaning |
 | --- | --- |

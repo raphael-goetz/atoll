@@ -11,7 +11,7 @@ Choose one of four templates.
 | `capture` | Two teams fight for a hill. The first to reach the target wins. |
 | `ring` | Two teams push each other out of a ring, best of several rounds. |
 | `parkour` | A course with checkpoints. The fastest run wins. |
-| [`ghost-house`](ghost-house.md) | Find keys in a haunted manor. Escape together or hunt the other players. |
+| [`ghost-house`](ghost-house.md) | Open locks in a haunted manor. Escape together or hunt the other players. |
 
 Release archives carry all four components. From source, run
 `cargo xtask games` once and start Atoll in the repository.
