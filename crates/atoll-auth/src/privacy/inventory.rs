@@ -130,7 +130,7 @@ const KINDS: &str = "
     content.json manifest.json registry.json game.json job.json crate.json
     data.json README.txt Thumbs.db ehthumbs.db default.json materials.json
     sounds.json furniture-v1-{page}.json ascii_columns.json unicode_columns.bin unifont.json
-    results.jsonl {name}.log profile-{scenario}-{bots}-{}.txt
+    results.jsonl {digest}.json {name}.log profile-{scenario}-{bots}-{}.txt
     {component}.json {id}.json {name}.json {}.json {sequence:020}.cmd {sequence:020}.json
     .atoll .atoll-base .atoll-matches .atoll-static .atoll.lock .lock
     agent.lock monitor.lock server.lock CURRENT checkpoints generations generation
