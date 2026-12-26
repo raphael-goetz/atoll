@@ -61,7 +61,9 @@ The `secrets.read` import requires the `secrets` capability and a name in
 both the game manifest and the server template. The host resolves the
 name in the managed server's in-memory startup values. Other requests
 answer `denied` without identifying which grant was missing. A game reload
-uses the replacement's own manifest and the same server snapshot.
+uses the replacement's own manifest and the same server snapshot. Control
+refuses a replacement that asks for a name which neither the template grants
+nor the deployed build already requested.
 Offline checks, development build validation and the game test suite run
 without deployment credentials. Bots playing on a managed arena exercise
 that arena's live build and grants.
@@ -182,6 +184,7 @@ a new round and handles any immediate finish. A failure during these callbacks l
 both the old guest and the default for new matches intact. Only after success
 does the host seal the old round as aborted and switch guests. The world,
 players, handles and host clock survive. No guest memory or timers migrate.
+The scenes that play in that match end.
 Check the sequence, acceptance and active digest in `runtime.dev` of
 `instance.list`. The override ends with the server process.
 

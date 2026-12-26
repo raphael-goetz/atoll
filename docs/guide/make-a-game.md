@@ -153,7 +153,14 @@ atoll ops call dev.profile.get --scope '{"network":"<id>"}' --input \
 Replace the placeholders and generation in both commands. The first queues
 the change. Check the second until its `sequence` matches the first. On
 success, `accepted` is true and `build` shows the component for new matches.
-On refusal the previous build stays available. A reload needs `network.write`.
+On refusal the previous build stays available.
+
+The server keeps the [secrets](#give-a-game-a-service-secret) that it got at
+its start. A build that asks for another one is refused with its name: grant
+it with `game.deploy`. If the new build asks for a secret that the server
+holds, the reload needs `secrets.manage`, like a deployment.
+
+A reload needs `network.write`.
 Deploying or reloading by game key also needs `content.read`, `maps.read`,
 `maps.release` and permission to release the selected map. Reading the profile
 needs `dev.debug`. You can also see the build and acknowledgement in
@@ -166,7 +173,8 @@ specific match, add `"match_id": 1` to the reload input, using the number from
 matches cannot be restarted this way. If the round ends or changes before
 delivery, the server refuses the swap. A successful swap aborts the active round and starts
 a new one in the same world with the same players. The guest starts fresh.
-Its private state and timers do not carry over.
+Its private state and timers do not carry over. A scene that runs in the match
+ends, and its viewers get their camera, HUD and title back.
 
 On a development server, omit `build` from `arena.match.game` to use the
 current default, as the queue does. An explicit digest selects those exact
