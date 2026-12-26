@@ -1,5 +1,6 @@
-//! The control plane's store has one writer. A player who already stands in a
-//! world must not lose the connection because that writer is busy for a while.
+//! A player who already stands in a world waits for the server's proof and for
+//! the control plane's store. Neither a busy store nor a death in that moment
+//! may cost the connection.
 
 use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
@@ -8,25 +9,40 @@ use atoll_proxy::{
     Backend, Proxy, ProxyConfig, StaticDirectory,
     sanctions::{EdgeConfig, local_authority},
 };
-use atoll_pumpkin::{Engine, ManagedArrival};
+use atoll_pumpkin::{Engine, ManagedArrival, RunningEngine};
 use atoll_store::{Storage, Store};
 use atoll_testkit::{Bot, BotEvent, BotOptions};
 use atoll_types::InstanceId;
 use serde_json::json;
 use tokio::{
     net::TcpListener,
-    task::spawn_blocking,
+    sync::{mpsc, watch},
+    task::{JoinHandle, spawn_blocking},
     time::{Instant, sleep, timeout},
 };
 
 use super::{
-    Result, Sessions, WAIT, chat_echo, forwarded_config, launch, matchmaking::Node, offline, secret,
+    Edge, Result, Sessions, WAIT, chat_echo, forwarded_config, launch, matchmaking::Node, offline,
+    secret,
 };
 
 const LOGIN: Duration = Duration::from_secs(5);
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_player_in_the_world_outlasts_a_store_that_is_busy_past_the_login_timeout() -> Result {
+/// A network with one managed lobby server and a proxy in front of it.
+struct Fixture {
+    store: Store,
+    seats: Authority,
+    server: RunningEngine,
+    edge: Edge,
+    api: JoinHandle<std::io::Result<()>>,
+    /// One signal per player whose client has loaded the world.
+    loaded: mpsc::UnboundedReceiver<()>,
+    /// While false, the server keeps its proofs to itself.
+    prove: watch::Sender<bool>,
+    _root: tempfile::TempDir,
+}
+
+async fn network(login: Duration) -> Result<Fixture> {
     let root = tempfile::tempdir()?;
     let store = Store::open(root.path().join("control"))?;
     let node = Node::with_group(
@@ -39,9 +55,13 @@ async fn a_player_in_the_world_outlasts_a_store_that_is_busy_past_the_login_time
     let target = (assignment.id, assignment.generation);
     let key = secret()?;
     let config = forwarded_config(root.path(), &key, Ipv4Addr::LOCALHOST.into())?;
+    let prove = watch::Sender::new(true);
+    let (arrived, loaded) = mpsc::unbounded_channel();
+    let proofs = prove.clone();
     let server = Engine::start_managed(
         config,
         Arc::new(move |socket, key| {
+            let (arrived, mut prove) = (arrived.clone(), proofs.subscribe());
             Box::pin(async move {
                 let pending = control::handoff::accept(socket, key, target).await?;
                 Ok(ManagedArrival {
@@ -49,7 +69,12 @@ async fn a_player_in_the_world_outlasts_a_store_that_is_busy_past_the_login_time
                     player: pending.claim().member.player,
                     spectator: pending.spectator(),
                     expires_at: pending.claim().expires_at,
-                    confirm: Box::pin(pending.loaded()),
+                    confirm: Box::pin(async move {
+                        let closed = |_| std::io::Error::other("test ended");
+                        arrived.send(()).map_err(std::io::Error::other)?;
+                        prove.wait_for(|open| *open).await.map_err(closed)?;
+                        pending.loaded().await
+                    }),
                 })
             })
         }),
@@ -86,7 +111,7 @@ async fn a_player_in_the_world_outlasts_a_store_that_is_busy_past_the_login_time
         ..Backend::ready(&target.0.to_string(), target.1, server.local_addr(), 4)
     };
     let config = ProxyConfig {
-        login_timeout_ms: u64::try_from(LOGIN.as_millis())?,
+        login_timeout_ms: u64::try_from(login.as_millis())?,
         ..offline()
     };
     let listener = TcpListener::bind(config.listen).await?;
@@ -109,15 +134,54 @@ async fn a_player_in_the_world_outlasts_a_store_that_is_busy_past_the_login_time
     })
     .await?;
     let edge = launch(listener, proxy)?;
+    Ok(Fixture {
+        store,
+        seats,
+        server,
+        edge,
+        api,
+        loaded,
+        prove,
+        _root: root,
+    })
+}
 
+impl Fixture {
+    /// Wait until the player's seat is taken, or fail with the kick's reason.
+    async fn seated(&self, bot: &mut Bot) -> Result {
+        timeout(Duration::from_secs(10), async {
+            while self.seats.inspect()?.occupied != 1 {
+                while let Ok(event) = bot.events().try_recv() {
+                    if let BotEvent::Disconnect { reason } = event {
+                        return Err(reason.into());
+                    }
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+            Result::Ok(())
+        })
+        .await?
+    }
+
+    async fn stop(self) -> Result {
+        self.api.abort();
+        self.server.shutdown().await?;
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_in_the_world_outlasts_a_store_that_is_busy_past_the_login_timeout() -> Result {
+    let network = network(LOGIN).await?;
     let started = Instant::now();
     let options = BotOptions {
         // The seat is confirmed after this, when the writer is already taken.
         load_delay: Duration::from_secs(1),
         ..BotOptions::named("Patient")
     };
-    let mut bot = Bot::connect(edge.addr, options).await?;
+    let mut bot = Bot::connect(network.edge.addr, options).await?;
     let busy = (started + LOGIN + Duration::from_secs(1)).duration_since(Instant::now());
+    let store = network.store.clone();
     spawn_blocking(move || {
         store.write(|_| {
             std::thread::sleep(busy);
@@ -125,21 +189,39 @@ async fn a_player_in_the_world_outlasts_a_store_that_is_busy_past_the_login_time
         })
     })
     .await??;
-    timeout(Duration::from_secs(10), async {
-        while seats.inspect()?.occupied != 1 {
-            while let Ok(event) = bot.events().try_recv() {
-                if let BotEvent::Disconnect { reason } = event {
-                    return Err(reason.into());
-                }
-            }
-            sleep(Duration::from_millis(20)).await;
-        }
-        Result::Ok(())
-    })
-    .await??;
+    network.seated(&mut bot).await?;
     chat_echo(&mut bot, "still here").await?;
     bot.disconnect().await?;
-    api.abort();
-    server.shutdown().await?;
-    Ok(())
+    network.stop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_who_dies_while_arriving_respawns_and_keeps_the_seat() -> Result {
+    let mut network = network(Duration::from_secs(20)).await?;
+    network.prove.send_replace(false);
+    let mut bot = Bot::connect(network.edge.addr, BotOptions::named("Unlucky")).await?;
+    // The server has the client's "loaded" and the proxy has no proof yet.
+    timeout(WAIT, network.loaded.recv())
+        .await?
+        .ok_or("no arrival")?;
+    network.server.run_console_command("kill Unlucky").await?;
+    let patience = Duration::from_secs(10);
+    bot.wait_for(|event| matches!(event, BotEvent::Died), patience)
+        .await?;
+    // The answer to the bot's respawn request, still before the proof.
+    bot.wait_for(|event| matches!(event, BotEvent::PositionSync { .. }), WAIT)
+        .await?;
+    assert_eq!(network.seats.inspect()?.occupied, 0);
+    // An action from before the proof is late and not lost.
+    bot.chat("said too early").await?;
+    network.prove.send_replace(true);
+    network.seated(&mut bot).await?;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::Chat { text, .. } if text.contains("said too early")),
+        WAIT,
+    )
+    .await?;
+    chat_echo(&mut bot, "still here").await?;
+    bot.disconnect().await?;
+    network.stop().await
 }

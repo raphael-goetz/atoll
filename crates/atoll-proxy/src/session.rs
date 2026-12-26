@@ -5,6 +5,7 @@ mod chat;
 mod social;
 
 use std::{
+    collections::VecDeque,
     future::{Future, pending},
     net::IpAddr,
     time::Duration,
@@ -56,7 +57,13 @@ pub(super) struct Session<'a> {
     since: Instant,
 }
 
+/// Packets held back for a player whose arrival is not confirmed yet. A full
+/// queue leaves the rest in the socket.
+const HELD: usize = 2048;
+
 struct Play<'a> {
+    // What the client sent after its world loaded, in order.
+    held: VecDeque<Vec<u8>>,
     chat: Option<crate::chat::Seat>,
     notices: social::Notices,
     warnings: Option<mpsc::Receiver<String>>,
@@ -110,10 +117,19 @@ impl Relay {
                 | ClientPacket::PackResponse { .. }
                 | ClientPacket::KeepAlive(_)
                 | ClientPacket::ChatAck
-                | ClientPacket::ChatSession => true,
+                | ClientPacket::ChatSession
+                | ClientPacket::Respawn => true,
                 _ => false,
             },
-            Self::AwaitingProof => false,
+            // These act on nobody else. A second "loaded" and a keep-alive
+            // only report the client's state. The server grants a respawn to a
+            // dead player alone, at the place and in the role it chose itself.
+            // Held back, the player would wait for the server and the server
+            // for the player.
+            Self::AwaitingProof => matches!(
+                packet,
+                ClientPacket::PlayerLoaded | ClientPacket::KeepAlive(_) | ClientPacket::Respawn
+            ),
         }
     }
 }
@@ -147,6 +163,7 @@ impl<'a> Session<'a> {
         let mut session = Self {
             migrating: false,
             play: Play {
+                held: VecDeque::new(),
                 chat: None,
                 notices: social::Notices::new(registration.notifications.take()),
                 warnings: None,
@@ -957,6 +974,8 @@ impl Play<'_> {
 
     async fn configure(&mut self, registration: &mut Registration) -> Result<(), ProxyError> {
         self.entered = false;
+        // They belong to the world being left.
+        self.held.clear();
         self.step = Step::Configuring;
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.entering();
@@ -1072,10 +1091,24 @@ impl Play<'_> {
                         waiting.tick(&mut self.client.link, self.client.state.locale()).await?;
                     }
                 }
-                // After PlayerLoaded, leave subsequent actions in the socket
-                // until the runtime verifies the role and the seat commits.
-                packet = self.client.link.receive(), if mode != Relay::AwaitingProof => {
-                    self.handle_player(packet?, &mut mode).await?;
+                // After PlayerLoaded, hold subsequent actions until the runtime
+                // verifies the role and the seat commits.
+                packet = async {
+                    match self.held.pop_front() {
+                        Some(packet) if mode != Relay::AwaitingProof => Ok(packet),
+                        Some(packet) => {
+                            self.held.push_front(packet);
+                            self.client.link.receive().await
+                        }
+                        None => self.client.link.receive().await,
+                    }
+                }, if mode != Relay::AwaitingProof || self.held.len() < HELD => {
+                    let packet = packet?;
+                    if mode == Relay::AwaitingProof && !ClientState::cannot_wait(&packet) {
+                        self.held.push_back(packet);
+                    } else {
+                        self.handle_player(packet, &mut mode).await?;
+                    }
                 }
                 packet = async {
                     match &mut self.target.server {
@@ -1297,6 +1330,7 @@ mod tests {
             ClientPacket::KeepAlive(1),
             ClientPacket::ChatAck,
             ClientPacket::ChatSession,
+            ClientPacket::Respawn,
         ] {
             assert!(mode.allow(reply));
             assert!(mode == Relay::Loading);
@@ -1312,7 +1346,14 @@ mod tests {
         }
         assert!(mode.allow(ClientPacket::PlayerLoaded));
         assert!(mode == Relay::AwaitingProof);
-        assert!(!mode.allow(ClientPacket::PlayerLoaded));
+        for once in [
+            ClientPacket::PlayerLoaded,
+            ClientPacket::KeepAlive(1),
+            ClientPacket::Respawn,
+        ] {
+            assert!(mode.allow(once));
+            assert!(mode == Relay::AwaitingProof);
+        }
         for action in actions {
             assert!(!mode.allow(action));
             assert!(Relay::Playing.allow(action));
