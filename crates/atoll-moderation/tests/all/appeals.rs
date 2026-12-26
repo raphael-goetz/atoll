@@ -202,6 +202,96 @@ fn code<T>(result: Result<T, ApiError>) -> Option<ErrorCode> {
 }
 
 #[test]
+fn insights_count_accepted_statements_and_decisions_once_across_replay() {
+    use atoll_store::insights::{activity, oversight};
+    use atoll_types::insights::Range;
+
+    let net = Net::new();
+    let end = after(net.now, 120);
+    let activity = || {
+        net.store
+            .read(|tx| activity(tx, net.network, None, Range::Hours24, end))
+            .unwrap()
+    };
+    for (offset, outcome) in [
+        (60, Outcome::Uphold),
+        (
+            30,
+            Outcome::Reduce {
+                expires_at: after(net.now, 3600),
+            },
+        ),
+        (0, Outcome::Lift),
+    ] {
+        let at = after(net.now, offset);
+        let subject = PlayerRef::generate();
+        let report = |reason: &str| {
+            net.store
+                .write(|tx| {
+                    Ok(cases::open(
+                        tx,
+                        net.network,
+                        net.issuer,
+                        subject,
+                        reason.into(),
+                        &[],
+                        at,
+                    )?)
+                })
+                .unwrap()
+        };
+        let id = report("private statement").case_id;
+        // A retry is suppressed by the source. A different statement joins.
+        assert_eq!(report("private statement").case_id, id);
+        assert_eq!(report("additional statement").case_id, id);
+        let claimed = net.claim(id, net.issuer, at).unwrap();
+        let ban = net.sanction(subject, SanctionKind::Ban, id);
+        net.store
+            .write(|tx| {
+                Ok(cases::edit(
+                    tx,
+                    net.network,
+                    id,
+                    claimed.revision,
+                    net.issuer,
+                    Edit::Resolve(Resolution::Sanctioned(ban), "private note".into()),
+                    at,
+                )?)
+            })
+            .unwrap();
+        assert_eq!(activity().unresolved, 0);
+        let appeal = net.file(subject, ban, at).unwrap();
+        net.claim(id, net.reviewer, at).unwrap();
+        let open = activity();
+        assert_eq!(open.unresolved, 1);
+        assert_eq!(open.oldest_seconds, Some(120 - offset));
+        net.decide(appeal, net.reviewer, net.reviewer, outcome, at)
+            .unwrap();
+        assert_eq!(activity().unresolved, 0);
+    }
+
+    let check = || {
+        let totals = net
+            .store
+            .read(|tx| oversight(tx, net.network, Range::Hours24, end))
+            .unwrap();
+        assert_eq!(totals.repeat_reports, 3);
+        assert_eq!((totals.upheld, totals.reduced, totals.lifted), (1, 1, 1));
+        assert_eq!(totals.reversals, 2);
+        let wire = serde_json::to_string(&totals).unwrap();
+        for secret in ["private", "pref_", "statement", "We checked the logs"] {
+            assert!(!wire.contains(secret));
+        }
+    };
+    check();
+    net.store
+        .write(|tx| Ok(atoll_moderation::insights::backfill(tx, net.network, end)?))
+        .unwrap();
+    check();
+    assert_eq!(activity().unresolved, 0);
+}
+
+#[test]
 fn only_the_sanctioned_player_appeals_within_the_limits() {
     let net = Net::new();
     let player = PlayerRef::generate();

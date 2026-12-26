@@ -13,6 +13,7 @@ pub mod cases;
 pub mod decisions;
 pub mod edge;
 pub mod feed;
+pub mod insights;
 pub mod notify;
 pub mod observe;
 pub mod policy;

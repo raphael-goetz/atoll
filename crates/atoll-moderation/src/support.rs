@@ -22,7 +22,10 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use atoll_store::{ReadTransaction, Record, Storage, Table, WriteTransaction};
+use atoll_store::{
+    ReadTransaction, Record, Storage, Table, WriteTransaction,
+    insights::{self, Fact},
+};
 use atoll_types::{
     AccountId, ApiError, ErrorCode, NetworkId, OperationId, TicketId, Timestamp, players::PlayerRef,
 };
@@ -33,7 +36,7 @@ pub mod privacy;
 
 type Key = (NetworkId, TicketId);
 
-const TICKETS: Table<Key, Ticket> = Table::new("support.tickets", 1);
+pub(crate) const TICKETS: Table<Key, Ticket> = Table::new("support.tickets", 1);
 // The conversation a player's next message belongs to.
 const CURRENT: Table<(NetworkId, PlayerRef), TicketId> = Table::new("support.current", 1);
 const MESSAGES: Table<(Key, u64), Message> = Table::new("support.messages", 1);
@@ -603,7 +606,7 @@ pub fn text(value: &str, max: usize) -> Result<String, ApiError> {
     Ok(value.into())
 }
 
-fn seconds(from: Timestamp, to: Timestamp) -> u64 {
+pub(crate) fn seconds(from: Timestamp, to: Timestamp) -> u64 {
     to.duration_since(from).map_or(0, |age| age.as_secs())
 }
 
@@ -680,6 +683,24 @@ fn save(
                 counters.resolution.add(seconds(after.started_at, at));
             }
         })?;
+    }
+    if let Some(at) = replied {
+        insights::record(
+            tx,
+            network,
+            after.id,
+            at,
+            Fact::FirstReply(seconds(after.opened_at, at)),
+        )?;
+    }
+    if let Some(at) = ended {
+        insights::record(
+            tx,
+            network,
+            (after.id, after.revision),
+            at,
+            Fact::Resolution(seconds(after.started_at, at)),
+        )?;
     }
     match after.waiting_since {
         Some(at) => {

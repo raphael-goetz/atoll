@@ -642,6 +642,47 @@ fn a_player_is_limited_and_sees_plain_states() {
 }
 
 #[test]
+fn insights_count_one_reply_and_one_ending_per_cycle_after_replay() {
+    use atoll_store::insights::activity;
+    use atoll_types::insights::Range;
+
+    let net = Net::new();
+    let owner = lead();
+    let ticket = net.send(key(), "private question", 0).unwrap().ticket;
+    net.step(ticket, owner, Step::Claim, 1).unwrap();
+    let reply = key();
+    net.reply(ticket, owner, reply, "private reply", 10)
+        .unwrap();
+    net.reply(ticket, owner, reply, "private reply", 11)
+        .unwrap();
+    net.step(ticket, owner, Step::Resolve, 30).unwrap();
+    net.step(ticket, owner, Step::Close, 35).unwrap();
+    net.step(ticket, owner, Step::Reopen, 60).unwrap();
+    net.step(ticket, owner, Step::Claim, 65).unwrap();
+    net.reply(ticket, owner, key(), "next reply", 90).unwrap();
+    net.step(ticket, owner, Step::Close, 120).unwrap();
+    let now = net.at(150);
+    let check = || {
+        let totals = net
+            .store
+            .read(|tx| activity(tx, net.network, None, Range::Hours24, now))
+            .unwrap();
+        assert_eq!(totals.first_reply.samples, 1);
+        assert_eq!(totals.resolution.samples, 2);
+        assert_eq!(totals.first_reply.median_seconds, Some(10));
+        assert_eq!(totals.resolution.median_seconds, Some(30));
+        assert_eq!(totals.resolution.p90_seconds, Some(60));
+        let wire = serde_json::to_string(&totals).unwrap();
+        assert!(!wire.contains("private") && !wire.contains("pref_"));
+    };
+    check();
+    net.store
+        .write(|tx| Ok(atoll_moderation::insights::backfill(tx, net.network, now)?))
+        .unwrap();
+    check();
+}
+
+#[test]
 fn totals_follow_the_transitions() {
     let net = Net::new();
     let owner = staff();

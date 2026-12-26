@@ -26,7 +26,8 @@ use crate::{feed, policy};
 pub mod privacy;
 
 const POLICY: Table<NetworkId, NetworkPolicy> = Table::new("moderation.policy", 1);
-const RECORDS: Table<(NetworkId, SanctionId), Sanction> = Table::new("moderation.sanctions", 1);
+pub(crate) const RECORDS: Table<(NetworkId, SanctionId), Sanction> =
+    Table::new("moderation.sanctions", 1);
 // One append-only issue index per network and per subject. Positions do not
 // shift under concurrent decisions. Reductions and reversals never re-index.
 type Index = (NetworkId, Option<PlayerRef>);
@@ -588,6 +589,13 @@ pub fn commit_by(
                 expires_at,
             });
             tx.put(RECORDS, &(network, id), &sanction, None)?;
+            atoll_store::insights::record(
+                tx,
+                network,
+                (id, revision),
+                now,
+                atoll_store::insights::Fact::Reversal,
+            )?;
             projection.retain(|term| term.id != id);
             if let Some(terms) = current(&sanction) {
                 projection.push(terms);
