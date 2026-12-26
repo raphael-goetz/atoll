@@ -2,7 +2,11 @@
 //! The pinned revision authenticates each object through its region indexes.
 //! No editor history, credentials, content packages or local paths cross hosts.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use atoll_store::{BlobError, BlobId, Storage, Store};
 use atoll_types::InstanceId;
@@ -15,10 +19,35 @@ pub const ARENA_MAP_BYTES: usize = 8 * 1024 * 1024;
 /// Upper bound on the number of files, index records and payloads.
 pub const ARENA_MAP_OBJECTS: usize = 4096;
 
+/// Revisions that this process found deliverable, by store. A start is decided
+/// in the only database write, which must not read a whole world each time. A
+/// revision never changes, but its files can be damaged later. The delivery
+/// itself reads them all again and forgets a revision that fails.
+static DELIVERABLE: Mutex<BTreeSet<(PathBuf, BlobId)>> = Mutex::new(BTreeSet::new());
+const REMEMBERED: usize = 1024;
+
+fn deliverable() -> MutexGuard<'static, BTreeSet<(PathBuf, BlobId)>> {
+    DELIVERABLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl MapStore {
+    fn delivery_key(&self, revision: BlobId) -> (PathBuf, BlobId) {
+        (self.store.data_dir().to_path_buf(), revision)
+    }
+
     pub(crate) fn check_arena_delivery(&self, revision: BlobId) -> Result<()> {
+        let key = self.delivery_key(revision);
+        if deliverable().contains(&key) {
+            return Ok(());
+        }
         arena_starts(&self.metadata(revision)?)?;
-        self.arena_tree(revision).map(drop)
+        self.arena_tree(revision)?;
+        let mut known = deliverable();
+        if known.len() >= REMEMBERED {
+            known.clear();
+        }
+        known.insert(key);
+        Ok(())
     }
 
     /// Verify the selected publication without following a channel or changing
@@ -30,8 +59,14 @@ impl MapStore {
         revision: BlobId,
     ) -> Result<Vec<Vec<u8>>> {
         let profile = self.pinned_profile(instance, generation, revision)?;
-        let objects = self.arena_tree(revision)?;
-        self.validate_release(revision, &profile)?;
+        let objects = self.arena_tree(revision).and_then(|objects| {
+            self.validate_release(revision, &profile)?;
+            Ok(objects)
+        });
+        if objects.is_err() {
+            deliverable().remove(&self.delivery_key(revision));
+        }
+        let objects = objects?;
         // The API pages a long list and compares its digest between pages.
         let mut objects: Vec<_> = objects.into_values().collect();
         objects.sort_unstable();
@@ -161,4 +196,49 @@ fn arena_starts(metadata: &crate::MapMetadata) -> Result<Vec<[i32; 3]>> {
         spawns.push([x, y, z]);
     }
     Ok(spawns)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checked_revision_is_not_read_again_before_its_delivery() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let maps = MapStore::new(Store::open(dir.path())?);
+        let mut metadata = crate::MapMetadata::default();
+        metadata.spawns.insert(
+            "spawn".into(),
+            crate::Spawn {
+                position: crate::Position {
+                    dimension: "minecraft:overworld".into(),
+                    xyz: [0.5, 64.0, 0.5],
+                },
+                yaw: 0.0,
+                pitch: 0.0,
+                purpose: "start".into(),
+                team: None,
+            },
+        );
+        let revision = maps
+            .stage_platform(&crate::Platform {
+                blocks: vec![crate::Cuboid {
+                    min: [0, 63, 0],
+                    max: [1, 63, 1],
+                    block: "minecraft:stone",
+                }],
+                metadata,
+                spawn: [0, 64, 0],
+            })?
+            .id();
+        maps.check_arena_delivery(revision)?;
+        let level = maps.manifest(revision)?.files["level.dat"].to_string();
+        std::fs::remove_file(dir.path().join("blobs").join(&level[..2]).join(&level[2..]))?;
+        maps.check_arena_delivery(revision)?;
+        // A delivery that fails is forgotten, and other stores know nothing.
+        deliverable().remove(&maps.delivery_key(revision));
+        assert!(maps.check_arena_delivery(revision).is_err());
+        assert!(maps.check_arena_delivery(revision).is_err());
+        Ok(())
+    }
 }
