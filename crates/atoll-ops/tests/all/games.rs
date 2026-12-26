@@ -1147,4 +1147,27 @@ async fn a_production_environment_is_not_a_development_server() {
             .contains("only deploys to development servers"),
         "{error}"
     );
+
+    // Nor does game.publish finish a protected release, and it says what does.
+    let dev = json!({"environment": "dev"});
+    let settings = f.read("kraken.environment.get", dev).await;
+    let alone = json!({"environment": "dev", "expected_version": settings["settings_version"],
+        "required_approvals": 0, "exclude_author": false});
+    let name = "kraken.environment.configure";
+    let plan = f.call(name, Mode::Plan, &alone).await.unwrap();
+    let plan: Plan = serde_json::from_value(plan).unwrap();
+    let ctx = f.ctx.fresh().with_approval(&plan, &f.ctx.principal);
+    let apply = Call {
+        mode: Mode::Apply,
+        input: alone,
+        plan_id: Some(plan.plan_id),
+    };
+    f.ops.dispatch(&ctx, name, apply).await.unwrap();
+    let error = f.refused("game.publish", json!({"key": "hill"})).await;
+    assert!(error.message.contains("protected"), "{error}");
+    let game = f.read("game.get", json!({"key": "hill"})).await;
+    let draft = f
+        .read("kraken.draft.get", json!({"draft_id": game["draft_id"]}))
+        .await;
+    assert_eq!(draft["status"], "editing", "{draft}");
 }

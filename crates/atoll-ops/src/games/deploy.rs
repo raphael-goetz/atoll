@@ -586,8 +586,10 @@ impl Mutation for Publish {
             self::input(json!({"draft_id": draft.id, "candidate": candidate.digest}))?;
         let prepared = publish.preview(tx, &cms, actor)?;
         if !prepared.impact.approvals.is_empty() {
-            return Err(conflict("This release needs a second person")
-                .with_guidance("Publish the approved draft with kraken.release.publish."));
+            return Err(conflict(
+                "This environment is protected, so another operation publishes this game",
+            )
+            .with_guidance("Nothing was submitted. Submit the draft with kraken.review.request, unless it is already, and publish it with kraken.release.publish, which asks for the confirmation."));
         }
         let receipt = crate::encode(&prepared.commit_audited(tx, &cms, Self::NAME, who)?)?;
         let release_id: ReleaseId = self::input(receipt["release_id"].clone())?;
