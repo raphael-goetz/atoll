@@ -111,6 +111,8 @@ pub(super) async fn populate(
     survival: &Survival,
 ) -> Result<(Bot, Saved)> {
     let mut bot = join(lobby, staff, survival).await?;
+    // The directory lists the player before the server can hand them an item.
+    client_rollout::seated(lobby, staff, 1).await?;
     let (stool, shown) = place_stool(owner, staff, survival, &mut bot).await?;
     let [x, y, z] = bot.position().map(|v| v.floor() as i32);
     let marker = [x, y, z + 2];
