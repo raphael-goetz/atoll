@@ -5,7 +5,7 @@
 mod fixture;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, HashSet},
     fs,
     time::Duration,
 };
@@ -163,7 +163,7 @@ impl TestWorld {
         fs::write(file, b"damaged").unwrap();
     }
 
-    fn chunks(&self, release: &MapRelease) -> BTreeSet<BlobId> {
+    fn chunks(&self, release: &MapRelease) -> HashSet<BlobId> {
         let manifest = self.maps.manifest(release.candidate.revision).unwrap();
         let regions = manifest.regions.values();
         regions

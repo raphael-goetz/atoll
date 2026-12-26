@@ -1,4 +1,5 @@
 //! Synthetic region files exercise the public snapshot and restore boundary.
+#![cfg(test)]
 
 use std::{
     fs,
