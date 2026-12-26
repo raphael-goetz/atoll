@@ -661,7 +661,7 @@ an unmodified Java client, and several do not reach a network started with `atol
 | Server distros | 30 benchmarks | |
 | Content creation | 50 content hot reload | |
 | Moderation and support | 83 chat pipeline | |
-| Release | 97 operations hardening (see [data loss and recovery](#data-loss-and-recovery)) | 99 acceptance and cost report, 100 v0.1 and organization readiness |
+| Release | 99 acceptance and cost report | 100 v0.1 and organization readiness |
 
 ## Known issues and follow-ups
 
