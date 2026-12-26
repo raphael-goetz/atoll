@@ -57,9 +57,11 @@ fn snapshot(source: &Store, root: &tempfile::TempDir) -> Store {
 fn stage(source: &Store, restored: &Store, who: Target, at: Timestamp) -> JobId {
     let job = JobId::generate();
     let key = restored.erasure_key().unwrap();
+    let mounts = super::super::world::prepare(source, who.subject.network).unwrap();
     let entry = source
         .write(|tx| {
             let mut limits = Retention::load(tx, at)?;
+            limits.mounts = Some(mounts);
             limits.record_holds(&key);
             let registry = Registry::default();
             Ok(decision(
@@ -126,8 +128,10 @@ fn a_backup_during_a_live_world_erasure_finishes_the_original_handoff_on_restore
     let key = source.erasure_key()?;
     let registry = Registry::default();
     let now = Timestamp::now();
+    let mounts = super::super::world::prepare(&source, network)?;
     source.write(|tx| {
         let mut limits = Retention::load(tx, now)?;
+        limits.mounts = Some(mounts);
         limits.record_holds(&key);
         let entry = decision(&registry, &key, tx, who, job, &limits, None)?;
         files::schedule_backup_expiry(tx, job, &entry)?;

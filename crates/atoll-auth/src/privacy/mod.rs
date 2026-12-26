@@ -475,7 +475,8 @@ impl privacy::Service for Engine {
         if erase {
             replay::record(&self.0, ctx, tx, who, job, input.reason)?;
         } else {
-            let limits = Retention::load(tx, Timestamp::now())?;
+            let mut limits = Retention::load(tx, Timestamp::now())?;
+            limits.mounts = Some(ctx.service::<Arc<Mounts>>()?.clone());
             files::publish(store(ctx)?, ctx, tx, who, job, ready, &limits)?;
         }
         retention::outcome(tx, ctx, input, erase, job)
