@@ -902,6 +902,27 @@
           "value"
         ]
       },
+      "Cue6": {
+        "description": "An event or keyframe at a scene-relative tick.",
+        "type": "object",
+        "properties": {
+          "tick": {
+            "description": "Tick in the inclusive range from zero to the scene duration.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "value": {
+            "description": "Typed data for this track.",
+            "$ref": "#/$defs/Fade"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tick",
+          "value"
+        ]
+      },
       "CustomModelData": {
         "description": "Independent channels of the modern custom model data component.\nThese may parameterize a model but never identify an item.",
         "type": "object",
@@ -1302,6 +1323,39 @@
         "additionalProperties": false,
         "required": [
           "slot"
+        ]
+      },
+      "Fade": {
+        "description": "One fade must have positive total duration and end within the scene.",
+        "type": "object",
+        "properties": {
+          "fade_in_ticks": {
+            "description": "Ticks spent covering the screen.",
+            "type": "integer",
+            "format": "uint32",
+            "maximum": 2147483647,
+            "minimum": 0
+          },
+          "fade_out_ticks": {
+            "description": "Ticks spent uncovering the screen.",
+            "type": "integer",
+            "format": "uint32",
+            "maximum": 2147483647,
+            "minimum": 0
+          },
+          "stay_ticks": {
+            "description": "Ticks at full cover.",
+            "type": "integer",
+            "format": "uint32",
+            "maximum": 2147483647,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "fade_in_ticks",
+          "stay_ticks",
+          "fade_out_ticks"
         ]
       },
       "Font": {
@@ -2618,10 +2672,10 @@
         "type": "object",
         "properties": {
           "count": {
-            "description": "Number of particles to emit, bounded by the signed Java packet field.",
+            "description": "Number of particles to emit in one burst.",
             "type": "integer",
             "format": "uint32",
-            "maximum": 2147483647,
+            "maximum": 1024,
             "minimum": 1
           },
           "particle": {
@@ -2738,6 +2792,7 @@
             "items": {
               "$ref": "#/$defs/Track"
             },
+            "maxItems": 32,
             "minItems": 1
           }
         },
@@ -3462,6 +3517,7 @@
                 "items": {
                   "$ref": "#/$defs/Cue"
                 },
+                "maxItems": 4096,
                 "minItems": 1
               },
               "kind": {
@@ -3489,6 +3545,7 @@
                 "items": {
                   "$ref": "#/$defs/Cue2"
                 },
+                "maxItems": 4096,
                 "minItems": 1
               },
               "kind": {
@@ -3513,6 +3570,7 @@
                 "items": {
                   "$ref": "#/$defs/Cue3"
                 },
+                "maxItems": 4096,
                 "minItems": 1
               },
               "kind": {
@@ -3536,6 +3594,7 @@
                 "items": {
                   "$ref": "#/$defs/Cue4"
                 },
+                "maxItems": 4096,
                 "minItems": 1
               },
               "kind": {
@@ -3559,11 +3618,60 @@
                 "items": {
                   "$ref": "#/$defs/Cue5"
                 },
+                "maxItems": 4096,
                 "minItems": 1
               },
               "kind": {
                 "type": "string",
                 "const": "text"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "cues"
+            ]
+          },
+          {
+            "description": "Cover and uncover this viewer's screen.",
+            "type": "object",
+            "properties": {
+              "cues": {
+                "description": "Timings for each fade.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Cue6"
+                },
+                "maxItems": 4096,
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "fade"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "cues"
+            ]
+          },
+          {
+            "description": "Named gameplay events delivered on behalf of this viewer.",
+            "type": "object",
+            "properties": {
+              "cues": {
+                "description": "Game event names, each up to 64 characters.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Cue2"
+                },
+                "maxItems": 4096,
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "event"
               }
             },
             "additionalProperties": false,
