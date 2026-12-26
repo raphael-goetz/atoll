@@ -37,8 +37,9 @@ The item and the line above your hotbar show the cooldown.
 | 6 | Trapper | Lay one invisible snare. A trapped ghost slows for 3 seconds and your side learns where. | 50 s |
 
 During the hunt, look for a glint of your colour within six blocks. When
-**Key nearby** appears, right-click with your gift to take it. Nobody else
-can take it. Find the matching glint on a wall plate. Face it, use the key in
+**Key nearby** appears, right-click the floor under the glint. This works
+even while your gift recharges. Nobody else can take the key. Find the
+matching glint on a wall plate. Face it, use the key in
 slot 9 and keep still for 3 seconds. Looking away, moving over a block, using
 another item or taking a hit interrupts you.
 
@@ -118,12 +119,13 @@ The [asset table](../../crates/atoll-game-sdk/examples/ghost-house/assets.rs)
 uses vanilla items and sounds. The face is a title. The
 [bot suite](../../crates/atoll-ops/src/games/template/ghost/bots.rs) walks
 the generated map. Both outcomes replay in simulation. The escape also runs
-on a server.
+on a server. If you move walls or markers, update the route in `game.json`.
 
 Ghost selection favours players who waited longer in this match. The guest
 matches returning players by name, so use trusted admission with unique
 names. It checks the key at the start of a turn and tracks aim and movement.
-It cannot see a button release or a silent slot change. Sight checks sample
+It cannot see a button release or a silent slot change. On reconnect, every
+bow draw counts against your arrows, even a cancelled one. Sight checks sample
 players in turn, and silence predicts an approach. The default
 [Arena preset](../architecture/distros.md) uses full brightness. Players
 still see Darkness and the fixtures change. For light that spreads through
