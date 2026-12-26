@@ -223,7 +223,14 @@ pub(super) fn builtins() -> Vec<Source> {
         Source {
             name: "operations",
             tables: atoll_ops::privacy::DERIVED_TABLES,
-            discover: |tx, who| atoll_ops::privacy::has_activity(tx, who.reference, who.account),
+            discover: |tx, who| {
+                atoll_ops::privacy::has_activity(
+                    tx,
+                    (who.subject.network, who.subject.player),
+                    who.reference,
+                    who.account,
+                )
+            },
             export: |tx, who, limits| {
                 let rows = atoll_ops::privacy::job_history(
                     tx,
@@ -237,7 +244,13 @@ pub(super) fn builtins() -> Vec<Source> {
                 project_rows(rows, &["operation", "submitted_at", "updated_at", "state"])
             },
             erase: |tx, who, _, job| {
-                atoll_ops::privacy::erase_derived(tx, who.reference, who.account, job)
+                atoll_ops::privacy::erase_derived(
+                    tx,
+                    (who.subject.network, who.subject.player),
+                    who.reference,
+                    who.account,
+                    job,
+                )
             },
             preview: |tx, limits| {
                 let cutoff = limits.cutoff(limits.policy.history)?;

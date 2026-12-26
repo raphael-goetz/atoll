@@ -4,7 +4,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use atoll_store::{ReadTransaction, Store, Table, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, Timestamp, players::PlayerRef};
+use atoll_types::{
+    AccountId, ApiError, ErrorCode, NetworkId, PlayerId, Timestamp, players::PlayerRef,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,13 +83,14 @@ impl Identities {
 /// Discover active or historic operations for the verified identities.
 pub fn has_activity(
     tx: &impl ReadTransaction,
+    game: (NetworkId, PlayerId),
     player: PlayerRef,
     account: Option<AccountId>,
 ) -> Result<bool, ApiError> {
     let ids = Identities::new(player, account);
     Ok(crate::jobs::has_activity(tx, &ids)?
         || crate::mutation::has_receipt(tx, &ids)?
-        || crate::plans::has_activity(tx, &ids)?)
+        || crate::plans::has_activity(tx, &ids, game)?)
 }
 
 /// Return the subject's own job activity without private inputs, references,
@@ -139,12 +142,13 @@ pub fn affected_jobs(
 /// A staff requester erasing another account keeps their own job receipt.
 pub fn erase_derived(
     tx: &mut WriteTx,
+    game: (NetworkId, PlayerId),
     player: PlayerRef,
     account: Option<AccountId>,
     current: JobId,
 ) -> Result<(), ApiError> {
     let ids = Identities::new(player, account);
-    crate::plans::erase_derived(tx, &ids)?;
+    crate::plans::erase_derived(tx, &ids, game)?;
     crate::mutation::erase_receipts(tx, &ids)?;
     crate::jobs::erase_derived(tx, &ids, current)
 }

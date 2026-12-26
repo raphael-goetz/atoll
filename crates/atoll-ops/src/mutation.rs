@@ -984,7 +984,16 @@ mod private_events {
                 tx.get(RECEIPTS, &key)?.unwrap().value.output,
                 json!({"appeal_id":appeal})
             );
-            crate::privacy::erase_derived(tx, actor, None, crate::jobs::JobId::generate())?;
+            crate::privacy::erase_derived(
+                tx,
+                (
+                    atoll_types::NetworkId::generate(),
+                    atoll_types::PlayerId(Default::default()),
+                ),
+                actor,
+                None,
+                crate::jobs::JobId::generate(),
+            )?;
             Ok(())
         })
         .unwrap();

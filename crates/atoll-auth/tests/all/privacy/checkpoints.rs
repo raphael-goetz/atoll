@@ -324,7 +324,12 @@ impl Records {
                 assert!(!uploads::privacy::discover(tx, account)?);
                 assert!(!assets::privacy::discover(tx, &actors)?);
                 assert!(!edits::discover(tx, &actors)?);
-                assert!(!privacy::has_activity(tx, f.reference, Some(account))?);
+                assert!(!privacy::has_activity(
+                    tx,
+                    (network, player),
+                    f.reference,
+                    Some(account)
+                )?);
                 // Check this before the independent maintenance sweep, which
                 // can expire the bystander's command on a slow machine.
                 let commands = tx

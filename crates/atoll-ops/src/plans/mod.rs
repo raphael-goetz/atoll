@@ -9,7 +9,9 @@ use std::{
 };
 
 use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, ErrorCode, OperationId, Scope, Timestamp, TokenId};
+use atoll_types::{
+    ApiError, ErrorCode, NetworkId, OperationId, PlayerId, Scope, Timestamp, TokenId,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -310,18 +312,41 @@ pub(crate) fn expired(tx: &impl ReadTransaction, now: Timestamp) -> Result<Expir
     Ok(Expired { plans, actors })
 }
 
+impl Review {
+    fn references(
+        &self,
+        ids: &crate::privacy::Identities,
+        (network, player): (NetworkId, PlayerId),
+    ) -> bool {
+        let impact = &self.view.plan.impact;
+        if ids.matches(&self.subject)
+            || impact.resources.iter().any(|key| ids.matches(key))
+            || ids.referenced(&impact.changes)
+            || self.excluded_reviewers.iter().any(|id| ids.matches(id))
+        {
+            return true;
+        }
+        // Older screen plans from an installation operator omitted the
+        // network. Withdraw an ambiguous match until those plans expire.
+        let scope = impact.changes["network_id"]
+            .as_str()
+            .or_else(|| self.view.scope.strip_prefix("network:"));
+        scope.is_none_or(|id| id.parse::<NetworkId>().ok() == Some(network))
+            && impact.changes["player"]
+                .as_str()
+                .and_then(|id| id.parse::<PlayerId>().ok())
+                == Some(player)
+    }
+}
+
 pub(crate) fn has_activity(
     tx: &impl ReadTransaction,
     ids: &crate::privacy::Identities,
+    game: (NetworkId, PlayerId),
 ) -> Result<bool, ApiError> {
     let mut found = false;
     tx.visit(REVIEWS, |_, row| {
-        let review = row.value;
-        let impact = review.view.plan.impact;
-        found |= ids.matches(&review.subject)
-            || impact.resources.iter().any(|key| ids.matches(key))
-            || ids.referenced(&impact.changes)
-            || review.excluded_reviewers.iter().any(|id| ids.matches(id));
+        found |= row.value.references(ids, game);
         Ok(())
     })?;
     tx.visit(CONSENTS, |_, proof| {
@@ -334,6 +359,7 @@ pub(crate) fn has_activity(
 pub(crate) fn erase_derived(
     tx: &mut WriteTx,
     ids: &crate::privacy::Identities,
+    game: (NetworkId, PlayerId),
 ) -> Result<(), ApiError> {
     for actor in ids.actors() {
         if let Some(index) = tx.get(INDEX, actor)? {
@@ -348,15 +374,7 @@ pub(crate) fn erase_derived(
     // erased reviewer can also have approved another person's proposal.
     let mut plans = Vec::new();
     tx.visit(REVIEWS, |id, row| {
-        let impact = row.value.view.plan.impact;
-        if impact.resources.iter().any(|key| ids.matches(key))
-            || ids.referenced(&impact.changes)
-            || row
-                .value
-                .excluded_reviewers
-                .iter()
-                .any(|id| ids.matches(id))
-        {
+        if row.value.references(ids, game) {
             plans.push((id, row.value.subject));
         }
         Ok(())

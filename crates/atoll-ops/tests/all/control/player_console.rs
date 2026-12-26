@@ -6,16 +6,18 @@ use atoll_ops::instances::CONSOLE_GRANT;
 use atoll_types::ContentId;
 
 #[tokio::test]
-async fn screen_commands_need_the_player_on_the_instance_and_answer_queued() {
+async fn screen_commands_require_arrival_and_privacy_withdraws_plans_in_the_same_network() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
     let f = Fixture::create(&host).await;
     let replica = f.ready_replica(&host).await;
-    let staff = host.client(Principal::new("tester", [CONSOLE_GRANT]).authenticated(
-        PrincipalKind::Staff,
-        TokenId::generate(),
-        TestAuthority,
-    ));
+    let staff = host.client(
+        Principal::new("tester", [CONSOLE_GRANT, "plans.read"]).authenticated(
+            PrincipalKind::Staff,
+            TokenId::generate(),
+            TestAuthority,
+        ),
+    );
     let visitor = host.login(f.network, "Visitor");
     let elsewhere = host.login(f.network, "Elsewhere");
     let request = |player: atoll_types::PlayerId, extra: Value| {
@@ -85,7 +87,12 @@ async fn screen_commands_need_the_player_on_the_instance_and_answer_queued() {
     assert!(!arriving(claim.expires_at));
 
     seats.confirm(&claim, visitor.epoch).unwrap();
+    let mut plans = Vec::new();
     for (name, extra) in operations {
+        let plan = staff
+            .plan(name, &request(visitor.player, extra.clone()))
+            .await;
+        plans.push(json!({"plan_id": plan.plan_id}));
         let error = staff
             .preview(name, request(elsewhere.player, extra.clone()))
             .await
@@ -98,5 +105,31 @@ async fn screen_commands_need_the_player_on_the_instance_and_answer_queued() {
         assert!(answer["sequence"].as_u64().is_some(), "{name}");
         let hint = answer["rejection"].as_str().unwrap();
         assert!(hint.contains("instance.logs"), "{hint}");
+    }
+    let erase = |network| {
+        host.store
+            .write(|tx| {
+                atoll_ops::privacy::erase_derived(
+                    tx,
+                    (network, visitor.player),
+                    visitor.reference.unwrap(),
+                    None,
+                    atoll_ops::jobs::JobId::generate(),
+                )?;
+                Ok(())
+            })
+            .unwrap()
+    };
+    erase(NetworkId::generate());
+    for lookup in &plans {
+        let view = staff.read("plan.get", lookup.clone()).await;
+        assert_eq!(view["impact"]["changes"]["player"], json!(visitor.player));
+    }
+    erase(f.network);
+    for lookup in plans {
+        assert_eq!(
+            staff.preview("plan.get", lookup).await.unwrap_err().code,
+            ErrorCode::NotFound
+        );
     }
 }
