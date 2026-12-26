@@ -75,7 +75,9 @@ async fn publish(host: &Host, runtime: BlobId) -> Result<(Value, BlobId, BlobId)
         json!({"network_id":network, "name":"production", "production":true}),
     )
     .await?;
-    let refused = host.owner.plan("group.create", &group).await.unwrap_err();
+    let Err(refused) = host.owner.plan("group.create", &group).await else {
+        bail!("production accepted the development distro");
+    };
     ensure!(
         refused.code == ErrorCode::InvalidInput && refused.details["path"] == "environment",
         "production must refuse the development distro: {refused:?}"
@@ -374,11 +376,9 @@ pub(super) async fn session() -> Result<()> {
     let names = ["NextOne", "NextTwo"];
     let id = allocate(&mut host, &target, &mut other, names).await?;
     players.extend(play(&mut host, &assignment, id, names, REPLACEMENT).await?);
-    let full = host
-        .owner
-        .plan("arena.match.create", &target)
-        .await
-        .unwrap_err();
+    let Err(full) = host.owner.plan("arena.match.create", &target).await else {
+        bail!("the server accepted a match beyond its two slots");
+    };
     ensure!(
         full.code == ErrorCode::Conflict && full.message.contains("slots"),
         "{full:?}"
