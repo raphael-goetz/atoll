@@ -589,8 +589,8 @@ pub(super) fn advance(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_kraken::{BuildOutput, DraftEdit};
-    use atoll_store::BlobId;
+    use atoll_kraken::{BuildOutput, DraftEdit, builtin::BindingCatalog};
+    use atoll_store::{BlobId, Storage as _};
     use atoll_types::{AccountId, ContentId};
 
     #[test]
@@ -598,12 +598,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let cms = Kraken::new(store.clone(), NetworkId::generate());
-        cms.register_schema(atoll_kraken::Schema::new(MESSAGE, 1, json!({})))
-            .unwrap();
+        cms.register_builtins(&BindingCatalog::default()).unwrap();
+        let text = json!({
+            "locales": {"network_default": "en", "required": ["en"]}, "placeholders": {},
+            "text": {"translations": {"en": "Hello"}, "packaged": "Hello"}
+        });
         let publish = |entry: &str, name: &str, bytes: &[u8]| {
             let author = AccountId::generate();
             let row = cms
-                .create(entry.parse().unwrap(), MESSAGE, 1, json!("Hello"))
+                .create(entry.parse().unwrap(), MESSAGE, 1, text.clone())
                 .unwrap();
             let draft = cms.create_draft("dev", "Welcome", author).unwrap();
             let edits = [DraftEdit::Pin(row.reference())];
