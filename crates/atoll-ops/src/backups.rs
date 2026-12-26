@@ -1261,6 +1261,7 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
         return Ok(false);
     }
     let repo = Repository::open(&config.repository).and_then(|repo| {
+        store.check_repository(&repo)?;
         if repo.recipient()? != config.recipient.parse::<Recipient>()? {
             return Err(BackupError::RecipientMismatch);
         }

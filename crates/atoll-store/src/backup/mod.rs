@@ -81,6 +81,11 @@ pub enum BackupError {
         "The backup erasure list is missing, unreadable or incomplete. Erased data could return. Repair the list or explicitly accept that risk with --allow-missing-erasures"
     )]
     ErasureList,
+    /// An override restore may not manage the repository it recovered from.
+    #[error(
+        "The restore skipped erasure verification. Restore again with a verified list or configure a new repository. Check the original backup deadlines by hand"
+    )]
+    UnverifiedRestore,
     /// The operating system could not supply random bytes.
     #[error("no secure random source")]
     Random,

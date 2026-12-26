@@ -607,6 +607,25 @@ fn sealed_erasures_follow_snapshot_membership_and_survive_the_loss_of_the_store(
     let first = repo.restore(Some(&old.id), &key, copy.path())?;
     assert_eq!(first.erasures_staged, 1, "no intervening backup required");
 
+    // A draft after the last published decision needs the original store to
+    // reconcile it. Even an override must keep the known deletion and leave
+    // the draft intact for that store.
+    let pending = root.path().join("erasures.pending");
+    let published = fs::read(&list)?;
+    fs::write(&pending, &published)?;
+    let target = tempfile::tempdir()?;
+    let partial = repo.restore_with_options(Some(&old.id), &key, target.path(), true)?;
+    assert_eq!(partial.erasures_staged, 1);
+    assert!(partial.erasure_warning.is_some());
+    let unverified = Store::open(target.path())?;
+    assert!(matches!(
+        unverified.sync_erasures(&repo),
+        Err(BackupError::UnverifiedRestore)
+    ));
+    assert_eq!(fs::read(&pending)?, published);
+    store.sync_erasures(&repo)?;
+    assert!(!pending.exists());
+
     // Same second, then a clock moved backwards. Neither new snapshot can
     // restore the pre-erasure state.
     let same = store.backup(&repo, &options(10_000))?;
@@ -643,10 +662,15 @@ fn missing_corrupt_and_unsettled_erasure_lists_require_an_explicit_override() ->
     store.backup(&repo, &options(999))?;
     let list = root.path().join("erasures.json");
     let intact = fs::read(&list)?;
-    for issue in ["missing", "corrupt", "pending"] {
+    // Same installation key and recovery recipient, unrelated repository.
+    let other = tempfile::tempdir()?;
+    let second = Repository::init(other.path(), &key.recipient())?;
+    store.backup(&second, &options(999))?;
+    for issue in ["missing", "corrupt", "swapped", "pending"] {
         match issue {
             "missing" => fs::remove_file(&list)?,
             "corrupt" => fs::write(&list, b"{}")?,
+            "swapped" => fs::write(&list, fs::read(other.path().join("erasures.json"))?)?,
             _ => {
                 fs::write(&list, &intact)?;
                 fs::write(root.path().join("erasures.pending"), &intact)?;
@@ -661,6 +685,12 @@ fn missing_corrupt_and_unsettled_erasure_lists_require_an_explicit_override() ->
         assert!(store.backup(&repo, &options(1_000)).is_err());
         let report = repo.restore_with_options(None, &key, target.path(), true)?;
         assert!(report.erasure_warning.is_some());
+        let restored = Store::open(target.path())?;
+        assert!(matches!(
+            restored.backup(&repo, &options(1_001)),
+            Err(BackupError::UnverifiedRestore)
+        ));
+        restored.check_repository(&second)?;
     }
     Ok(())
 }

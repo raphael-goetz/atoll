@@ -19,12 +19,15 @@ use super::{
     keys::{self, SecretKey, WrappedKey, decode_bytes, encode_hex},
     repo::{sync_dir, write_atomic},
 };
-use crate::{ReadTransaction, Storage, Store, Table, WriteTx};
+use crate::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 
 const KEY: &str = ".backup-erasures.key";
 const LIST: &str = "erasures.json";
 const PENDING: &str = "erasures.pending";
 const AAD: &[u8] = b"atoll.backup.erasure.v1";
+// An operator override can recover files. An old store cannot establish
+// whether a later transaction committed and must never reconcile its draft.
+const QUARANTINE: Table<str, ()> = Table::new("backup.unverified", 1);
 const EXPIRY: Table<str, Erasure> = Table::new("privacy.backup_expiry", 1);
 
 /// Staged decisions. The host consumes each row together with its deletions.
@@ -139,6 +142,7 @@ struct Sealed {
 
 #[derive(Default, Serialize, Deserialize)]
 struct List {
+    repository: String,
     entries: BTreeMap<String, Sealed>,
     // Tag of a decision prepared for the commit of a store transaction.
     pending: Option<String>,
@@ -201,6 +205,20 @@ impl List {
 }
 
 impl Repository {
+    fn quarantine_key(&self) -> Result<String, BackupError> {
+        Ok(match self.erasure_repository()? {
+            Some(id) => id,
+            None => format!("legacy/{}", self.recipient()?),
+        })
+    }
+
+    fn check_writer(&self, tx: &impl ReadTransaction) -> Result<(), BackupError> {
+        if tx.get(QUARANTINE, &self.quarantine_key()?)?.is_some() {
+            return Err(BackupError::UnverifiedRestore);
+        }
+        Ok(())
+    }
+
     fn generation_ids(&self) -> Result<BTreeSet<String>, BackupError> {
         let mut ids = BTreeSet::new();
         for entry in fs::read_dir(self.root().join("generations"))? {
@@ -222,14 +240,19 @@ impl Repository {
         generations: &BTreeSet<String>,
     ) -> Result<List, BackupError> {
         let root = self.root();
-        self.upgrade_list(|| {
-            if !root.join(LIST).try_exists()? {
-                List::default().write(root, LIST, key)?;
+        self.check_writer(tx)?;
+        let repository = self.upgrade_list(|id| {
+            List {
+                repository: id.to_owned(),
+                ..List::default()
             }
-            Ok(())
+            .write(root, LIST, key)
         })?;
         if root.join(PENDING).try_exists()? {
             let draft = List::read(root, PENDING, key).map_err(|_| BackupError::ErasureList)?;
+            if draft.repository != repository {
+                return Err(BackupError::ErasureList);
+            }
             let tag = draft.pending.as_ref().ok_or(BackupError::ErasureList)?;
             let mut committed = false;
             tx.visit(EXPIRY, |id, _| {
@@ -244,9 +267,16 @@ impl Repository {
             sync_dir(root)?;
         }
         if !root.join(LIST).try_exists()? && generations.is_empty() {
-            return Ok(List::default());
+            return Ok(List {
+                repository,
+                ..List::default()
+            });
         }
-        List::read(root, LIST, key).map_err(|_| BackupError::ErasureList)
+        let list = List::read(root, LIST, key).map_err(|_| BackupError::ErasureList)?;
+        if list.repository != repository {
+            return Err(BackupError::ErasureList);
+        }
+        Ok(list)
     }
 
     pub(super) fn decisions(
@@ -254,11 +284,18 @@ impl Repository {
         generation: &str,
         recovery: &RecoveryKey,
         key: &ErasureKey,
+        repository: Option<&str>,
+        published_only: bool,
     ) -> Result<Vec<(String, Erasure)>, BackupError> {
-        if self.root().join(PENDING).try_exists()? {
+        if !published_only && self.root().join(PENDING).try_exists()? {
             return Err(BackupError::ErasureList);
         }
         let list = List::read(self.root(), LIST, key)?;
+        if repository != Some(list.repository.as_str())
+            || self.erasure_repository()?.as_deref() != repository
+        {
+            return Err(BackupError::ErasureList);
+        }
         let mut result = Vec::new();
         for (tag, entry) in list.entries {
             let secret = recovery.unwrap_key(&entry.key)?;
@@ -277,6 +314,18 @@ impl Repository {
 }
 
 impl Store {
+    pub(super) fn quarantine_repository(&self, repo: &Repository) -> Result<(), BackupError> {
+        let id = repo.quarantine_key()?;
+        self.write(|tx| tx.put(QUARANTINE, &id, &(), None))?;
+        Ok(())
+    }
+
+    /// Check before mutating a repository. A restore with an unverified list
+    /// cannot safely prune the original or decide what happened to a draft.
+    pub fn check_repository(&self, repo: &Repository) -> Result<(), BackupError> {
+        self.read(|tx| Ok(repo.check_writer(tx)))?
+    }
+
     // Caller holds the repository lock across this snapshot and publication
     // of the generation. Erasure takes the very same lock through commit.
     pub(super) fn sync_erasures_locked(

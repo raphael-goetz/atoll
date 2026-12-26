@@ -37,7 +37,7 @@ struct Config {
     format: u32,
     recipient: String,
     #[serde(default)]
-    erasures: bool,
+    erasure_repository: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -112,6 +112,8 @@ struct Body {
     store: DumpSummary,
     #[serde(default)]
     erasure_key: Option<String>,
+    #[serde(default)]
+    erasure_repository: Option<String>,
 }
 
 /// One generation as listed without the recovery key.
@@ -348,6 +350,12 @@ pub struct Repository {
     root: PathBuf,
 }
 
+fn new_repository_id() -> Result<String, BackupError> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).map_err(|_| BackupError::Random)?;
+    Ok(encode_hex(&id))
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -475,7 +483,7 @@ impl Repository {
                 let config = Config {
                     format: FORMAT,
                     recipient: recipient.to_string(),
-                    erasures: true,
+                    erasure_repository: Some(new_repository_id()?),
                 };
                 write_atomic(root, CONFIG, &serde_json::to_vec_pretty(&config)?)?;
                 Ok(Self {
@@ -519,21 +527,28 @@ impl Repository {
         self.config()?.recipient.parse()
     }
 
+    /// Stable identity of the repository, independent of mount point and
+    /// recipient. Legacy repositories get one on their first list write.
+    pub fn erasure_repository(&self) -> Result<Option<String>, BackupError> {
+        Ok(self.config()?.erasure_repository)
+    }
+
     // A repository created by an older binary has no list. Mark the upgrade
     // before publishing any new generation. Older sealed bodies lack the
     // installation key and always require an explicit acknowledgement.
     pub(super) fn upgrade_list(
         &self,
-        initialize: impl FnOnce() -> Result<(), BackupError>,
-    ) -> Result<(), BackupError> {
+        initialize: impl FnOnce(&str) -> Result<(), BackupError>,
+    ) -> Result<String, BackupError> {
         let mut config = self.config()?;
-        if config.erasures {
-            return Ok(());
+        if let Some(id) = config.erasure_repository {
+            return Ok(id);
         }
-        initialize()?;
-        config.erasures = true;
+        let id = new_repository_id()?;
+        initialize(&id)?;
+        config.erasure_repository = Some(id.clone());
         write_atomic(&self.root, CONFIG, &serde_json::to_vec_pretty(&config)?)?;
-        Ok(())
+        Ok(id)
     }
 
     pub(super) fn lock(&self) -> Result<File, BackupError> {
@@ -805,9 +820,15 @@ impl Repository {
             .as_deref()
             .and_then(ErasureKey::parse)
             .ok_or(BackupError::ErasureList)?;
-        self.decisions(id, recovery, &key)
-            .map(|decisions| decisions.len())
-            .map_err(|_| BackupError::ErasureList)
+        self.decisions(
+            id,
+            recovery,
+            &key,
+            body.erasure_repository.as_deref(),
+            false,
+        )
+        .map(|decisions| decisions.len())
+        .map_err(|_| BackupError::ErasureList)
     }
 
     /// Apply a retention policy: remove generations it does not keep, then
@@ -991,12 +1012,25 @@ impl Repository {
         let decisions = erasure_key
             .as_ref()
             .ok_or(BackupError::ErasureList)
-            .and_then(|host| self.decisions(&id, key, host));
+            .and_then(|host| {
+                self.decisions(&id, key, host, body.erasure_repository.as_deref(), false)
+            });
         let (decisions, warning) = match decisions {
             Ok(decisions) => (decisions, None),
-            Err(_) if allow_missing_erasures => (Vec::new(), Some(
-                "Erasure list unavailable. Erased data may be present. Reconcile deletions before allowing access.".to_owned()
-            )),
+            Err(_) if allow_missing_erasures => {
+                // A prepared decision may still be unsettled. Keep every
+                // authenticated decision in the last published list.
+                let known = erasure_key
+                    .as_ref()
+                    .and_then(|host| {
+                        self.decisions(&id, key, host, body.erasure_repository.as_deref(), true)
+                            .ok()
+                    })
+                    .unwrap_or_default();
+                (known, Some(
+                    "Erasure list unavailable or incomplete. Erased data may be present. Reconcile deletions before allowing access. This installation cannot update the source repository.".to_owned()
+                ))
+            }
             Err(_) => return Err(BackupError::ErasureList),
         };
         if !exists {
@@ -1006,7 +1040,14 @@ impl Repository {
         // must never expose an unguarded database to a subsequent start.
         write_atomic(target, INCOMPLETE, id.as_bytes())?;
         let result = self
-            .restore_into(&manifest, &body, target, erasure_key.as_ref(), &decisions)
+            .restore_into(
+                &manifest,
+                &body,
+                target,
+                erasure_key.as_ref(),
+                &decisions,
+                warning.is_some(),
+            )
             .and_then(|report| {
                 fs::remove_file(target.join(INCOMPLETE))?;
                 sync_dir(target)?;
@@ -1048,6 +1089,7 @@ impl Repository {
         target: &Path,
         erasure_key: Option<&ErasureKey>,
         decisions: &[(String, Erasure)],
+        unverified: bool,
     ) -> Result<RestoreReport, BackupError> {
         let objects: BTreeMap<&str, &ObjectRef> = manifest
             .objects
@@ -1144,6 +1186,9 @@ impl Repository {
         let (store, summary) = Store::import_snapshot(target, BufReader::new(File::open(&dump)?))?;
         if let Some(key) = erasure_key {
             key.install(target)?;
+        }
+        if unverified {
+            store.quarantine_repository(self)?;
         }
         if !decisions.is_empty() {
             store.write(|tx| {
@@ -1650,6 +1695,7 @@ impl Store {
             entries,
             store,
             erasure_key: Some(writer.erasure_key.encode()),
+            erasure_repository: writer.repo.erasure_repository()?,
         };
         let data_key = keys::random_key()?;
         let mut manifest = Manifest {
