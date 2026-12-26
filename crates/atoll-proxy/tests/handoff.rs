@@ -759,7 +759,7 @@ async fn a_player_whose_session_the_proxy_ends_reads_a_reason_and_the_log_has_th
 }
 
 #[tokio::test]
-async fn a_revoked_admission_is_logged_and_a_servers_own_kick_is_not() -> Result {
+async fn a_revoked_admission_and_a_servers_own_kick_have_their_own_lines() -> Result {
     timeout(DEADLINE, async {
         let log = Log::default();
         let guard = log.collect();
@@ -781,6 +781,11 @@ async fn a_revoked_admission_is_logged_and_a_servers_own_kick_is_not() -> Result
         assert_eq!(network.client.receive().await?, kick);
         assert_eq!(network.client.socket.peek(&mut [0]).await?, 0);
         assert!(!log.text().contains("Proxy ends"), "{}", log.text());
+        // Free text stays out of the log, the step and the server do not.
+        let text = log.text();
+        assert!(text.contains("A player was kicked"), "{text}");
+        assert!(text.contains("step=Playing server=\"source\""), "{text}");
+        assert!(!text.contains("Goodbye") && !text.contains(NAME), "{text}");
         Ok(())
     })
     .await?

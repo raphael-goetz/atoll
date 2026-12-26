@@ -79,6 +79,7 @@ struct Play<'a> {
     waiting: Option<Waiting<'a>>,
     // What the proxy does for this player, for the log.
     step: Step,
+    since: Instant,
     started: Instant,
 }
 
@@ -152,6 +153,7 @@ impl<'a> Session<'a> {
         host: String,
     ) -> Result<Self, ProxyError> {
         let client = Client {
+            kicked: None,
             packs: Viewer::new(proxy, profile.id),
             pending_notice: None,
             link,
@@ -177,6 +179,7 @@ impl<'a> Session<'a> {
                 arrived: watch::Sender::new(false),
                 waiting: None,
                 step: Step::Configuring,
+                since: Instant::now(),
                 started: Instant::now(),
             },
             profile,
@@ -649,7 +652,7 @@ impl<'a> Session<'a> {
         }
         // This is the point of no return. Never resume the old play stream
         // after requesting a change of packet tables.
-        self.play.step = Step::Leaving;
+        self.play.at(Step::Leaving);
         tokio::select! {
             biased;
             () = revoked(&mut self.play.target.admission) => return Err(ProxyError::Denied),
@@ -736,7 +739,18 @@ impl<'a> Session<'a> {
         let proxy = self.play.proxy;
         self.registration.moving();
         proxy.metrics.fallbacks.increment(1);
-        tracing::debug!(failed_config, "Starting lobby fallback");
+        if matches!(self.play.step, Step::AwaitingServer | Step::ConfirmingSeat) {
+            let server = self.play.target.server.as_ref();
+            tracing::warn!(
+                step = ?self.play.step,
+                server = server.map(|server| server.assignment.backend.replica.as_str()),
+                step_ms = self.play.since.elapsed().as_millis(),
+                connected_ms = self.play.started.elapsed().as_millis(),
+                "A server did not take an arriving player, who moves to a lobby"
+            );
+        } else {
+            tracing::debug!(failed_config, "Starting lobby fallback");
+        }
         if let Some(identity) = &self.registration.identity {
             match identity.checkpoint().await {
                 Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
@@ -757,6 +771,8 @@ impl<'a> Session<'a> {
                     // Finish was acknowledged but Join Game never arrived.
                     // Establish a play listener before asking for another ACK.
                     self.play.client.spawn().await?;
+                    // The player stands in a world, if only in an empty one.
+                    self.play.arrived.send_replace(true);
                 } else {
                     self.play.client.fence().await?;
                 }
@@ -816,7 +832,7 @@ impl<'a> Session<'a> {
                 }
             };
             if self.play.client.link.playing() {
-                self.play.step = Step::Leaving;
+                self.play.at(Step::Leaving);
                 self.play
                     .client
                     .leave_play(None, &self.play.target.gate)
@@ -851,6 +867,11 @@ impl From<SwitchError> for Halt {
 }
 
 impl Play<'_> {
+    fn at(&mut self, step: Step) {
+        self.step = step;
+        self.since = Instant::now();
+    }
+
     /// Wait for the current server's next report while its world keeps
     /// running. Another check then decides.
     async fn settled(&mut self) -> Result<(), ProxyError> {
@@ -870,13 +891,29 @@ impl Play<'_> {
     /// Say why the proxy ends this connection, so that a player never sees it
     /// just close and the log has a reason. Best effort: the client may be gone.
     async fn farewell(&mut self, error: &ProxyError) {
-        // The client left, or a kick has already told the player why.
-        if self.client.link.dismissed()
-            || matches!(
-                error,
-                ProxyError::Io(_) | ProxyError::Wire(WireError::Io(_))
-            )
-        {
+        // The client left.
+        if matches!(
+            error,
+            ProxyError::Io(_) | ProxyError::Wire(WireError::Io(_))
+        ) {
+            return;
+        }
+        let server = self
+            .target
+            .server
+            .as_ref()
+            .map(|server| server.assignment.backend.replica.as_str());
+        // A kick has already told the player why.
+        if self.client.link.dismissed() {
+            tracing::warn!(
+                reason = self.client.kicked,
+                step = ?self.step,
+                server,
+                waiting = self.waiting.is_some(),
+                step_ms = self.since.elapsed().as_millis(),
+                connected_ms = self.started.elapsed().as_millis(),
+                "A player was kicked"
+            );
             return;
         }
         // Keep static protocol reasons. Codec and I/O sources can include
@@ -885,17 +922,13 @@ impl Play<'_> {
             ProxyError::Wire(WireError::Invalid(reason)) => Some(*reason),
             _ => None,
         };
-        let server = self
-            .target
-            .server
-            .as_ref()
-            .map(|server| server.assignment.backend.replica.as_str());
         tracing::warn!(
             %error,
             cause,
             step = ?self.step,
             server,
             waiting = self.waiting.is_some(),
+            step_ms = self.since.elapsed().as_millis(),
             connected_ms = self.started.elapsed().as_millis(),
             "Proxy ends a player's connection"
         );
@@ -976,7 +1009,7 @@ impl Play<'_> {
         self.entered = false;
         // They belong to the world being left.
         self.held.clear();
-        self.step = Step::Configuring;
+        self.at(Step::Configuring);
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.entering();
         }
@@ -1000,12 +1033,12 @@ impl Play<'_> {
             // and the runtime's authenticated proof for the same arrival.
             let mut proof = server.proof.take();
             if let Some(pending) = &mut proof {
-                self.step = Step::AwaitingServer;
+                self.at(Step::AwaitingServer);
                 self.relay_until(pending.arrived(), Relay::Loading)
                     .await?
                     .map_err(|_| ProxyError::Backend)?;
             }
-            self.step = Step::ConfirmingSeat;
+            self.at(Step::ConfirmingSeat);
             let epoch = registration.member()?.epoch;
             let deadline = Instant::now() + PAUSE;
             loop {
@@ -1013,7 +1046,16 @@ impl Play<'_> {
                 let server = self.target.server.as_ref().ok_or(ProxyError::Backend)?;
                 // The authority reads the same directory, in its own
                 // transaction. Repeating a confirmation has no effect.
-                match server.assignment.seat.confirm(epoch).await {
+                // The world keeps running for the player in the meantime.
+                let seat = &server.assignment.seat;
+                let left = seat.claim.expires_at.duration_since(Timestamp::now());
+                let confirm = timeout(left.unwrap_or_default(), seat.confirm(epoch));
+                let result = self
+                    .relay_until(confirm, Relay::AwaitingProof)
+                    .await?
+                    .unwrap_or(Err(SeatError::Expired));
+                let server = self.target.server.as_ref().ok_or(ProxyError::Backend)?;
+                match result {
                     Err(SeatError::Ineligible) if Instant::now() < deadline => {
                         sleep(RECHECK).await;
                     }
@@ -1035,7 +1077,7 @@ impl Play<'_> {
             }
             server.assignment.seat.established();
         }
-        self.step = Step::Playing;
+        self.at(Step::Playing);
         Ok(())
     }
 

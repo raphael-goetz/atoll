@@ -27,6 +27,8 @@ pub(super) struct Client {
     // packet arrives. Defer feedback until play resumes, bounding the queue.
     pub(super) pending_notice: Option<String>,
     pub(super) link: Peer,
+    /// The key of the last kick that was passed on, for the log.
+    pub(super) kicked: Option<String>,
     pub(super) state: ClientState,
     pub(super) limit: Duration,
     pub(super) online_mode: bool,
@@ -380,6 +382,7 @@ impl Client {
         packet: Vec<u8>,
         recoverable: bool,
     ) -> Result<(), ProxyError> {
+        self.kicked = switch::kick_key(&packet);
         if recoverable {
             Err(ProxyError::Backend)
         } else {

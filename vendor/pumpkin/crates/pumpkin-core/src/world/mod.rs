@@ -5276,6 +5276,10 @@ impl World {
         debug!("Sending player teleport to {}", player.gameprofile.name);
         player.request_teleport(position, yaw, pitch);
 
+        // The client answers this position with "loaded", and nothing is read from it
+        // before this function returns. From here on packets only join the queue:
+        // waiting for the writer would wait for a slow client's download.
+
         // Flush the center batch and initial position before pairing the
         // joining client with every other player on a busy static map.
         let waits_for_chunks = client.version.load() >= JavaMinecraftVersion::V_1_20_2;
@@ -5394,7 +5398,7 @@ impl World {
             // Start waiting for level chunks. Sets the "Loading Terrain" screen (Added in 1.20.2)
             debug!("Sending waiting chunks to {}", player.gameprofile.name);
             client
-                .send_packet(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
+                .enqueue_client_packet(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
                 .await;
         }
 
@@ -5424,7 +5428,7 @@ impl World {
         };
 
         client
-            .send_packet(&CPlayerSpawnPosition::new(
+            .enqueue_client_packet(&CPlayerSpawnPosition::new(
                 spawn_block_pos,
                 yaw,
                 pitch,
@@ -5487,14 +5491,10 @@ impl World {
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
         {
             let settings_packet = CRecipeBookSettings::default_closed();
-            if let Ok(data) = java_client.serialize_packet(&settings_packet) {
-                java_client.send_packet_now(data).await;
-            }
+            java_client.enqueue_client_packet(&settings_packet).await;
             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
             let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
-            if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                java_client.send_packet_now(data).await;
-            }
+            java_client.enqueue_client_packet(&add_packet).await;
         }
         self.announce_player_join(player, server).await;
     }
