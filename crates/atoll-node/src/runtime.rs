@@ -16,7 +16,8 @@ use std::{
 };
 
 use atoll_control::{
-    ARENA_CAPABILITY, ArenaCommand, RuntimePhase, RuntimeReport, RuntimeRequirements,
+    ARENA_CAPABILITY, ArenaCommand, DEV_CAPABILITY, DevCommand, RuntimePhase, RuntimeReport,
+    RuntimeRequirements,
 };
 use atoll_types::{
     InstanceId, TemplateId,
@@ -33,21 +34,55 @@ use tokio::{
 use crate::monitor::Launch;
 
 const VERSION: u8 = 1;
-const MAX_FRAME: usize = 8192;
+// Includes 32 map-pinned matches and a bounded development profile.
+const MAX_FRAME: usize = 12 * 1024;
 const RUN: u8 = 1;
 const DRAIN: u8 = 2;
 const CONSOLE: u8 = 3;
 const ARENA: u8 = 4;
+const DEV: u8 = 5;
 pub(crate) const ARENA_FILE: &str = "arena.json";
-const MAX_ARENA_COMMAND: usize = 512;
+pub(crate) const DEV_FILE: &str = "dev.json";
+const MAX_INSTRUCTION: usize = 512;
 
 pub(crate) fn arena_command(path: &std::path::Path) -> Option<ArenaCommand> {
+    instruction(path)
+}
+
+pub(crate) fn dev_command(path: &std::path::Path) -> Option<DevCommand> {
+    instruction(path)
+}
+
+fn instruction<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
     let metadata = path.symlink_metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_ARENA_COMMAND as u64 {
+    if !metadata.is_file() || metadata.len() > MAX_INSTRUCTION as u64 {
         return None;
     }
     let file = std::fs::File::open(path).ok()?;
-    serde_json::from_reader(file.take(MAX_ARENA_COMMAND as u64)).ok()
+    serde_json::from_reader(file.take(MAX_INSTRUCTION as u64)).ok()
+}
+
+async fn read_instruction<T: serde::de::DeserializeOwned>(
+    stream: &mut tokio::net::TcpStream,
+) -> io::Result<T> {
+    let len = usize::from(stream.read_u16().await?);
+    if len == 0 || len > MAX_INSTRUCTION {
+        return Err(refused());
+    }
+    let mut bytes = vec![0; len];
+    stream.read_exact(&mut bytes).await?;
+    serde_json::from_slice(&bytes).map_err(|_| refused())
+}
+
+fn write_instruction(reply: &mut Vec<u8>, kind: u8, command: &impl Serialize) -> io::Result<()> {
+    let bytes = encode(command)?;
+    if bytes.len() > MAX_INSTRUCTION {
+        return Err(refused());
+    }
+    reply.push(kind);
+    reply.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+    reply.extend(bytes);
+    Ok(())
 }
 
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -110,6 +145,7 @@ pub struct RuntimeLink {
     draining: bool,
     console: VecDeque<String>,
     arena: Option<ArenaCommand>,
+    dev: Option<DevCommand>,
 }
 
 impl RuntimeLink {
@@ -150,6 +186,7 @@ impl RuntimeLink {
             draining: false,
             console: VecDeque::new(),
             arena: None,
+            dev: None,
         };
         link.exchange(encode(&registration)?).await?;
         Ok(Some(link))
@@ -201,6 +238,11 @@ impl RuntimeLink {
         self.arena.take()
     }
 
+    /// Take a generation-fenced operation from a development assignment.
+    pub fn take_dev_command(&mut self) -> Option<DevCommand> {
+        self.dev.take()
+    }
+
     async fn exchange(&mut self, mut bytes: Vec<u8>) -> io::Result<()> {
         if bytes.len() >= MAX_FRAME {
             return Err(refused());
@@ -209,10 +251,11 @@ impl RuntimeLink {
         // A timeout or cancellation can leave a late reply in flight. Never
         // interpret it as the acknowledgement of a subsequent report.
         let mut stream = self.stream.take().ok_or_else(refused)?;
-        let (command, lines, arena) = timeout(TIMEOUT, async {
+        let (command, lines, arena, dev) = timeout(TIMEOUT, async {
             stream.write_all(&bytes).await?;
             let mut lines = Vec::new();
             let mut arena = None;
+            let mut dev = None;
             loop {
                 match stream.read_u8().await? {
                     CONSOLE if lines.len() < CONSOLE_BATCH => {
@@ -229,21 +272,22 @@ impl RuntimeLink {
                         lines.push(line);
                     }
                     ARENA if arena.is_none() => {
-                        let len = usize::from(stream.read_u16().await?);
-                        if len == 0 || len > MAX_ARENA_COMMAND {
-                            return Err(refused());
-                        }
-                        let mut bytes = vec![0; len];
-                        stream.read_exact(&mut bytes).await?;
-                        let cmd: ArenaCommand =
-                            serde_json::from_slice(&bytes).map_err(|_| refused())?;
+                        let cmd: ArenaCommand = read_instruction(&mut stream).await?;
                         if (cmd.instance_id, cmd.generation) != self.assignment || cmd.sequence == 0
                         {
                             return Err(refused());
                         }
                         arena = Some(cmd);
                     }
-                    command => return Ok((command, lines, arena)),
+                    DEV if dev.is_none() && self.requirements.development => {
+                        let cmd: DevCommand = read_instruction(&mut stream).await?;
+                        if (cmd.instance_id, cmd.generation) != self.assignment || cmd.sequence == 0
+                        {
+                            return Err(refused());
+                        }
+                        dev = Some(cmd);
+                    }
+                    command => return Ok((command, lines, arena, dev)),
                 }
             }
         })
@@ -260,6 +304,7 @@ impl RuntimeLink {
             self.console.push_back(line);
         }
         self.arena = arena.filter(|_| !self.draining);
+        self.dev = dev.filter(|_| !self.draining);
         self.stream = Some(stream);
         Ok(())
     }
@@ -287,6 +332,7 @@ impl Pending {
 pub(crate) struct MonitorLink {
     pending: Option<Pending>,
     pub(crate) arena_file: Option<std::path::PathBuf>,
+    pub(crate) dev_file: Option<std::path::PathBuf>,
     peer: Option<TcpStream>,
     buffer: [u8; MAX_FRAME],
     used: usize,
@@ -304,6 +350,7 @@ impl MonitorLink {
         let now = Instant::now();
         Ok(Self {
             arena_file: None,
+            dev_file: None,
             pending: Some(Pending {
                 listener,
                 key,
@@ -430,12 +477,20 @@ impl MonitorLink {
                 .checked_add(1)
                 == Some(command.sequence)
         {
-            let frame = serde_json::to_vec(&command).map_err(|_| refused())?;
-            if frame.len() <= MAX_ARENA_COMMAND {
-                reply.push(ARENA);
-                reply.extend_from_slice(&(frame.len() as u16).to_be_bytes());
-                reply.extend(frame);
-            }
+            write_instruction(&mut reply, ARENA, &command)?;
+        }
+        if !draining
+            && report.phase.accepting()
+            && launch.requirements.as_ref().is_some_and(|r| r.development)
+            && report.capabilities.contains(DEV_CAPABILITY)
+            && let Some(dev) = &report.dev
+            && let Some(path) = &self.dev_file
+            && let Some(command) = dev_command(path)
+            && command.instance_id == launch.instance
+            && command.generation == launch.generation
+            && dev.sequence.checked_add(1) == Some(command.sequence)
+        {
+            write_instruction(&mut reply, DEV, &command)?;
         }
         let mut offered = 0;
         if !draining && report.capabilities.contains(CONSOLE_CAPABILITY) {
@@ -797,6 +852,7 @@ mod tests {
             draining: false,
             console: VecDeque::new(),
             arena: None,
+            dev: None,
         };
         let mut report = RuntimeReport {
             phase: RuntimePhase::Ready,

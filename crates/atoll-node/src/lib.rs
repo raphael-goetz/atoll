@@ -14,9 +14,11 @@ mod live;
 mod local;
 mod monitor;
 mod outbox;
+mod reload;
 mod runtime;
 mod transfer;
 
+pub use reload::read_game_reload;
 pub use runtime::{CONSOLE_CAPABILITY, RuntimeLink};
 
 use std::{
@@ -179,6 +181,32 @@ impl Error {
     }
 }
 
+// Send a prompt heartbeat on a command receipt or a completed capture, without
+// submitting a new heartbeat for every intermediate profiling sample.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReadyState {
+    players: u32,
+    arena: Option<u64>,
+    dev: Option<(u64, bool)>,
+}
+
+impl From<&atoll_control::RuntimeReport> for ReadyState {
+    fn from(report: &atoll_control::RuntimeReport) -> Self {
+        Self {
+            players: report.metrics.players,
+            arena: report
+                .arena
+                .as_ref()
+                .and_then(|a| a.last_command)
+                .map(|a| a.sequence),
+            dev: report
+                .dev
+                .as_ref()
+                .map(|d| (d.sequence, d.profile.as_ref().is_some_and(|p| p.active))),
+        }
+    }
+}
+
 /// One instance of the reconciliation loop. Dropping it leaves children running.
 pub struct Agent {
     config: Config,
@@ -188,7 +216,8 @@ pub struct Agent {
     inventory: inventory::Inventory,
     snapshot: Option<Assignments>,
     last_sample: Option<Instant>,
-    last_ready: HashMap<(InstanceId, u64), (u32, Option<u64>)>,
+    last_ready: HashMap<(InstanceId, u64), ReadyState>,
+    reloads: reload::Stager,
     orphans: HashMap<(InstanceId, u64), Survivor>,
     local_forwarding: Option<PathBuf>,
     /// Downloads of lifetimes that have not started yet.
@@ -275,6 +304,7 @@ impl Agent {
             snapshot: None,
             last_sample: None,
             last_ready: HashMap::new(),
+            reloads: reload::Stager::default(),
             live: live::Clock::default(),
             orphans: HashMap::new(),
             local_forwarding,
@@ -381,6 +411,7 @@ impl Agent {
             self.validate(&latest)?;
             latest
         };
+        self.reloads.retain(&snapshot.assignments);
         // A withdrawn lifetime needs no download. Its successor writes the
         // same data directory, so wait until the task has ended.
         let withdrawn: Vec<_> = self
@@ -564,15 +595,7 @@ impl Agent {
             .filter_map(|s| {
                 Some((
                     (s.instance_id, s.generation),
-                    (
-                        s.runtime.as_ref()?.metrics.players,
-                        s.runtime
-                            .as_ref()?
-                            .arena
-                            .as_ref()
-                            .and_then(|r| r.last_command)
-                            .map(|ack| ack.sequence),
-                    ),
+                    ReadyState::from(s.runtime.as_ref()?),
                 ))
             })
             .collect();
@@ -599,6 +622,13 @@ impl Agent {
         for w in &snapshot.assignments {
             let a = &w.assignment;
             if a.node_id != node.id
+                || (w.manifest.distro == "dev" && w.environment != "dev")
+                || w.dev_command.is_some_and(|command| {
+                    w.manifest.distro != "dev"
+                        || command.instance_id != a.id
+                        || command.generation != a.generation
+                        || command.sequence == 0
+                })
                 || w.arena_command.is_some_and(|command| {
                     command.instance_id != a.id
                         || command.generation != a.generation
@@ -730,18 +760,32 @@ impl Agent {
             let ready = status.ready
                 && runtime.is_some_and(RuntimePhase::accepting)
                 && status.runtime.as_ref().and_then(|report| report.map) == work.manifest.map;
-            let ack = status
+            let current = status
                 .runtime
                 .as_ref()
-                .and_then(|r| r.arena.as_ref())
-                .and_then(|arena| arena.last_command)
-                .map(|ack| ack.sequence);
-            if ready
+                .filter(|_| ready)
+                .map(ReadyState::from);
+            if let Some(state) = current
                 && let Some(command) = work.arena_command
-                && ack.unwrap_or_default() < command.sequence
+                && state.arena.unwrap_or_default() < command.sequence
             {
                 let path = self.processes.directory(work).join(runtime::ARENA_FILE);
                 if runtime::arena_command(&path) != Some(command) {
+                    local::publish(&path, &command)?;
+                }
+            }
+            if let Some((sequence, _)) = current.and_then(|state| state.dev)
+                && let Some(command) = work.dev_command
+                && sequence.checked_add(1) == Some(command.sequence)
+            {
+                let directory = self.processes.directory(work);
+                let path = directory.join(runtime::DEV_FILE);
+                if runtime::dev_command(&path) != Some(command)
+                    && self
+                        .reloads
+                        .ready(&self.client, self.config.network_id, work, &directory)
+                        .await
+                {
                     local::publish(&path, &command)?;
                 }
             }
@@ -768,15 +812,7 @@ impl Agent {
                 }
                 // Two consecutive samples can both be serving yet have
                 // different occupancy. Don't wait for the periodic heartbeat.
-                _ => {
-                    let players = status
-                        .runtime
-                        .as_ref()
-                        .filter(|_| ready)
-                        .map(|r| r.metrics.players);
-                    Ok(players.map(|n| (n, ack))
-                        != self.last_ready.get(&(a.id, a.generation)).copied())
-                }
+                _ => Ok(current != self.last_ready.get(&(a.id, a.generation)).copied()),
             };
         }
         if work.phase != Phase::Preparing {
