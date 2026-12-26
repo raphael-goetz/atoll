@@ -255,6 +255,7 @@ pub(super) struct Round {
     pub(super) choice_end: u64,
     pub(super) verdict: Option<Verdict>,
     pub(super) committed: bool,
+    pub(super) lights: bool,
     pub(super) rng: Rng,
     target: usize,
 }
@@ -344,6 +345,7 @@ impl Round {
             choice_end: now + settings.choice,
             verdict: None,
             committed: false,
+            lights: false,
             rng,
             target: (haunted * settings.quota).div_ceil(100),
         }
@@ -456,6 +458,7 @@ impl Round {
             return false;
         };
         self.phase = phase;
+        self.lights |= phase == Phase::Escape;
         self.since = now;
         self.deadline = now + duration;
         for s in &mut self.seats {

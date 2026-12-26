@@ -535,3 +535,102 @@ fn an_invalid_map_is_rejected_before_play() {
     bad.settings.retain(|s| s.key != "lock");
     assert!(Game::create(bad).is_err());
 }
+
+#[test]
+fn a_catch_has_one_private_scare_and_respects_the_switch() {
+    for face in [false, true] {
+        let mut g = with_options(3, &[("face", if face { "true" } else { "false" })]);
+        begin_hunt(&mut g);
+        let id = state(&g).seats[1].id;
+        down(&mut g, 1, 0);
+        down(&mut g, 1, 0);
+        let calls = g.mock().take();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|a| matches!(a,Action::Title(Some(p),Some(_)) if *p==id))
+                .count(),
+            usize::from(face)
+        );
+        assert_eq!(calls.iter().filter(|a|matches!(a,Action::Sound(Some(p),clip) if *p==id && clip.name==assets::SCREAM)).count(),usize::from(face));
+        assert!(calls.contains(&Action::Watch(id, true)));
+        assert!(calls.contains(&Action::Hide(id, None, true)));
+    }
+}
+
+#[test]
+fn a_lost_soul_knocks_at_its_own_position_once_per_gesture_and_cooldown() {
+    let mut g = hunt(3);
+    down(&mut g, 1, 0);
+    let id = state(&g).seats[1].id;
+    let floor = Vec3 {
+        x: 0.0,
+        y: -1.0,
+        z: 0.0,
+    };
+    let pos = Vec3 {
+        x: 1.5,
+        y: 65.0,
+        z: 8.5,
+    };
+    move_to(&mut g, 1, pos);
+    g.mock().look.insert(id, floor);
+    for now in [901, 920, 921, 922, 1322] {
+        g.tick(now);
+    }
+    let knocks = |game: &mut Game| {
+        game.mock().take().iter().filter(|a|matches!(a,Action::Sound(None,clip) if clip.name==assets::RAP && clip.at==Some(pos))).count()
+    };
+    assert_eq!(knocks(&mut g), 1);
+    g.mock().look.insert(id, SOUTH);
+    g.tick(1323);
+    g.mock().look.insert(id, floor);
+    g.tick(1324);
+    g.tick(1344);
+    assert_eq!(knocks(&mut g), 1);
+}
+
+#[test]
+fn a_full_house_stays_in_budget_through_the_lamp_wave_and_mass_escape() {
+    let mut g = with_options(16, &[("ghosts", "1"), ("keys", "carried")]);
+    for i in 1..16 {
+        aim(&mut g, i);
+    }
+    for now in 11..=900 {
+        g.tick(now);
+        let calls = g.mock().take();
+        assert!(calls.len() <= 64, "tick {now}");
+        let samples: u16 = calls
+            .iter()
+            .filter_map(|a| match a {
+                Action::Particles(_, d) => Some(d.count),
+                _ => None,
+            })
+            .sum();
+        assert!(samples <= 128);
+    }
+    for i in 1..16 {
+        turn_key(&mut g, i);
+    }
+    g.mock().take();
+    // Advance all the turns in one observation, including the fast ones.
+    g.tick(960);
+    let lights = g.mock().take();
+    assert_eq!(state(&g).phase, Phase::Escape);
+    assert!(lights.contains(&Action::Sky(18_000, atoll_game_sdk::Weather::Clear)));
+    // Raw scoreboard writes are not recorded by the native mock.
+    assert!(lights.len() + 15 <= 64);
+    for i in 1..16 {
+        exit(&mut g, i);
+    }
+    g.tick(961);
+    let end = g.mock().take();
+    assert!(end.len() + 15 <= 64);
+    assert_eq!(state(&g).verdict, Some(Verdict::Out));
+    assert_eq!(
+        end.iter()
+            .filter(|a| matches!(a, Action::Watch(_, true)))
+            .count(),
+        15
+    );
+}

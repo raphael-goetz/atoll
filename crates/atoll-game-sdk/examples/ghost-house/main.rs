@@ -5,6 +5,7 @@ mod abilities;
 mod assets;
 mod combat;
 mod gear;
+mod haunting;
 mod manor;
 mod objectives;
 mod rules;
@@ -17,6 +18,7 @@ use atoll_game_sdk::{
     Ctx, Game, HostError, InputEvent, PlayerId, RoundOutcome, Status, error_name,
 };
 use gear::Gear;
+use haunting::{Haunting, Presence};
 use manor::Manor;
 use rules::{History, Life, Phase, Round, SECOND, Seat, Settings};
 
@@ -26,12 +28,34 @@ struct House {
     gear: Gear,
     history: History,
     round: Option<Round>,
+    haunting: Option<Haunting>,
+    present: Vec<Presence>,
     waiting: bool,
 }
 
 fn check(ctx: &Ctx, result: Result<(), HostError>) {
     if let Err(error) = result {
         ctx.log(error_name(error));
+    }
+}
+
+// Watching suppresses interaction packets. A deliberate look down for one
+// second still works in spectator mode. Look up to arm the next knock.
+fn knock(ctx: &Ctx, s: &mut Seat, haunting: &mut Haunting, cooldown: u64) {
+    if s.ghost || s.until.is_some() || !matches!(s.life, Life::Dead | Life::Escaped) {
+        return;
+    }
+    if !ctx.look(s.id).is_ok_and(|v| v.y < -0.97) {
+        s.looking_down = None;
+        return;
+    }
+    let start = *s.looking_down.get_or_insert(ctx.tick());
+    if start >= s.next_knock
+        && ctx.tick() >= start + SECOND
+        && let Ok(at) = ctx.position(s.id)
+    {
+        s.next_knock = ctx.tick() + cooldown;
+        haunting.knock(ctx, at);
     }
 }
 
@@ -114,6 +138,8 @@ impl Game for House {
             gear: Gear::read(ctx)?,
             history: History::default(),
             round: None,
+            haunting: None,
+            present: Vec::with_capacity(16),
             waiting: false,
         })
     }
@@ -129,6 +155,13 @@ impl Game for House {
             return;
         }
         let r = Round::start(ctx, &self.settings, &self.manor, &mut self.history);
+        self.haunting = Some(Haunting::new(
+            ctx,
+            &self.manor.candles,
+            &self.manor.lamps,
+            &self.manor.doors,
+            &self.manor.sounds,
+        ));
         combat::begin(ctx);
         for s in &r.seats {
             combat::spawn(ctx, s, &r);
@@ -183,7 +216,7 @@ impl Game for House {
     }
 
     fn tick(&mut self, ctx: &Ctx) {
-        let Some(r) = &mut self.round else {
+        let (Some(r), Some(haunting)) = (&mut self.round, &mut self.haunting) else {
             return;
         };
         let now = ctx.tick();
@@ -196,6 +229,9 @@ impl Game for House {
             } else if now.is_multiple_of(SECOND) {
                 screen::clock(ctx, r);
             }
+            if now < r.deadline && r.lights {
+                haunting.tick_lights(ctx, 16);
+            }
             return;
         }
         r.expire(now);
@@ -206,6 +242,9 @@ impl Game for House {
         let changed = objectives::progress(ctx, r, &self.manor);
         if r.advance(now, &self.settings) {
             transition(ctx, r, &self.gear);
+            if r.phase == Phase::Escape {
+                haunting.lights_on(ctx);
+            }
             return;
         }
 
@@ -253,6 +292,29 @@ impl Game for House {
                 objectives::glint(ctx, s);
             }
         }
+
+        // All rules have run. At most four 4-sample glints and 48 ability
+        // samples precede the haunting's 16 effects and 45 breath samples.
+        self.present.clear();
+        for s in &mut r.seats {
+            if s.active() {
+                self.present.push(Presence {
+                    id: s.id,
+                    at: s.pos,
+                    ghost: s.ghost,
+                    medium: s.kind == Some(abilities::Kind::Medium),
+                    frenzy: now < s.power.frenzy_until,
+                });
+            } else {
+                knock(ctx, s, haunting, self.settings.knock);
+            }
+        }
+        if r.lights {
+            haunting.tick_lights(ctx, 16);
+        } else {
+            let hunt = (r.phase == Phase::Hunt).then_some((r.since, r.deadline));
+            haunting.tick(ctx, &self.present, hunt, 16);
+        }
     }
 
     fn input(&mut self, ctx: &Ctx, event: InputEvent) {
@@ -276,7 +338,10 @@ impl Game for House {
                 }
             }
             InputEvent::Down(down) => {
-                combat::down(ctx, r, &self.gear, down);
+                let player = down.player;
+                if combat::down(ctx, r, &self.gear, down) && self.settings.face {
+                    haunting::caught(ctx, player);
+                }
             }
         }
     }
@@ -292,6 +357,7 @@ impl Game for House {
             abilities::end(ctx, &mut round.seats);
         }
         self.waiting = false;
+        self.haunting = None;
     }
 }
 
