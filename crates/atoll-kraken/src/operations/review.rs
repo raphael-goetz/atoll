@@ -429,10 +429,11 @@ fn decide(
         return Err(invalid("limit review text to 2048 bytes"));
     }
     let item = draft::draft(tx, n, id)?;
-    if decision == ReviewDecision::Approve {
+    let approves = decision == ReviewDecision::Approve;
+    let reviewed = publish::reviewed(tx, n, &item, digest, actor.account, actor.agent, decision)?;
+    if approves {
         cms.accept(&publish::candidate(tx, n, digest)?)?;
     }
-    let reviewed = publish::reviewed(tx, n, &item, digest, actor.account, actor.agent, decision)?;
     let impact = impact(
         id,
         json!({"candidate":digest,"from":item.status,"to":reviewed.status,"environment":item.environment}),
