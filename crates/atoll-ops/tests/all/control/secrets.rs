@@ -11,7 +11,7 @@ fn client(host: &Host, principal: Principal) -> Client<'_> {
     }
 }
 
-fn manager(host: &Host) -> Client<'_> {
+pub(super) fn manager(host: &Host) -> Client<'_> {
     client(
         host,
         Principal::new(
