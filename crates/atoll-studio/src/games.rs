@@ -485,9 +485,9 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
                             }
                             if let Some(list) = section.list {
                                 div { class: "ui-row",
-                                    Button { id: "game-add-{list}", label: "Add", variant: ButtonVariant::Secondary,
+                                    Button { id: "game-add-{list}", label: form::list_label(&list, true), variant: ButtonVariant::Secondary,
                                         on_press: { let list = list.clone(); move |()| form.write().add(&list) } }
-                                    Button { id: "game-remove-{list}", label: "Remove last", variant: ButtonVariant::Ghost,
+                                    Button { id: "game-remove-{list}", label: form::list_label(&list, false), variant: ButtonVariant::Ghost,
                                         on_press: { let list = list.clone(); move |()| form.write().remove(&list) } }
                                 }
                             }

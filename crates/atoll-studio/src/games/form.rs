@@ -346,6 +346,16 @@ impl Form {
     }
 }
 
+/// Buttons of a list, by the name of what they change.
+pub(super) fn list_label(list: &str, add: bool) -> String {
+    match (list.strip_prefix("kit-"), add) {
+        (Some(team), true) => format!("Add an item to the kit of {team}"),
+        (Some(team), false) => format!("Remove the last item of the kit of {team}"),
+        (None, true) => "Add a checkpoint".into(),
+        (None, false) => "Remove the last checkpoint".into(),
+    }
+}
+
 fn parse(value: &mut Value, path: &str, problems: &mut Vec<Problem>) {
     match value {
         Value::Object(map) => {

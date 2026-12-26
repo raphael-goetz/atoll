@@ -43,6 +43,8 @@ async fn the_form_shows_the_template_and_leads_to_a_field_that_needs_repair() {
     for section in ["Teams", "Phases", "Objective", "Rewards", "Map markers"] {
         assert!(html.contains(section), "{section}");
     }
+    assert!(html.contains("Add an item to the kit of red"));
+    assert!(html.contains("Remove the last item of the kit of blue"));
 
     interact(&mut dom, "game-key", Some("hill"));
     interact(&mut dom, "game-values-numbers-target", Some("many"));
