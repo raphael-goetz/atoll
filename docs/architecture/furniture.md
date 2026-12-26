@@ -161,6 +161,6 @@ opens and saves as before.
   the restart instead of where they sat down.
 - Pieces look as the entry does in the running release. The record keeps the
   revision and model of the day it was placed or last turned.
-- Without the resource pack a player does not see a piece but still cannot
-  walk through it. The packs of published content are required, so this
+- Without the resource pack a player neither sees nor can hit a piece but still
+  cannot walk through it, so others can close them in with furniture. The packs of published content are required, so this
   concerns a player only until the pack has loaded.
