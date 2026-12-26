@@ -34,7 +34,8 @@ root. `atoll-bench --help` lists the load options.
 **Harness.** `atoll-bench` (`crates/atoll-testkit/src/bin/atoll-bench/`) starts
 the processes under test as separate OS processes, connects the testkit's bots
 and measures each process from the outside. The bots run in the driver process
-on four Tokio workers.
+on four Tokio workers. On Linux, `--server-cpus` and `--bot-cpus` keep both on
+[separate CPUs](benchmarks.md#separate-cpus).
 
 **Scenarios.**
 
@@ -296,7 +297,8 @@ runs `atoll` against `paper`, and `atoll-proxy` against
 Velocity 4.4.1 build 1 and Temurin 25.0.5.1+2 for Linux x86_64. Every round uses
 the same heaps: `-Xms2G -Xmx2G` for each Paper server (`--paper-heap 2G`) and
 `-Xms512M -Xmx512M` for Velocity. `--steps` adds the 100-bot step to the running
-servers, so Java code is warm for longer. Its results follow, under the caption
+servers, so Java code is warm for longer. The command is in the
+[table of all runs](benchmarks.md#every-run). Its results follow, under the caption
 "View and simulation distance 4 on both sides. Terrain cost at larger distances
 is not part of this comparison."
 
