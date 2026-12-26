@@ -270,6 +270,7 @@ async fn a_kit_keeps_its_released_stacks_through_use_a_move_and_a_return() -> Re
     let crown = items::id(4)?;
     let held = server.describe_item(wand, 1)?;
     let worn = server.describe_item(crown, 1)?;
+    let stone = game_block_state("minecraft:stone").ok_or("stone")?;
     boundary(&server, id, move |ctx, game| {
         game.tick(Some((1, 1)));
         let Some(world) = ctx.game_world(id) else {
@@ -279,6 +280,10 @@ async fn a_kit_keeps_its_released_stacks_through_use_a_move_and_a_return() -> Re
             return false;
         };
         item == wand.to_string()
+            && ctx.set_block_in_match(id, [24, 64, 0], stone).is_some()
+            && ctx.set_block_in_match(id, FLOOR, stone).is_some()
+            && ctx.set_block_in_match(id, ABOVE, 0).is_some()
+            && ctx.teleport_in_match(id, player, STAND)
             && ctx.equip_in_match(id, player, &[(0, &item, 1), (39, &crown.to_string(), 1)])
             && !ctx.equip_in_match(id, player, &[(0, "minecraft:stone", 1), (39, &item, 2)])
             && game.player(PlayerAction::Lock {
@@ -291,20 +296,32 @@ async fn a_kit_keeps_its_released_stacks_through_use_a_move_and_a_return() -> Re
     let inventory = server.inventory(player)?;
     assert_eq!(inventory.get(&0), Some(&held));
     assert_eq!(inventory.get(&39), Some(&worn));
+    bot.wait_for(
+        |e| matches!(e, BotEvent::PositionSync { position, .. } if *position == STAND),
+        WAIT,
+    )
+    .await?;
     bot.quick_move(36).await?;
-    bot.use_item(0, 1).await?;
-    timeout(WAIT, async {
-        loop {
-            let (_, inputs) = server.commands().try_enqueue(move |ctx| {
-                ctx.game_actions(id).map(|game| game.tick(Some((1, 1))))
-            })?.wait().await?;
-            if inputs.ok_or("missing match")?.iter().any(|e| matches!(e,
-                MatchInput::ItemUsed {player: p, item, slot: 0} if *p == player && item == &wand.to_string()
-            )) {
-                return Result::Ok(());
-            }
-        }
-    }).await??;
+    // A block click alone must deliver both observations. Clients need
+    // not send a second air-use packet for the game to see the item.
+    build(&mut bot, 1, true).await?;
+    let (_, inputs) = server
+        .commands()
+        .try_enqueue(move |ctx| ctx.game_actions(id).map(|game| game.tick(Some((1, 1)))))?
+        .wait()
+        .await?;
+    assert_eq!(
+        inputs.ok_or("missing match")?,
+        [
+            MatchInput::BlockUsed { player, pos: FLOOR },
+            MatchInput::ItemUsed {
+                player,
+                item: wand.to_string(),
+                slot: 0
+            },
+        ]
+    );
+    assert_eq!(server.match_block(id, ABOVE).await?, 0);
     boundary(&server, id, move |_, game| {
         game.player(PlayerAction::Cooldown {
             player,

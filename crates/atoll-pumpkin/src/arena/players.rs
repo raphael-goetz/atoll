@@ -521,7 +521,9 @@ impl PlayerPolicy for GamePlayers {
         at: Option<BlockPos>,
         sequence: i32,
     ) -> bool {
+        // Record the click first, even when the carrier may not be placed.
         self.used(player, hand, stack, at, sequence)
+            && (at.is_none() || crate::items::vanilla_block_use(stack))
     }
 
     fn visible_to(&self, player: &Player, viewer: &Player) -> bool {

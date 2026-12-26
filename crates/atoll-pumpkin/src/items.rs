@@ -264,6 +264,12 @@ pub(crate) fn game_item_name(stack: &ItemStack) -> Option<String> {
     }
 }
 
+/// The match policy observes accepted uses of custom items, then stops the
+/// carrier from interacting with the block or being placed.
+pub(crate) fn vanilla_block_use(stack: &ItemStack) -> bool {
+    matches!(classify(stack), Classified::Vanilla)
+}
+
 /// Reuse exactly the release's canonical stack, including its identity tag.
 /// A missing ID must never produce the vanilla carrier.
 pub(crate) fn game_stack(release: Option<&Installed>, name: &str, count: u8) -> Option<ItemStack> {
@@ -1046,9 +1052,10 @@ impl ItemRuntime {
             self.clicks.note(player, group, ticks, on_block, meal);
         }
         self.emit(&accepted.event);
-        // An accepted custom block interaction belongs to the host. Placing
-        // or consuming the vanilla carrier would also spend the custom stack.
-        !on_block
+        // In match worlds the next hook is GamePlayers::use_item. Let it
+        // observe the position and sequence before it stops the carrier.
+        // Elsewhere this is the last hook before vanilla block handling.
+        !on_block || player.world().player_policy.get().is_some()
     }
 
     /// Decide the use of a held stack on an entity and report it. An accepted
