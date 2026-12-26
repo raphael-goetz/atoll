@@ -299,6 +299,22 @@ impl MapStore {
         {
             return Err(invalid("roster", "invalid player or team count"));
         }
+        // A damaged variant must not keep another one from starting. Only the
+        // database itself ends the selection.
+        let skip = |map: MapId, release: MapReleaseId, error: WorldError| match error {
+            WorldError::Store(_) => Err(error),
+            error => {
+                tracing::warn!(%map, %release, %error, "skipped a map variant that cannot start");
+                Ok(match error {
+                    WorldError::Invalid { .. } => error,
+                    _ => invalid(
+                        "sources",
+                        "stored data of a released variant is missing or damaged",
+                    ),
+                })
+            }
+        };
+        let mut refusal = None;
         let mut choices = Vec::new();
         for source in sources {
             let (record, channel) = source.resolve(tx, scope)?;
@@ -312,11 +328,21 @@ impl MapStore {
                 continue;
             }
             let revision = record.candidate.revision;
-            let capabilities = self.manifest(revision)?.dependencies.capabilities;
+            let documents = self
+                .manifest(revision)
+                .and_then(|manifest| Ok((manifest, self.metadata(revision)?)));
+            let (manifest, metadata) = match documents {
+                Ok(documents) => documents,
+                Err(error) => {
+                    let error = skip(source.map, record.id, error)?;
+                    refusal.get_or_insert(error);
+                    continue;
+                }
+            };
+            let capabilities = manifest.dependencies.capabilities;
             if !capabilities.is_subset(&roster.capabilities) {
                 continue;
             }
-            let metadata = self.metadata(revision)?;
             if roster.fits(&metadata) && profile.check_metadata(&metadata).is_ok() {
                 choices.push((
                     metadata.players.max,
@@ -336,17 +362,16 @@ impl MapStore {
             (*max, choice.map, choice.release, choice.channel.clone())
         });
         let mut tried = BTreeSet::new();
-        let mut refusal = None;
         for (_, choice) in choices {
             if !tried.insert(choice.revision) {
                 continue;
             }
             match check(choice.revision) {
                 Ok(()) => return Ok(choice),
-                Err(error @ WorldError::Invalid { .. }) => {
+                Err(error) => {
+                    let error = skip(choice.map, choice.release, error)?;
                     refusal.get_or_insert(error);
                 }
-                Err(error) => return Err(error),
             }
         }
         Err(refusal.unwrap_or_else(|| {

@@ -198,6 +198,36 @@ fn variant_selection_uses_roster_team_layout_capabilities_and_stable_ties() {
 }
 
 #[test]
+fn a_damaged_variant_does_not_keep_another_one_from_starting() {
+    let world = TestWorld::new();
+    let metadata = world.maps.metadata(world.base.id()).unwrap();
+    let large = world.deploy(&metadata, None);
+    let mut small = metadata.clone();
+    small.players.max -= 1;
+    let small = world.deploy(&small, None);
+    let sources = [channel(&large), channel(&small)];
+    let players = roster(metadata.players.min.max(1));
+    assert_eq!(world.resolve(&sources, &players).unwrap().release, small.id);
+    let damage = |release: &MapRelease| {
+        let manifest = world.maps.manifest(release.candidate.revision).unwrap();
+        let id = manifest.metadata.to_string();
+        let file = world
+            .root
+            .path()
+            .join("blobs")
+            .join(&id[..2])
+            .join(&id[2..]);
+        fs::write(file, b"damaged").unwrap();
+    };
+    damage(&small);
+    assert_eq!(world.resolve(&sources, &players).unwrap().release, large.id);
+    // The control plane takes the refusal of the last one as "cannot start now".
+    damage(&large);
+    let error = atoll_types::ApiError::from(world.resolve(&sources, &players).unwrap_err());
+    assert_eq!(error.code, atoll_types::ErrorCode::InvalidInput);
+}
+
+#[test]
 fn failed_verification_restore_and_late_spawns_never_open_admission() {
     let world = TestWorld::new();
     let original = world.maps.metadata(world.base.id()).unwrap();
