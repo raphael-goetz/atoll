@@ -470,7 +470,7 @@ async fn a_restricted_import_is_visible_only_to_the_person_who_made_it() {
         assert!(warning.contains(missing), "{missing}: {warning}");
     }
     let mut admin = f.ctx.fresh();
-    admin.principal.capabilities.insert("maps.release".into());
+    admin.principal = Principal::new("builder", ["maps.read", "maps.write", "maps.release"]);
     let call = Call {
         input: input.clone(),
         mode: Mode::Plan,
