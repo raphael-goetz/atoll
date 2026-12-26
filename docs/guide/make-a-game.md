@@ -4,23 +4,24 @@ Start from a template, change its values, let bots test it and publish it. No
 compiler, network connection or AI model is needed. If you want your own rules,
 [write the code yourself](#with-your-own-code).
 
-There are three templates:
+Choose one of four templates.
 
 | Template | Game |
 | --- | --- |
 | `capture` | Two teams fight for a hill. The first to reach the target wins. |
 | `ring` | Two teams push each other out of a ring, best of several rounds. |
 | `parkour` | A course with checkpoints. The fastest run wins. |
+| [`ghost-house`](ghost-house.md) | Find keys in a haunted manor. Escape together or hunt the other players. |
 
-Release archives carry the three components. From source, run
+Release archives carry all four components. From source, run
 `cargo xtask games` once and start Atoll in the repository.
 
 ## In Studio
 
 1. Open **Games**, choose a template and give the game a key, such as `hill`.
 2. Change the seats, phase lengths, objective, kits, rewards and map markers.
-   The map is built from the markers: zones get a floor, and players get a
-   place to stand.
+   Most templates build a floor from the markers. Ghost House generates
+   the manor and its markers from the seed.
 3. **Review the new game** lists every entry it will write. **Apply** writes
    them to a Kraken draft. Players see nothing yet. A value that cannot work is
    listed with a button that leads to its field.
@@ -40,7 +41,7 @@ rule, the map or the component, publishing is refused until a new test passes.
 | Definition | The entries are valid and fit together. |
 | Build | The pinned component is there and belongs to the definition. |
 | Startup | A server started a round with it. |
-| Playability | Bots reached the objective, the failure path had no winner, and a replay did the same. |
+| Playability | Bots reached the objective. The other script ended with the named opponent winning or, if none was named, a draw. Replays agreed. |
 | Release | All of this holds, and the draft can be submitted. |
 
 A game that starts but cannot be won passes startup and fails playability. If
@@ -273,7 +274,7 @@ last generation that received it exits. Older backups can still contain it.
 
 ## Limits
 
-- There are three templates, and nobody can add one without a new Atoll build.
+- Adding a template requires a new Atoll build.
 - Markers are numbers in the form. The map browser shows the map but does not
   move them.
 - Assets are not part of a project. Upload them in Studio.
