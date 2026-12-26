@@ -242,3 +242,45 @@ impl MapStore {
         self.finish(manifest)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Position, Spawn};
+
+    #[test]
+    fn a_node_restores_the_delivery_of_an_authored_world()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(dir.path().join("store"))?);
+        let mut metadata = MapMetadata::default();
+        let position = Position {
+            dimension: DIMENSION.into(),
+            xyz: [0.5, 64.0, 0.5],
+        };
+        let start = Spawn {
+            position,
+            yaw: 0.0,
+            pitch: 0.0,
+            purpose: "start".into(),
+            team: None,
+        };
+        metadata.spawns.insert("spawn".into(), start);
+        let platform = Platform {
+            blocks: vec![Cuboid {
+                min: [-20, 63, -20],
+                max: [20, 63, 20],
+                block: "minecraft:stone",
+            }],
+            metadata,
+            spawn: [0, 64, 0],
+        };
+        let revision = maps.stage_platform(&platform)?.id();
+        let objects = maps.arena_tree(revision)?.into_values().collect();
+        let world = dir.path().join("world");
+        let spawns = MapStore::restore_arena(revision, objects, &world)?;
+        assert_eq!(spawns, [[0, 64, 0]]);
+        assert!(world.join("level.dat").is_file());
+        Ok(())
+    }
+}
