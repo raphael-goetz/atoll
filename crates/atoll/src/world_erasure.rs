@@ -19,11 +19,55 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 fn network(node: &Path) -> Result<NetworkId> {
-    let path = node.join("node.toml");
-    ensure!(path.symlink_metadata()?.is_file(), "Invalid node settings");
-    let config: atoll_node::Config = toml::from_str(&fs::read_to_string(path)?)
-        .map_err(|_| anyhow::anyhow!("Cannot identify the node's network"))?;
-    Ok(config.network_id)
+    let read = |name: &str| -> Result<Option<Vec<u8>>> {
+        let path = node.join(name);
+        match path.symlink_metadata() {
+            Ok(meta) => ensure!(meta.is_file(), "Invalid local node identity"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        Ok(Some(fs::read(path)?))
+    };
+    let mut binding = None;
+    if let Some(bytes) = read("node.toml")? {
+        let config: atoll_node::Config = toml::from_str(std::str::from_utf8(&bytes)?)
+            .map_err(|_| anyhow::anyhow!("Cannot identify the node's network"))?;
+        binding = Some((config.network_id, config.node_id, config.environment));
+    }
+    // Processes::open writes this binding before it creates any instances.
+    // Check it here too: startup may repair node.toml only after replay.
+    if let Some(bytes) = read("identity.json")? {
+        let (_, network, id, environment): (String, NetworkId, atoll_types::NodeId, String) =
+            serde_json::from_slice(&bytes)
+                .map_err(|_| anyhow::anyhow!("Invalid local node identity"))?;
+        let recorded = (network, id, environment);
+        ensure!(
+            binding
+                .as_ref()
+                .is_none_or(|configured| configured == &recorded),
+            "The local node settings disagree with its recorded identity"
+        );
+        binding = Some(recorded);
+    }
+    Ok(binding.context("Missing local node identity")?.0)
+}
+
+// Provisioning writes the keys before the network and node exist. A snapshot
+// at that point has no server files to erase and must be able to finish setup.
+fn unprovisioned(node: &Path) -> Result<bool> {
+    for entry in fs::read_dir(node)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !entry.file_type()?.is_file()
+            || !matches!(
+                name.to_str(),
+                Some("identity.key" | "forwarding.secret" | "agent.lock")
+            )
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) struct WorldFiles;
@@ -116,8 +160,9 @@ pub(crate) fn finish_queued(store: &atoll_store::Store) -> Result<(), atoll_type
     let key = store.erasure_key().map_err(|_| invalid())?;
     let by_network =
         selectors(&key, pending.iter().map(|(_, row)| &row.value)).map_err(|_| invalid())?;
-    erase(
+    erase_node(
         store.data_dir(),
+        true,
         |network, player| by_network.get(&network).is_some_and(|s| s.player(&key, network, player)),
         |network, name| by_network.get(&network).is_some_and(|s| s.winner(&key, network, name)),
     )
@@ -176,11 +221,27 @@ pub(crate) fn erase(
     matches: impl Fn(NetworkId, PlayerId) -> bool,
     winner: impl Fn(NetworkId, &str) -> bool,
 ) -> Result<()> {
+    erase_node(data_dir, false, matches, winner)
+}
+
+fn erase_node(
+    data_dir: &Path,
+    required: bool,
+    matches: impl Fn(NetworkId, PlayerId) -> bool,
+    winner: impl Fn(NetworkId, &str) -> bool,
+) -> Result<()> {
     let node = data_dir.join("node");
-    if !node.try_exists()? {
+    // Only the live queue proves the node existed. Do not lose that queue
+    // while the volume is unmounted or an empty mount point is visible.
+    match node.symlink_metadata() {
+        Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+        Ok(meta) => ensure!(meta.is_dir(), "Invalid local node directory"),
+    }
+    if unprovisioned(&node)? {
+        ensure!(!required, "Missing local node identity");
         return Ok(());
     }
-    directory(&node)?;
     // The local node takes this same lock before starting a process or
     // submitting any pending round. A remote node is outside this backup.
     let lock = node.join("agent.lock");
@@ -198,7 +259,12 @@ pub(crate) fn erase(
         player: &|id| matches(local, id),
         winner: &|name| winner(local, name),
     };
-    targets.walk(&node, false, &mut apply)
+    targets.walk(&node, false, &mut apply)?;
+    ensure!(
+        network(&node)? == local,
+        "The local node changed during erasure"
+    );
+    Ok(())
 }
 
 struct Targets<'a> {
@@ -748,6 +814,85 @@ mod tests {
                 .edit(data, &path, &original, &key, &malformed)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unprovisioned_restore_can_start_but_a_missing_live_mount_keeps_its_queue() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        let store = Store::open(data)?;
+        let network = NetworkId::generate();
+        let decision = selector(&store.erasure_key()?, network)?;
+        let job = atoll_ops::jobs::JobId::generate().to_string();
+        store.write(|tx| tx.put(FILE_ERASURES, &job, &decision, Some(0)).map(drop))?;
+        let queued = || store.read(|tx| Ok(tx.get(FILE_ERASURES, &job)?.is_some()));
+        let replay = || erase(data, |_, _| true, |_, _| false);
+        let node = data.join("node");
+        replay()?;
+        assert!(finish_queued(&store).is_err());
+        assert!(queued()?);
+        fs::create_dir(&node)?;
+        replay()?;
+        assert!(finish_queued(&store).is_err());
+        assert!(queued()?);
+        fs::write(node.join("identity.key"), b"provisioning")?;
+        fs::write(node.join("forwarding.secret"), b"provisioning")?;
+        replay()?;
+
+        let file = node.join("atoll-furniture.json");
+        fs::write(&file, furniture()?)?;
+        assert!(replay().is_err());
+        assert!(finish_queued(&store).is_err());
+        assert!(queued()?);
+        // The recorded binding is enough to clean the volume before setup
+        // regenerates the missing node.toml.
+        fs::write(
+            node.join("identity.json"),
+            serde_json::to_vec(&("control", network, NodeId::generate(), "dev"))?,
+        )?;
+        finish_queued(&store)?;
+        assert!(!queued()?);
+        assert!(!fs::read_to_string(file)?.contains(&ERASED.to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_conflicting_node_network_stops_backup_and_replay_before_retiring_the_queue() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        let store = Store::open(data)?;
+        let network = config(data)?;
+        let node = data.join("node");
+        let settings = node.join("node.toml");
+        let original = fs::read_to_string(&settings)?;
+        let config: atoll_node::Config = toml::from_str(&original)?;
+        fs::write(
+            node.join("identity.json"),
+            serde_json::to_vec(&("control", network, config.node_id, "dev"))?,
+        )?;
+        fs::write(
+            &settings,
+            original.replace(&network.to_string(), &NetworkId::generate().to_string()),
+        )?;
+        let file = node.join("atoll-furniture.json");
+        let bytes = furniture()?;
+        fs::write(&file, &bytes)?;
+        let key = store.erasure_key()?;
+        let active = [selector(&key, network)?];
+        let job = atoll_ops::jobs::JobId::generate().to_string();
+        store.write(|tx| tx.put(FILE_ERASURES, &job, &active[0], Some(0)).map(drop))?;
+        let queued = || store.read(|tx| Ok(tx.get(FILE_ERASURES, &job)?.is_some()));
+        assert!(WorldFiles.edit(data, &file, &bytes, &key, &active).is_err());
+        assert!(erase(data, |_, _| true, |_, _| false).is_err());
+        assert!(finish_queued(&store).is_err());
+        assert!(queued()?);
+        assert_eq!(fs::read(&file)?, bytes);
+        fs::write(settings, original)?;
+        finish_queued(&store)?;
+        assert!(!queued()?);
+        assert!(!fs::read_to_string(file)?.contains(&ERASED.to_string()));
         Ok(())
     }
 
