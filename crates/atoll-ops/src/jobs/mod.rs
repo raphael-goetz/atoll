@@ -158,6 +158,19 @@ impl Record {
         self.owned_by(p) && p.allows(Get::CAPABILITY) && p.allows(&self.capability)
     }
 
+    // Detached receipts are available only by number, in their original
+    // network. They grant no history, notification or cancellation access.
+    fn readable_by_id(&self, p: &Principal) -> bool {
+        self.visible(p)
+            || (self.owner.kind == PrincipalKind::Anonymous
+                && self.owner.scope.starts_with("network:")
+                && self.owner.scope == p.scope
+                && self.job.operation == crate::privacy::ERASE_JOB
+                && p.kind() == PrincipalKind::Staff
+                && p.allows(Get::CAPABILITY)
+                && p.allows(crate::privacy::ERASE_JOB))
+    }
+
     /// Store the record. Clients hear only of a change they can see: a job
     /// that waits is claimed again and again without one.
     fn save(&mut self, tx: &mut WriteTx) -> Result<(), ApiError> {
@@ -526,7 +539,10 @@ pub(crate) fn erase_derived(
     {
         tx.delete(STAGING, &current, None)?;
         let mut row = tx.get(JOBS, &current)?.ok_or_else(internal)?;
-        row.value.owner = JobOwner::from(&Principal::anonymous());
+        row.value.owner = JobOwner {
+            scope: row.value.owner.scope.clone(),
+            ..JobOwner::from(&Principal::anonymous())
+        };
         tx.put(JOBS, &current, &row.value, Some(row.version))?;
     }
     active.retain(|slot| !ids.matches(&slot.subject));
@@ -563,7 +579,7 @@ fn check_jobs(ids: Vec<JobId>) -> crate::ReadCheck {
         for id in &ids {
             let record = tx
                 .get(JOBS, id)?
-                .filter(|row| row.value.owned_by(&ctx.principal))
+                .filter(|row| row.value.readable_by_id(&ctx.principal))
                 .ok_or_else(|| ApiError::new(ErrorCode::Forbidden, "Job access denied"))?;
             grants.insert(record.value.capability);
         }
@@ -598,10 +614,18 @@ impl ReadOperation for Get {
     async fn execute(&self, ctx: &Context, input: JobRef) -> Result<Job, ApiError> {
         let store = ctx.service::<WriteServices>()?.store.clone();
         let p = ctx.principal.clone();
-        tokio::task::spawn_blocking(move || store.read(|tx| Ok(load(tx, &p, input.job_id)?.job)))
-            .await
-            .map_err(|_| internal())?
-            .map_err(Into::into)
+        tokio::task::spawn_blocking(move || {
+            store.read(|tx| {
+                let record = tx
+                    .get(JOBS, &input.job_id)?
+                    .filter(|row| row.value.readable_by_id(&p))
+                    .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown job"))?;
+                Ok(record.value.job)
+            })
+        })
+        .await
+        .map_err(|_| internal())?
+        .map_err(Into::into)
     }
 }
 

@@ -119,6 +119,7 @@ pub(super) fn collect(store: &Store, now: Timestamp) -> Result<(), ApiError> {
             }
             if !delivery.pending.contains(&id) {
                 world_erased(tx, key, version)?;
+                super::retention::acknowledge(tx, key, format!("network:{}", request.network()))?;
             } else if request.mark_staged() {
                 tx.put(PENDING, &key, &request, Some(version))?;
             }

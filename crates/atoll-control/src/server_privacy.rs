@@ -63,6 +63,11 @@ impl Erasure {
         }
     }
 
+    /// Scope of the acknowledgement after the last save.
+    pub fn network(&self) -> NetworkId {
+        self.network
+    }
+
     /// Rejoining this network before the final save is cleaned could restore
     /// the old inventory or erase progress from the new session.
     pub fn blocks_login(&self, network: NetworkId, player: PlayerId) -> bool {

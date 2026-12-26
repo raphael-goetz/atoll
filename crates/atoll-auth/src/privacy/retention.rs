@@ -459,6 +459,27 @@ impl Registry {
     }
 }
 
+pub(super) fn acknowledge(tx: &mut WriteTx, job: JobId, scope: String) -> Result<(), ApiError> {
+    audit::append(
+        tx,
+        AuditRow {
+            actor: "local".into(),
+            kind: PrincipalKind::Local,
+            delegation: None,
+            scope,
+            operation: "privacy.erasure.completed".into(),
+            target: job.to_string(),
+            request_id: OperationId::generate(),
+            timestamp: Timestamp::now(),
+            outcome: Outcome::Success,
+            metadata: AuditMetadata {
+                risk: Some(Risk::Destructive),
+                ..Default::default()
+            },
+        },
+    )
+}
+
 pub(super) fn outcome(
     tx: &mut WriteTx,
     ctx: &Context,
@@ -470,10 +491,13 @@ pub(super) fn outcome(
         // Deliver committed filesystem work on the next maintenance pass.
         tx.delete(NEXT, &(), None)?;
     }
+    if erase && tx.get(atoll_ops::privacy::WORLD_ERASURES, &job)?.is_none() {
+        acknowledge(tx, job, ctx.principal.scope.clone())?;
+    }
     let operation = match (erase, input.reason) {
-        (true, Some(Reason::LegalObligation)) => "privacy.erased.legal_obligation",
-        (true, Some(Reason::SubjectRequest)) => "privacy.erased.subject_request",
-        (true, None) => "privacy.erased.self",
+        (true, Some(Reason::LegalObligation)) => "privacy.erasure.published.legal_obligation",
+        (true, Some(Reason::SubjectRequest)) => "privacy.erasure.published.subject_request",
+        (true, None) => "privacy.erasure.published.self",
         (false, Some(Reason::LegalObligation)) => "privacy.exported.legal_obligation",
         (false, Some(Reason::SubjectRequest)) => "privacy.exported.subject_request",
         (false, None) => "privacy.exported.self",

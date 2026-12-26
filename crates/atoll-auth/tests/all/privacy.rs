@@ -1063,6 +1063,15 @@ async fn linked_player_cannot_approve_erasure_and_staff_consent_survives_restart
         let host = Host::open(&dir);
         let f = Fixture::seed(&host).await;
         let network = f.game.subject().network;
+        let node = host.store.data_dir().join("node");
+        let instance = f.game.session().destination.backend;
+        std::fs::create_dir_all(node.join(format!("dev/instances/{instance}/data/world"))).unwrap();
+        std::fs::write(
+            node.join("identity.json"),
+            serde_json::to_vec(&("local", network, atoll_types::NodeId::generate(), "dev"))
+                .unwrap(),
+        )
+        .unwrap();
         let player = host.linked(&f.account, network);
         let staff = host.staff(&f.owner, Some(network));
         let plan = host
@@ -1100,6 +1109,42 @@ async fn linked_player_cannot_approve_erasure_and_staff_consent_survives_restart
     assert!(!host.step());
     assert!(host.auth.player_context(&f.game).is_err());
     let admin = host.staff(&f.owner, None);
+    let staff = host.staff(&f.owner, Some(f.game.subject().network));
+    let other = host.staff(&f.owner, Some(NetworkId::generate()));
+    assert_eq!(
+        host.read(&other, "job.get", json!(job))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    let status = host.status(&staff, job).await;
+    assert_eq!((status.state, status.progress), (State::Running, 99));
+    assert!(!json!(status).to_string().contains(&f.reference.to_string()));
+    assert!(
+        !host
+            .read(&staff, "job.list", json!({}))
+            .await
+            .unwrap()
+            .to_string()
+            .contains(&job.job_id.to_string())
+    );
+    assert!(host.plan(&staff, "job.cancel", &json!(job)).await.is_err());
+    let completed = json!({"operation":"privacy.erasure.completed", "target":job.job_id});
+    assert_eq!(
+        host.read(&admin, "audit.query", completed.clone())
+            .await
+            .unwrap()["items"],
+        json!([])
+    );
+    host.registry
+        .run_maintenance(&host.store, Timestamp::now())
+        .unwrap();
+    let status = host.status(&staff, job).await;
+    assert_eq!((status.state, status.progress), (State::Committed, 100));
+    let events = host.read(&admin, "audit.query", completed).await.unwrap();
+    assert_eq!(events["items"].as_array().unwrap().len(), 1);
+    assert!(!events.to_string().contains(&f.reference.to_string()));
     let receipt = host
         .read(
             &admin,
