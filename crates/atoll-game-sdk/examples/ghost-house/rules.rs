@@ -160,14 +160,6 @@ pub(super) struct Seat {
 }
 
 impl Seat {
-    pub(super) fn sample_position(&mut self, ctx: &Ctx) -> bool {
-        let Ok(at) = ctx.position(self.id) else {
-            return false;
-        };
-        self.pos = at;
-        true
-    }
-
     pub(super) fn active(&self) -> bool {
         self.life == Life::Alive && self.until.is_none()
     }

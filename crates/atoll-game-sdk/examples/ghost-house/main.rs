@@ -39,6 +39,16 @@ fn check(ctx: &Ctx, result: Result<(), HostError>) {
     }
 }
 
+impl Seat {
+    fn sample_position(&mut self, ctx: &Ctx) -> bool {
+        let Ok(at) = ctx.position(self.id) else {
+            return false;
+        };
+        self.pos = at;
+        true
+    }
+}
+
 // Watching suppresses interaction packets. A deliberate look down for one
 // second still works in spectator mode. Look up to arm the next knock.
 fn knock(ctx: &Ctx, s: &mut Seat, haunting: &mut Haunting, cooldown: u64) {
