@@ -584,7 +584,7 @@ impl MatchGames {
         Ok(activated)
     }
 
-    /// Seal every open round before acknowledging a development shutdown.
+    /// Seal every open round before acknowledging server shutdown.
     pub(crate) fn close_all(&self) -> anyhow::Result<()> {
         let mut matches = self.lock();
         let mut waiting = 0;

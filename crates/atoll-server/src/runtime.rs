@@ -355,11 +355,20 @@ async fn serve(
         &mut services,
     )
     .await;
-    if let Some(driver) = driver {
-        driver.abort();
-        let _ = driver.await;
-    }
     engine.close_admission();
+    // Poll only when the grace period ends, or immediately on a broken link.
+    let finish_games = async move {
+        if let Some(driver) = driver {
+            driver.abort();
+            let _ = driver.await;
+        }
+        if let Some(games) = services.games {
+            tokio::task::spawn_blocking(move || games.close_all())
+                .await
+                .context("closing match games")??;
+        }
+        anyhow::Ok(())
+    };
     if let Some(sounds) = &sounds {
         let work = sounds.work();
         info!(
@@ -371,7 +380,11 @@ async fn serve(
     if let Err(error) = serving {
         // A broken link leaves only the monitor's health timeout. Start the
         // final flush immediately and preserve the original engine diagnosis.
-        if engine.shutdown().await.is_err() {
+        let (settlement, shutdown) = tokio::join!(finish_games, engine.shutdown());
+        if let Err(error) = settlement {
+            warn!(%error, "could not save game results after server failure");
+        }
+        if shutdown.is_err() {
             warn!("Engine did not confirm shutdown after failure");
         }
         return Err(error);
@@ -403,20 +416,17 @@ async fn serve(
         }
     }
     report.phase = RuntimePhase::Saving;
-    if connected {
-        connected = link.report(report).await.is_ok();
-    }
-    let settlement = if dev_game && let Some(games) = services.games {
-        tokio::task::spawn_blocking(move || games.close_all())
+    let save = async {
+        if connected {
+            connected = link.report(report).await.is_ok();
+        }
+        engine
+            .drain(Duration::ZERO)
             .await
-            .context("closing development games")?
-    } else {
-        Ok(())
+            .context("final checkpoint")
     };
-    let outcome = engine
-        .drain(Duration::ZERO)
-        .await
-        .context("final checkpoint")?;
+    let (settlement, outcome) = tokio::join!(finish_games, save);
+    let outcome = outcome?;
     settlement?;
     report.phase = RuntimePhase::Stopped;
     report.outcome = Some(match outcome {

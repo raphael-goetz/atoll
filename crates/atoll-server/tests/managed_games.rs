@@ -79,6 +79,10 @@ async fn main() -> Result<()> {
         .map(str::to_owned)
         .collect();
     let wanted = |name: &str| only.is_empty() || only.iter().any(|o| name.contains(o.as_str()));
+    if wanted("drain") {
+        timeout(Duration::from_secs(150), drain_round()).await??;
+        println!("drain: the match ran until departure and sealed one abort");
+    }
     if wanted("capture") {
         timeout(Duration::from_secs(240), capture_round()).await??;
         println!("capture: managed game acceptance passed");
@@ -1131,6 +1135,58 @@ fn ticks_in(text: &str) -> Result<u64> {
     text.split_whitespace()
         .find_map(|word| word.parse().ok())
         .with_context(|| format!("no tick count in {text:?}"))
+}
+
+async fn drain_round() -> Result<()> {
+    let component = fs::read(fixtures()?.parkour)?;
+    let manifest = manifest(
+        "parkour",
+        &[
+            Capability::Messages,
+            Capability::Teleport,
+            Capability::Stats,
+            Capability::Results,
+            Capability::Positions,
+        ],
+        &[
+            ("spawn", "0.5 150 0.5"),
+            ("start", "-1 148 -1 2 160 2"),
+            ("finish", "9 148 -1 11 160 2"),
+            ("fall_y", "147"),
+        ],
+    );
+    let (mut host, assignment) = launch(&component, &manifest, Access::Direct).await?;
+    let mut bot = host
+        .play(&assignment, &["Runner"])
+        .await?
+        .pop()
+        .context("no bot")?;
+    host.message(&mut bot, "go when ready").await?;
+    host.moved_to(&mut bot, SPAWN).await?;
+    apply(&host.owner, "instance.drain", host.target(&assignment)).await?;
+    loop {
+        host.tick().await?;
+        let instance = host.instance().await?;
+        if instance
+            .runtime
+            .is_some_and(|r| r.phase == atoll_control::RuntimePhase::Draining)
+        {
+            break;
+        }
+        ensure!(
+            !matches!(instance.phase, Phase::Failed | Phase::Stopped),
+            "stopped before drain"
+        );
+        sleep(Duration::from_millis(75)).await;
+    }
+    // The guest can only see this movement after the gate has closed.
+    walk(&mut bot, 4.0, 150.0, 0.5).await?;
+    host.message(&mut bot, "run started").await?;
+    bot.disconnect().await?;
+    host.wait_stopped(&assignment).await?;
+    let record = host.result("parkour", &assignment).await?.record;
+    ensure!(record.round == 1 && record.outcome == atoll_control::RoundEnd::Aborted);
+    Ok(())
 }
 
 /// Two runs on the course: the first falls back to checkpoint 1 until the

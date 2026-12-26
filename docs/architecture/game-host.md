@@ -220,6 +220,12 @@ once; a running game switches at its next safe point (`GameMatch::assign`),
 whatever the build's reload policy. A game assigned after the previous one
 ended continues its round number, so result keys never repeat in a match.
 
+A rollout first retires a replica so active matches can finish on the old
+revision. A drain closes admission and keeps ticking games until the players
+leave or the configured grace period ends. The server then aborts each
+unfinished round once and flushes results before acknowledging shutdown.
+A failed flush fails the save. The monitor still owns the hard stop deadline.
+
 ## Delivery and durable results
 
 A template pins a game with two content-addressed manifest fields:
