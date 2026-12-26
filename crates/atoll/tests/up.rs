@@ -5,6 +5,8 @@
 
 #[path = "up/client_rollout.rs"]
 mod client_rollout;
+#[path = "up/dev.rs"]
+mod dev;
 #[path = "up/live.rs"]
 mod live;
 mod support;
