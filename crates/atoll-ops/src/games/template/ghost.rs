@@ -196,11 +196,12 @@ pub(super) fn numbers() -> Vec<Number> {
         ),
         number("colours", Count, "Key colours", (2, 4, 4)),
         number(
-            "quota",
+            "turns",
             Count,
-            "Haunted who must open a lock (%)",
-            (50, 100, 80),
+            "Turns per haunted player (0 scales with group size)",
+            (0, 4, 0),
         ),
+        number("quota", Count, "Required key turns (%)", (50, 100, 80)),
         number("keys", Count, "Keys (0 hidden, 1 carried)", (0, 1, 1)),
         number("arrows", Count, "Arrows at escape", (0, 5, 2)),
         number(

@@ -137,7 +137,7 @@ pub(super) fn clock(ctx: &Ctx, round: &Round) {
     let mut text = format!("{label} · {}:{:02}", seconds / 60, seconds % 60);
     if round.phase == Phase::Hunt {
         let (open, required) = round.locks();
-        text.push_str(&format!(" · Locks {open}/{required}"));
+        text.push_str(&format!(" · Turns {open}/{required}"));
     }
     check(
         ctx,
@@ -213,7 +213,7 @@ pub(super) fn roll(ctx: &Ctx, round: &Round) {
             if escaped {
                 s.life == Life::Escaped
             } else {
-                s.found
+                s.found || s.completed > 0
             }
         }) {
             if line.len() + s.name.len() + 2 > 240 {

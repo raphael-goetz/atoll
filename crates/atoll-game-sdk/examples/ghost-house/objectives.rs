@@ -28,7 +28,7 @@ pub(super) fn take(ctx: &Ctx, s: &mut Seat, gear: &Gear) {
         ),
     );
     combat::stat(ctx, s.id, "keys", 1);
-    combat::score(ctx, s.id, Score::Keys, 1);
+    combat::score(ctx, s.id, Score::Keys, s.completed as i32 + 1);
     check(
         ctx,
         ctx.send(
@@ -112,7 +112,8 @@ pub(super) fn progress(ctx: &Ctx, round: &mut Round, manor: &Manor) -> u16 {
     {
         match round.phase {
             Phase::Hunt if s.opening.is_some() && s.work_lock(ctx.tick(), ctx.look(s.id).ok()) => {
-                combat::score(ctx, s.id, Score::Locks, 1);
+                combat::score(ctx, s.id, Score::Locks, s.completed as i32);
+                round.route.advance(s);
                 changed |= 1 << i;
             }
             Phase::Escape if manor.at_exit(s.pos) => {

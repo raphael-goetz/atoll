@@ -14,6 +14,8 @@ use crate::games::{Act, Expect, Place, Scenario, Step};
 #[allow(dead_code, unreachable_pub)]
 #[path = "../../../../../atoll-game-sdk/src/rng.rs"]
 mod rng;
+#[path = "../../../../../atoll-game-sdk/examples/ghost-house/route.rs"]
+mod route;
 
 type Tile = [i32; 3];
 type Terrain = HashMap<Tile, &'static str>;
@@ -146,7 +148,12 @@ fn path(terrain: &Terrain, start: Tile, end: Tile) -> Option<Vec<Tile>> {
     None
 }
 
-fn script(seed: u64, carried: bool) -> Option<(Vec<Step>, Vec<Step>)> {
+fn script(
+    seed: u64,
+    carried: bool,
+    turns: usize,
+    colours: usize,
+) -> Option<(Vec<Step>, Vec<Step>)> {
     let platform = manor::generate(seed);
     let map = &platform.metadata;
     let terrain = terrain(&platform);
@@ -157,44 +164,64 @@ fn script(seed: u64, carried: bool) -> Option<(Vec<Step>, Vec<Step>)> {
     // Round one uses the SDK's seed for Ctx::rng(). The game draws one key
     // and lock before assigning roles, regardless of who receives the key.
     let mut rng = rng::Rng::new(seed.wrapping_mul(0x0100_0000_01B3).wrapping_add(1));
-    let mut draw = |group: &str| {
-        let ids = sites(map, group);
-        ids.get(rng.below(ids.len() as u64) as usize).copied()
-    };
-    let key = stand(draw("key")?)?;
-    let lock = draw("lock")?;
-    let approach = stand(lock)?;
-    let target = tile(map.objectives.get(lock)?.position.xyz);
+    let mut keys = sites(map, "key");
+    let mut locks = sites(map, "lock");
+    let first = rng.below(keys.len() as u64) as usize;
+    keys.swap(0, first);
+    let first = rng.below(locks.len() as u64) as usize;
+    locks.swap(0, first);
+    rng.shuffle(&mut keys[1..]);
+    rng.shuffle(&mut locks[1..]);
+    let plates = locks
+        .iter()
+        .map(|id| map.objectives.get(*id).map(|p| tile(p.position.xyz)))
+        .collect::<Option<Vec<_>>>()?;
     let mut steps = vec![hear(None, "The hunt begins")];
     let mut from = haunted;
-    if !carried {
+    let mut colour = 0;
+    let mut visited = 0;
+    for (turn, key) in keys.iter().take(turns).enumerate() {
+        let approach = stand(locks[colour])?;
+        let target = plates[colour];
+        if !carried {
+            let at = stand(key)?;
+            steps.extend(
+                path(&terrain, from, at)?
+                    .into_iter()
+                    .map(|p| walk(HAUNTED, centre(p))),
+            );
+            steps.push(hear(Some(HAUNTED), "Key nearby"));
+            steps.push(use_item(0));
+            steps.push(hear(Some(HAUNTED), "Key found"));
+            from = at;
+        }
         steps.extend(
-            path(&terrain, from, key)?
+            path(&terrain, from, approach)?
                 .into_iter()
                 .map(|p| walk(HAUNTED, centre(p))),
         );
-        steps.push(hear(Some(HAUNTED), "Key nearby"));
-        steps.push(use_item(0));
-        steps.push(hear(Some(HAUNTED), "Key found"));
-        from = key;
+        // Face the plate even when the last corridor ran alongside the wall.
+        let mut back = centre(approach);
+        for axis in [0, 2] {
+            back[axis] -= 0.125 * f64::from(target[axis] - approach[axis]);
+        }
+        steps.push(walk(HAUNTED, back));
+        steps.push(walk(HAUNTED, centre(approach)));
+        steps.push(hear(Some(HAUNTED), "Lock in reach"));
+        steps.push(use_item(8));
+        if turn + 1 < turns {
+            steps.push(hear(Some(HAUNTED), "Lock open. Find"));
+            colour = route::next_colour(colour, &mut visited, colours, |i| {
+                (0..3)
+                    .map(|a| f64::from(plates[i][a] - target[a]).powi(2))
+                    .sum()
+            });
+        }
+        from = approach;
     }
-    steps.extend(
-        path(&terrain, from, approach)?
-            .into_iter()
-            .map(|p| walk(HAUNTED, centre(p))),
-    );
-    // Face the plate even when the last corridor ran alongside the wall.
-    let mut back = centre(approach);
-    for axis in [0, 2] {
-        back[axis] -= 0.125 * f64::from(target[axis] - approach[axis]);
-    }
-    steps.push(walk(HAUNTED, back));
-    steps.push(walk(HAUNTED, centre(approach)));
-    steps.push(hear(Some(HAUNTED), "Lock in reach"));
-    steps.push(use_item(8));
     steps.push(hear(None, "Lights on"));
     steps.extend(
-        path(&terrain, approach, exit)?
+        path(&terrain, from, exit)?
             .into_iter()
             .map(|p| walk(HAUNTED, centre(p))),
     );
@@ -226,7 +253,16 @@ pub(in crate::games::template) fn scenario(settings: &Settings, seed: u64) -> Sc
     let carried = settings.get("keys").is_none_or(|s| s != "hidden");
     // A disconnected manor must fail scenario validation, never pass by
     // skipping one of the round's objectives.
-    let (steps, failure) = script(seed, carried).unwrap_or_default();
+    let setting = |name: &str, fallback| {
+        settings
+            .get(name)
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(fallback)
+    };
+    let turns = route::turns(setting("turns", 0), 1);
+    let required = (turns * setting("quota", 80)).div_ceil(100);
+    let (steps, failure) =
+        script(seed, carried, required, setting("colours", 4).clamp(2, 4)).unwrap_or_default();
     Scenario {
         players: 2,
         steps,
@@ -246,13 +282,19 @@ mod tests {
     fn seeded_routes_fit_the_script_limit_and_visit_a_hidden_key() {
         for seed in [0, 1, 2, 9, 17, 91, u64::MAX] {
             for carried in [false, true] {
-                let (steps, failure) = script(seed, carried).unwrap();
+                let (steps, failure) = script(seed, carried, 3, 4).unwrap();
                 assert!(steps.len() <= 256 && failure.len() <= 256);
                 assert_eq!(
                     steps.iter().any(|s| s.act == Act::UseItem { slot: 0 }),
                     !carried
                 );
-                assert!(steps.iter().any(|s| s.act == Act::UseItem { slot: 8 }));
+                assert_eq!(
+                    steps
+                        .iter()
+                        .filter(|s| s.act == Act::UseItem { slot: 8 })
+                        .count(),
+                    3
+                );
                 assert!(failure.iter().any(|s| matches!(s.act, Act::Hit { .. })));
                 assert_eq!(steps.last(), Some(&hear(None, "Escaped · Bot")));
                 assert_eq!(

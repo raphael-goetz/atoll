@@ -36,6 +36,14 @@ fn info(options: &[(&str, &str)]) -> MatchInfo {
         value,
     })
     .collect();
+    // Most pressure cases isolate one simultaneous turn. Ask for zero in
+    // tests of the adaptive route, just like the template's default.
+    if !options.iter().any(|(key, _)| *key == "turns") {
+        settings.push(Setting {
+            key: "turns".into(),
+            value: "1".into(),
+        });
+    }
     settings.extend(options.iter().map(|(k, v)| Setting {
         key: (*k).into(),
         value: (*v).into(),
@@ -257,10 +265,15 @@ fn killing_every_haunted_player_wins_for_the_ghost() {
 
 #[test]
 fn hunt_time_runs_out_with_carried_keys_at_each_table_size() {
-    for (count, ghosts, plates, target) in
-        [(2, 1, 1, 1), (4, 1, 3, 3), (8, 1, 4, 6), (16, 2, 4, 12)]
-    {
-        let mut g = with_options(count, &[]);
+    for (count, ghosts, plates, target) in [
+        (2, 1, 1, 3),
+        (3, 1, 2, 4),
+        (4, 1, 3, 5),
+        (5, 1, 4, 4),
+        (8, 1, 4, 6),
+        (16, 2, 4, 12),
+    ] {
+        let mut g = with_options(count, &[("turns", "0")]);
         begin_hunt(&mut g);
         let r = state(&g);
         assert_eq!(r.seats.iter().filter(|s| s.ghost).count(), ghosts);
@@ -1168,4 +1181,44 @@ fn the_house_whispers_before_the_hunt_and_the_loop_stops_at_the_lights() {
             |a| matches!(a, Action::Sound(None, clip) if clip.name == assets::sound(cue, true))
         ));
     }
+}
+
+#[test]
+fn the_next_turn_needs_a_different_key_and_another_plate() {
+    for mode in ["hidden", "carried"] {
+        let mut g = with_options(2, &[("turns", "0"), ("keys", mode)]);
+        begin_hunt(&mut g);
+        let mut plates = Vec::new();
+        let mut keys = Vec::new();
+        for turn in 0..3 {
+            let at = 901 + turn * 70;
+            let seat = &state(&g).seats[1];
+            assert_eq!(seat.has_key(), mode == "carried");
+            assert!(!plates.contains(&seat.lock_at));
+            assert!(!keys.contains(&seat.key_at));
+            plates.push(seat.lock_at);
+            keys.push(seat.key_at);
+            if mode == "hidden" {
+                move_to(&mut g, 1, keys[turn as usize]);
+                g.tick(at);
+                use_item(&mut g, 1, Kind::Runner.item(), 0);
+            }
+            aim(&mut g, 1);
+            g.tick(at + 1);
+            turn_key(&mut g, 1);
+            g.tick(at + 61);
+            assert_eq!(state(&g).locks(), (turn as usize + 1, 3));
+        }
+        assert_eq!(state(&g).phase, Phase::Escape);
+    }
+}
+
+#[test]
+fn death_keeps_completed_turns_but_removes_unreachable_ones() {
+    let mut g = with_options(3, &[("turns", "3"), ("keys", "hidden")]);
+    begin_hunt(&mut g);
+    open_together(&mut g, &[1, 2]);
+    assert_eq!(state(&g).locks(), (2, 5));
+    down(&mut g, 1, 0);
+    assert_eq!(state(&g).locks(), (2, 4));
 }

@@ -84,6 +84,7 @@ pub(super) struct Settings {
     pub(super) ghosts: usize,
     pub(super) colours: usize,
     pub(super) quota: usize,
+    pub(super) turns: usize,
     pub(super) carried: bool,
     pub(super) face: bool,
     pub(super) base: u32,
@@ -114,6 +115,7 @@ impl Settings {
             knock: ticks("knock_seconds", 20, 1, 120),
             ghosts: ctx.setting_or("ghosts", 0_usize).min(3),
             colours: ctx.setting_or("colours", 4_usize).clamp(2, 4),
+            turns: ctx.setting_or("turns", 0_usize),
             quota: ctx.setting_or("quota", 80_usize).clamp(50, 100),
             carried: ctx.setting("keys") != Some("hidden"),
             face: ctx.setting_or("face", true),
@@ -150,6 +152,10 @@ pub(super) struct Seat {
     pub(super) found: bool,
     pub(super) picked_at: Option<u64>,
     pub(super) opened: bool,
+    pub(super) completed: usize,
+    pub(super) turns: usize,
+    visited: u8,
+    key_index: usize,
     pub(super) opening: Option<Opening>,
     pub(super) next_knock: u64,
     pub(super) looking_down: Option<u64>,
@@ -212,7 +218,8 @@ impl Seat {
             return false;
         }
         self.opening = None;
-        self.opened = true;
+        self.completed += 1;
+        self.opened = self.completed == self.turns;
         true
     }
 }
@@ -263,6 +270,30 @@ pub(super) struct Round {
     pub(super) lights: bool,
     pub(super) rng: Rng,
     target: usize,
+    pub(super) route: Route,
+}
+
+pub(super) struct Route {
+    keys: Vec<Vec3>,
+    locks: Vec<Vec3>,
+    carried: bool,
+}
+
+impl Route {
+    pub(super) fn advance(&self, seat: &mut Seat) {
+        if seat.opened {
+            return;
+        }
+        seat.colour =
+            super::route::next_colour(seat.colour, &mut seat.visited, self.locks.len(), |i| {
+                distance2(seat.lock_at, self.locks[i])
+            });
+        seat.lock_at = self.locks[seat.colour];
+        seat.key_index = (seat.key_index + 1) % self.keys.len();
+        seat.key_at = self.keys[seat.key_index];
+        seat.found = self.carried;
+        seat.picked_at = None;
+    }
 }
 
 impl Round {
@@ -283,6 +314,7 @@ impl Round {
             settings.ghosts.min(n / 2)
         };
         let haunted = n - ghosts;
+        let turns = super::route::turns(settings.turns, haunted);
         let mut rng = ctx.rng();
         let mut keys = manor.keys.clone();
         let mut locks = manor.locks.clone();
@@ -294,6 +326,7 @@ impl Round {
         locks.swap(0, first);
         rng.shuffle(&mut keys[1..]);
         rng.shuffle(&mut locks[1..]);
+        locks.truncate(settings.colours);
         draw_ghosts(&mut roster, history, ghosts, &mut rng);
         let seats = roster
             .into_iter()
@@ -327,7 +360,11 @@ impl Round {
                         maximum,
                     },
                     colour,
-                    key_at: keys[number],
+                    key_at: keys[number % keys.len()],
+                    key_index: number % keys.len(),
+                    completed: 0,
+                    turns,
+                    visited: 0,
                     lock_at: locks[colour],
                     found: !ghost && settings.carried,
                     picked_at: None,
@@ -355,7 +392,12 @@ impl Round {
             result_shown: false,
             lights: false,
             rng,
-            target: (haunted * settings.quota).div_ceil(100),
+            target: (haunted * turns * settings.quota).div_ceil(100),
+            route: Route {
+                keys,
+                locks,
+                carried: settings.carried,
+            },
         }
     }
 
@@ -402,13 +444,14 @@ impl Round {
     }
 
     pub(super) fn locks(&self) -> (usize, usize) {
-        let opened = self.seats.iter().filter(|s| s.opened).count();
+        let opened = self.seats.iter().map(|s| s.completed).sum::<usize>();
         // A hidden key is still usable until its owner dies or leaves.
         let possible = self
             .seats
             .iter()
             .filter(|s| !s.ghost && !s.opened && s.life == Life::Alive)
-            .count();
+            .map(|s| s.turns - s.completed)
+            .sum::<usize>();
         (opened, self.target.min(opened + possible))
     }
 

@@ -8,6 +8,7 @@ mod gear;
 mod haunting;
 mod manor;
 mod objectives;
+mod route;
 mod rules;
 mod screen;
 
@@ -332,7 +333,14 @@ impl Game for House {
                     );
                 } else {
                     s.equipped = self.gear.equip(ctx, s, r.phase);
-                    check(ctx, ctx.send(s.id, "Lock open. Help the others."));
+                    let message = if s.opened {
+                        "Lock open. Help the others.".to_owned()
+                    } else {
+                        let colour = rules::COLOURS[s.colour].0;
+                        let next = if s.found { "lock" } else { "key" };
+                        format!("Lock open. Find the {colour} {next}.")
+                    };
+                    check(ctx, ctx.send(s.id, &message));
                 }
             }
             screen::clock(ctx, r);
