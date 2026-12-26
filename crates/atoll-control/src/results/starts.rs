@@ -97,6 +97,10 @@ pub(crate) fn queue(
     Ok(())
 }
 
+pub(crate) fn known(tx: &impl ReadTransaction, key: Key) -> Result<bool, ApiError> {
+    Ok(tx.get(STARTS, &key)?.is_some())
+}
+
 pub(crate) fn console(
     tx: &mut WriteTx,
     desired: &Desired,

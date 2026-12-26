@@ -176,3 +176,41 @@ async fn a_refused_start_names_its_reason() {
     assert!(reason.contains("refused to start the round"), "{reason}");
     assert_eq!(view.failures[&group].reason, reason);
 }
+
+/// The version before did not write down who started a round.
+#[tokio::test]
+async fn a_round_that_runs_during_the_upgrade_still_counts() {
+    use atoll_store::{Table, WriteTransaction};
+    use atoll_types::{InstanceId, NetworkId};
+
+    const STARTS: Table<(NetworkId, InstanceId, u64, u32), Value> =
+        Table::new("control.game_starts", 1);
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::with_kind(&dir, "arena", Some(b"component")).await;
+    let (a, record) = room.start_game().await;
+    let key = (
+        room.f.network,
+        serde_json::from_value(a["id"].clone()).unwrap(),
+        a["generation"].as_u64().unwrap(),
+        7,
+    );
+    room.host
+        .store
+        .write(|tx| tx.delete(STARTS, &key, None))
+        .unwrap();
+    let report = json!({
+        "network_id":room.f.network, "node_id":room.f.node.id, "instance_id":a["id"],
+        "generation":a["generation"], "records":[record]
+    });
+    let node = room.f.node.client(&room.host);
+    assert!(
+        node.preview(control::NODE_RESULTS, report.clone())
+            .await
+            .is_err()
+    );
+    room.advance();
+    assert_eq!(
+        node.change(control::NODE_RESULTS, report).await["stored"],
+        1
+    );
+}

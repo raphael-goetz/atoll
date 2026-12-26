@@ -452,7 +452,33 @@ impl Round<'_> {
                     }
                 }
             }
-            MatchPhase::Running | MatchPhase::Closing => {}
+            // A version without start records began this round. Its result needs one.
+            MatchPhase::Running => {
+                if !lease.finished
+                    && lease.game_sequence.is_some()
+                    && let Some(slot) = lease.view.slot
+                    && !crate::results::starts::known(
+                        tx,
+                        (
+                            self.network,
+                            lease.view.instance,
+                            lease.view.generation,
+                            slot,
+                        ),
+                    )?
+                {
+                    let snapshot = Snapshot::load(tx, self.network)?;
+                    crate::results::starts::queue(
+                        tx,
+                        &snapshot.desired,
+                        &instance.assignment,
+                        slot,
+                        self.now,
+                        lease.roster.iter().map(|p| p.member.player),
+                    )?;
+                }
+            }
+            MatchPhase::Closing => {}
         }
         if previous != MatchPhase::Running && lease.view.phase == MatchPhase::Running {
             for p in &lease.roster {
