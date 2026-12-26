@@ -841,6 +841,8 @@ fn rules(lobby: &Value, survival: &Value) -> Value {
     ])
 }
 
+const FIGHTERS: usize = ARENAS.len() * SEATS;
+
 /// How long the queue may take to fill both arenas.
 const SEATING: Duration = Duration::from_secs(150);
 
@@ -984,7 +986,17 @@ async fn run(
     let mut result = Ok(());
     for &count in counts {
         let joined = Instant::now();
-        for wave in (present..count).collect::<Vec<_>>().chunks(10) {
+        let mut waited = Duration::ZERO;
+        // A waiting room takes no more players until its match has started, so
+        // the fighters come first and the two who wait after them.
+        let (fighters, others): (Vec<_>, Vec<_>) =
+            (present..count).partition(|index| matches!(part(*index), Part::Arena(_)));
+        for wave in fighters.chunks(10).chain(others.chunks(10)) {
+            if present < FIGHTERS && wave.first() == others.first() {
+                let queued = Instant::now();
+                seated(network, &tally).await?;
+                waited = queued.elapsed();
+            }
             let mut logins = JoinSet::new();
             for &index in wave {
                 let (load, role) = (loads.of(part(index)).clone(), roles[index]);
@@ -1024,7 +1036,7 @@ async fn run(
             scenario: SCENARIO,
             bots: count,
             round,
-            join_seconds: joined.elapsed().as_secs_f64(),
+            join_seconds: (joined.elapsed() - waited).as_secs_f64(),
         };
         let measured = Measured {
             idle: &idle,
@@ -1106,6 +1118,26 @@ struct Measured<'a> {
     roles: &'a [Role],
 }
 
+/// Wait until every fighter plays. The servers report every ten seconds, and a
+/// match takes several reports to start.
+async fn seated(network: &Network, tally: &Tally) -> Result<()> {
+    let start = Instant::now();
+    let done = || tally.seated.load(Relaxed) >= FIGHTERS;
+    if bots::settle(SEATING, done).await {
+        let seconds = start.elapsed().as_secs_f64();
+        eprintln!("[bench] all {FIGHTERS} fighters play after {seconds:.0} s");
+        return Ok(());
+    }
+    // The record is refused for the missing fights. This says why.
+    let queue = json!({"network_id": network.control.network});
+    eprintln!(
+        "[bench] only {} of {FIGHTERS} fighters play, the queue says: {}",
+        tally.seated.load(Relaxed),
+        network.control.read("queue.inspect", &queue).await?
+    );
+    Ok(())
+}
+
 async fn measure(
     args: &Args,
     step: &Step<'_>,
@@ -1113,27 +1145,10 @@ async fn measure(
     about: &Measured<'_>,
     tally: &Tally,
 ) -> Result<Value> {
-    // The servers report every ten seconds, and a match takes several reports.
-    let fighters = step.bots.min(ARENAS.len() * SEATS);
-    let queued = Instant::now();
-    bots::settle(SEATING, || {
+    bots::settle(Duration::from_secs(5), || {
         tally.online() + tally.failed.load(Relaxed) + tally.disconnected.load(Relaxed) >= step.bots
-            && tally.seated.load(Relaxed) >= fighters
     })
     .await;
-    let seated = tally.seated.load(Relaxed);
-    if seated < fighters {
-        let queue = json!({"network_id": network.control.network});
-        eprintln!(
-            "[bench] only {seated} of {fighters} fighters got into a match, the queue says: {}",
-            network.control.read("queue.inspect", &queue).await?
-        );
-    } else {
-        eprintln!(
-            "[bench] all fighters play after {:.0} s",
-            queued.elapsed().as_secs_f64()
-        );
-    }
     eprintln!(
         "[bench] {} of {} bots joined in {:.1} s, warming up {} s",
         tally.online(),
