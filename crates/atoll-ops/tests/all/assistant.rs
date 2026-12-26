@@ -1261,6 +1261,10 @@ async fn private_and_metadata_addresses_need_the_grant_or_are_refused() {
             .await
             .unwrap_err();
         assert_eq!(refused.code, ErrorCode::Forbidden, "{endpoint}");
+        assert!(
+            refused.message.contains("Only an owner"),
+            "{endpoint}: {refused:?}"
+        );
         owner
             .call("assistant.configure", Mode::Plan, input)
             .await
