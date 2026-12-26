@@ -112,6 +112,8 @@ fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() ->
     fs::create_dir_all(instance.join("data/clicks"))?;
     fs::create_dir_all(instance.join("data/results"))?;
     fs::write(instance.join("data/results/round.partial"), b"unpublished")?;
+    fs::create_dir_all(instance.join("data/refused"))?;
+    fs::write(instance.join("data/refused/bad.json"), b"{")?;
     fs::write(instance.join("1/console/1.cmd"), "say test")?;
     fs::write(instance.join("1/console/last"), "1")?;
     fs::write(instance.join("data/live.json"), "{}")?;
@@ -130,6 +132,7 @@ fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() ->
         "1/console/1.cmd",
         "data/live.json",
         "data/results/round.partial",
+        "data/refused",
         "data/furniture-v1-0.json",
         "data/item-deliveries-v1.json",
         "data/clicks",

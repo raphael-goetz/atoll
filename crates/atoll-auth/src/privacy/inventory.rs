@@ -69,7 +69,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
         2,
         "offline font metrics",
     ),
-    ("atoll-control/src/server_privacy.rs", 2, "world"),
+    ("atoll-control/src/server_privacy.rs", 3, "world"),
     ("atoll-node/src/access.rs", 2, "console"),
     ("atoll-node/src/artifacts.rs", 2, "instance configuration"),
     ("atoll-node/src/content.rs", 1, "published content"),

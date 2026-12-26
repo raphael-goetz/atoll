@@ -84,6 +84,13 @@ fn skipped_path(relative: &str) -> bool {
             && relative.contains("/results/")
             && relative.ends_with(".partial"))
         || node_dir(relative, "cache")
+        // Rejected payloads are never ingested. Even unreadable or oversized
+        // files in the node's quarantine must stay out of recovery copies.
+        || matches!(
+            relative.split('/').collect::<Vec<_>>().as_slice(),
+            ["node", _, "instances", _, "data", "refused"]
+                | ["node", "instances", _, "data", "refused"]
+        )
         || (relative.starts_with("node/")
             && matches!(
                 relative.split('/').collect::<Vec<_>>().as_slice(),

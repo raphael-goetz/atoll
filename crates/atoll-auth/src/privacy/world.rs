@@ -341,12 +341,23 @@ mod tests {
             (source().erase)(tx, who, &limits, job)?;
             Ok(())
         })?;
+        let refused = root.join("refused");
+        fs::create_dir_all(&refused)?;
+        fs::write(refused.join("bad.json"), b"{")?;
+        fs::File::create(refused.join("huge.json"))?.set_len(1 << 32)?;
         // A corrupt report can arrive after discovery and publication.
         fs::write(&raw, b"{")?;
         let next = now.checked_add(Duration::from_secs(120)).unwrap();
         assert!(collect(&store, next).is_err());
         assert!(!pending.exists() && !temporary.exists());
         assert!(raw.exists());
+        let quarantined = fs::read_dir(&refused)?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(quarantined.len(), 2);
+        assert!(
+            quarantined
+                .iter()
+                .all(|entry| entry.path().extension().unwrap() == "invalid")
+        );
         store.read(|tx| {
             assert!(tx.get(PENDING, &job)?.is_some());
             assert!((source().discover)(tx, who).is_err());

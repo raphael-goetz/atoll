@@ -136,7 +136,11 @@ fn json_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     if exists(dir, true)? {
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
-            if path.extension().is_some_and(|ext| ext == "json") && exists(&path, false)? {
+            if path
+                .extension()
+                .is_some_and(|ext| ext == "json" || (dir.ends_with("refused") && ext == "invalid"))
+                && exists(&path, false)?
+            {
                 paths.push(path);
             }
         }
@@ -302,7 +306,8 @@ impl Scan {
                     result => result?,
                 };
                 let modified = metadata.modified()?;
-                let bytes = if metadata.len() > RESULTS_REPORT_BYTES as u64 {
+                let isolated = path.extension().is_some_and(|ext| ext == "invalid");
+                let bytes = if isolated || metadata.len() > RESULTS_REPORT_BYTES as u64 {
                     Vec::new()
                 } else {
                     match read(&path, RESULTS_REPORT_BYTES) {
@@ -322,10 +327,19 @@ impl Scan {
                     continue;
                 }
                 let Some(mut record) = record else {
-                    // A malformed refused payload cannot be safely attributed
-                    // to a specific player. Expire it by its file timestamp,
-                    // but do not claim a complete scan or erasure before then.
-                    self.blocked |= !due;
+                    if folder == "refused" {
+                        // This outbox has already rejected the report. Keep it
+                        // outside the retry and backup paths until expiry.
+                        if purge && !isolated {
+                            let name = format!("{}.invalid", atoll_types::OperationId::generate());
+                            fs::rename(&path, path.with_file_name(name))?;
+                            tracing::warn!(
+                                "Set aside an unreadable refused game report. Review the node's refused folder"
+                            );
+                        }
+                    } else {
+                        self.blocked |= !due;
+                    }
                     continue;
                 };
                 if let Some(who) = subject {
