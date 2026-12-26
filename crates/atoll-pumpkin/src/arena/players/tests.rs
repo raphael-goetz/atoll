@@ -593,3 +593,21 @@ async fn damage_uses_the_side_table_and_a_reserved_death_has_no_death_screen() -
     assert!(f.game.state().actors.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_busy_guest_keeps_the_engine_batch_until_it_has_room() -> Result {
+    let f = Fixture::new().await?;
+    let player = f.bot(4.)?;
+    let click = MatchInput::BlockUsed {
+        player: player.id(),
+        pos: [4, 65, 4],
+    };
+    let owner = Some((1, 0));
+    f.game.state().inputs.push(click.clone());
+    assert!(f.game.poll(&f.world, owner, false).is_empty());
+    assert_eq!(f.game.tick(&f.world, owner), [click.clone()]);
+    f.game.state().inputs.push(click);
+    assert!(f.game.poll(&f.world, Some((2, 0)), false).is_empty());
+    assert!(f.game.tick(&f.world, Some((2, 0))).is_empty());
+    Ok(())
+}

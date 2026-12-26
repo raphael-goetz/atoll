@@ -30,7 +30,8 @@ pub(crate) struct Play {
     callback_work: BTreeMap<Capability, u32>,
     tick_work: BTreeMap<Capability, u32>,
     recipients: usize,
-    pub(crate) inputs: u32,
+    pub(crate) inputs: usize,
+    pub(crate) deferred: std::collections::VecDeque<crate::MatchInput>,
     pub(crate) input_fuel: u64,
 }
 
@@ -91,12 +92,28 @@ impl MatchData {
 
     fn clear_projection(&mut self, player: Option<Uuid>) {
         if let Some(uuid) = player {
+            self.play.deferred.retain_mut(|input| {
+                use crate::MatchInput::*;
+                match input {
+                    ItemUsed { player, .. } | BlockUsed { player, .. } => *player != uuid,
+                    Hit {
+                        player, attacker, ..
+                    }
+                    | Down { player, attacker } => {
+                        if *attacker == Some(uuid) {
+                            *attacker = None;
+                        }
+                        *player != uuid
+                    }
+                }
+            });
             self.play.health.remove(&uuid);
             self.play.look.remove(&uuid);
             self.play.watching.remove(&uuid);
             self.play.down_deadlines.remove(&uuid);
             self.play.cooldowns.remove(&uuid);
         } else {
+            self.play.deferred.clear();
             self.play.watching.clear();
             self.play.down_deadlines.clear();
             // A round boundary can be followed by a new guest callback

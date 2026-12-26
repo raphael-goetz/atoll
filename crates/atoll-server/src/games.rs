@@ -625,7 +625,7 @@ impl MatchGames {
             .map(|(&id, game)| {
                 let owner = (game.round_active() && game.accepts_input())
                     .then(|| (game.round(), game.reloads()));
-                (id, owner)
+                (id, owner, game.ready_for_input_batch())
             })
             .collect();
         if ids.is_empty() && self.pending().is_empty() {
@@ -641,9 +641,14 @@ impl MatchGames {
                 let applied = apply(ctx, effects, games.figures.get(), &mut dropped);
                 let rosters = ids
                     .into_iter()
-                    .filter_map(|(id, owner)| {
+                    .filter_map(|(id, owner, ready)| {
                         let actions = ctx.game_actions(id)?;
-                        let inputs = actions.tick(owner);
+                        let inputs = if ready {
+                            actions.tick(owner)
+                        } else {
+                            actions.tick_deferred(owner);
+                            Vec::new()
+                        };
                         Some((
                             id,
                             Sample {

@@ -399,6 +399,15 @@ impl GamePlayers {
     }
 
     pub(crate) fn tick(&self, world: &Arc<World>, owner: Option<(u32, u32)>) -> Vec<MatchInput> {
+        self.poll(world, owner, true)
+    }
+
+    pub(super) fn poll(
+        &self,
+        world: &Arc<World>,
+        owner: Option<(u32, u32)>,
+        ready: bool,
+    ) -> Vec<MatchInput> {
         let retired = lock(&self.retired);
         if *retired {
             return Vec::new();
@@ -422,7 +431,12 @@ impl GamePlayers {
                 }
             }
         }
-        self.state().inputs.drain(owner)
+        let mut state = self.state();
+        if ready || owner.is_none() || state.inputs.owner != owner {
+            state.inputs.drain(owner)
+        } else {
+            Vec::new()
+        }
     }
 
     pub(crate) fn clear(&self, world: &Arc<World>, player: Option<Uuid>) {

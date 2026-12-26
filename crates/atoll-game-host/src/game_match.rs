@@ -361,15 +361,39 @@ impl GameMatch {
         self.instance.is_some() && self.store.data().input.is_some()
     }
 
-    /// Deliver an engine observation, never a request for permission. Drop
-    /// inputs for departed players and attackers, and excess work this tick.
+    /// A fresh engine batch can contain sixteen events, including lethal pairs.
+    /// Keep the engine FIFO intact until all sixteen places are available.
+    pub fn ready_for_input_batch(&self) -> bool {
+        let play = &self.data().play;
+        play.deferred.is_empty() && play.inputs == 0
+    }
+
+    fn input_room(&self) -> bool {
+        self.data().play.input_fuel < self.budget.fuel_per_callback.div_ceil(2)
+    }
+
+    /// Accept an observation for this round. Once half of this tick's fuel
+    /// has gone, retain the rest of the batch for the next tick.
     pub fn input(&mut self, input: MatchInput) -> bool {
+        let play = &self.data().play;
+        if !self.accepts_input() || !self.round_active() || play.inputs + play.deferred.len() >= 16
+        {
+            return false;
+        }
+        if !self.input_room() || !play.deferred.is_empty() {
+            if self.resolve_input(input.clone()).is_none() {
+                return false;
+            }
+            self.data_mut().play.deferred.push_back(input);
+            return true;
+        }
+        self.deliver_input(input)
+    }
+
+    fn deliver_input(&mut self, input: MatchInput) -> bool {
         let Some(callback) = self.store.data().input else {
             return false;
         };
-        if !self.round_active() || self.data().play.inputs >= 16 {
-            return false;
-        }
         let Some(event) = self.resolve_input(input) else {
             return false;
         };
@@ -706,6 +730,14 @@ impl GameMatch {
             }
             self.settle();
         }
+        // A tick callback reset the shared allowance. Replay only still-live
+        // connections. End, trap and reload all purge the remaining queue.
+        while self.round_active() && self.accepts_input() && self.input_room() {
+            let Some(input) = self.data_mut().play.deferred.pop_front() else {
+                break;
+            };
+            self.deliver_input(input);
+        }
         // Give the guest its tick and all timers due on the deadline first.
         self.store.data_mut().watch_unanswered();
     }
@@ -895,4 +927,67 @@ impl GameMatch {
         }
         self.end(EndReason::Closed);
     }
+}
+
+#[cfg(all(test, feature = "testing"))]
+#[test]
+fn shared_fuel_defers_the_tail_without_a_trap_or_a_reconnect_leak()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{GameHost, GameManifest, HostPolicy, testing};
+    let binary = std::env::current_exe()?;
+    let target = binary
+        .ancestors()
+        .find(|dir| dir.join(".rustc_info.json").exists())
+        .ok_or("target directory")?
+        .join("tmp");
+    let host = GameHost::new(HostPolicy::default())?;
+    let mut guest = GameManifest::new("defer", "1");
+    guest.capabilities.extend(Capability::ALL);
+    host.activate(guest, &std::fs::read(testing::fixtures(&target)?.play)?)?;
+    let mut game = host.create_match(1, 0, "defer")?;
+    let player = Uuid::from_u128(1);
+    let gone = Uuid::from_u128(2);
+    game.player_joined(player, "One");
+    game.player_joined(gone, "Two");
+    game.start_round();
+    game.take_effects();
+    // Fix the boundary independently of compiler optimisations in the guest.
+    let budget = game.budget.fuel_per_callback;
+    game.data_mut().play.input_fuel = budget / 2;
+    let click = |player| MatchInput::BlockUsed {
+        player,
+        pos: [0; 3],
+    };
+    assert!(game.input(click(player)));
+    assert!(game.take_effects().is_empty());
+    game.data_mut().play.input_fuel = budget - 1;
+    assert!(game.input(click(gone)));
+    assert!(game.input(MatchInput::Down {
+        player,
+        attacker: Some(gone)
+    }));
+    assert!(!game.ready_for_input_batch());
+    game.player_left(gone);
+    game.player_joined(gone, "Again");
+    game.tick();
+    let messages: Vec<_> = game
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Message { player, text } => Some((player, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            (player, "block used".to_owned()),
+            (player, "down".to_owned())
+        ]
+    );
+    assert_eq!(game.status(), &MatchStatus::Running);
+    game.tick();
+    assert!(game.ready_for_input_batch());
+    assert!(game.take_effects().is_empty());
+    Ok(())
 }

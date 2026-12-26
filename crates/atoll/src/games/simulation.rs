@@ -404,7 +404,9 @@ pub(super) fn play(
             return Err(Fault::ended(reason));
         }
         let step = script.at;
-        if let Some(act) = script.advance(&mut bots, game.round_active()) {
+        if game.ready_for_input_batch()
+            && let Some(act) = script.advance(&mut bots, game.round_active())
+        {
             let inputs = arena.inputs(&game, &mut bots, act, settings, tick);
             for bot in &bots {
                 bot.snapshot(&mut game);
