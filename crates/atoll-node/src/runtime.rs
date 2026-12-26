@@ -521,6 +521,45 @@ mod tests {
         Ok(peer)
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn dev_registration_key_cannot_authorize_management()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atoll_types::{ErrorCode, GroupId, NetworkId};
+        use std::fmt::Write as _;
+
+        let directory = tempfile::tempdir()?;
+        let store = atoll_store::Store::open(directory.path())?;
+        let api = atoll_api::Api::new(atoll_auth::registry()?, store);
+        let addresses: Vec<_> = (23290..=23299)
+            .map(|port| std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+            .collect();
+        let listener = tokio::net::TcpListener::bind(addresses.as_slice()).await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let service = tokio::spawn(async move { axum::serve(listener, api.router()).await });
+
+        // Even framed as an API bearer, the fresh per-process secret belongs
+        // only to its monitor. It must never resolve to a staff grant.
+        let mut launch = launch()?;
+        launch.requirements.as_mut().unwrap().development = true;
+        launch.startup_ms = 10_000;
+        let link = MonitorLink::bind(&launch)?;
+        let (_, hello) = register(&launch, &link)?;
+        let mut bearer = String::from("atl_api_");
+        for byte in hello.key {
+            write!(bearer, "{byte:02x}")?;
+        }
+        let input = serde_json::json!({
+            "network_id":NetworkId::generate(), "group_id":GroupId::generate(), "replicas": 2
+        });
+        let result = atoll_client::Client::new(&origin)?
+            .bearer(bearer)
+            .plan("group.scale", &input)
+            .await;
+        service.abort();
+        assert!(matches!(result, Err(error) if error.code == ErrorCode::Unauthorized));
+        Ok(())
+    }
+
     #[test]
     fn only_a_current_single_use_registration_can_publish_health() -> io::Result<()> {
         let mut launch = launch()?;
