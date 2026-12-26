@@ -491,3 +491,35 @@ fn insights_cleanup_commits_one_bounded_part_and_resumes_after_restart() {
         })
         .unwrap();
 }
+
+#[test]
+fn insights_report_collection_and_retention_limits_on_both_dashboards() {
+    let (_dir, store, network, now) = fixture();
+    let began = before(now, 10 * 86_400 + 47);
+    store
+        .write(|tx| {
+            start(tx, network, began)?;
+            record(tx, network, 1, began, Fact::Reversal)?;
+            record(tx, network, 2, now, Fact::Reversal)?;
+            Ok(())
+        })
+        .unwrap();
+    let check = |from: Timestamp, length, reversals| {
+        store
+            .read(|tx| {
+                let view = activity(tx, network, None, Range::Days90, now)?;
+                let report = oversight_report(tx, network, Range::Days90, now)?;
+                assert_eq!(view.coverage, report.coverage);
+                assert_eq!(view.coverage.counted_since, began);
+                assert_eq!(view.coverage.from, from);
+                assert!(view.coverage.requested_from < began);
+                assert_eq!(view.players.len(), length);
+                assert_eq!(report.counts.reversals, reversals);
+                Ok(())
+            })
+            .unwrap();
+    };
+    check(began, 11, 2);
+    store.write(|tx| restrict_history(tx, now, 7)).unwrap();
+    check("2026-03-29T00:00:00Z".parse().unwrap(), 7, 1);
+}

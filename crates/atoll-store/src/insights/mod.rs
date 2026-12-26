@@ -8,7 +8,9 @@ use std::{collections::BTreeMap, time::Duration};
 
 use atoll_types::{
     CaseId, GroupId, NetworkId, PlayerId, Timestamp,
-    insights::{Activity, DailyPlayers, Oversight, PlayerPoint, Range, Timing},
+    insights::{
+        Activity, Coverage, DailyPlayers, Oversight, OversightReport, PlayerPoint, Range, Timing,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -411,7 +413,7 @@ fn periods(range: Range, now: Timestamp, floor: i64) -> impl Iterator<Item = (i6
     let end = now.into_jiff().as_second().div_euclid(width) * width;
     (0..count)
         .map(move |i| (width, end - i * width))
-        .take_while(move |&(_, at)| at >= floor)
+        .take_while(move |&(_, at)| at + width > floor)
 }
 
 fn timestamp(now: Timestamp, second: i64) -> Result<Timestamp> {
@@ -423,6 +425,31 @@ fn timestamp(now: Timestamp, second: i64) -> Result<Timestamp> {
     .ok_or(Error::Corrupt("invalid bucket timestamp"))
 }
 
+fn coverage(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    range: Range,
+    now: Timestamp,
+) -> Result<Coverage> {
+    let (_, first) = periods(range, now, i64::MIN)
+        .last()
+        .ok_or(Error::Corrupt("empty Insights range"))?;
+    let requested_from = timestamp(now, first)?;
+    // Production operations require a registered network. A standalone
+    // projection can also be replayed without a network directory.
+    let counted_since = counted_since(tx, network)?.unwrap_or(requested_from);
+    let floor = retention::floor(tx)?
+        .max(first)
+        .min(now.into_jiff().as_second());
+    let from = timestamp(now, floor)?.max(counted_since).min(now);
+    Ok(Coverage {
+        counted_since,
+        requested_from,
+        from,
+        as_of: now,
+    })
+}
+
 /// Read at most 90 daily or 24 hourly summaries per selected scope.
 pub fn activity(
     tx: &impl ReadTransaction,
@@ -432,6 +459,7 @@ pub fn activity(
     now: Timestamp,
 ) -> Result<Activity> {
     let scope = (network, group);
+    let coverage = coverage(tx, network, range, now)?;
     let floor = retention::floor(tx)?;
     let mut groups = Vec::new();
     let mut online = 0;
@@ -450,7 +478,7 @@ pub fn activity(
     let mut unique = Vec::new();
     let mut totals = Bucket::default();
     let mut end = online;
-    for (width, second) in periods(range, now, floor) {
+    for (width, second) in periods(range, now, coverage.from.into_jiff().as_second()) {
         let sample = bucket(tx, (scope, width, second))?;
         let start = timestamp(now, second)?;
         let flow = Flow::summary(&sample.parts);
@@ -492,7 +520,7 @@ pub fn activity(
         Ok(())
     })?;
     Ok(Activity {
-        as_of: now,
+        coverage,
         online: online.max(0) as u64,
         peak: players.iter().map(|p| p.peak).max().unwrap_or_default(),
         players,
@@ -514,8 +542,19 @@ pub fn oversight(
     range: Range,
     now: Timestamp,
 ) -> Result<Oversight> {
+    Ok(oversight_report(tx, network, range, now)?.counts)
+}
+
+/// Return the counts and their effective window from the same snapshot.
+pub fn oversight_report(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    range: Range,
+    now: Timestamp,
+) -> Result<OversightReport> {
+    let coverage = coverage(tx, network, range, now)?;
     let mut total = Oversight::default();
-    for (width, second) in periods(range, now, retention::floor(tx)?) {
+    for (width, second) in periods(range, now, coverage.from.into_jiff().as_second()) {
         let sample = bucket(tx, ((network, None), width, second))?.oversight;
         total.repeat_reports += sample.repeat_reports;
         total.upheld += sample.upheld;
@@ -526,7 +565,10 @@ pub fn oversight(
         total.delivery_failures += sample.delivery_failures;
         total.economy_adjustments += sample.economy_adjustments;
     }
-    Ok(total)
+    Ok(OversightReport {
+        coverage,
+        counts: total,
+    })
 }
 
 #[cfg(test)]

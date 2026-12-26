@@ -52,11 +52,25 @@ pub struct DailyPlayers {
     pub estimated: u64,
 }
 
+/// UTC interval covered by a dashboard, including the current partial bucket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Coverage {
+    /// Start of collection for this network, even if older data has expired.
+    pub counted_since: Timestamp,
+    /// Beginning of the first calendar bucket requested.
+    pub requested_from: Timestamp,
+    /// First instant covered after collection and retention limits.
+    pub from: Timestamp,
+    /// Time of this snapshot.
+    pub as_of: Timestamp,
+}
+
 /// Network workload. A group selection affects only players and queues.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Activity {
-    /// Time of this snapshot.
-    pub as_of: Timestamp,
+    /// Window for the historical series and totals.
+    #[serde(flatten)]
+    pub coverage: Coverage,
     /// Players connected now.
     pub online: u64,
     /// Highest concurrency across the selected buckets.
@@ -100,6 +114,17 @@ pub struct Oversight {
     pub delivery_failures: u64,
     /// Authorized adjustments to the economy.
     pub economy_adjustments: u64,
+}
+
+/// Privileged dashboard with its own coverage, independent of activity access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OversightReport {
+    /// Window for all counters.
+    #[serde(flatten)]
+    pub coverage: Coverage,
+    /// Decisions and exceptions within the window.
+    #[serde(flatten)]
+    pub counts: Oversight,
 }
 
 /// One unresolved case, available only to case readers.

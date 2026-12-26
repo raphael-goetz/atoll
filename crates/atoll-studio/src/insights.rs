@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use atoll_types::{
     ApiError, ErrorCode, GroupId, NetworkId, OperationDescriptor, Timestamp,
-    insights::{Activity, CaseRow, Oversight, Range},
+    insights::{Activity, CaseRow, Coverage, OversightReport, Range},
 };
 use atoll_ui::{
     Alert, AlertTone, Button, Choice, DataTable, EmptyKind, EmptyState, Glyph, ReadState,
@@ -48,7 +48,6 @@ pub(super) struct Period {
     pub range: Range,
     id: &'static str,
     pub label: &'static str,
-    buckets: usize,
 }
 
 // Keep the selection for this network only, shared with the header drawer.
@@ -70,25 +69,21 @@ const PERIODS: [Period; 4] = [
         range: Range::Hours24,
         id: "24h",
         label: "24 hours",
-        buckets: 24,
     },
     Period {
         range: Range::Days7,
         id: "7d",
         label: "7 days",
-        buckets: 7,
     },
     Period {
         range: Range::Days30,
         id: "30d",
         label: "30 days",
-        buckets: 30,
     },
     Period {
         range: Range::Days90,
         id: "90d",
         label: "90 days",
-        buckets: 90,
     },
 ];
 
@@ -207,7 +202,7 @@ fn Dashboard(
             return None;
         }
         let range = period().range;
-        let result = query::<Oversight>(session, OVERSIGHT, json!({"range":range})).await;
+        let result = query::<OversightReport>(session, OVERSIGHT, json!({"range":range})).await;
         Some((range, result))
     });
     let loading = counts.state().cloned() == UseResourceState::Pending
@@ -268,18 +263,10 @@ fn Dashboard(
                 }
             }
             p { class: "ui-caption", role: "status",
-                if let Some((_, _, Ok(data))) = view {
-                    "Updated {stamp(data.as_of)} UTC · "
-                }
                 if current.range == Range::Hours24 {
                     "Includes the current hour in UTC."
                 } else {
                     "Includes today so far in UTC."
-                }
-                if let Some((_, _, Ok(data))) = view
-                    && data.players.len() < current.buckets
-                    && let Some(first) = data.players.first() {
-                    " Only data since {stamp(first.start)} UTC is available."
                 }
             }
             if activity {
@@ -300,6 +287,16 @@ fn Dashboard(
                     None => rsx! { Spinner { label: "Loading oversight…" } },
                 }
             }
+        }
+    }
+}
+
+impl Period {
+    fn label_for(self, coverage: Coverage) -> String {
+        if coverage.from > coverage.requested_from {
+            format!("Since {} UTC", stamp(coverage.from))
+        } else {
+            self.label.to_owned()
         }
     }
 }

@@ -21,7 +21,12 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
     let start = "2026-02-01T00:00:00Z".parse().unwrap();
     let next = "2026-02-02T00:00:00Z".parse().unwrap();
     let mut data = Activity {
-        as_of: next,
+        coverage: Coverage {
+            counted_since: start,
+            requested_from: start,
+            from: start,
+            as_of: next,
+        },
         online: 42,
         peak: 93,
         players: vec![
@@ -94,6 +99,18 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         assert!(html.contains(label), "missing {label}");
     }
     assert!(!html.contains("Unique players (estimate)"));
+    let limited = Coverage {
+        requested_from: "2025-11-05T00:00:00Z".parse().unwrap(),
+        ..data.coverage
+    };
+    let review = OversightReport {
+        coverage: limited,
+        counts: Default::default(),
+    };
+    let html = dioxus::ssr::render_element(board::oversight(&review, PERIODS[3]));
+    assert!(html.contains("Entire network · Since 2026-02-01 00:00:00 UTC"));
+    assert!(html.contains("selected range (90 days) starts before available data"));
+    assert!(html.contains("Counting since 2026-02-01"));
     data.players.clear();
     data.unique.clear();
     let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[0], false));
@@ -192,7 +209,7 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
     };
     let mut staff = mount(supporter);
     let html = settle(&mut staff, "staff activity", |html| {
-        html.contains("Queue waits · 24 hours") && html.contains("Players over time")
+        html.contains("Queue waits · Since") && html.contains("Players over time")
     })
     .await;
     assert!(html.contains("Unresolved cases now"));
@@ -214,8 +231,15 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
     for p in &PERIODS[1..] {
         interact(&mut dom, &format!("insights-range-option-{}", p.id), None);
         settle(&mut dom, p.label, |html| {
-            html.contains(&format!("Queue waits · {}", p.label))
-                && html.contains(&format!("Entire network · {}", p.label))
+            html.contains("Queue waits · Since")
+                && html.contains("Entire network · Since")
+                && html
+                    .matches(&format!(
+                        "selected range ({}) starts before available data",
+                        p.label
+                    ))
+                    .count()
+                    == 2
         })
         .await;
     }
@@ -232,7 +256,7 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
     assert!(!dioxus::ssr::render(&dom).contains(&id));
     interact(&mut dom, "insights-group", Some(&groups[0].id.to_string()));
     let html = settle(&mut dom, "the empty server group", |html| {
-        html.contains("No player activity in 90 days")
+        html.contains("No player activity since")
     })
     .await;
     assert!(html.contains("View unresolved cases") && html.contains("Appeal outcomes"));

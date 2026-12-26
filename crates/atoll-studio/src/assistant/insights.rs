@@ -3,7 +3,7 @@
 
 use atoll_types::{
     ApiError, GroupId,
-    insights::{Activity, Oversight, Timing},
+    insights::{Activity, OversightReport, Timing},
 };
 use atoll_ui::Button;
 use dioxus::prelude::*;
@@ -28,9 +28,9 @@ async fn summary(
     group: Option<GroupId>,
 ) -> Result<String, ApiError> {
     let range = period.range;
-    let label = period.label;
     if operation == OVERSIGHT {
-        let s = query::<Oversight>(session, OVERSIGHT, json!({"range":range})).await?;
+        let report = query::<OversightReport>(session, OVERSIGHT, json!({"range":range})).await?;
+        let s = report.counts;
         let economy = if s.economy_adjustments == 0 {
             "0 authorized economy adjustments recorded. Atoll has no built-in economy ledger."
                 .to_owned()
@@ -38,7 +38,9 @@ async fn summary(
             format!("{} authorized economy adjustments.", s.economy_adjustments)
         };
         return Ok(format!(
-            "Network oversight over {label} UTC. {} repeat reports. Appeal outcomes include {} sanctions upheld, {} reduced, {} lifted. {} reversed sanctions, {} chat filter overrides, {} failed deliveries. {economy}",
+            "Network oversight from {} to {} UTC. {} repeat reports. Appeal outcomes include {} sanctions upheld, {} reduced, {} lifted. {} reversed sanctions, {} chat filter overrides, {} failed deliveries. {economy}",
+            report.coverage.from,
+            report.coverage.as_of,
             s.repeat_reports,
             s.upheld,
             s.reduced,
@@ -61,8 +63,9 @@ async fn summary(
         .oldest_seconds
         .map_or_else(String::new, |n| format!(", oldest {n}s"));
     Ok(format!(
-        "Activity over {label} UTC as of {}. {area} players online now {}, peak {}.{arrivals} Admitted queue waits ({}), {} abandoned tickets. Network totals include {} unresolved cases{age}, first replies ({}), resolutions ({}). Times are estimates.",
-        s.as_of,
+        "Activity from {} to {} UTC. {area} players online now {}, peak {}.{arrivals} Admitted queue waits ({}), {} abandoned tickets. Network totals include {} unresolved cases{age}, first replies ({}), resolutions ({}). Times are estimates.",
+        s.coverage.from,
+        s.coverage.as_of,
         s.online,
         s.peak,
         timing(s.queue),
@@ -168,6 +171,13 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
         let network = sample_network(&owner, &store).await;
+        let started = {
+            use atoll_store::Storage;
+            store
+                .read(|tx| atoll_store::insights::counted_since(tx, network))
+                .unwrap()
+                .unwrap()
+        };
         let scoped = owner.clone().with_scope(Scope::Network(network));
         let fake = FakeProvider::start([Reply::Answer(
             json!({"answer":"Reviewed totals"}).to_string(),
@@ -222,18 +232,19 @@ mod tests {
             html.contains("question or selection changed")
         })
         .await;
-        assert!(!html.contains("Activity over 7 days"));
+        assert!(!html.contains("Activity from"));
         interact(&mut dom, "tern-activity", None);
         let html = settle(&mut dom, "editable figures", |html| {
-            html.contains("Activity over 7 days")
+            html.contains("Activity from")
         })
         .await;
-        assert!(html.contains("Check the wait") && !html.contains("Network oversight over"));
+        assert!(html.contains(&format!("Activity from {started} to ")));
+        assert!(html.contains("Check the wait") && !html.contains("Network oversight from"));
         assert!(fake.requests().is_empty());
         interact(&mut dom, "tern-prompt", Some("Summarize these outcomes"));
         interact(&mut dom, "tern-oversight", None);
         settle(&mut dom, "the oversight summary", |html| {
-            html.contains("Network oversight over 7 days")
+            html.contains("Network oversight from")
         })
         .await;
         assert!(fake.requests().is_empty());
@@ -245,9 +256,11 @@ mod tests {
         let requests = fake.requests();
         assert_eq!(requests.len(), 1);
         let sent = requests[0].body["messages"][1]["content"].as_str().unwrap();
-        assert!(sent.starts_with("Summarize these outcomes\n\nNetwork oversight over 7 days"));
+        assert!(sent.starts_with(&format!(
+            "Summarize these outcomes\n\nNetwork oversight from {started} to "
+        )));
         for omitted in [
-            "Activity over",
+            "Activity from",
             "Check the wait",
             "harbor",
             "grp_",

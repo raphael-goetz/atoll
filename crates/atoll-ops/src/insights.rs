@@ -5,7 +5,7 @@ use atoll_moderation::cases::{self, Status};
 use atoll_store::{Snapshot, Storage, insights};
 use atoll_types::{
     ApiError, ErrorCode, GroupId, NetworkId, Timestamp,
-    insights::{Activity, CaseRow, Oversight, Range},
+    insights::{Activity, CaseRow, OversightReport, Range},
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -80,7 +80,7 @@ struct Review;
 
 impl Operation for Review {
     type Input = OversightInput;
-    type Output = Oversight;
+    type Output = OversightReport;
     const NAME: &'static str = "insights.oversight";
     const SUMMARY: &'static str = "Review moderation outcomes and operational exceptions";
     const DESCRIPTION: &'static str = "Network counts for repeat reports, appeal outcomes, sanction reversals, filter overrides, terminal delivery failures and authorized economy adjustments. No case text or identities.";
@@ -90,9 +90,13 @@ impl Operation for Review {
 }
 
 impl ReadOperation for Review {
-    async fn execute(&self, ctx: &Context, input: OversightInput) -> Result<Oversight, ApiError> {
+    async fn execute(
+        &self,
+        ctx: &Context,
+        input: OversightInput,
+    ) -> Result<OversightReport, ApiError> {
         read(ctx, move |tx, network, now| {
-            insights::oversight(tx, network, input.range, now)
+            insights::oversight_report(tx, network, input.range, now)
         })
         .await
     }

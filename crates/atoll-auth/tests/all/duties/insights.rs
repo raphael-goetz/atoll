@@ -4,7 +4,7 @@ use atoll_moderation::support::{self, Actor, Step, Via};
 use atoll_store::insights::{self, Fact};
 use atoll_types::{
     AccountId, GroupId,
-    insights::{Activity, CaseRow, Oversight, Timing},
+    insights::{Activity, CaseRow, Oversight, OversightReport, Timing},
 };
 
 use super::*;
@@ -268,10 +268,9 @@ async fn oversight_reconciles_every_late_duplicate_and_excludes_private_data_and
         delivery_failures: 1,
         economy_adjustments: 1,
     };
-    assert_eq!(
-        f.query(&owner, OVERSIGHT, json!({})).await.unwrap(),
-        json!(expected)
-    );
+    let day: OversightReport = f.read(&owner, OVERSIGHT, json!({})).await;
+    assert_eq!(day.counts, expected);
+    assert_eq!(day.coverage.from, day.coverage.requested_from);
     let scope = Scope::Network(network);
     let issued = change(
         &f.registry,
@@ -295,13 +294,16 @@ async fn oversight_reconciles_every_late_duplicate_and_excludes_private_data_and
         .query(&agent, OVERSIGHT, json!({"range":"7d"}))
         .await
         .unwrap();
+    assert!(!week.to_string().contains("private"));
+    let week: OversightReport = serde_json::from_value(week).unwrap();
     assert_eq!(
-        week,
-        json!(Oversight {
+        week.counts,
+        Oversight {
             reversals: 3,
             ..expected
-        })
+        }
     );
+    assert!(week.coverage.from < day.coverage.from);
     let log: Value = f
         .read(&global, "audit.query", json!({"operation":OVERSIGHT}))
         .await;
