@@ -1043,8 +1043,9 @@ impl Play<'_> {
     async fn enqueue(&mut self, member: Member, host: &str) -> Result<(), ProxyError> {
         let (proxy, id) = (self.proxy, self.id);
         let patience = Instant::now() + AUTHORITY_PATIENCE;
+        let mut lobby = false;
         loop {
-            match self.relay(enqueue(proxy, id, member, host)).await? {
+            match self.relay(enqueue(proxy, id, member, host, lobby)).await? {
                 Ok(place) => {
                     if let Some(waiting) = &mut self.waiting {
                         waiting.attach(place);
@@ -1052,7 +1053,21 @@ impl Play<'_> {
                     return Ok(());
                 }
                 Err(SeatError::Full) => return self.disconnect("Queue full or locked").await,
-                Err(SeatError::Ineligible) => return Err(ProxyError::Denied),
+                // The mode of this address does not take the player, for example
+                // because the authority still has them in a match whose server
+                // has just ended. A lobby may.
+                Err(SeatError::Ineligible) if !lobby => {
+                    tracing::warn!("A queue refused a player, who now waits for a lobby");
+                    lobby = true;
+                }
+                Err(SeatError::Ineligible) => {
+                    let reason = if self.german() {
+                        "Du kannst hier gerade nicht warten. Bitte verbinde dich erneut."
+                    } else {
+                        "You cannot wait here at the moment. Reconnect to try again."
+                    };
+                    return self.disconnect(reason).await;
+                }
                 Err(_) if Instant::now() < patience => self.relay(sleep(PAUSE)).await?,
                 Err(_) => return Err(ProxyError::Backend),
             }

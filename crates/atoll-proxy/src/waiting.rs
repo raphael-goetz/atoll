@@ -91,14 +91,18 @@ impl Waiters {
     }
 }
 
-/// Ask the authority for a place in the queue of this host.
+/// Ask the authority for a place in the queue of this host, or in the one for
+/// a lobby.
 pub(super) async fn enqueue(
     proxy: &Proxy,
     id: Uuid,
     member: Member,
     host: &str,
+    lobby: bool,
 ) -> Result<(Attachment, Position), SeatError> {
     let route = proxy.route_request(id, host, Purpose::Join);
+    // No room has an empty host.
+    let host = if lobby { "" } else { host };
     let owned_host = host.to_owned();
     let permissions = route.permissions.clone();
     let facts = proxy

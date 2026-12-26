@@ -817,6 +817,63 @@ async fn limbo_updates_local_position_and_accepts_cancellation() -> Result {
     Ok(())
 }
 
+/// The queue of a mode can refuse a player, for example for a match that has
+/// just lost its server. The refusal leads to a lobby and not out of the network.
+#[tokio::test]
+async fn a_player_whom_a_mode_refuses_waits_for_a_lobby() -> Result {
+    use atoll_control::{
+        admission::Authority,
+        queues::{QueuePolicy, RoomPolicy},
+    };
+
+    let authority = Authority::standalone();
+    authority.configure_queues(QueuePolicy {
+        rooms: vec![RoomPolicy {
+            matchmaking: None,
+            host: "arena.example".into(),
+            group: atoll_types::GroupId::generate(),
+            minimum: 2,
+            shorten_at: 2,
+            capacity: 2,
+            countdown_seconds: 10,
+            short_seconds: 5,
+        }],
+        ..Default::default()
+    })?;
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        secret()?,
+        Arc::new(StaticDirectory::new(Vec::new())?),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(authority.clone());
+    let edge = launch(listener, proxy)?;
+    let placed = |event: &BotEvent| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby"));
+    let mut bot = Bot::connect(edge.addr, BotOptions::named("Returning")).await?;
+    bot.wait_for(placed, WAIT).await?;
+    bot.disconnect().await?;
+    timeout(WAIT, async {
+        while authority.inspect_queues()?.retained != 1 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        Result::<_>::Ok(())
+    })
+    .await??;
+    // The place in the other queue makes the mode refuse this player.
+    let options = BotOptions {
+        host: Some("arena.example".into()),
+        ..BotOptions::named("Returning")
+    };
+    let mut bot = Bot::connect(edge.addr, options).await?;
+    bot.wait_for(placed, WAIT).await?;
+    assert_eq!(authority.inspect_queues()?.queued, 1);
+    bot.disconnect().await?;
+    Ok(())
+}
+
 /// An expired ticket costs at most the place in the queue.
 #[tokio::test]
 async fn a_player_whose_ticket_expired_stays_and_gets_a_new_one() -> Result {
