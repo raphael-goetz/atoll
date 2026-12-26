@@ -47,7 +47,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Pending uploads, upload parts and staged worlds | `uploads.files`, `uploads.staged_worlds`, `world.uploads`, blob store | Resume and validate content | Default one-hour inactivity limit, open uploads capped at 24 hours. Staged world pins without uploader identity expire after 24 hours | `uploads`, upload and blob collection |
 | Library registrant and original filename | `assets.entries` | Identify the contributor | `audit` or erasure, preserving the published asset path and bytes | `assets` |
 | Draft ownership, briefs, votes, authorship, rollout grants and mutation history | `kraken.drafts`, `briefs`, `release_audit`, `mutations`, `distribution` | Change history and separation of duties | `audit` with active approval and release safeguards described below | `kraken` |
-| Webhook creator, redacted event references and delivery outcomes | `webhooks.destinations`, `deliveries`, `pending`, cursor | Notify configured destinations, retry and investigate failures | Creator until erasure or destination removal. Pending until terminal, then `webhooks`. External copies belong to the recipient | `webhooks` |
+| Webhook creator, redacted event references and delivery outcomes | `webhooks.destinations`, `deliveries`, `pending`, cursor | Notify configured destinations, retry and investigate failures | Creator until erasure or destination removal. Terminal and abandoned inactive deliveries for `webhooks`. External copies belong to the recipient | `webhooks` |
 | Plans, approvals, job input, private event audiences and retry outputs | `ops.plans`, reviews, batches, consents, receipts, `ops.jobs*` | Confirmation, progress and retries | Plan deadline, staging up to one hour, terminal jobs and receipts for `history`. Recent job list capped at 128 per principal | `operations` |
 | Durable event stream | `__atoll.outbox` | Deliver changes in sequence | Store lifetime. Private events use an opaque event ID and a live receipt lookup. Upgrade removes old audience strings | `operations` and store migration |
 | Actor, scope, redacted target, grant failures, sensitive reads and outcomes | `auth.audit_rows`, head and pruning indexes | Accountability | `audit`, security or legal holds reviewed separately | `audit` |
@@ -56,6 +56,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Deferred erasure selectors and acknowledgements | `privacy.world_erasure`, `.atoll-privacy/` under managed instances | Survive an interrupted handoff | Until writer acknowledgement. Consumed markers lose their selector before collection | `world` |
 | Historical copies and erasure deadlines | Backup repository, `privacy.backup_expiry` and expiry event | Recovery and removal of older generations | Configured backup schedule bounded by `backups` after erasure, excluding private export blobs | `exports`, backup scheduler, repository custodian |
 | Proxy routes, authentication, rate limiting, node caches and server profiles | Process memory, node content cache and generation status | Authenticate and route connections, provision instances | Session, bounded cache or process lifetime. Node content cache holds release bytes. Restart and reconciliation invalidate live projections | Connection teardown, `players`, `admission`, `sanctions` and `world` |
+| Resource pack replies with a random connection ID | Proxy memory, `PackObservations` | Check delivery by release | Last 512 pushes per network in this process. A reconnect gets a fresh ID without an account lookup | Proxy observation window |
 | Diagnostics, metrics, standard output, crash status and panic notices | Diagnostic sink, proxy and server metric files, generation logs and `status.json` | Diagnose failures | Bounded rotating logs and current status. Mask before storage and download, omit panic payloads. External sinks follow their custodian's schedule | Diagnostics, monitor and instance access filters |
 | Browser cookie and saved CLI credentials | Client profile and `~/.atoll/sessions.json` on the user's device | Authenticate requests | Client logout or replacement. Revocation and expiry invalidate any remaining client copy | `accounts`, `delegations` and client sign-out |
 
@@ -154,6 +155,12 @@ after revocation records a late request and leaves cleanup in place. Retrying
 an acknowledged delivery cannot delete progress made after a later login.
 Backups refuse to start or finish across a pending world cleanup.
 
+The collector discards unpublished queue files after 60 seconds and clears
+abandoned scratch saves under the writer lock. A damaged game report within
+its retention period blocks a complete scan. Repair the file or let it reach
+the `game_results` cutoff by file modification time. The collector retries
+pending erasures on later sweeps.
+
 Active native player bans keep their enforcement ID with identifying prose
 removed. End the ban on the server to clear its hold. The next review must
 be within 30 days or by its earlier end. An IP ban alone does not establish
@@ -171,7 +178,9 @@ random player reference for matching older snapshots. The backup scheduler
 ([crates/atoll-ops/src/backups.rs](../../crates/atoll-ops/src/backups.rs))
 reads this table and deletes every backup generation taken before the
 erasure one day before the deadline, even if retention would keep it, and
-then collects the objects no surviving generation references. Copies the
+then collects the objects no surviving generation references. A returning
+player with the same reference can see the erasure and expiry dates in
+their export until the deadline. Copies the
 operator made outside the repository must be expired by hand. Replay deletion
 decisions from the current authority before serving a restored snapshot.
 An older generation also restores its outdated privacy state.
@@ -254,11 +263,12 @@ resolution. Open cases are deferred with an `active_case` exception. See
 ## Chat history
 
 The `chat` source ([owner](../../crates/atoll-chat/src/privacy.rs)) covers the
-evidence buffers, which exist only in the memory of each listener. It has no
-section in an export: messages are kept for the capture window only, at most
-24 hours. An erasure commits the opaque player reference to `chat.erasures`,
-and the buffers drop that player, see
-[chat evidence](chat.md). The row goes after 25 hours.
+evidence buffers, which exist only in the memory of each listener. Messages
+stay out of exports and last at most 24 hours. An erasure commits the opaque
+player reference to `chat.erasures`. Listeners discard that player's buffered
+[chat evidence](chat.md) on refresh. The row expires after 25 hours. While
+it exists, a player who returns under the same enforcement reference can
+export the notice and expiry dates.
 
 ## Appeals
 
@@ -277,10 +287,19 @@ ended conversation expires after the `support` period. An open one expires
 after the same period without a message, note or change of state. Messages
 and notes have their own shorter deadlines and go with their conversation
 if it expires first.
-An erasure deletes the player's conversations in any state, and replaces a
-staff account in the conversations of others. Exports include only the
-player's own unexpired messages. Staff activity includes the role and date.
-Notes and staff replies stay private. The counters contain no identities.
+An erasure deletes the player's conversations in any state. For a staff
+account it removes authored notes and replaces attribution on replies in
+other people's tickets without restarting the retention clock. Exports
+include only the player's own unexpired messages. Staff activity includes
+the role and date. Notes and staff replies stay private. The counters
+contain no identities.
+
+## Webhook retries
+
+The delivery worker finishes retries for active destinations. For paused or
+disabled destinations the sweep also removes abandoned attempts once the
+`webhooks` period, 24-hour retry window and scheduled retry or 30-second
+lease have all elapsed. Replaying a delivery starts a new retry window.
 
 ## Kraken attribution and content retention
 
@@ -332,7 +351,7 @@ Times are UTC. Ordinary records expire at the exact cutoff.
 | `private_messages` | 7 days | Private-channel ceiling. Live capture has a stricter 24-hour maximum |
 | `support` | 180 days | Ended or inactive conversations |
 | `game_results` | 90 days | Round results, stats and delayed reports |
-| `webhooks` | 30 days | Terminal deliveries |
+| `webhooks` | 30 days | Terminal deliveries and abandoned inactive retries |
 | `evidence` | 180 days | Preserved case evidence |
 | `staff_notes` | 90 days | Case and support notes, map comments |
 | `audit` | 365 days | Staff audit, ended sanctions and Kraken activity |
@@ -361,6 +380,13 @@ decision or an attempt to revive a released hold fails.
 Audit readers cannot change holds. Expired rows are hidden from ordinary
 audit inspection and export even while physical pruning is pending.
 The operation registry audits authorization failures and sensitive reads.
+REST and MCP record refusals before dispatch with the request ID and a
+trusted operation or endpoint name. To bound anonymous writes, each
+authenticator limits anonymous and rate-limit refusal events to bursts of
+five per operation and twenty overall, refilling over one minute. This
+budget does not suppress registry denials or other authenticated authorization
+failures. A player search uses a digest of a validated scoped reference
+when available. Unresolved name and UUID searches record the operation alone.
 Keep record keys, identifiers, reasons containing
 free text and archive bodies out of logs, diagnostics and metric labels.
 

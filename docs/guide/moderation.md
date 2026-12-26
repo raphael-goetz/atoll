@@ -104,8 +104,8 @@ server before restarting it. Only the original requester can use
 
 ## Known limit
 
-Atoll does not know which player belongs to which moderator. Nothing records
-that link today, so these two protections do not work yet:
+Privacy requests can verify an explicit staff account link. Moderation
+decisions do not yet use those links to enforce two protections.
 
 - A moderator can lift or shorten a sanction on their own player, and can
   decide the appeal of their own player. Atoll only refuses whoever took part
