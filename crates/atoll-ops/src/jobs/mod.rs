@@ -203,16 +203,25 @@ impl Record {
         let mut active = queue(tx)?;
         active.retain(|s| s.id != id);
         tx.put(ACTIVE, &(), &active, None)?;
+        if self.job.state != State::Running {
+            self.remember(tx)?;
+        }
+        self.save(tx)
+    }
+
+    // Only terminal receipts compete for bounded history. A world handoff
+    // has its own durable index until the last writer acknowledges it.
+    fn remember(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
         let owner = &self.owner.subject;
         let mut history = history(tx, owner)?;
-        history.insert(0, id);
+        history.insert(0, self.job.job_id);
         if history.len() > HISTORY_LIMIT
             && let Some(old) = history.pop()
         {
             tx.delete(JOBS, &old, None)?;
         }
         tx.put(HISTORY, owner, &history, None)?;
-        self.save(tx)
+        Ok(())
     }
 
     fn awaiting_world(&self, tx: &impl ReadTransaction) -> Result<bool, ApiError> {
@@ -237,8 +246,8 @@ impl Record {
 
 pub(crate) fn world_erased(tx: &mut WriteTx, id: JobId, version: u64) -> Result<(), ApiError> {
     tx.delete(crate::privacy::WORLD_ERASURES, &id, Some(version))?;
-    // The operator may since have erased their own account, or their receipt
-    // may have fallen out of bounded history. Never recreate their identity.
+    // The operator may since have erased their own account. Never recreate
+    // their identity when the last writer acknowledges the request.
     if let Some(mut row) = tx.get(JOBS, &id)? {
         let job = &mut row.value.job;
         if job.operation != crate::privacy::ERASE_JOB || job.state != State::Running {
@@ -247,6 +256,7 @@ pub(crate) fn world_erased(tx: &mut WriteTx, id: JobId, version: u64) -> Result<
         job.state = State::Committed;
         job.progress = 100;
         job.diagnostic = None;
+        row.value.remember(tx)?;
         row.value.save(tx)?;
     }
     Ok(())
@@ -369,12 +379,26 @@ fn history(tx: &impl ReadTransaction, subject: &str) -> Result<Vec<JobId>, ApiEr
         .unwrap_or_default())
 }
 
+fn recorded_jobs(tx: &impl ReadTransaction, subject: &str) -> Result<Vec<JobId>, ApiError> {
+    let mut ids = history(tx, subject)?;
+    tx.visit(crate::privacy::WORLD_ERASURES, |id, _| {
+        if tx
+            .get(JOBS, &id)?
+            .is_some_and(|r| r.value.owner.subject == subject)
+        {
+            ids.push(id);
+        }
+        Ok(())
+    })?;
+    Ok(ids)
+}
+
 pub(crate) fn has_activity(
     tx: &impl ReadTransaction,
     ids: &crate::privacy::Identities,
 ) -> Result<bool, ApiError> {
     for actor in ids.actors() {
-        if !history(tx, actor)?.is_empty() {
+        if !recorded_jobs(tx, actor)?.is_empty() {
             return Ok(true);
         }
     }
@@ -388,7 +412,7 @@ pub(crate) fn privacy_history(
 ) -> Result<Vec<Value>, ApiError> {
     let mut selected = Vec::new();
     for actor in ids.actors() {
-        selected.extend(history(tx, actor)?);
+        selected.extend(recorded_jobs(tx, actor)?);
     }
     selected.extend(
         queue(tx)?
@@ -402,7 +426,9 @@ pub(crate) fn privacy_history(
             continue;
         };
         let job = row.value.job;
-        if ids.matches(&row.value.owner.subject) && job.updated_at > cutoff {
+        if ids.matches(&row.value.owner.subject)
+            && (job.updated_at > cutoff || matches!(job.state, State::Queued | State::Running))
+        {
             rows.push(json!({
                 "operation": job.operation,
                 "submitted_at": job.submitted_at,
@@ -454,8 +480,10 @@ pub(crate) fn erase_derived(
     current: JobId,
 ) -> Result<(), ApiError> {
     for actor in ids.actors() {
-        for id in history(tx, actor)? {
-            tx.delete(JOBS, &id, None)?;
+        for id in recorded_jobs(tx, actor)? {
+            if id != current {
+                tx.delete(JOBS, &id, None)?;
+            }
         }
         tx.delete(HISTORY, actor, None)?;
     }
@@ -554,7 +582,7 @@ impl ReadOperation for List {
         let p = ctx.principal.clone();
         tokio::task::spawn_blocking(move || {
             store.read(|tx| {
-                let mut ids = history(tx, &p.id)?;
+                let mut ids = recorded_jobs(tx, &p.id)?;
                 ids.extend(
                     queue(tx)?
                         .into_iter()
@@ -715,7 +743,30 @@ mod tests {
             assert_eq!(receipt.job.state, State::Running);
             assert!(tx.get(WORLD_ERASURES, &id)?.is_some());
             assert!(expired_history(tx, Timestamp::now())?.is_empty());
+            let owner = &receipt.owner.subject;
+            assert!(history(tx, owner)?.is_empty());
+            // A busy operator can finish more work before this host drains.
+            // No amount of terminal history may evict the running receipt.
+            for _ in 0..=HISTORY_LIMIT {
+                let mut other = Record {
+                    job: Job {
+                        job_id: JobId::generate(),
+                        operation: "test.complete".into(),
+                        ..receipt.job.clone()
+                    },
+                    owner: JobOwner::from(&Principal::anonymous()),
+                    capability: "test.complete".into(),
+                    request_id: OperationId::generate(),
+                };
+                other.finish(tx, State::Committed)?;
+            }
+            assert_eq!(history(tx, owner)?.len(), HISTORY_LIMIT);
+            assert_eq!(recorded_jobs(tx, owner)?.len(), HISTORY_LIMIT + 1);
+            assert_eq!(tx.get(JOBS, &id)?.unwrap().value.job.progress, 99);
             world_erased(tx, id, version)?;
+            let recent = recorded_jobs(tx, owner)?;
+            assert_eq!(recent.len(), HISTORY_LIMIT);
+            assert_eq!(recent[0], id);
             Ok(())
         })?;
         store.read(|tx| {
