@@ -3,6 +3,7 @@
 
 use super::*;
 use atoll_kraken::builtin::{BindingCatalog, MESSAGE};
+use atoll_store::BlobId;
 
 fn publish(host: &Host, f: &Fixture, name: &str) -> ReleaseId {
     let cms = Kraken::new(host.store.clone(), f.network);
@@ -657,4 +658,158 @@ async fn an_unrecognized_change_uses_replacement_even_on_a_capable_server() {
             .unwrap()
             .contains("hub:rules")
     );
+}
+
+/// The only server of a development group reports its release, the last
+/// command it finished and the game build of its new matches.
+fn development(
+    f: &Fixture,
+    snapshot: &Value,
+    active: ReleaseId,
+    sequence: u64,
+    build: Option<BlobId>,
+) -> Value {
+    let mut sample = heartbeat(f, snapshot, active);
+    let runtime = &mut sample["instances"][0]["runtime"];
+    runtime["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(atoll_control::DEV_CAPABILITY));
+    runtime["dev"] = json!({"sequence": sequence, "accepted": sequence > 0, "build": build});
+    sample
+}
+
+fn session(f: &Fixture, snapshot: &Value) -> Value {
+    let mut target = f.group.clone();
+    target["instance_id"] = snapshot["assignments"][0]["id"].clone();
+    target["generation"] = snapshot["assignments"][0]["generation"].clone();
+    target
+}
+
+#[tokio::test]
+async fn a_release_and_a_development_command_reach_the_same_running_server() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_distro(&host, json!({"players": 4}), "dev").await;
+    f.ready_replica(&host).await;
+    let initial =
+        serde_json::from_value(f.template["manifest"]["content_release"].clone()).unwrap();
+    let node = f.node.client(&host);
+    let snapshot = f.node.poll(&host).await;
+    node.change(
+        control::NODE_HEARTBEAT,
+        development(&f, &snapshot, initial, 0, None),
+    )
+    .await;
+    host.operator()
+        .change(FOLLOW, follow(&f, Some("dev")))
+        .await;
+    let developer = host.client(Principal::new("tester", ["dev.debug"]).authenticated(
+        PrincipalKind::Staff,
+        TokenId::generate(),
+        TestAuthority,
+    ));
+    let mut start = session(&f, &snapshot);
+    start["seconds"] = json!(4);
+    let command = developer.change("dev.profile.start", start).await;
+    let release = publish(&host, &f, "together");
+    pass(&host).await;
+    assert_eq!(group(&host, &f).await["rollout"]["strategy"], "live");
+    let both = f.node.poll(&host).await;
+    let work = &both["assignments"][0];
+    assert_eq!(work["dev_command"], command);
+    assert_eq!(work["manifest"]["content_release"], json!(release));
+    assert_eq!(work["generation"], snapshot["assignments"][0]["generation"]);
+    // The release is active while the command still waits for its receipt.
+    node.change(
+        control::NODE_HEARTBEAT,
+        development(&f, &both, release, 0, None),
+    )
+    .await;
+    assert_pin(&host, &f, release).await;
+    assert_eq!(
+        f.node.poll(&host).await["assignments"][0]["dev_command"],
+        command
+    );
+    node.change(
+        control::NODE_HEARTBEAT,
+        development(&f, &both, release, 1, None),
+    )
+    .await;
+    let done = host
+        .operator()
+        .change("group.rollout.advance", f.group.clone())
+        .await;
+    assert_eq!(done["rollout"]["status"], "completed");
+}
+
+#[tokio::test]
+async fn a_release_replaces_a_development_match_server_and_keeps_its_game_reload() {
+    use atoll_control::{Boundary, Change, DevAction, DevRequest};
+    for game in [None, Some(b"guest".as_slice())] {
+        let dir = TempDir::new().unwrap();
+        let host = Host::open(&dir);
+        let game = game.map(|bytes| host.store.blobs().put(bytes).unwrap());
+        let capacity = json!({"players": 4, "matches": 1});
+        let f = Fixture::with_game(&host, capacity, "dev", 1, game).await;
+        f.ready_replica(&host).await;
+        let initial =
+            serde_json::from_value(f.template["manifest"]["content_release"].clone()).unwrap();
+        let node = f.node.client(&host);
+        let before = f.node.poll(&host).await;
+        node.change(
+            control::NODE_HEARTBEAT,
+            development(&f, &before, initial, 0, game),
+        )
+        .await;
+        host.operator()
+            .change(FOLLOW, follow(&f, Some("dev")))
+            .await;
+        let request = || DevRequest {
+            network_id: f.network,
+            group_id: serde_json::from_value(f.group["group_id"].clone()).unwrap(),
+            instance_id: serde_json::from_value(before["assignments"][0]["id"].clone()).unwrap(),
+            generation: 1,
+            action: DevAction::Reload {
+                build: BlobId::digest(b"pushed"),
+                manifest: BlobId::digest(b"settings"),
+                restart: None,
+            },
+        };
+        let reload = || {
+            host.store.write(|tx| {
+                Ok(request()
+                    .preview(tx, &host.store, Boundary::Installation, Timestamp::now())
+                    .map(|prepared| prepared.commit(tx).unwrap()))
+            })
+        };
+        let command = game.map(|_| json!(reload().unwrap().unwrap()));
+        publish(&host, &f, "matches");
+        pass(&host).await;
+        // The server even offers live updates, but its matches keep their release.
+        let rollout = group(&host, &f).await["rollout"].clone();
+        assert_eq!(rollout["strategy"], "surge");
+        assert!(rollout["reason"].as_str().unwrap().contains("Each match"));
+        let during = f.node.poll(&host).await;
+        let assignments = during["assignments"].as_array().unwrap();
+        assert_eq!(assignments.len(), 2);
+        let old = assignments
+            .iter()
+            .find(|a| a["id"] == before["assignments"][0]["id"])
+            .unwrap();
+        assert_eq!(old["intent"], "run");
+        assert_eq!(old["manifest"]["content_release"], json!(initial));
+        let Some(command) = command else { continue };
+        assert_eq!(old["dev_command"], command);
+        // The first build is in play. Another one belongs on the new server.
+        let single = json!({"generation": during["generation"], "assignments": [old]});
+        node.change(
+            control::NODE_HEARTBEAT,
+            development(&f, &single, initial, 1, Some(BlobId::digest(b"pushed"))),
+        )
+        .await;
+        let refused = reload().unwrap().unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(refused.message.contains("on the new server"), "{refused:?}");
+    }
 }

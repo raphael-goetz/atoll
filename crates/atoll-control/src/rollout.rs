@@ -313,6 +313,16 @@ impl Rollout {
             )
     }
 
+    /// Whether another process takes over from this one when its turn comes.
+    pub(crate) fn replaces(&self, a: &Assignment) -> bool {
+        self.strategy != Strategy::Live
+            && match self.status {
+                RolloutStatus::Running => a.revision != self.to,
+                RolloutStatus::RollingBack | RolloutStatus::Restoring => a.revision != self.from,
+                _ => false,
+            }
+    }
+
     /// The old lifetime admits nobody while its match finishes.
     pub(crate) fn retiring(&self, a: &Assignment) -> bool {
         self.slots.iter().any(|slot| {
