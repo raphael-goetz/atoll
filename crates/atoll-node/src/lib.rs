@@ -52,6 +52,18 @@ use monitor::Survivor;
 pub use monitor::{exec_server, supervise};
 use outbox::Outbox;
 
+// A dev assignment can point at an earlier lifetime's files until transfer
+// has checked the workspace. Do not relay, remove or publish anything there
+// before the monitor has started.
+fn relay_enabled(work: &Work) -> bool {
+    work.assignment.intent == Intent::Run
+        && (work.manifest.distro != "dev"
+            || matches!(
+                work.phase,
+                Phase::Starting | Phase::Ready | Phase::Allocated
+            ))
+}
+
 /// Versioned template pin for the server entry point bundled with `atoll up`.
 /// Publish these bytes as the runtime artifact only for a local node. This
 /// identifies the launch contract. The operator supplies the executable.
@@ -482,7 +494,7 @@ impl Agent {
         let outboxes: Vec<_> = snapshot
             .assignments
             .iter()
-            .filter(|w| w.assignment.intent == Intent::Run && w.manifest.game.is_some())
+            .filter(|w| relay_enabled(w) && w.manifest.game.is_some())
             .map(|w| Outbox {
                 instance: w.assignment.id,
                 generation: w.assignment.generation,
@@ -520,7 +532,7 @@ impl Agent {
         let running: Vec<_> = snapshot
             .assignments
             .iter()
-            .filter(|w| w.assignment.intent == Intent::Run)
+            .filter(|w| relay_enabled(w))
             .map(|w| {
                 (
                     w.assignment.id,
