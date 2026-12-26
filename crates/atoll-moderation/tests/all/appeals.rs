@@ -288,6 +288,63 @@ fn insights_count_accepted_statements_and_decisions_once() {
 }
 
 #[test]
+fn insights_count_a_new_appeal_after_retention_deleted_the_original_case() {
+    use atoll_store::insights;
+    use atoll_types::insights::Range;
+
+    let net = Net::new();
+    let subject = PlayerRef::generate();
+    let id = net
+        .store
+        .write(|tx| {
+            Ok(cases::open(
+                tx,
+                net.network,
+                net.issuer,
+                subject,
+                "statement".into(),
+                &[],
+                net.now,
+            )?
+            .case_id)
+        })
+        .unwrap();
+    let claimed = net.claim(id, net.issuer, net.now).unwrap();
+    let ban = net.sanction(subject, SanctionKind::Ban, id);
+    let cutoff = after(net.now, 86_400);
+    let later = after(cutoff, 86_400);
+    net.store
+        .write(|tx| {
+            cases::edit(
+                tx,
+                net.network,
+                id,
+                claimed.revision,
+                net.issuer,
+                Edit::Resolve(Resolution::Sanctioned(ban), "resolved".into()),
+                net.now,
+            )?;
+            let swept = cases::privacy::retain(tx, later, cutoff, cutoff, |_| {
+                Ok(cases::privacy::Protection::Ordinary)
+            })?;
+            assert_eq!(swept.cases_deleted, [(net.network, id)]);
+            assert!(insights::open_cases(tx, net.network)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    net.file(subject, ban, later).unwrap();
+    assert_eq!(net.case(id).revision, 1);
+    net.store
+        .read(|tx| {
+            assert_eq!(insights::open_cases(tx, net.network)?, [id]);
+            let report = insights::activity(tx, net.network, None, Range::Days90, later)?;
+            assert_eq!((report.unresolved, report.oldest_seconds), (1, Some(0)));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn only_the_sanctioned_player_appeals_within_the_limits() {
     let net = Net::new();
     let player = PlayerRef::generate();

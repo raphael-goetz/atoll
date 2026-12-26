@@ -113,6 +113,14 @@ pub fn case(
     Ok(())
 }
 
+/// Drop the revision guard when the authoritative resolved case is deleted.
+/// An appeal can later open a new timeline under the same case ID.
+pub fn forget_case(tx: &mut impl WriteTransaction, network: NetworkId, id: CaseId) -> Result<()> {
+    let identity = BlobId::digest(&serde_json::to_vec(&(network, id))?);
+    tx.delete(CASES, &identity, None)?;
+    Ok(())
+}
+
 /// The oldest unresolved case IDs. Only fetch these after checking case access.
 pub fn open_cases(tx: &impl ReadTransaction, network: NetworkId) -> Result<Vec<CaseId>> {
     let mut ids = Vec::new();
