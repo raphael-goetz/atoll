@@ -121,13 +121,24 @@ impl TreeHash {
 /// incrementally and refuse anything that cannot be restored as a normal
 /// file or directory. The caller must keep the tree stable during the read.
 pub fn checkpoint_digest(directory: &Path) -> Result<String, BackupError> {
+    digest(directory, false)
+}
+
+/// Check a stopped world's data against a checkpoint, excluding only the
+/// top-level control directory as the engine does. Hold the world lease
+/// while comparing the digest and acting on it.
+pub fn live_world_digest(directory: &Path) -> Result<String, BackupError> {
+    digest(directory, true)
+}
+
+fn digest(directory: &Path, live: bool) -> Result<String, BackupError> {
     if !fs::symlink_metadata(directory)?.is_dir() {
         return Err(BackupError::DamagedSource(
             "expected a checkpoint directory".into(),
         ));
     }
     let mut tree = TreeHash::default();
-    walk_all(directory, "", &mut |item| {
+    walk_all(directory, "", live, &mut |item| {
         let content = if item.directory {
             None
         } else {
@@ -306,7 +317,7 @@ pub(crate) fn world(world: &World) -> Result<Option<Held>, BackupError> {
         content: None,
     });
     // A checkpoint is immutable once published, so walk all of it.
-    walk_all(&checkpoint, "", &mut |mut item| {
+    walk_all(&checkpoint, "", false, &mut |mut item| {
         item.relative = join(&checkpoint_prefix, &item.relative);
         items.push(item);
         Ok(())
@@ -317,6 +328,7 @@ pub(crate) fn world(world: &World) -> Result<Option<Held>, BackupError> {
 fn walk_all(
     dir: &Path,
     prefix: &str,
+    live: bool,
     visit: &mut impl FnMut(Item) -> Result<(), BackupError>,
 ) -> Result<(), BackupError> {
     let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
@@ -328,6 +340,9 @@ fn walk_all(
             .map_err(|_| BackupError::DamagedSource("non-UTF-8 checkpoint entry".into()))?;
         let relative = join(prefix, &name);
         let metadata = fs::symlink_metadata(entry.path())?;
+        if live && relative == ".atoll" && metadata.is_dir() {
+            continue;
+        }
         if relative == ".atoll" || !(metadata.is_dir() || metadata.is_file()) {
             return Err(BackupError::DamagedSource(
                 "unexpected checkpoint entry".into(),
@@ -341,7 +356,7 @@ fn walk_all(
             content: None,
         })?;
         if metadata.is_dir() {
-            walk_all(&entry.path(), &relative, visit)?;
+            walk_all(&entry.path(), &relative, false, visit)?;
         }
     }
     Ok(())

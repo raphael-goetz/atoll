@@ -568,6 +568,26 @@ fn legacy_rollback_without_a_target_does_not_authorize_an_old_reader() -> TestRe
     Ok(())
 }
 
+#[test]
+fn stopped_world_must_match_the_checkpoint_except_for_its_control_directory() -> TestResult {
+    use atoll_store::backup::live_world_digest;
+
+    let data = tempfile::tempdir()?;
+    let world = data.path();
+    let saved = publish(world, b"saved", b"blocks")?;
+    fs::create_dir(world.join("empty"))?;
+    fs::create_dir(world.join("region"))?;
+    fs::write(world.join("region/r.0.0.mca"), b"blocks")?;
+    fs::write(world.join("level.dat"), b"saved")?;
+    assert_eq!(live_world_digest(world)?, saved);
+    fs::write(world.join("level.dat"), b"changed")?;
+    assert_ne!(live_world_digest(world)?, saved);
+    fs::write(world.join("level.dat"), b"saved")?;
+    fs::create_dir(world.join("region/.atoll"))?;
+    assert_ne!(live_world_digest(world)?, saved);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn checkpoint_verification_cannot_skip_unrestorable_entries() -> TestResult {
@@ -602,6 +622,12 @@ fn checkpoint_verification_cannot_skip_unrestorable_entries() -> TestResult {
     ));
     fs::remove_file(invalid)?;
     assert_eq!(checkpoint_digest(&root)?, digest);
+    symlink(&root, root.join(".atoll"))?;
+    assert!(matches!(
+        atoll_store::backup::live_world_digest(&root),
+        Err(BackupError::DamagedSource(_))
+    ));
+    fs::remove_file(root.join(".atoll"))?;
     fs::create_dir(root.join(".atoll"))?;
     assert!(matches!(
         checkpoint_digest(&root),
