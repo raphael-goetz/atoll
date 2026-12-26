@@ -1677,6 +1677,26 @@ impl Player {
         }
     }
 
+    /// Loads the saved advancements. False if the file is there but cannot be
+    /// read. Advancements of another game version are only set aside: they are
+    /// intact, and no save replaces them.
+    pub(crate) fn load_advancements(&self) -> bool {
+        let mut advancements = self
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Err(error) = advancements.load() else {
+            return true;
+        };
+        let path = advancements.path.display();
+        if matches!(error, advancement::AdvancementDataError::Version(_)) {
+            warn!(%path, "Advancements are not loaded and not saved: {error}");
+            return true;
+        }
+        tracing::error!(%path, "Cannot read a player's advancements: {error}");
+        false
+    }
+
     async fn save_with_kills(
         self: &Arc<Self>,
         server: &Arc<Server>,

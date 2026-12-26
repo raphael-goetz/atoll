@@ -573,6 +573,10 @@ pub async fn can_not_join(
 /// Refusal for a login that the host has not placed in an isolated world.
 pub(crate) const UNPLACED_LOGIN: &str = "No match on this server is available to you.";
 
+/// Refusal for a login whose saved data exists but cannot be read.
+pub(crate) const UNREADABLE_LOGIN: &str =
+    "The server could not load your saved data. Nothing was changed. Please tell the server team.";
+
 #[derive(Error, Debug)]
 pub enum EncryptionError {
     #[error("failed to decrypt shared secret")]

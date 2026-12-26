@@ -51,6 +51,66 @@ async fn wait_for_lamp(engine: &RunningEngine, on: bool) -> Result {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn unreadable_player_link_is_not_a_missing_record() -> Result {
+    use pumpkin_core::data::player_server::ServerPlayerData;
+
+    let dir = tempfile::tempdir()?;
+    let storage = ServerPlayerData::new(dir.path(), Duration::ZERO, true);
+    let id = uuid::Uuid::new_v4();
+    assert!(storage.load_data(&id)?.is_none());
+    std::os::unix::fs::symlink("missing", dir.path().join(format!("{id}.dat")))?;
+    assert!(storage.load_data(&id).is_err());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn unreadable_player_data_does_not_replace_a_persistent_inventory() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: dir.path().into(),
+        online_mode: false,
+        port: 0,
+        ..EngineConfig::default()
+    })
+    .await?;
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    let join = || {
+        engine.server.spawn_simulated_player_with_persistence(
+            &world,
+            "Saved",
+            Vector3::new(0.5, 80., 0.5),
+            GameMode::Creative,
+            true,
+        )
+    };
+    let player = join().await?;
+    player.set_held_item(Hand::Right, ItemStack::new(13, &Item::DIAMOND))?;
+    let id = player.player().gameprofile.id;
+    player.disconnect().await?;
+    let players = dir.path().join("world/players");
+    for path in [
+        players.join(format!("data/{id}.dat")),
+        players.join(format!("advancements/{id}.json")),
+    ] {
+        let saved = std::fs::read(&path)?;
+        let damaged = &saved[..saved.len() / 2];
+        std::fs::write(&path, damaged)?;
+        let attempt = join().await;
+        engine.checkpoint().await?;
+        assert_eq!(std::fs::read(&path)?, damaged);
+        assert!(attempt.is_err());
+        assert!(engine.server.get_player_by_uuid(id).is_none());
+        std::fs::write(&path, saved)?;
+    }
+    let restored = join().await?;
+    assert_eq!(restored.inventory_count(&Item::DIAMOND), 13);
+    restored.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
 /// A save that dies halfway must not leave half a file, which would refuse the
 /// player's next login.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

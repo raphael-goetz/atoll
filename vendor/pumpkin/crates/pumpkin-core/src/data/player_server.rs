@@ -147,38 +147,9 @@ impl ServerPlayerData {
         Ok(())
     }
 
-    /// Loads player data and applies it to a player.
-    ///
-    /// This function loads a player's data and applies it to their Player instance.
-    /// For new players, it creates default data without errors.
-    ///
-    /// # Arguments
-    ///
-    /// * `player` - The player to load data for and apply to.
-    ///
-    /// # Returns
-    ///
-    /// A Result indicating success or the error that occurred.
+    /// Reads a player's saved data. `None` is a player without data. Data that
+    /// cannot be read is an error, and nobody may play and be saved over it.
     pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
-        match self.read_data(uuid) {
-            Ok(data) => Ok(data),
-            Err(e) => {
-                if self.storage.is_save_enabled() {
-                    // Only log as error if player data saving is enabled
-                    error!("Error loading player data for {uuid}: {e}");
-                } else {
-                    // Otherwise just log as info since it's expected
-                    debug!("Not loading player data for {uuid} (saving disabled)");
-                }
-                // Continue with default data even if there's an error
-                Ok(None)
-            }
-        }
-    }
-
-    /// [`Self::load_data`] that tells a player without data from one whose data
-    /// cannot be read.
-    pub fn read_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
         let (found, data) = self.storage.load_player_data(uuid)?;
         Ok(found.then_some(data))
     }

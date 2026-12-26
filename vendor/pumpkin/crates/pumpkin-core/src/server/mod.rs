@@ -1346,35 +1346,40 @@ impl Server {
     fn load_player_world(
         &self,
         id: &uuid::Uuid,
-    ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
+    ) -> Result<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>), &'static str> {
         if self.worlds.load().is_empty() {
-            return None;
+            return Err(crate::net::UNPLACED_LOGIN);
         }
         if let Some(select) = self.world_selector.get() {
             // Isolated worlds hold no player data. A login without a target is refused.
-            let target = select(*id)?;
-            return self
-                .worlds
-                .load()
-                .iter()
-                .find(|world| world.uuid == target)
-                .map(|world| (Arc::clone(world), None));
+            return select(*id)
+                .and_then(|target| {
+                    let worlds = self.worlds.load();
+                    worlds.iter().find(|world| world.uuid == target).cloned()
+                })
+                .map(|world| (world, None))
+                .ok_or(crate::net::UNPLACED_LOGIN);
         }
         let respawn_world = self.find_respawn_dimension();
         if self.level_options.static_world.is_some() {
-            return Some((respawn_world, None));
+            return Ok((respawn_world, None));
         }
-        let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
-            return Some((respawn_world, None));
+        // The storage names the file in the log.
+        let data = self
+            .player_data_storage
+            .load_data(id)
+            .map_err(|_| crate::net::UNREADABLE_LOGIN)?;
+        let Some(data) = data else {
+            return Ok((respawn_world, None));
         };
         let Some(dimension_key) = data.get_string("Dimension") else {
-            return Some((respawn_world, Some(data)));
+            return Ok((respawn_world, Some(data)));
         };
         let Some(dimension) = Dimension::from_name(dimension_key) else {
             warn!("Invalid dimension key in player data: {dimension_key}");
-            return Some((respawn_world, Some(data)));
+            return Ok((respawn_world, Some(data)));
         };
-        Some((self.get_world_from_dimension(dimension), Some(data)))
+        Ok((self.get_world_from_dimension(dimension), Some(data)))
     }
 
     pub fn add_player(
@@ -1389,13 +1394,13 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let Some((world, nbt)) = self.load_player_world(&profile.id) else {
-            // The placement can disappear after the login check, for example on a reset.
-            client.try_kick(
-                DisconnectReason::Kicked,
-                &TextComponent::text(crate::net::UNPLACED_LOGIN),
-            );
-            return None;
+        let (world, nbt) = match self.load_player_world(&profile.id) {
+            Ok(loaded) => loaded,
+            Err(refusal) => {
+                // The placement can disappear after the login check, for example on a reset.
+                client.try_kick(DisconnectReason::Kicked, &TextComponent::text(refusal));
+                return None;
+            }
         };
 
         let mut player = Player::new(
@@ -1411,6 +1416,15 @@ impl Server {
             // The data file itself proves this is a returning player. Older Bedrock
             // sessions could persist HasPlayedBefore as false and mask a valid Pos.
             player.has_played_before.store(true, Ordering::Relaxed);
+        }
+
+        // Before the host admits the player, so that a refusal leaves nothing behind.
+        if !player.load_advancements() {
+            player.client.try_kick(
+                DisconnectReason::Kicked,
+                &TextComponent::text(crate::net::UNREADABLE_LOGIN),
+            );
+            return None;
         }
 
         if let Some(policy) = self.player_access.get()
@@ -1447,16 +1461,11 @@ impl Server {
                 }
             });
         }
-        {
-            let mut advancements = player
-                .advancements
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(e) = advancements.load() {
-                warn!("Error loading player {}: {e}", player.gameprofile.id);
-            }
-            advancements.player = Arc::downgrade(&player);
-        };
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(&player);
 
         self.admit_new_player(player, world, config)
     }
@@ -1611,21 +1620,17 @@ impl Server {
             player = self
                 .runtime
                 .spawn_blocking(move || {
-                    if let Ok(Some(mut data)) = server.player_data_storage.load_data(&id) {
+                    let data = server.player_data_storage.load_data(&id);
+                    if let Some(mut data) = data.map_err(|_| crate::net::UNREADABLE_LOGIN)? {
                         player.read_nbt(&mut data);
                     }
-                    let mut advancements = player
-                        .advancements
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Err(error) = advancements.load() {
-                        warn!("Error loading player {id}: {error}");
+                    if !player.load_advancements() {
+                        return Err(crate::net::UNREADABLE_LOGIN);
                     }
-                    drop(advancements);
-                    player
+                    Ok(player)
                 })
                 .await
-                .map_err(|error| format!("Failed to load simulated player: {error}"))?;
+                .map_err(|error| format!("Failed to load simulated player: {error}"))??;
         }
         if self.get_player_by_name(name).is_some() {
             return Err(format!("Player '{name}' is already online"));
