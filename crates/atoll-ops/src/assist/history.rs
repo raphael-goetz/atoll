@@ -168,9 +168,18 @@ pub fn staff_activity(
     cutoff: Option<Timestamp>,
 ) -> Result<Vec<serde_json::Value>, ApiError> {
     let account = account.to_string();
-    let mut rows = vec![];
+    let mut activity = vec![];
     let eligible = |at| cutoff.is_none_or(|since| at > since);
-    tx.visit(ANNOTATIONS, |_, history| {
+    // A deleted case expires its derived activity immediately. Discovery
+    // must still find orphaned rows so an erasure can clean them up.
+    let mut record = |(network, case), rows: Vec<serde_json::Value>| -> Result<(), ApiError> {
+        if !rows.is_empty() && (cutoff.is_none() || case_record(tx, network, case)?.is_some()) {
+            activity.extend(rows);
+        }
+        Ok(())
+    };
+    tx.visit(ANNOTATIONS, |key, history| {
+        let mut rows = vec![];
         for item in history.value.into_iter().filter(|item| eligible(item.at)) {
             if item.requested_by == account {
                 rows.push(json!({"role":"requester","at":item.at}));
@@ -181,9 +190,11 @@ pub fn staff_activity(
                 rows.push(json!({"role":"reviewer","at":review.at,"accepted":review.accepted}));
             }
         }
+        record(key, rows)?;
         Ok(())
     })?;
-    tx.visit(ATTEMPTS, |_, row| {
+    tx.visit(ATTEMPTS, |key, row| {
+        let mut rows = vec![];
         if let Some(request) = row.value.request
             && request.requested_by == account
             && eligible(request.at)
@@ -195,9 +206,10 @@ pub fn staff_activity(
                 rows.push(json!({"role":"failed_request","at":failure.at}));
             }
         }
+        record(key, rows)?;
         Ok(())
     })?;
-    Ok(rows)
+    Ok(activity)
 }
 
 /// Break staff attribution without deleting another player's annotations.
@@ -394,6 +406,8 @@ fn erasing_a_requester_fences_their_running_job_and_preserves_unrelated_attempts
     store.write(|tx| {
         tx.put(ATTEMPTS, &key, &attempts, Some(0))?;
         assert_eq!(staff_activity(tx, account, None)?.len(), 2);
+        let before = now.checked_sub(std::time::Duration::from_secs(1)).unwrap();
+        assert!(staff_activity(tx, account, Some(before))?.is_empty());
         assert!(staff_activity(tx, account, Some(now))?.is_empty());
         erase_staff(tx, account)?;
         erase_staff(tx, account)?;
