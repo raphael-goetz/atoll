@@ -74,6 +74,11 @@ fn level(spawn: [i32; 3]) -> Result<Vec<u8>> {
     int(&mut nbt, "SpawnX", spawn[0]);
     int(&mut nbt, "SpawnY", spawn[1]);
     int(&mut nbt, "SpawnZ", spawn[2]);
+    // The engine refuses a world without a seed, also one that generates nothing.
+    named(&mut nbt, 10, "WorldGenSettings");
+    named(&mut nbt, 4, "seed");
+    nbt.extend([0; 8]);
+    nbt.push(0);
     named(&mut nbt, 10, "Version");
     int(&mut nbt, "Id", DATA_VERSION);
     string(&mut nbt, "Name", GAME_VERSION);
