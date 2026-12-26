@@ -122,6 +122,16 @@ pub(super) async fn enqueue(
         .await
 }
 
+/// What the last reply about a ticket asks for.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Pulse {
+    Wait,
+    /// It is this player's turn to look for a server.
+    Try,
+    /// The ticket has expired, or the authority has lost it.
+    Lost,
+}
+
 pub(super) struct Waiting<'a> {
     proxy: &'a Proxy,
     ticket: Option<Attachment>,
@@ -249,9 +259,9 @@ impl<'a> Waiting<'a> {
         &mut self,
         client: &mut Peer,
         locale: &str,
-    ) -> Result<bool, ProxyError> {
+    ) -> Result<Pulse, ProxyError> {
         let Some(key) = self.ticket else {
-            return Ok(false);
+            return Ok(Pulse::Wait);
         };
         self.retry = Some(Instant::now() + Duration::from_secs(1));
         let result = self
@@ -262,16 +272,8 @@ impl<'a> Waiting<'a> {
             .and_then(|e| e.position.clone());
         let position = match result {
             Some(Ok(value)) => value,
-            None => return Ok(false),
-            Some(Err(_)) => {
-                let reason = if locale.starts_with("de_") {
-                    "Warteschlange abgelaufen"
-                } else {
-                    "Queue ticket expired"
-                };
-                client.dismiss(limbo::disconnect(reason)?).await?;
-                return Err(ProxyError::Denied);
-            }
+            None => return Ok(Pulse::Wait),
+            Some(Err(_)) => return Ok(Pulse::Lost),
         };
         let release = position.may_try && Instant::now() >= self.next_attempt;
         if let Some(rank) = position.rank {
@@ -282,7 +284,18 @@ impl<'a> Waiting<'a> {
             }
         }
         self.position = Some(position);
-        Ok(release)
+        Ok(if release { Pulse::Try } else { Pulse::Wait })
+    }
+
+    /// The authority no longer knows the ticket. Leave its entry behind and
+    /// wait for the next one.
+    pub(super) fn lost(&mut self) {
+        if let Some(key) = self.ticket.take() {
+            self.proxy.waiters.lock().remove(&key);
+        }
+        self.position = None;
+        self.last_message = None;
+        self.retry = None;
     }
 
     pub(super) fn denied(&mut self) {

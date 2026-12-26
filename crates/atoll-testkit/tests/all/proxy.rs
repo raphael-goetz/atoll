@@ -817,6 +817,51 @@ async fn limbo_updates_local_position_and_accepts_cancellation() -> Result {
     Ok(())
 }
 
+/// An expired ticket costs at most the place in the queue.
+#[tokio::test]
+async fn a_player_whose_ticket_expired_stays_and_gets_a_new_one() -> Result {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use atoll_control::admission::{Authority, Limits};
+    use atoll_types::Timestamp;
+
+    let offset = Arc::new(AtomicU64::default());
+    let clock = offset.clone();
+    let authority = Authority::local(Limits::default(), move || {
+        Timestamp::now()
+            .checked_add(Duration::from_secs(clock.load(Ordering::SeqCst)))
+            .unwrap()
+    });
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        secret()?,
+        Arc::new(StaticDirectory::new(Vec::new())?),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(authority.clone());
+    let edge = launch(listener, proxy)?;
+    let mut bot = Bot::connect(edge.addr, BotOptions::named("Patient")).await?;
+    let placed = |event: &BotEvent| matches!(event, BotEvent::SystemMessage(text) if text.contains("Position 1."));
+    bot.wait_for(placed, WAIT).await?;
+    let ticket = || -> Result<_> {
+        let view = authority.inspect_queues()?;
+        Ok(view.tickets.first().ok_or("no ticket")?.ticket)
+    };
+    let original = ticket()?;
+    // The lease is over and the grace period is not.
+    offset.store(35, Ordering::SeqCst);
+    bot.wait_for(placed, WAIT).await?;
+    assert_eq!(ticket()?, original);
+    offset.store(1000, Ordering::SeqCst);
+    bot.wait_for(placed, WAIT).await?;
+    assert_ne!(ticket()?, original);
+    bot.disconnect().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn priority_reconnect_and_a_failed_dial_preserve_the_same_ticket() -> Result {
     use atoll_control::{admission::Authority, queues::QueuePolicy};

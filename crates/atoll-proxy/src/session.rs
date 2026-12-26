@@ -35,7 +35,7 @@ use crate::{
     revoked,
     routing::{Attempt, Standing},
     transport::Peer,
-    waiting::{Waiting, enqueue},
+    waiting::{Pulse, Waiting, enqueue},
 };
 
 /// How long a player in the waiting room waits for a place in the queue while
@@ -358,11 +358,19 @@ impl<'a> Session<'a> {
                     }
                     if request.is_none()
                         && let Some(waiting) = &mut self.play.waiting
-                        && !waiting
-                            .update(&mut self.play.client.link, self.play.client.state.locale())
-                            .await?
                     {
-                        continue;
+                        let client = &mut self.play.client;
+                        match waiting
+                            .update(&mut client.link, client.state.locale())
+                            .await?
+                        {
+                            Pulse::Try => {}
+                            Pulse::Wait => continue,
+                            Pulse::Lost => {
+                                self.play.requeue(&self.registration, &self.host).await?;
+                                continue;
+                            }
+                        }
                     }
                     self.move_to(request).await
                 }
@@ -1013,6 +1021,19 @@ impl Play<'_> {
                 .await?;
         }
         Ok(())
+    }
+
+    /// The ticket is gone, the player is not. Within the grace period the
+    /// authority gives back the old place, afterwards a new one at the end.
+    async fn requeue(&mut self, registration: &Registration, host: &str) -> Result<(), ProxyError> {
+        tracing::warn!(
+            connected_ms = self.started.elapsed().as_millis(),
+            "A waiting player's queue ticket expired, asking for a new one"
+        );
+        if let Some(waiting) = &mut self.waiting {
+            waiting.lost();
+        }
+        self.enqueue(registration.member()?, host).await
     }
 
     /// Get a place in the queue. The player already stands in the waiting
