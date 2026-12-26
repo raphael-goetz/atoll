@@ -550,6 +550,70 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_collection_reclaims_only_abandoned_private_data()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let private = blobs(&store)?;
+        let staged = private.put(b"abandoned section")?;
+        let orphan = private.put(b"archive before reference commit")?;
+        let active = private.put(b"live archive")?;
+        let public = store.blobs().put(b"published artifact")?;
+        let partial = dir
+            .path()
+            .join("blobs/private-exports/.partial-interrupted");
+        std::fs::write(&partial, b"unfinished")?;
+        let reference = PlayerRef::generate();
+        let now = Timestamp::now();
+        let abandoned = JobId::generate();
+        let ready = JobId::generate();
+        let mut file = Files {
+            reference,
+            binding: binding(reference, None)?,
+            requester: atoll_types::AccountId::generate().to_string(),
+            scope: format!("network:{}", NetworkId::generate()),
+            kind: PrincipalKind::Staff,
+            reason: Some(Reason::SubjectRequest),
+            link: None,
+            sections: BTreeMap::from([("players".into(), Some(staged))]),
+            archive: None,
+            published: None,
+            expires: None,
+        };
+        store.write(|tx| {
+            tx.put(FILES, &abandoned, &file, Some(0))?;
+            file.sections.clear();
+            file.published = Some(now);
+            file.expires = now.checked_add(retention::days(1));
+            file.archive = Some(active);
+            tx.put(FILES, &ready, &file, Some(0))?;
+            Ok(())
+        })?;
+        store.write(|tx| {
+            let limits = Retention::load(tx, now)?;
+            assert_eq!((source().retain)(tx, &limits)?, 1);
+            assert!(tx.get(FILES, &abandoned)?.is_none());
+            assert!(tx.get(FILES, &ready)?.is_some());
+            Ok(())
+        })?;
+        // Simulate process loss after removing references but before GC.
+        private.verify(staged)?;
+        drop(private);
+        drop(store);
+        let store = Store::open(dir.path())?;
+        collect(&store)?;
+        collect(&store)?;
+        let private = blobs(&store)?;
+        assert!(!partial.exists());
+        assert!(private.get(staged).is_err());
+        assert!(private.get(orphan).is_err());
+        private.verify(active)?;
+        store.blobs().verify(public)?;
+        assert!(store.blobs().get(active).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn shorter_download_deadline_is_enforced_before_collection_and_cannot_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
