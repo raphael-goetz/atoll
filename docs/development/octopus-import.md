@@ -160,7 +160,10 @@ cycles and dependent proposals are quarantined. So is every row for a
 can confirm its terrain.
 
 Operational collections such as player state, presence, counters, locks,
-sessions and caches are excluded even when a selector matches them. TTL,
+sessions and caches are excluded even when a selector matches them. The plan
+names the collection. If a collection holds content and only its name looks
+like that, for example `treasure_caches`, set `"content": true` in its mapping
+rule. TTL,
 scheduled deletion and cache flags also exclude a row. A rejected latest
 version cannot revive a previous value. Restrict source selection to known
 editorial collections. Names alone cannot identify personal data stored under
