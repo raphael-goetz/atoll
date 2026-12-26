@@ -25,6 +25,8 @@ pub const NODE_HEARTBEAT: &str = "node.heartbeat";
 pub const NODE_ENROLL: &str = "node.enroll";
 /// Fetch an assignment's verified direct artifact pin.
 pub const NODE_ARTIFACT: &str = "node.artifact";
+/// Fetch only the named credentials of a preparing generation.
+pub const NODE_SECRETS: &str = "node.secrets";
 
 /// Submit sealed game round records of an assignment, protected by the reporting grant.
 pub const NODE_RESULTS: &str = "node.results";
@@ -228,6 +230,17 @@ where
 {
     const REPORTED: &'static [&'static str] = I::REPORTED;
 
+    fn related_grants(input: &I, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        let mut grants = Vec::new();
+        if matches!(Self::NAME, "scene.play" | "scene.stop") {
+            grants.push("players.read".into());
+        }
+        if !input.secret_grants(tx)?.is_empty() {
+            grants.push("secrets.manage".into());
+        }
+        Ok(grants)
+    }
+
     fn normalized_input(input: &I, _: &Value) -> Result<Value, ApiError> {
         let value = crate::encode(input)?;
         // The runtime shares this queue with typed grants. Reserve their
@@ -260,14 +273,6 @@ where
         Ok(value)
     }
 
-    fn related_grants(_: &I, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
-        Ok(if matches!(Self::NAME, "scene.play" | "scene.stop") {
-            vec!["players.read".into()]
-        } else {
-            Vec::new()
-        })
-    }
-
     fn prepare(&self, ctx: &Context, _: &I) -> Result<Context, ApiError> {
         Ok(ctx
             .clone()
@@ -282,10 +287,10 @@ where
     ) -> Result<Preview, ApiError> {
         // Check before looking up any seat, including on dry runs. The
         // registry also checks related grants under the writer on apply.
-        for grant in Self::related_grants(input, tx)? {
-            ctx.principal.authorize(&grant, None)?;
+        if matches!(Self::NAME, "scene.play" | "scene.stop") {
+            ctx.principal.authorize("players.read", None)?;
         }
-        let prepared = input.preview(
+        let mut prepared = input.preview(
             tx,
             &ctx.service::<WriteServices>()?.store,
             boundary(ctx)?,
@@ -295,7 +300,18 @@ where
             observed: prepared.observed.clone(),
             impact: prepared.impact.clone(),
         };
-        if input.component() {
+        let grants = input.secret_grants(tx)?;
+        if !grants.is_empty() {
+            ctx.principal.authorize("secrets.manage", None)?;
+            // A rollout can bind a revision before it schedules any starts.
+            if preview.impact.changes.get("manifest").is_none() {
+                preview.impact.changes["secrets"] = serde_json::json!(grants);
+            }
+        }
+        prepared.check_writer_secrets(|network, grant| {
+            crate::secrets::require_names(tx, network, grant)
+        })?;
+        if input.component() || !grants.is_empty() {
             preview.impact.approvals.extend(component_consent(ctx));
         }
         if I::PERSON {
@@ -314,7 +330,7 @@ where
     }
 
     fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
-        if I::PERSON || input.component() {
+        if I::PERSON || input.component() || !input.secret_grants(tx)?.is_empty() {
             crate::support::person_applies(ctx)?;
         }
         let output = ctx
@@ -350,6 +366,7 @@ macro_rules! contracts {
         /// Install the control plane on a host with a transactional audit sink.
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
             registry.register_read(Artifact)?;
+            registry.register_read_hidden(crate::secrets::Bootstrap, None)?;
             registry.register_read(ArenaMap)?;
             crate::follow::register(registry)?;
             $($(registry.$register($handler::<$input>(PhantomData))?;)*)*
@@ -403,7 +420,7 @@ contracts! {
         domain::FinishCanary<false> => "group.deploy.cancel", "network.write", Write, "Cancel an isolated lobby revision and retain the original serving pin";
         domain::BeginRollout => "group.rollout.begin", "network.write", Write, "Plan and start a canary-first rolling upgrade of every replica to another retained revision";
         domain::AdvanceRollout => "group.rollout.advance", "network.write", Write, "Check health gates, drain replaced replicas, start the next batch or roll back on a failed gate";
-        domain::RollbackRollout => "group.rollout.rollback", "network.write", Write, "Restore the previous revision of a running rollout or confirm a halted writer restore";
+        domain::RollbackRollout => "group.rollout.rollback", "network.write", Write, "Roll back a rollout. For a halted world upgrade, replace the worlds with their recorded checkpoints and start the previous template";
         domain::ScaleGroup => "group.scale", "network.scale", Write, "Change fixed demand or set an expiring override";
         domain::scaling::SetScalingPolicy => "group.scaling.set", "network.scale", Write, "Replace the scaling policy, counter, schedule and warm pool for one group";
         domain::GroupRef => "group.reconcile", "network.scale", Write, "Reconcile current observations, policy and override expiry";

@@ -351,7 +351,7 @@ fn expired(
     for (job, erased_at) in due {
         // Never forget a deadline while older generations are still there,
         // such as in a repository that cannot be reached.
-        if atoll_ops::backups::erasure_expired(tx, erased_at)? {
+        if atoll_ops::backups::erasure_settled(tx, &job.to_string(), erased_at)? {
             backups.push(job);
         }
     }
@@ -481,6 +481,7 @@ mod tests {
         let now = Timestamp::now();
         let ago = |days: u32| now.checked_sub(retention::days(days)).unwrap();
         let job = JobId::generate();
+        let later = JobId::generate();
         let row = BackupExpiry {
             subject: BlobId::digest(b"fixture"),
             erased_at: ago(31),
@@ -490,6 +491,8 @@ mod tests {
         store
             .write(|tx| {
                 tx.put(BACKUPS, &job, &row, Some(0))?;
+                // This decision has the same timestamp but a later revision.
+                tx.put(BACKUPS, &later, &row, Some(0))?;
                 tx.put(CONFIG, &(), &config, Some(0))?;
                 Ok(())
             })
@@ -505,17 +508,18 @@ mod tests {
         };
         // The deadline has passed, but no retention run has reported success.
         assert_eq!(sweep(), (0, true));
-        for (cutoff, expected) in [(ago(32), (0, true)), (ago(30), (1, false))] {
+        for (revision, expected) in [(0, (0, true)), (1, (1, false))] {
             let status = json!({
                 "requested": false,
                 "prune_requested": false,
-                "expired_before": cutoff.into_jiff().as_second(),
+                "expired_revision": revision,
             });
             store
                 .write(|tx| tx.put(STATUS, &(), &status, None).map(drop))
                 .unwrap();
             assert_eq!(sweep(), expected);
         }
+        assert!(store.read(|tx| tx.get(BACKUPS, &later)).unwrap().is_some());
     }
 
     #[test]

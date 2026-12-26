@@ -224,7 +224,8 @@ async fn serve(
     // without one no assignment can resolve, and other servers pay nothing.
     let staged = server.data_dir.join("games");
     let games = if server.arena.is_some() && staged.is_dir() {
-        let games = MatchGames::new(HostPolicy::default()).context("starting the game host")?;
+        let games = MatchGames::with_secrets(HostPolicy::default(), link.take_secrets())
+            .context("starting the game host")?;
         let activated = games.load_dir(&staged, link.assignment())?;
         info!(activated, "game builds loaded");
         (activated > 0).then_some(games)
@@ -438,8 +439,12 @@ async fn supervise(
             }
             result = &mut signal => return result.context("listening for shutdown signal"),
             _ = interval.tick() => {
+                let checkpoint = checkpoints.active_or_due();
+                link.set_checkpointing(checkpoint);
                 sample(engine, link, report, console, actors).await?;
-                checkpoints.poll(engine).await;
+                if checkpoint && !link.draining() && report.phase.accepting() {
+                    checkpoints.poll(engine).await;
+                }
                 if let Some(command) = link.take_arena_command()
                     && let Some(arena) = &report.arena
                     && report.phase.accepting()

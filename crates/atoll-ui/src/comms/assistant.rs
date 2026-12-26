@@ -311,7 +311,10 @@ pub fn AssistantPanel(
                         } else if pending {
                             "You can apply after {ASSISTANT_NAME} has answered. A new plan replaces this one."
                         } else {
-                            "Nothing changes until you apply. Expires {plan.expires}. Content stays in a draft for review."
+                            "Nothing changes until you apply. Expires {plan.expires}."
+                            if matches!(plan.operation.as_str(), "kraken.draft.create" | "kraken.draft.add") {
+                                " Content stays in a draft for review."
+                            }
                         }
                     }
                 }
@@ -475,6 +478,24 @@ mod tests {
         }
         // Prompts and model output are text, never markup.
         assert!(!html.contains("<b>blade</b>"));
+    }
+
+    #[test]
+    fn only_draft_changes_promise_to_stay_in_a_draft() {
+        for operation in [
+            "kraken.draft.create",
+            "kraken.draft.add",
+            "game.deploy",
+            "role.assign",
+        ] {
+            let mut proposal = plan(vec![]);
+            proposal.operation = operation.into();
+            let html = panel(Some(proposal), Some(usage()), "operate");
+            assert_eq!(
+                html.contains("Content stays in a draft"),
+                operation.starts_with("kraken.draft.")
+            );
+        }
     }
 
     #[test]

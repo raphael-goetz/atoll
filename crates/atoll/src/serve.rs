@@ -168,7 +168,8 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
 pub(super) async fn rollouts(registry: &Registry, auth: Authenticator) {
     let context = auth.context(atoll_ops::Principal::new(
         "rollout-controller",
-        ["network.write"],
+        // Following content republishes the existing template's grants.
+        ["network.write", "secrets.manage"],
     ));
     let mut previous = std::collections::BTreeSet::new();
     let mut gates = atoll_ops::environments::Gates::default();

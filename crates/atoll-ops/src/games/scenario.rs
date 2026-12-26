@@ -29,6 +29,9 @@ pub struct GuestManifest {
     pub version: String,
     /// Host capabilities the component may call.
     pub capabilities: BTreeSet<String>,
+    /// Names this game requests. A server template separately grants access.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
     /// Settings of every match.
     pub settings: BTreeMap<String, String>,
 }

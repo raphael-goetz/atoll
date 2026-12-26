@@ -188,6 +188,14 @@ pub struct RevokeToken {
     pub token_id: TokenId,
 }
 
+/// Replace the bearer of an active delegation without changing its identity.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RotateToken {
+    /// Non-secret credential reference from the issuer's token list.
+    pub token_id: TokenId,
+}
+
 /// Inspect the installation's or a single scope's agent capability ceiling.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -247,6 +255,8 @@ pub trait Contract: DeserializeOwned + JsonSchema + Send + 'static {
     const CONFIRM: bool = false;
     /// Only this subject may receive events about their own credentials.
     const PRIVATE_EVENTS: bool = false;
+    /// Keep a private change in the audit log alone.
+    const AUDIT_ONLY: bool = false;
 }
 
 macro_rules! contract {
@@ -363,6 +373,18 @@ contract!(
     CONFIRM
 );
 contract!(
+    RotateToken,
+    Issued,
+    "token.rotate",
+    "auth.tokens",
+    Write,
+    "Rotate your token and show the replacement once, keeping its ID, scope, grants and expiry",
+    PRIVATE_EVENTS,
+    AUDIT_ONLY,
+    ONE_TIME,
+    CONFIRM
+);
+contract!(
     AuditQuery,
     Page<AuditRow>,
     "audit.query",
@@ -448,6 +470,7 @@ impl<S: Change<I>, I: Contract> Mutation for Handler<S, I> {
     const ONE_TIME_OUTPUT: bool = I::ONE_TIME;
     const HUMAN_CONFIRMATION: bool = I::CONFIRM;
     const PRIVATE_EVENTS: bool = I::PRIVATE_EVENTS;
+    const DOMAIN_EVENT_ONLY: bool = I::AUDIT_ONLY;
     fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
         ctx.service::<S>()?.prepare(ctx, input)
     }
@@ -481,6 +504,7 @@ where
         + Change<AssignRole>
         + Change<Role>
         + Change<CreateToken>
+        + Change<RotateToken>
         + Change<RevokeToken>,
 {
     registry.register_read(Handler::<S, ListAccounts>(PhantomData))?;
@@ -494,6 +518,7 @@ where
     registry.register_mutation(Handler::<S, AssignRole>(PhantomData))?;
     registry.register_mutation(Handler::<S, Role>(PhantomData))?;
     registry.register_mutation(Handler::<S, CreateToken>(PhantomData))?;
+    registry.register_mutation(Handler::<S, RotateToken>(PhantomData))?;
     registry.register_mutation(Handler::<S, RevokeToken>(PhantomData))
 }
 
