@@ -210,10 +210,16 @@ encrypted file list. Restore into a new or empty directory without links.
 
 Use the complete repository with
 its **latest** `erasures.json`, even when you choose an older generation.
-Keep this file current on every recovery copy. A valid old copy of the list
-can pass authentication and omit newer deletions. An offline restore cannot
-detect that rollback. A repository you replaced no longer receives new
-decisions. Reconcile those decisions and expire its generations by hand.
+Mirror a consistent repository while the writer is stopped. Include the
+marker, objects, manifests and erasure list together. Remove expired
+generations from the mirror too. A list from before an erasure can still
+pass authentication. An offline restore cannot detect that rollback.
+
+If a copy must keep a generation longer than the original, save the latest
+list that covers it before the original prunes it. Keep the copy isolated
+and record later erasures separately. A newer list that no longer covers
+that generation blocks normal recovery. Reconcile all later decisions
+before allowing access and expire the separate copy by its deadline.
 
 Restore into an empty or new directory, then start the same or a newer
 version of Atoll that supports erasure replay.
