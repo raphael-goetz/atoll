@@ -450,6 +450,13 @@ async fn restrictions_apply_only_to_the_match_and_end_with_the_round() -> Result
         9_000,
         "a second clear has no claim"
     );
+    assert!(f.send(Presentation::Restrict(limits)));
+    f.game.retire(&f.world);
+    // An action captured by an earlier tick cannot repopulate a closed world.
+    assert!(!f.send(Presentation::Restrict(limits)));
+    assert!(!f.send(title(player.gameprofile.id)));
+    assert!(policy.hunger() && policy.allow_drops() && policy.may_break());
+    assert!(lock(&player.title_owner).is_none());
     player.client.clear_player();
     f.engine.shutdown().await?;
     Ok(())
