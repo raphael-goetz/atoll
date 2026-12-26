@@ -59,7 +59,7 @@ fn upgrade_preserves_all_existing_definitions_and_rolls_back_a_late_conflict() -
     let before = store.read(ReadTransaction::outbox_tail)?;
     cms.register_builtins(&catalog)?;
     cms.register_builtins(&catalog)?;
-    assert_eq!(store.read(ReadTransaction::outbox_tail)?, before + 12);
+    assert_eq!(store.read(ReadTransaction::outbox_tail)?, before + 13);
     for id in expected {
         let schema = schemas.iter().find(|schema| schema.id == id).unwrap();
         assert_eq!(cms.schema(id, schema.version)?.as_ref(), Some(schema));
