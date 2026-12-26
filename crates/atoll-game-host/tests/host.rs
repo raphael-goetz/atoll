@@ -196,7 +196,11 @@ fn a_capability_the_manifest_did_not_request_is_refused() -> Result {
     let host = host()?;
     // Messages only: teleport, blocks, timers and scores are imported but not requested.
     let only_messages = GameManifest::new("fixture", "1").with_capability(Capability::Messages);
-    host.activate(only_messages, &bytes)?;
+    let (build, _) = host.activate(only_messages, &bytes)?;
+    let play = host.load(GameManifest::new("play", "1"), &fs::read(fixtures()?.play)?)?;
+    assert!(play.ungranted_imports().contains(&Capability::Sounds));
+    assert!(build.ungranted_imports().contains(&Capability::Teleport));
+    assert!(!build.ungranted_imports().contains(&Capability::Messages));
     let mut game = host.create_match(1, 0, "fixture")?;
     let alpha = Uuid::from_u128(1);
     game.player_joined(alpha, "Alpha");

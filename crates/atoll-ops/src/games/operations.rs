@@ -786,6 +786,7 @@ struct Exam {
 
 /// A component that passed its checks, with what its author states about it.
 struct Checked {
+    warnings: Vec<String>,
     bytes: Vec<u8>,
     before: Exam,
     after: Exam,
@@ -860,8 +861,10 @@ impl Push {
             settings: guest.settings,
             game: guest.game,
         };
-        lab(ctx)?.check(&manifest, bytes.clone())?;
+        let mut warnings = lab(ctx)?.check(&manifest, bytes.clone())?;
+        warnings.push("Earlier test reports do not count for the new build.".into());
         Ok(Checked {
+            warnings,
             bytes,
             before: Exam {
                 by: now.suite,
@@ -950,7 +953,7 @@ impl Mutation for Push {
                 }),
                 approvals: consent(ctx),
                 affected_players: Some(0),
-                warnings: vec!["Earlier test reports do not count for the new build.".into()],
+                warnings: checked.warnings.clone(),
                 recovery: vec!["Push the earlier component again.".into()],
                 ..Impact::default()
             },

@@ -396,6 +396,11 @@ impl Remote {
         input: &Value,
     ) -> Result<Value, ApiError> {
         let plan = client.plan(name, input).await?;
+        if name == "game.build.push" {
+            for warning in &plan.impact.warnings {
+                let _ = writeln!(io::stderr().lock(), "{warning}");
+            }
+        }
         if !plan.impact.approvals.is_empty() {
             // An upload in the input stays usable for the confirmed plan.
             let mut error = ApiError::new(

@@ -88,8 +88,8 @@ pub trait GameLab: Send + Sync {
     /// The component a template ships with.
     fn component(&self, template: Template) -> Result<Vec<u8>, ApiError>;
 
-    /// Start one match of a component and stop it again.
-    fn check(&self, manifest: &GuestManifest, component: Vec<u8>) -> Result<(), ApiError>;
+    /// Start one match of a component and stop it again. Return its build warnings.
+    fn check(&self, manifest: &GuestManifest, component: Vec<u8>) -> Result<Vec<String>, ApiError>;
 
     /// Begin a run in the background. Repeating an ID changes nothing.
     fn start(&self, id: atoll_types::OperationId, trial: Trial) -> Result<(), ApiError>;

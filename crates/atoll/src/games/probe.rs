@@ -98,11 +98,18 @@ async fn answer(dir: &Path) -> anyhow::Result<Finding> {
     let component = fs::read(dir.join(COMPONENT))?;
     Ok(match job {
         Job::Check { manifest } => match block_in_place(|| activate(&manifest, &component)) {
-            Ok(_) => Finding {
+            Ok(host) => Finding {
                 startup: Check::pass("a match started"),
                 playability: Check::fail("did not run"),
                 limit: None,
-                timeline: Vec::new(),
+                timeline: host.active(&manifest.game).into_iter().flat_map(|build| {
+                    build.ungranted_imports().to_vec()
+                }).map(|cap| Moment {
+                    part: Part::Objective,
+                    tick: 0,
+                    kind: MomentKind::Message,
+                    text: format!("The component imports {cap} without a grant. Calls to {cap} will be denied."),
+                }).collect(),
             },
             Err(finding) => *finding,
         },
