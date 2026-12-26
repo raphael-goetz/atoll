@@ -180,6 +180,12 @@ impl Ctx {
         call!(timers::cancel(timer), self.mock.cancel(timer))
     }
 
+    /// Report a result for the current round (`results`). A native test
+    /// can inspect the outcome before the round finishes.
+    pub fn commit(&self, outcome: crate::progress::Outcome) -> Result<(), HostError> {
+        call!(outcome.commit(), self.mock.record(Action::Commit(outcome)))
+    }
+
     /// Finish the current round. [`Game::round_ended`] follows this callback.
     pub fn finish_round(&self) -> Result<(), HostError> {
         call!(

@@ -427,6 +427,8 @@ mod native {
         After(u32, u32, u32),
         /// [`Ctx::cancel`]
         Cancel(u32),
+        /// [`Ctx::commit`]
+        Commit(crate::progress::Outcome),
         /// [`Ctx::finish_round`]
         FinishRound,
     }
