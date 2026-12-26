@@ -208,6 +208,10 @@ fn group_mut(s: &mut Snapshot, id: GroupId) -> Result<&mut Group, ApiError> {
 impl Change for BeginCanary {
     type Output = Group;
 
+    fn secret_grants(&self, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        crate::repository::revision_grants(tx, self.network_id, self.group_id, self.revision)
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,

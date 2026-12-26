@@ -87,8 +87,8 @@ impl Change for PublishMapTemplate {
         self.template.component()
     }
 
-    fn grants_secrets(&self) -> bool {
-        self.template.grants_secrets()
+    fn secret_grants(&self, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        self.template.secret_grants(tx)
     }
 
     fn preview(

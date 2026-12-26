@@ -434,8 +434,8 @@ impl Change for PublishTemplate {
         self.manifest.game.is_some()
     }
 
-    fn grants_secrets(&self) -> bool {
-        !self.manifest.secrets.is_empty()
+    fn secret_grants(&self, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(self.manifest.secrets.clone())
     }
 
     fn preview(
@@ -521,6 +521,15 @@ pub struct CreateGroup {
 
 impl Change for CreateGroup {
     type Output = Group;
+
+    fn secret_grants(&self, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        let state = Snapshot::load(tx, self.network_id)?;
+        Ok(state
+            .desired
+            .manifest(self.template_id, self.revision)?
+            .secrets
+            .clone())
+    }
 
     fn preview(
         &self,

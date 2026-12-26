@@ -230,8 +230,8 @@ where
 {
     const REPORTED: &'static [&'static str] = I::REPORTED;
 
-    fn related_grants(input: &I, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
-        Ok(if input.grants_secrets() {
+    fn related_grants(input: &I, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(if !input.secret_grants(tx)?.is_empty() {
             vec!["secrets.manage".into()]
         } else {
             Vec::new()
@@ -276,9 +276,6 @@ where
         input: &I,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        if input.grants_secrets() {
-            ctx.principal.authorize("secrets.manage", None)?;
-        }
         let prepared = input.preview(
             tx,
             &ctx.service::<WriteServices>()?.store,
@@ -289,7 +286,15 @@ where
             observed: prepared.observed.clone(),
             impact: prepared.impact.clone(),
         };
-        if input.component() || input.grants_secrets() {
+        let grants = input.secret_grants(tx)?;
+        if !grants.is_empty() {
+            ctx.principal.authorize("secrets.manage", None)?;
+            // A rollout can bind a revision before it schedules any starts.
+            if preview.impact.changes.get("manifest").is_none() {
+                preview.impact.changes["secrets"] = serde_json::json!(grants);
+            }
+        }
+        if input.component() || !grants.is_empty() {
             preview.impact.approvals.extend(component_consent(ctx));
         }
         if I::PERSON {
@@ -308,7 +313,7 @@ where
     }
 
     fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<I::Output, ApiError> {
-        if I::PERSON || input.component() || input.grants_secrets() {
+        if I::PERSON || input.component() || !input.secret_grants(tx)?.is_empty() {
             crate::support::person_applies(ctx)?;
         }
         let output = ctx

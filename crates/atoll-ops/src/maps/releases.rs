@@ -448,10 +448,10 @@ impl Operation for Template {
 impl Mutation for Template {
     fn related_grants(
         input: &Self::Input,
-        _: &impl ReadTransaction,
+        tx: &impl ReadTransaction,
     ) -> Result<Vec<String>, ApiError> {
         let mut grants = vec!["maps.release".into()];
-        if input.grants_secrets() {
+        if !input.secret_grants(tx)?.is_empty() {
             grants.push("secrets.manage".into());
         }
         Ok(grants)
@@ -477,7 +477,8 @@ impl Mutation for Template {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         ctx.principal.authorize("maps.release", None)?;
-        if input.grants_secrets() {
+        let grants_secrets = !input.secret_grants(tx)?.is_empty();
+        if grants_secrets {
             ctx.principal.authorize("secrets.manage", None)?;
         }
         authorize_sources(ctx, tx, &input.sources, MapAction::Release)?;
@@ -491,7 +492,7 @@ impl Mutation for Template {
             impact: decision.impact.clone(),
             observed: decision.observed.clone(),
         };
-        if input.component() || input.grants_secrets() {
+        if input.component() || grants_secrets {
             let consent = crate::control::component_consent(ctx);
             preview.impact.approvals.extend(consent);
         }
@@ -509,7 +510,7 @@ impl Mutation for Template {
         input: Self::Input,
         tx: &mut WriteTx,
     ) -> Result<MapTemplate, ApiError> {
-        if input.component() || input.grants_secrets() {
+        if input.component() || !input.secret_grants(tx)?.is_empty() {
             crate::support::person_applies(ctx)?;
         }
         ctx.service::<TemplateDecision>()?

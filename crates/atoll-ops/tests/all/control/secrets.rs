@@ -56,7 +56,9 @@ async fn preparing(host: &Host, f: &Fixture) -> (Value, Value, Vec<Plan>) {
         "network_id":f.network, "name":"scores", "environment":"dev", "kind":"lobby",
         "template_id":f.template["template_id"], "revision":2, "policy":{"fixed":{"replicas":1}}
     });
+    host.operator().denied("group.create", group.clone()).await;
     let start = admin.plan("group.create", &group).await;
+    assert_eq!(start.impact.changes["secrets"], json!(["database"]));
     admin.apply("group.create", group, &start).await.unwrap();
     let a = f.node.poll(host).await["assignments"][0].clone();
     assert_eq!(

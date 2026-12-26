@@ -101,9 +101,10 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
         false
     }
 
-    /// Whether a new immutable revision grants credentials to server code.
-    fn grants_secrets(&self) -> bool {
-        false
+    /// Names granted by publishing a revision or binding one to a service.
+    /// Scaling and restarting an existing binding do not change its grants.
+    fn secret_grants(&self, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok(Vec::new())
     }
 
     /// Compute effects only. The caller must commit the rechecked decision
@@ -115,6 +116,21 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
         scope: Boundary,
         now: Timestamp,
     ) -> Result<Prepared<Self::Output>, ApiError>;
+}
+
+/// Retained revisions can be rebound without another template publication.
+pub(crate) fn revision_grants(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    group: GroupId,
+    revision: u64,
+) -> Result<Vec<String>, ApiError> {
+    let desired = tx
+        .get(DESIRED, &network)?
+        .ok_or_else(|| missing("Unknown network"))?
+        .value;
+    let template = desired.group(group)?.template_id;
+    Ok(desired.manifest(template, revision)?.secrets.clone())
 }
 
 /// A proposed change with internal writes kept out of the public preview.
