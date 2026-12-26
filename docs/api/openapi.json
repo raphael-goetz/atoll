@@ -18863,6 +18863,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -18880,11 +18885,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -19383,7 +19383,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -20362,6 +20362,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -20379,11 +20384,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -20882,7 +20882,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -21648,6 +21648,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -21665,11 +21670,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -22168,7 +22168,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -22894,6 +22894,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -22911,11 +22916,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -23414,7 +23414,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -24140,6 +24140,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -24157,11 +24162,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -24660,7 +24660,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -25370,6 +25370,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -25387,11 +25392,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -25890,7 +25890,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -26591,6 +26591,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -26608,11 +26613,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -27244,7 +27244,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -27834,6 +27834,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -27851,11 +27856,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -28354,7 +28354,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -29064,6 +29064,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -29081,11 +29086,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -29584,7 +29584,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -30420,6 +30420,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -30437,11 +30442,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -30940,7 +30940,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -31650,6 +31650,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -31667,11 +31672,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -32170,7 +32170,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -32903,6 +32903,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -32920,11 +32925,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -33423,7 +33423,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -34935,6 +34935,11 @@
                 "type": "string"
               },
               {
+                "const": "not_started",
+                "description": "The node confirmed a failure before spawning the replacement.",
+                "type": "string"
+              },
+              {
                 "const": "exited",
                 "description": "The new lifetime failed or exited.",
                 "type": "string"
@@ -34952,11 +34957,6 @@
               {
                 "const": "requested",
                 "description": "An operator requested the rollback.",
-                "type": "string"
-              },
-              {
-                "const": "not_started",
-                "description": "The node confirmed a failure before spawning the replacement.",
                 "type": "string"
               }
             ]
@@ -35455,7 +35455,7 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -76301,12 +76301,17 @@
               },
               {
                 "const": "restore_failed",
-                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "description": "A live switch could not be taken back in time. Unconfirmed generations\nmust drain and exit before reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
                 "const": "halted",
-                "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
+                "description": "A writer needs a checkpoint restore or a capacity restoration failed.\nScaling stays paused until an operator requests rollback again.",
+                "type": "string"
+              },
+              {
+                "const": "restoring",
+                "description": "The nodes are restoring checkpoints and starting the previous template.",
                 "type": "string"
               }
             ]
