@@ -684,6 +684,9 @@ built. A point leaves this list once it has been seen working on a running netwo
   Build worlds do not send the resource pack, and `/build undo` does not take back a piece. An
   operator can put a mob on a seat with `/ride`. An `on_use` that emits a game event never runs.
   The [furniture page](architecture/furniture.md#limits) has the full list.
+- One test of the engine itself fails since step 24 (`ignore_loading` of the advancements: the
+  folder it writes into is only made when saving is on, and the test turns saving off). CI does not
+  run the engine's own tests, so nothing showed it. The furniture work found it.
 - Games (94): the node that `atoll up` brings holds a lobby and two game servers and then has no
   room to replace one of them. In the check the lobby then did not follow a new release, and
   `game.deploy` answered "Placement blocked", until the group of one game was scaled to zero with
