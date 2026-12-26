@@ -202,13 +202,34 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
     pursuer.wait_for(removed, WAIT).await?;
     games.signal(id, "revive", "Runner");
     runner
-        .wait_for(|e| matches!(e, BotEvent::GameMode(0)), WAIT)
+        .wait_for(
+            |e| {
+                assert!(!matches!(e, BotEvent::Died), "death during revival");
+                matches!(e, BotEvent::GameMode(0))
+            },
+            WAIT,
+        )
         .await?;
-    runner.wait_for(placed(0.5), WAIT).await?;
+    runner
+        .wait_for(
+            |e| {
+                assert!(!matches!(e, BotEvent::Died), "death before placement");
+                placed(0.5)(e)
+            },
+            WAIT,
+        )
+        .await?;
     pursuer.wait_for(spawned, WAIT).await?;
+    pursuer.wait_for(outlined, WAIT).await?;
 
-    // Ending the round releases the late watcher and the runner's kit lock.
+    // The outline survives re-pairing, but not the end of the round.
     games.end_round(id, RoundOutcome::Finished);
+    pursuer
+        .wait_for(
+            |e| matches!(e, BotEvent::Effect(Effect::Flags { entity_id, glowing: false }) if *entity_id == body),
+            WAIT,
+        )
+        .await?;
     late.wait_for(|e| matches!(e, BotEvent::GameMode(0)), WAIT)
         .await?;
     runner
