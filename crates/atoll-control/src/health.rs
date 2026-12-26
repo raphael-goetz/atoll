@@ -551,6 +551,9 @@ impl Change for Heartbeat {
             ));
         }
         self.validate(tx, &state)?;
+        for sample in &self.instances {
+            state.dirty |= state.desired.acknowledge_overlay(sample);
+        }
         let halted = crate::deploy::check_heartbeat(&mut state, self)?;
         let rolled_back = crate::rollout::check_heartbeat(&mut state, self)?;
         let mut impact = Impact {

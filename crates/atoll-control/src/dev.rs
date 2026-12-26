@@ -3,7 +3,7 @@
 
 use atoll_observe::{MAX_PROFILE_SECONDS, TickProfile};
 use atoll_store::{BlobId, ReadTransaction, Store};
-use atoll_types::{ApiError, GroupId, Impact, InstanceId, NetworkId, PlayerId, Timestamp};
+use atoll_types::{ApiError, GroupId, Impact, InstanceId, NetworkId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -15,6 +15,9 @@ use crate::{
 
 /// Capability announced by a server that accepts development commands.
 pub const DEV_CAPABILITY: &str = "dev_debug";
+
+/// Bound the development viewer list in a runtime sample.
+pub const MAX_DEV_VIEWERS: usize = 256;
 
 /// A live guest round. A match number alone survives a reset or restart.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -78,6 +81,9 @@ pub struct DevReport {
     /// Active rounds eligible for review. A busy host may omit this sample.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rounds: Vec<DevRound>,
+    /// Connection numbers for the current Java logins, visible to debug staff.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub viewers: Vec<i32>,
     /// Current or most recently completed capture, available through dev.profile.get.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<TickProfile>,
@@ -89,8 +95,8 @@ pub struct DevReport {
 pub enum DevAction {
     /// Change the diagnostics of one connected viewer.
     Overlay {
-        /// Minecraft UUID.
-        player: PlayerId,
+        /// Entity number of this login on the assigned process.
+        connection: i32,
         /// Clear the overlay when false.
         enabled: bool,
     },
@@ -128,12 +134,58 @@ pub struct DevCommand {
     pub action: DevAction,
 }
 
+/// Keep only a generation and sequence after an overlay has been delivered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum DevDelivery {
+    Pending(DevCommand),
+    Acknowledged { generation: u64, sequence: u64 },
+}
+
 impl Desired {
     pub(crate) fn dev_command(&self, a: &Assignment) -> Option<DevCommand> {
-        self.dev_commands
-            .get(&a.id)
-            .copied()
-            .filter(|command| a.intent == Intent::Run && command.generation == a.generation)
+        match self.dev_commands.get(&a.id)? {
+            DevDelivery::Pending(command)
+                if a.intent == Intent::Run && command.generation == a.generation =>
+            {
+                Some(*command)
+            }
+            _ => None,
+        }
+    }
+
+    fn dev_sequence(&self, a: &Assignment) -> u64 {
+        match self.dev_commands.get(&a.id) {
+            Some(DevDelivery::Acknowledged {
+                generation,
+                sequence,
+            }) if *generation == a.generation => *sequence,
+            _ => self.dev_command(a).map_or(0, |command| command.sequence),
+        }
+    }
+
+    pub(crate) fn acknowledge_overlay(&mut self, sample: &crate::InstanceHealth) -> bool {
+        let Some(delivery) = self.dev_commands.get_mut(&sample.instance_id) else {
+            return false;
+        };
+        let DevDelivery::Pending(command) = *delivery else {
+            return false;
+        };
+        if matches!(command.action, DevAction::Overlay { .. })
+            && sample.generation == command.generation
+            && sample
+                .runtime
+                .as_ref()
+                .and_then(|r| r.dev.as_ref())
+                .is_some_and(|d| d.sequence == command.sequence)
+        {
+            *delivery = DevDelivery::Acknowledged {
+                generation: command.generation,
+                sequence: command.sequence,
+            };
+            return true;
+        }
+        false
     }
 }
 
@@ -248,15 +300,15 @@ impl Change for DevRequest {
             .dev
             .as_ref()
             .ok_or_else(|| conflict("Missing development report"))?;
-        let previous = s
-            .desired
-            .dev_command(&instance.assignment)
-            .map_or(0, |c| c.sequence);
+        let previous = s.desired.dev_sequence(&instance.assignment);
         if dev.sequence != previous {
             return Err(conflict("Wait for the previous command in dev.profile.get"));
         }
         let mut impact = Impact::default();
         match self.action {
+            DevAction::Overlay { connection, .. } if !dev.viewers.contains(&connection) => {
+                return Err(conflict("Select a current connection from dev.profile.get"));
+            }
             DevAction::Start { seconds } if !(1..=MAX_PROFILE_SECONDS).contains(&seconds) => {
                 return Err(invalid("seconds", "Choose a duration from 1 to 60 seconds"));
             }
@@ -306,7 +358,9 @@ impl Change for DevRequest {
                 .ok_or_else(|| conflict("Command sequence exhausted"))?,
             action: self.action,
         };
-        s.desired.dev_commands.insert(self.instance_id, command);
+        s.desired
+            .dev_commands
+            .insert(self.instance_id, DevDelivery::Pending(command));
         s.dirty = true;
         Ok(s.prepare(command, Impact {
             resources: vec![self.instance_id.to_string()],
@@ -324,8 +378,8 @@ pub struct DevOverlay {
     /// Current development session.
     #[serde(flatten)]
     pub target: DevTarget,
-    /// Connected Minecraft player.
-    pub player: PlayerId,
+    /// Current Java connection number from dev.profile.get.
+    pub connection: i32,
     /// Show diagnostics until disabled or the viewer disconnects.
     pub enabled: bool,
 }
@@ -355,7 +409,7 @@ impl Change for DevOverlay {
     ) -> Result<Prepared<DevCommand>, ApiError> {
         self.target
             .request(DevAction::Overlay {
-                player: self.player,
+                connection: self.connection,
                 enabled: self.enabled,
             })
             .preview(tx, store, scope, now)

@@ -203,8 +203,8 @@ async fn diagnostics(
         true,
     )
     .await?;
-    let viewer_id = viewer.uuid();
-    let toggle = |enabled| json!({"player":viewer_id, "enabled":enabled});
+    let viewer_id = viewer.entity_id();
+    let toggle = |enabled| json!({"connection":viewer_id, "enabled":enabled});
     command(host, target, "dev.overlay.set", toggle(true), true).await?;
     let hud = packet(host, viewer, |event| {
         matches!(event, BotEvent::Hud(HudPacket::ActionBar(text)) if text.starts_with("DEV "))
@@ -224,6 +224,15 @@ async fn diagnostics(
     }
     barrier(host, target, other, "private overlay checked").await?;
     command(host, target, "dev.overlay.set", toggle(false), true).await?;
+    let assignment = host.instance().await?.assignment;
+    let instruction = host
+        .instance_root(&assignment)
+        .join(assignment.generation.to_string())
+        .join("dev.json");
+    ensure!(
+        !instruction.try_exists()?,
+        "acknowledged overlay still on disk"
+    );
     packet(
         host,
         viewer,

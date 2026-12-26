@@ -44,15 +44,45 @@ fn playing(player: &Player) -> Option<&JavaClient> {
 }
 
 impl RunningEngine {
+    /// Process-local entity numbers are allocated anew for each Java login.
+    pub fn debug_connections(&self, limit: usize) -> Vec<i32> {
+        if self.overlays.is_none() {
+            return Vec::new();
+        }
+        let mut ids = self
+            .server
+            .get_all_players()
+            .into_iter()
+            .filter(|p| playing(p).is_some())
+            .map(|p| p.entity_id())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.truncate(limit);
+        ids
+    }
+
     /// Enable or clear diagnostics for one connected Java viewer. The host
     /// checks the staff grant before calling this development-only method.
-    pub fn toggle_debug(&self, player: PlayerId, enabled: bool) -> bool {
+    pub fn toggle_debug(&self, connection: i32, enabled: bool) -> bool {
         let Some(overlays) = &self.overlays else {
             return false;
         };
+        let Some(owner) = self
+            .server
+            .get_all_players()
+            .into_iter()
+            .find(|p| p.entity_id() == connection && playing(p).is_some())
+        else {
+            return false;
+        };
+        let player = PlayerId(owner.gameprofile.id);
+        let connection = Arc::downgrade(&owner);
         let mut viewers = overlays.0.lock().unwrap_or_else(PoisonError::into_inner);
         if !enabled {
-            if let Some(mut viewer) = viewers.remove(&player)
+            if viewers
+                .get(&player)
+                .is_some_and(|v| v.owner.ptr_eq(&connection))
+                && let Some(mut viewer) = viewers.remove(&player)
                 && let Some(owner) = viewer.owner.upgrade()
                 && let Some(java) = playing(&owner)
             {
@@ -63,13 +93,6 @@ impl RunningEngine {
             }
             return true;
         }
-        let Some(owner) = self.server.get_player_by_uuid(player.0) else {
-            return false;
-        };
-        if playing(&owner).is_none() {
-            return false;
-        }
-        let connection = Arc::downgrade(&owner);
         if viewers
             .get(&player)
             .is_none_or(|v| !v.owner.ptr_eq(&connection))

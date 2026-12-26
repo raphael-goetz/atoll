@@ -31,7 +31,7 @@ async fn debug_grant_does_not_expose_an_ordinary_server() {
     input["seconds"] = json!(5);
     developer.denied("dev.profile.start", input).await;
     let mut input = target;
-    input["player"] = json!("00000000-0000-4000-8000-000000000001");
+    input["connection"] = json!(17);
     input["enabled"] = json!(true);
     developer.denied("dev.overlay.set", input).await;
     let mut sample = f.node.ready_heartbeat(&snapshot);
@@ -43,6 +43,64 @@ async fn debug_grant_does_not_expose_an_ordinary_server() {
         .await
         .unwrap_err();
     assert_eq!(refusal.code, ErrorCode::InvalidInput);
+}
+
+#[tokio::test]
+async fn dev_overlay_forgets_the_acknowledged_connection_and_rejects_an_old_login() {
+    const DESIRED: Table<NetworkId, Value> = Table::new("control.desired", 1);
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_distro(&host, json!({"players": 4}), "dev").await;
+    f.ready_replica(&host).await;
+    let snapshot = f.node.poll(&host).await;
+    let target = target(&f, &snapshot);
+    let sample = |snapshot: &Value, seq: u64, viewer: i32| {
+        let mut sample = f.node.ready_heartbeat(snapshot);
+        let runtime = &mut sample["instances"][0]["runtime"];
+        runtime["capabilities"] = json!(["java", "velocity", "dev_debug"]);
+        runtime["connections"] = json!(1);
+        runtime["metrics"]["players"] = json!(1);
+        runtime["dev"] = json!({"sequence":seq, "accepted":false, "viewers":[viewer]});
+        sample
+    };
+    let node = f.node.client(&host);
+    let staff = developer(&host);
+    node.change(control::NODE_HEARTBEAT, sample(&snapshot, 0, 71))
+        .await;
+    assert_eq!(
+        staff.read("dev.profile.get", target.clone()).await["viewers"],
+        json!([71])
+    );
+    let mut input = target.clone();
+    input["connection"] = json!(71);
+    input["enabled"] = json!(true);
+    let sent = staff.change("dev.overlay.set", input.clone()).await;
+    let pending = f.node.poll(&host).await;
+    assert_eq!(pending["assignments"][0]["dev_command"], sent);
+    // Delivery lost the race to a reconnect. A refusal also clears the command.
+    node.change(control::NODE_HEARTBEAT, sample(&pending, 1, 72))
+        .await;
+    assert!(f.node.poll(&host).await["assignments"][0]["dev_command"].is_null());
+    let desired = host
+        .store
+        .read(|tx| tx.get(DESIRED, &f.network))
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(
+        desired["dev_commands"][target["instance_id"].as_str().unwrap()],
+        json!({"generation":target["generation"],"sequence":1})
+    );
+    assert_eq!(
+        staff
+            .preview("dev.overlay.set", input.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    input["connection"] = json!(72);
+    assert_eq!(staff.change("dev.overlay.set", input).await["sequence"], 2);
 }
 
 #[tokio::test]

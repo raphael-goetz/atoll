@@ -236,6 +236,7 @@ impl RuntimeReport {
     pub(crate) fn hide_profile(&mut self) {
         if let Some(dev) = &mut self.dev {
             dev.profile = None;
+            dev.viewers.clear();
         }
     }
 
@@ -248,6 +249,7 @@ impl RuntimeReport {
                     .as_ref()
                     .is_some_and(|id| id.parse::<BlobId>().is_err())
                     || dev.profile.as_ref().is_some_and(|p| !p.valid())
+                    || dev.viewers.len() > crate::MAX_DEV_VIEWERS
                     || dev.rounds.len() > usize::from(MAX_ARENA_MATCHES)
                     || {
                         let mut seen = BTreeSet::new();

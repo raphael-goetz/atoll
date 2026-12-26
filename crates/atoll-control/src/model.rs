@@ -290,7 +290,7 @@ pub struct Desired {
     pub(crate) arena_commands: BTreeMap<InstanceId, crate::ArenaCommand>,
     /// Only the last development instruction for each generation is offered.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) dev_commands: BTreeMap<InstanceId, crate::DevCommand>,
+    pub(crate) dev_commands: BTreeMap<InstanceId, crate::dev::DevDelivery>,
 }
 
 impl Desired {

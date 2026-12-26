@@ -481,18 +481,28 @@ impl MonitorLink {
         {
             write_instruction(&mut reply, ARENA, &command)?;
         }
-        if !draining
-            && report.phase.accepting()
-            && launch.requirements.as_ref().is_some_and(|r| r.development)
+        if launch.requirements.as_ref().is_some_and(|r| r.development)
             && report.capabilities.contains(DEV_CAPABILITY)
             && let Some(dev) = &report.dev
             && let Some(path) = &self.dev_file
             && let Some(command) = dev_command(path)
             && command.instance_id == launch.instance
             && command.generation == launch.generation
-            && dev.sequence.checked_add(1) == Some(command.sequence)
         {
-            write_instruction(&mut reply, DEV, &command)?;
+            if matches!(command.action, atoll_control::DevAction::Overlay { .. })
+                && command.sequence <= dev.sequence
+            {
+                if let Err(error) = std::fs::remove_file(path)
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    tracing::warn!(kind = ?error.kind(), "Could not remove acknowledged overlay instruction");
+                }
+            } else if !draining
+                && report.phase.accepting()
+                && dev.sequence.checked_add(1) == Some(command.sequence)
+            {
+                write_instruction(&mut reply, DEV, &command)?;
+            }
         }
         let mut offered = 0;
         if !draining && report.capabilities.contains(CONSOLE_CAPABILITY) {
@@ -545,6 +555,7 @@ fn report_bytes(report: &RuntimeReport) -> io::Result<Vec<u8>> {
         // A missing guest observation postpones destructive review. It can
         // never authorize a restart based on an older sample.
         dev.rounds.clear();
+        dev.viewers.clear();
         bytes = encode(&reduced)?;
     }
     Ok(bytes)

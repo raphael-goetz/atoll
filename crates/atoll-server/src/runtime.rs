@@ -468,6 +468,7 @@ async fn supervise(
                 if let Some(dev) = &mut report.dev {
                     dev.build = games.and_then(|g| g.active_build());
                     dev.rounds = games.map_or_else(Vec::new, |g| g.active_rounds());
+                    dev.viewers = engine.debug_connections(atoll_control::MAX_DEV_VIEWERS);
                     dev.profile = engine.profile();
                 }
                 sample(engine, link, report, console, actors).await?;
@@ -481,7 +482,7 @@ async fn supervise(
                     && dev.sequence.checked_add(1) == Some(command.sequence)
                 {
                     let accepted = match command.action {
-                        DevAction::Overlay { player, enabled } => engine.toggle_debug(player, enabled),
+                        DevAction::Overlay { connection, enabled } => engine.toggle_debug(connection, enabled),
                         DevAction::Start { seconds } => engine.start_profile(seconds),
                         DevAction::Stop => engine.stop_profile(),
                         DevAction::Reload { build, manifest, restart } => {

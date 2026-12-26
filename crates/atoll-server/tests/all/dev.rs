@@ -99,13 +99,14 @@ async fn outlines_are_private_and_stop_on_toggle_or_reconnect() -> Result<()> {
     let mut other = join(&engine, "Bystander").await?;
     spawn_probe(&engine, &mut viewer).await?;
     let id = PlayerId(viewer.uuid());
+    let connection = viewer.entity_id();
     let min = viewer.position().map(|value| value.floor() as i32);
     let regions = [DebugRegion::Cuboid {
         dimension: "minecraft:overworld",
         min,
         max: min.map(|v| v + 1),
     }];
-    assert!(engine.toggle_debug(id, true));
+    assert!(engine.toggle_debug(connection, true));
     engine.render_debug(|_| "DEV boundary".into(), &regions);
     let mut shown = Vec::new();
     viewer
@@ -126,7 +127,7 @@ async fn outlines_are_private_and_stop_on_toggle_or_reconnect() -> Result<()> {
     // Twelve edges each for the mob's hitbox, body and the map region.
     assert_eq!(shown.len(), 3 * 12);
     no_overlay(&engine, &mut other).await?;
-    assert!(engine.toggle_debug(id, false));
+    assert!(engine.toggle_debug(connection, false));
     viewer
         .wait_for(
             |event| matches!(event, BotEvent::EntitiesRemoved(ids) if *ids == shown),
@@ -141,7 +142,7 @@ async fn outlines_are_private_and_stop_on_toggle_or_reconnect() -> Result<()> {
         .await?;
     assert!(!engine.debug_active());
 
-    assert!(engine.toggle_debug(id, true));
+    assert!(engine.toggle_debug(connection, true));
     viewer.disconnect().await?;
     tokio::time::timeout(WAIT, async {
         while engine.online_players().iter().any(|p| p.uuid == id.0) {
@@ -152,6 +153,8 @@ async fn outlines_are_private_and_stop_on_toggle_or_reconnect() -> Result<()> {
     .await??;
     let mut back = join(&engine, "Viewer").await?;
     assert_eq!(PlayerId(back.uuid()), id);
+    assert_ne!(back.entity_id(), connection);
+    assert!(!engine.toggle_debug(connection, true));
     engine.render_debug(|_| "DEV boundary".into(), &regions);
     assert!(!engine.debug_active());
     no_overlay(&engine, &mut back).await?;
