@@ -93,16 +93,36 @@ pub(super) fn record(
     reason: Option<Reason>,
 ) -> Result<(), ApiError> {
     let key = store.erasure_key()?;
-    let mut entry = decision(registry, &key, tx, who, job, limits, reason)?;
-    if store
+    let local_node = store
         .data_dir()
         .join("node")
         .try_exists()
-        .map_err(atoll_store::Error::from)?
-    {
+        .map_err(atoll_store::Error::from)?;
+    // Capture winner names before the player owner removes the directory.
+    let network = who.subject.network;
+    let winners: Vec<_> = if local_node {
+        players::known_names(tx, who.subject)?
+            .into_iter()
+            .map(|name| {
+                key.digest(
+                    "winner",
+                    &format!("{network}/{}", name.to_ascii_lowercase()),
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    registry
+        .erase(tx, who, limits, job)
+        .map_err(|(_, error)| error)?;
+    let mut entry = decision(registry, &key, tx, who, job, limits, reason)?;
+    if local_node {
         // The local node may still own live worlds. Queue only what the
         // offline file pass and the backup filter need until it has stopped.
-        let network = who.subject.network;
+        let player = player_digest(&key, network, who.subject.player);
+        let material =
+            serde_json::to_string(&(1u8, network, &player, &winners)).map_err(|_| unavailable())?;
         let files = Erasure {
             erased_at: entry.erased_at,
             expire_at: entry.expire_at,
@@ -110,7 +130,9 @@ pub(super) fn record(
             replay: Some(json!({
                 "version": 1,
                 "network": network,
-                "player": player_digest(&key, network, who.subject.player),
+                "player": player,
+                "winners": winners,
+                "key_check": key.digest("file-selector", &material),
             })),
         };
         tx.put(FILE_ERASURES, &job.to_string(), &files, Some(0))?;

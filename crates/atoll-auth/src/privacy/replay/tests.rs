@@ -159,7 +159,6 @@ fn a_running_nodes_file_queue_only_keeps_the_scoped_player_selector() {
         .write(|tx| {
             let mut limits = Retention::current(tx)?;
             limits.record_holds();
-            registry.erase(tx, who, &limits, job).unwrap();
             record(
                 &registry,
                 &store,
@@ -175,9 +174,15 @@ fn a_running_nodes_file_queue_only_keeps_the_scoped_player_selector() {
             assert_eq!(files.expire_at, expiry.expire_at);
             assert!(files.generations.is_none());
             let player = player_digest(&store.erasure_key()?, network, who.subject.player);
+            let key = store.erasure_key()?;
+            let winners = vec![key.digest("winner", &format!("{network}/fixture"))];
+            let material = serde_json::to_string(&(1u8, network, &player, &winners)).unwrap();
             assert_eq!(
                 files.replay,
-                Some(json!({"version":1,"network":network,"player":player}))
+                Some(json!({
+                    "version":1, "network":network, "player":player,
+                    "winners":winners, "key_check":key.digest("file-selector", &material)
+                }))
             );
             Ok(())
         })

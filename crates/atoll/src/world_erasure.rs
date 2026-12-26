@@ -2,7 +2,7 @@
 //! Apply the same rules to a backup's copy and to an earlier restored world.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::Write,
     path::Path,
@@ -28,23 +28,74 @@ fn network(node: &Path) -> Result<NetworkId> {
 
 pub(crate) struct WorldFiles;
 
-fn selector(decision: &Erasure) -> Result<(NetworkId, &str), BackupError> {
-    let invalid =
-        || BackupError::DamagedSource("Invalid erasure instructions for node files".into());
-    let replay = decision.replay.as_ref().ok_or_else(invalid)?;
-    let network = replay["network"]
-        .as_str()
-        .ok_or_else(invalid)?
-        .parse::<NetworkId>()
-        .map_err(|_| invalid())?;
-    let digest = replay["player"].as_str().ok_or_else(invalid)?;
-    if replay["version"] != 1
-        || blake3::Hash::from_hex(digest).is_err()
-        || digest.bytes().any(|b| b.is_ascii_uppercase())
-    {
-        return Err(invalid());
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selector<'a> {
+    version: u8,
+    network: NetworkId,
+    player: &'a str,
+    #[serde(borrow)]
+    winners: Vec<&'a str>,
+    key_check: &'a str,
+}
+
+#[derive(Default)]
+struct Selectors<'a> {
+    players: BTreeSet<&'a str>,
+    winners: BTreeSet<&'a str>,
+}
+
+impl Selectors<'_> {
+    fn player(&self, key: &ErasureKey, network: NetworkId, player: PlayerId) -> bool {
+        self.players.contains(
+            key.digest("player", &format!("{network}/{player}"))
+                .as_str(),
+        )
     }
-    Ok((network, digest))
+
+    fn winner(&self, key: &ErasureKey, network: NetworkId, name: &str) -> bool {
+        let value = format!("{network}/{}", name.to_ascii_lowercase());
+        self.winners.contains(key.digest("winner", &value).as_str())
+    }
+}
+
+// Verify the entire queue before changing any files. A syntactically valid
+// replacement key would otherwise match nobody and retire every decision.
+fn selectors<'a>(
+    key: &ErasureKey,
+    active: impl IntoIterator<Item = &'a Erasure>,
+) -> Result<BTreeMap<NetworkId, Selectors<'a>>, BackupError> {
+    let invalid = || {
+        BackupError::DamagedSource(
+            "Cannot verify the local file erasures with this installation's erasure key".into(),
+        )
+    };
+    let mut by_network = BTreeMap::<NetworkId, Selectors<'a>>::new();
+    for decision in active {
+        let replay = decision.replay.as_ref().ok_or_else(invalid)?;
+        let Selector {
+            version,
+            network,
+            player,
+            winners,
+            key_check,
+        } = Selector::deserialize(replay).map_err(|_| invalid())?;
+        let canonical = |value: &str| {
+            blake3::Hash::from_hex(value).is_ok_and(|hash| hash.to_hex().as_str() == value)
+        };
+        let material = serde_json::to_string(&(version, network, player, &winners))?;
+        if version != 1
+            || !canonical(player)
+            || !winners.iter().copied().all(canonical)
+            || key.digest("file-selector", &material) != key_check
+        {
+            return Err(invalid());
+        }
+        let group = by_network.entry(network).or_default();
+        group.players.insert(player);
+        group.winners.extend(winners);
+    }
+    Ok(by_network)
 }
 
 // The previous process could only sanitize the backup copy. When the local
@@ -56,32 +107,27 @@ pub(crate) fn finish_queued(store: &atoll_store::Store) -> Result<(), atoll_type
     if pending.is_empty() {
         return Ok(());
     }
-    let failure = || {
+    let invalid = || {
         ApiError::new(
             ErrorCode::Unavailable,
-            "Cannot finish privacy erasures on local files. Stop the node and its servers, check the world files and restart Atoll",
+            "Cannot verify pending local file erasures. Check the original erasure key and restore the intact queue before restarting Atoll",
         )
     };
-    let key = store.erasure_key().map_err(|_| failure())?;
-    let mut selectors = BTreeSet::new();
-    for (_, row) in &pending {
-        selectors.insert(selector(&row.value).map_err(|_| failure())?);
-    }
+    let key = store.erasure_key().map_err(|_| invalid())?;
+    let by_network =
+        selectors(&key, pending.iter().map(|(_, row)| &row.value)).map_err(|_| invalid())?;
     erase(
         store.data_dir(),
-        |network, player| {
-            selectors.contains(&(
-                network,
-                key.digest("player", &format!("{network}/{player}"))
-                    .as_str(),
-            ))
-        },
-        |_, _| false,
+        |network, player| by_network.get(&network).is_some_and(|s| s.player(&key, network, player)),
+        |network, name| by_network.get(&network).is_some_and(|s| s.winner(&key, network, name)),
     )
-    .map_err(|_| failure())?;
+    .map_err(|_| ApiError::new(
+        ErrorCode::Unavailable,
+        "Cannot finish privacy erasures on local files. Stop the node and its servers, check the world files and restart Atoll",
+    ))?;
     store.write(|tx| {
-        for (id, row) in pending {
-            tx.delete(FILE_ERASURES, &id, Some(row.version))?;
+        for (id, row) in &pending {
+            tx.delete(FILE_ERASURES, id, Some(row.version))?;
         }
         Ok(())
     })?;
@@ -111,23 +157,13 @@ impl FileFilter for WorldFiles {
         let local = network(&node).map_err(|_| {
             BackupError::DamagedSource("Cannot identify the local node for privacy erasure".into())
         })?;
-        let mut selectors = BTreeSet::new();
-        for decision in active {
-            let (scope, digest) = selector(decision)?;
-            if scope == local {
-                selectors.insert(digest);
-            }
-        }
-        if selectors.is_empty() {
+        let by_network = selectors(key, active)?;
+        let Some(group) = by_network.get(&local) else {
             return Ok(FileEdit::Keep);
-        }
+        };
         let targets = Targets {
-            player: &|id| {
-                selectors.contains(key.digest("player", &format!("{local}/{id}")).as_str())
-            },
-            // Each erased profile and its names have already gone from the
-            // live store. A winner without a place or statistic has no UUID.
-            winner: &|_| false,
+            player: &|id| group.player(key, local, id),
+            winner: &|name| group.winner(key, local, name),
         };
         targets.edit(file, bytes).map_err(|_| {
             BackupError::DamagedSource("Cannot apply privacy erasures to local node files".into())
@@ -596,7 +632,7 @@ fn sync(dir: &Path) -> Result<()> {
 mod tests {
     use atoll_pumpkin::furniture::saved_furniture;
     use atoll_store::{
-        Storage, Store, WriteTransaction,
+        ReadTransaction, Storage, Store, WriteTransaction,
         backup::{BackupOptions, FILE_ERASURES, RecoveryKey, Repository},
     };
     use atoll_types::{ContentId, NodeId, Timestamp};
@@ -648,17 +684,22 @@ mod tests {
         }))?)
     }
 
-    fn selector(key: &ErasureKey, network: NetworkId) -> Erasure {
-        Erasure {
+    fn selector(key: &ErasureKey, network: NetworkId) -> Result<Erasure> {
+        let player = key.digest("player", &format!("{network}/{ERASED}"));
+        let winners = vec![key.digest("winner", &format!("{network}/fixture"))];
+        let material = serde_json::to_string(&(1u8, network, &player, &winners))?;
+        Ok(Erasure {
             erased_at: Timestamp::now(),
             expire_at: Timestamp::now(),
             generations: None,
             replay: Some(json!({
                 "version": 1,
                 "network": network,
-                "player": key.digest("player", &format!("{network}/{ERASED}")),
+                "player": player,
+                "winners": winners,
+                "key_check": key.digest("file-selector", &material),
             })),
-        }
+        })
     }
 
     #[test]
@@ -673,7 +714,7 @@ mod tests {
         let original = furniture()?;
         // The writer may already have published a different copy at this path.
         fs::write(&path, "later")?;
-        let targets = [selector(&key, network)];
+        let targets = [selector(&key, network)?];
         assert!(WorldFiles.includes(&path));
         assert!(!WorldFiles.includes(&world.join("region/r.0.0.mca")));
         let FileEdit::Replace(cleaned) = WorldFiles.edit(data, &path, &original, &key, &targets)?
@@ -693,6 +734,13 @@ mod tests {
             FileEdit::Keep
         ));
         let mut malformed = targets;
+        let other = key.digest("winner", &format!("{network}/other"));
+        malformed[0].replay.as_mut().context("missing selector")?["winners"][0] = json!(other);
+        assert!(
+            WorldFiles
+                .edit(data, &path, &original, &key, &malformed)
+                .is_err()
+        );
         malformed[0].replay = Some(json!({"version": 1, "network": network, "player": "bad"}));
         assert!(
             WorldFiles
@@ -703,11 +751,67 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_key_cannot_retire_the_queue_or_publish_an_unredacted_winner() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        let store = Store::open(data)?;
+        let network = config(data)?;
+        let files = data.join("node/dev/instances/fixture/data/results");
+        fs::create_dir_all(&files)?;
+        let path = files.join("round.json");
+        let bytes = serde_json::to_vec(&json!({
+            "key":"round", "match_id":1, "game":"fixture", "version":"1",
+            "digest":"b".repeat(64), "round":1, "outcome":"finished",
+            "winner":"FiXtUrE", "summary":"round",
+            "placements":[{"player":OTHER, "rank":2, "score":4}], "stats":[]
+        }))?;
+        fs::write(&path, &bytes)?;
+        let key = store.erasure_key()?;
+        let active = [selector(&key, network)?];
+        let job = atoll_ops::jobs::JobId::generate().to_string();
+        store.write(|tx| tx.put(FILE_ERASURES, &job, &active[0], Some(0)).map(drop))?;
+        let queued = || store.read(|tx| Ok(tx.get(FILE_ERASURES, &job)?.is_some()));
+
+        let key_path = data.join(".backup-erasures.key");
+        let original = zeroize::Zeroizing::new(fs::read(&key_path)?);
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        fs::write(&key_path, changed.as_slice())?;
+        let replacement = store.erasure_key()?;
+        assert!(
+            WorldFiles
+                .edit(data, &path, &bytes, &replacement, &active)
+                .is_err()
+        );
+        assert!(finish_queued(&store).is_err());
+        assert!(queued()?);
+        assert_eq!(fs::read(&path)?, bytes);
+
+        fs::write(key_path, original.as_slice())?;
+        let elsewhere = [selector(&key, NetworkId::generate())?];
+        assert!(matches!(
+            WorldFiles.edit(data, &path, &bytes, &key, &elsewhere)?,
+            FileEdit::Keep
+        ));
+        let FileEdit::Replace(filtered) = WorldFiles.edit(data, &path, &bytes, &key, &active)?
+        else {
+            anyhow::bail!("winner remained in the backup")
+        };
+        let record: GameRecord = serde_json::from_slice(&filtered)?;
+        assert!(record.winner.is_none() && record.summary.is_empty());
+        assert_eq!(record.placements[0].player, OTHER.to_string());
+        finish_queued(&store)?;
+        assert!(!queued()?);
+        assert_eq!(fs::read(path)?, filtered);
+        Ok(())
+    }
+
+    #[test]
     fn a_new_generation_with_an_old_checkpoint_restores_clean_without_replay() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let data = dir.path().join("control");
         let store = Store::open(&data)?.with_backup_filter(WorldFiles);
-        let decision = selector(&store.erasure_key()?, config(&data)?);
+        let decision = selector(&store.erasure_key()?, config(&data)?)?;
         let job = atoll_ops::jobs::JobId::generate().to_string();
         store.write(|tx| tx.put(FILE_ERASURES, &job, &decision, Some(0)).map(drop))?;
         let world = Path::new("node/dev/instances/fixture/data/world");

@@ -311,7 +311,6 @@ impl privacy::Service for Engine {
             // Discovery is resumable. All irreversible effects share this fenced
             // transaction with the receipt, so no partial erasure can commit.
             limits.record_holds();
-            self.0.erase(tx, who, &limits, job).map_err(|(_, e)| e)?;
             replay::record(&self.0, store(ctx)?, tx, who, job, &limits, input.reason)?;
         } else {
             files::publish(store(ctx)?, tx, job, ready, &limits)?;
