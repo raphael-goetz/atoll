@@ -236,11 +236,12 @@ fn options(budget: Duration, slices: &Arc<Mutex<Vec<u64>>>) -> EditOptions {
         budget,
         neighbors: false,
         allowed: Arc::new(|| true),
-        written: Arc::new(move |n| {
+        written: Arc::new(move |results| {
             slices
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push(n);
+                .push(results.len() as u64);
+            Ok(())
         }),
     }
 }
@@ -430,11 +431,11 @@ async fn a_display_is_added_once_read_back_and_removed() -> Result {
         displays: vec![display.id],
         ..none.clone()
     };
-    // The same display again is what the edit wants.
-    for _ in 0..2 {
-        assert_eq!(write(DisplayWrite::Add(display.clone())).await?, none);
-        assert_eq!(shown(), std::slice::from_ref(&display));
-    }
+    assert_eq!(write(DisplayWrite::Add(display.clone())).await?, none);
+    // A matching display already there belongs to the first write. A
+    // cancelled second write must not acquire it for rollback.
+    assert_eq!(write(DisplayWrite::Add(display.clone())).await?, left);
+    assert_eq!(shown(), std::slice::from_ref(&display));
     assert!(engine.edit_displays([0, 80, 0], [0, 80, 0]).is_empty());
     // Somebody changed it: neither removed nor passed off as added.
     let changed = EditDisplay {

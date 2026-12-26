@@ -10,9 +10,12 @@
 
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
 };
 
 use atoll_store::{
@@ -48,6 +51,55 @@ pub struct Journal {
     history: EditHistory,
     /// Edits in this world that the index could not record.
     unrecorded: AtomicU64,
+    // Preserve the last slice for a retry if the journal write itself failed.
+    pending: Arc<Mutex<Option<PendingSlice>>>,
+}
+
+struct PendingSlice {
+    path: PathBuf,
+    offset: u64,
+    bytes: Vec<u8>,
+}
+
+/// One byte per change in a running batch. Space is reserved and flushed
+/// before the first tick. A zero is an unattempted change.
+pub struct BatchWrites {
+    file: Mutex<(fs::File, u64)>,
+    path: PathBuf,
+    pending: Arc<Mutex<Option<PendingSlice>>>,
+}
+
+const WRITTEN: u8 = 1;
+const SKIPPED: u8 = 2;
+
+impl BatchWrites {
+    /// Record one tick in order, before a checkpoint can copy the world.
+    pub fn advance(&self, results: &[bool]) -> io::Result<()> {
+        let bytes: Vec<_> = results
+            .iter()
+            .map(|&ok| if ok { WRITTEN } else { SKIPPED })
+            .collect();
+        let mut cursor = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let (file, offset) = &mut *cursor;
+        if let Err(error) = file.write_all(&bytes) {
+            *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(PendingSlice {
+                path: self.path.clone(),
+                offset: *offset,
+                bytes,
+            });
+            return Err(error);
+        }
+        *offset += bytes.len() as u64;
+        Ok(())
+    }
+
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        self.file
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .sync_data()
+    }
 }
 
 /// A running edit.
@@ -130,6 +182,7 @@ impl Journal {
             staging,
             history,
             unrecorded: AtomicU64::new(0),
+            pending: Arc::default(),
         }
     }
 
@@ -208,9 +261,10 @@ impl Journal {
     }
 
     /// Make a batch durable. Only then may its first block be written.
-    pub fn record(&self, entry: &Entry, batch: &Batch) -> Result<()> {
-        let bytes = batch.encode();
-        if bytes.len() as u64 > MAX_RECORD {
+    pub fn record(&self, entry: &Entry, batch: &Batch) -> Result<Arc<BatchWrites>> {
+        let mut bytes = batch.encode();
+        let count = batch.changes.blocks.len() + batch.changes.displays.len();
+        if (bytes.len() + count + 4) as u64 > MAX_RECORD {
             return Err(Error::Edit(crate::edit::EditError::TooMuchMemory {
                 limit: MAX_RECORD,
             }));
@@ -222,10 +276,20 @@ impl Journal {
                 row.bytes += bytes.len() as u64;
             })
         })?;
-        self.publish(
-            &bytes,
-            &self.folder().join(format!("{}.batch", batch.number)),
-        )
+        // History blobs retain their existing encoding. Only the running
+        // journal needs the results of individual writes.
+        let offset = bytes.len() as u64;
+        bytes.resize(bytes.len() + count, 0);
+        bytes.extend_from_slice(&(count as u32).to_le_bytes());
+        let path = self.folder().join(format!("{}.batch", batch.number));
+        self.publish(&bytes, &path)?;
+        let mut file = fs::OpenOptions::new().write(true).open(&path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        Ok(Arc::new(BatchWrites {
+            file: Mutex::new((file, offset)),
+            path,
+            pending: self.pending.clone(),
+        }))
     }
 
     fn publish(&self, bytes: &[u8], target: &Path) -> Result<()> {
@@ -320,6 +384,15 @@ impl Journal {
 
     /// The edit this world holds a part of, if any.
     pub fn unfinished(&self) -> Result<Option<Unfinished>> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(slice) = pending.as_ref() {
+            let mut file = fs::OpenOptions::new().write(true).open(&slice.path)?;
+            file.seek(SeekFrom::Start(slice.offset))?;
+            file.write_all(&slice.bytes)?;
+            file.sync_data()?;
+            *pending = None;
+        }
+        drop(pending);
         let folder = self.folder();
         if !folder.try_exists()? {
             return Ok(None);
@@ -337,14 +410,39 @@ impl Journal {
         Ok(Some(Unfinished { header, batches }))
     }
 
-    /// Read one batch of the running edit from the world.
-    pub fn batch(&self, number: u32) -> Result<Batch> {
+    /// Read only writes this edit completed, and report its skipped positions.
+    pub fn batch(&self, number: u32) -> Result<(Batch, Vec<Conflict>)> {
         let bytes = read(&self.folder().join(format!("{number}.batch")), MAX_RECORD)?;
-        let batch = Batch::decode(&bytes)?;
-        if batch.number != number {
+        let (data, count) = bytes.split_last_chunk::<4>().ok_or(Error::Recovery)?;
+        let count = u32::from_le_bytes(*count) as usize;
+        let (record, marks) = data.split_at(data.len().checked_sub(count).ok_or(Error::Recovery)?);
+        let mut batch = Batch::decode(record)?;
+        if batch.number != number
+            || count != batch.changes.blocks.len() + batch.changes.displays.len()
+            || marks.iter().any(|&v| v > SKIPPED)
+            || marks.windows(2).any(|pair| pair[0] == 0 && pair[1] != 0)
+        {
             return Err(Error::Recovery);
         }
-        Ok(batch)
+        let mut skipped = Vec::new();
+        let mut marks = marks.iter();
+        let mut keep = |place| match marks.next() {
+            Some(&WRITTEN) => true,
+            Some(&SKIPPED) => {
+                skipped.push(place);
+                false
+            }
+            _ => false,
+        };
+        batch
+            .changes
+            .blocks
+            .retain(|c| keep(Conflict::Block(c.pos)));
+        batch
+            .changes
+            .displays
+            .retain(|c| keep(Conflict::Display(c.display().id)));
+        Ok((batch, skipped))
     }
 
     /// Bring the index in line with a world whose unfinished edit was rolled

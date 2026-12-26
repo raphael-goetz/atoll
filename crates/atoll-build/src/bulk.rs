@@ -127,8 +127,13 @@ impl Bulk {
             let batches = edit::batches(prepared.changes);
             let entry = bulk.journal.begin(intent, batches.len() as u32)?;
             for batch in &batches {
-                bulk.journal.record(&entry, batch)?;
-                live.write(&batch.changes, PhysicsPolicy::Quiet, Authority::Recovery)?;
+                let writes = bulk.journal.record(&entry, batch)?;
+                live.write(
+                    &batch.changes,
+                    PhysicsPolicy::Quiet,
+                    Authority::Recovery,
+                    Some(writes),
+                )?;
             }
             Ok(())
         })
@@ -320,6 +325,7 @@ impl Target for Live {
         changes: &Changes,
         physics: PhysicsPolicy,
         authority: Authority,
+        writes: Option<Arc<crate::journal::BatchWrites>>,
     ) -> Result<Vec<Conflict>> {
         let batch = EditBatch {
             blocks: changes
@@ -342,11 +348,24 @@ impl Target for Live {
                 })
                 .collect(),
         };
+        let progress = self
+            .session
+            .as_ref()
+            .filter(|_| authority == Authority::Builder)
+            .map(|session| session.progress.clone());
         let mut options = EditOptions {
             budget: TICK_BUDGET,
             neighbors: physics == PhysicsPolicy::Neighbors,
             allowed: Arc::new(|| true),
-            written: Arc::new(|_| {}),
+            written: Arc::new(move |results| {
+                if let Some(writes) = &writes {
+                    writes.advance(results)?;
+                }
+                if let Some(progress) = &progress {
+                    progress.advance(results.len() as u64);
+                }
+                Ok(())
+            }),
         };
         let mut cancelled = None;
         if authority == Authority::Builder {
@@ -354,8 +373,6 @@ impl Target for Live {
             let (access, progress) = (session.access.clone(), session.progress.clone());
             // Asked in the tick itself, right before each slice.
             options.allowed = Arc::new(move || !progress.is_cancelled() && access.edit().is_ok());
-            let progress = session.progress.clone();
-            options.written = Arc::new(move |changes| progress.advance(changes));
             cancelled = Some(session.progress.clone());
         }
         let EditSkipped { blocks, displays } = self

@@ -51,6 +51,9 @@ The recorded contents can still hold personal data, see [Undo](#undo).
 4. For each batch: write the blob, add it to the row, then move the batch file
    into the folder. Each is flushed to disk.
 5. Write that batch to the world, over as many ticks as the budget needs.
+   The batch file reserves one byte per change. Each tick marks the changes
+   it wrote or skipped before a checkpoint can copy the world. The worker
+   flushes those marks after the batch.
 6. After the last batch, in one tick: save the world, then rename the folder
    out of it. **This rename completes the edit.**
 7. Set the row to `Done`, raise the counter and remove old history.
@@ -66,11 +69,10 @@ Cancelling an edit, losing the permission and an engine error roll the edit
 back at once. The row goes back to `Started` first, so that an interruption
 after the folder was closed cannot pass the edit off as complete.
 
-Rollback compares every position before it writes, so it can itself be
-interrupted and repeated. A display keeps its UUID, so it is never restored
-twice. A block that holds neither the old nor the new content was changed by
-somebody else. It stays. The error then is `RolledBack` and lists these places;
-otherwise the world is as it was before.
+Rollback only takes back changes marked as written. It compares each block,
+including container contents, and each display again. It can be interrupted
+and repeated. A skipped position or a later change stays in place and is
+reported in `RolledBack`. An untouched position stays out of the report.
 
 If the rollback fails too, the folder stays and the error is `Recovery`. The
 next bulk step and the last save before the world closes try the rollback
@@ -89,8 +91,8 @@ The recovery looks at the folder first, then at the index:
 | --- | --- | --- |
 | 1 | Row `Started`, no folder | Removes the row. The world never changed. |
 | 2 or 3 | Folder without batches | Closes the folder and removes the row. |
-| 4 | Batch recorded, its blocks unchanged | Compares each block, finds nothing to restore, closes. |
-| 5, or in the middle of it | Any part of the batches so far | Restores the old content, last batch first, saves, closes and removes the row. |
+| 4 | Batch recorded, its blocks unchanged | Finds no completed writes and closes. |
+| 5, or in the middle of it | Any part of the batches so far | Reverses completed writes that still match, last batch first, saves, closes and removes the row. |
 | Save in 6, before the rename | Complete edit and its folder | Rolls back, as above. |
 | 6 | Complete edit, no folder, row `Writing` | Sets the row to `Done`, if this session wrote it. |
 | 7 | Leftovers outside the world | Deletes them. |

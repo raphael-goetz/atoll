@@ -47,12 +47,14 @@ pub trait Target: View {
 
     /// Write a batch, over as many ticks as it needs. Each block and
     /// display is written only if it still has its old content; the others
-    /// are returned.
+    /// are returned. Report each attempted slice to `writes` before a
+    /// checkpoint, including when a later slice fails or is cancelled.
     fn write(
         &mut self,
         changes: &Changes,
         physics: PhysicsPolicy,
         authority: Authority,
+        writes: Option<std::sync::Arc<crate::journal::BatchWrites>>,
     ) -> Result<Vec<Conflict>>;
 
     /// Save every block written so far, then run the step in the same tick,
@@ -326,8 +328,15 @@ fn write(
         if progress.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        journal.record(entry, batch)?;
-        skipped.extend(target.write(&batch.changes, physics, Authority::Builder)?);
+        let writes = journal.record(entry, batch)?;
+        let result = target.write(
+            &batch.changes,
+            physics,
+            Authority::Builder,
+            Some(writes.clone()),
+        );
+        writes.sync()?;
+        skipped.extend(result?);
     }
     target.save_then(Box::new(journal.close()))
 }
@@ -349,12 +358,14 @@ pub fn recover(journal: &Journal, target: &mut impl Target) -> Result<Option<Rec
         conflicts: Vec::new(),
     };
     for number in (0..unfinished.batches()).rev() {
-        let changes = journal.batch(number)?.changes;
+        let (batch, skipped) = journal.batch(number)?;
+        recovered.conflicts.extend(skipped);
+        let changes = batch.changes;
         target.hold(&chunks(&changes), Authority::Recovery)?;
         let Inverse { changes, conflicts } = edit::rollback(&*target as &dyn View, changes)?;
         recovered.restored += (changes.blocks.len() + changes.displays.len()) as u64;
         recovered.conflicts.extend(conflicts);
-        let missed = target.write(&changes, PhysicsPolicy::Quiet, Authority::Recovery)?;
+        let missed = target.write(&changes, PhysicsPolicy::Quiet, Authority::Recovery, None)?;
         recovered.restored -= missed.len() as u64;
         recovered.conflicts.extend(missed);
     }
