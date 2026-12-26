@@ -49,7 +49,7 @@ pub struct FurniturePiece {
     pub known: bool,
     /// Block it was placed in, in the overworld.
     pub cell: [i32; 3],
-    /// Player who placed it. Absent for a piece of the map.
+    /// Player who placed it. Null for a piece of the map.
     pub owner: Option<PlayerId>,
     /// `ready`, or the change in progress: `placing`, `turning` or `removing`.
     pub state: String,
@@ -116,7 +116,7 @@ impl Change for Remove {
         });
         prepared.impact.recovery = vec![
             "Delivery is queued. Check furniture.list or instance logs for the result.".into(),
-            "An owner who is online gets the item back. For everybody else the piece is gone. Hand out a new item with item.deliver.".into(),
+            "An owner who is on this server and not in creative mode gets the item back. With a full inventory they keep the piece. For everybody else, and if the item no longer exists, the piece is gone. Hand out a new item with item.deliver.".into(),
         ];
         Ok(prepared)
     }
