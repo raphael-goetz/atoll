@@ -790,6 +790,59 @@ async fn a_seat_takes_one_player_after_the_other_and_nobody_is_left_behind() -> 
     Ok(())
 }
 
+/// A click in creative reach may pass a wall, and a seat must not carry anybody
+/// past one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_wall_hides_a_piece_and_a_rider_who_leaves_stays_outside() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Fixture::start(dir.path()).await?;
+    let engine = &world.engine;
+    give(engine, &world.owner, 1)?;
+    let id = world.place().await??;
+    let shared = runtime(engine)?;
+    let actor = *lock(&shared.state).actors.get(&id).ok_or("no actor")?;
+    let eye = [4.5, 12.6, 11.5];
+    let ray = [eye, [4.5, 11.5, 9.]];
+    let set = async |state: BlockStateId| {
+        on_tick(engine, move |world| {
+            for y in [FLOOR + 1, FLOOR + 2] {
+                world.set_block_state(&BlockPos::new(4, y, 10), state, BlockFlags::NOTIFY_ALL);
+            }
+        })
+        .await
+    };
+    // The barriers of the piece itself hide nothing.
+    let through = [eye, [4.5, 11.5, 8.1]];
+    assert!(shared.seen(actor, ray).is_ok() && shared.seen(actor, through).is_ok());
+    set(Block::STONE.default_state.id).await?;
+    assert_eq!(shared.seen(actor, ray), Err(Refusal::Blocked));
+    set(BlockStateId::AIR).await?;
+
+    // The rider leaves the server while they sit.
+    let ground = world.owner.player().position();
+    let piece = engine.placed_furniture().remove(0);
+    let player = Arc::clone(world.owner.player());
+    let sitting = Arc::clone(&shared);
+    let sat = Arc::clone(&player);
+    tokio::task::spawn_blocking(move || sitting.sit(&sat, &piece)).await??;
+    assert_ne!(player.position(), ground);
+    world.owner.disconnect().await?;
+    let saved = engine
+        .server
+        .player_data_storage
+        .load_data(&player.gameprofile.id)?
+        .ok_or("no saved player")?;
+    let at: Vec<f64> = saved
+        .get_list("Pos")
+        .ok_or("no position")?
+        .iter()
+        .filter_map(|tag| tag.extract_double())
+        .collect();
+    assert_eq!(at, [ground.x, ground.y, ground.z]);
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
 /// A piece comes back from a map as it was placed (MP-026).
 #[test]
 fn a_map_gives_back_every_direction_and_height() -> Result {

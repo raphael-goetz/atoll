@@ -45,11 +45,18 @@ use pumpkin_core::{
     server::Server,
     world::{BlockFlags, BlockWriteGuard, World},
 };
-use pumpkin_data::{Block, BlockDirection, BlockStateId, item_stack::ItemStack};
+use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, item_stack::ItemStack};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::{
-    GameMode, Hand, math::position::BlockPos, permission::PermissionLvl, text::TextComponent,
+    GameMode, Hand,
+    math::{position::BlockPos, vector3::Vector3},
+    permission::PermissionLvl,
+    text::TextComponent,
+};
+use pumpkin_world::{
+    clip::{ClipBlock, ClipContext, ClipFluid, clip},
+    world::BlockAccessor,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -197,6 +204,8 @@ enum Refusal {
     Permission,
     #[error("There is not enough room.")]
     Room,
+    #[error("Something is in the way.")]
+    Blocked,
     #[error("This world has no room for more furniture.")]
     Full,
     #[error("This belongs to another player.")]
@@ -350,6 +359,51 @@ pub(crate) struct FurnitureRuntime {
     clicks: OnceLock<Subscription>,
     #[cfg(test)]
     stop_at: Mutex<Option<Step>>,
+}
+
+/// The world as if some cells were empty.
+struct Without<'a> {
+    world: &'a World,
+    cells: &'a BTreeSet<Cell>,
+}
+
+impl BlockAccessor for Without<'_> {
+    fn get_block(&self, position: &BlockPos) -> &'static Block {
+        self.get_block_and_state(position).0
+    }
+
+    fn get_block_state(&self, position: &BlockPos) -> &'static BlockState {
+        self.get_block_and_state(position).1
+    }
+
+    fn get_block_state_id(&self, position: &BlockPos) -> BlockStateId {
+        self.get_block_and_state(position).1.id
+    }
+
+    fn get_block_and_state(&self, position: &BlockPos) -> (&'static Block, &'static BlockState) {
+        let cell = [position.0.x, position.0.y, position.0.z];
+        if self.cells.contains(&cell) {
+            (&Block::AIR, Block::AIR.default_state)
+        } else {
+            BlockAccessor::get_block_and_state(self.world, position)
+        }
+    }
+}
+
+/// Whether no block that stops bodies is between the two points. The cells of
+/// the piece itself do not count.
+fn clear_line(world: &World, cells: &BTreeSet<Cell>, [eye, point]: [[f64; 3]; 2]) -> bool {
+    let vector = |[x, y, z]: [f64; 3]| Vector3::new(x, y, z);
+    clip(
+        &Without { world, cells },
+        &ClipContext::new(
+            vector(eye),
+            vector(point),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ),
+    )
+    .is_miss
 }
 
 /// A checked use of a furniture item, before the server looked at the place.
@@ -1125,7 +1179,18 @@ impl FurnitureRuntime {
         });
     }
 
-    /// A click that step 45's checks accepted.
+    /// The piece behind an actor, if the player who clicked could see it.
+    fn seen(&self, actor: ActorId, ray: [[f64; 3]; 2]) -> Result<FurnitureRecord, Refusal> {
+        let piece = self.piece(actor)?;
+        let world = self.world.upgrade().ok_or(Refusal::Gone)?;
+        if clear_line(&world, &piece.cells, ray) {
+            Ok(piece)
+        } else {
+            Err(Refusal::Blocked)
+        }
+    }
+
+    /// A click that step 45's checks accepted. They do not look for walls.
     fn clicked(self: &Arc<Self>, event: &HitboxEvent) {
         let HitboxEvent::Hit(hit) = event else {
             return;
@@ -1140,24 +1205,24 @@ impl FurnitureRuntime {
         let Some(player) = server.get_player_by_uuid(hit.player.0) else {
             return;
         };
-        let action = hit.action;
-        self.queue(&server, player, move |runtime, player| match action {
-            Interaction::Attack => runtime.remove(player, actor),
-            Interaction::Use => {
-                let inventory = player.inventory();
-                let empty = inventory.get_stack_in_hand(Hand::Right).is_empty();
-                if empty && player.get_entity().is_sneaking() {
-                    return runtime.turn(player, actor);
-                }
-                let piece = runtime.piece(actor)?;
-                runtime.sit(player, &piece)?;
-                (runtime.listener)(&FurnitureUse {
-                    player: PlayerId(player.gameprofile.id),
-                    piece: piece.id,
-                    definition: piece.definition,
-                });
-                Ok(())
+        let (action, ray) = (hit.action, hit.ray);
+        self.queue(&server, player, move |runtime, player| {
+            let piece = runtime.seen(actor, ray)?;
+            if action == Interaction::Attack {
+                return runtime.remove(player, actor);
             }
+            let inventory = player.inventory();
+            let empty = inventory.get_stack_in_hand(Hand::Right).is_empty();
+            if empty && player.get_entity().is_sneaking() {
+                return runtime.turn(player, actor);
+            }
+            runtime.sit(player, &piece)?;
+            (runtime.listener)(&FurnitureUse {
+                player: PlayerId(player.gameprofile.id),
+                piece: piece.id,
+                definition: piece.definition,
+            });
+            Ok(())
         });
     }
 }

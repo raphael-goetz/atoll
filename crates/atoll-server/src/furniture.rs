@@ -423,6 +423,26 @@ mod tests {
         let players = engine.online_players();
         assert!(players.iter().all(|p| !inside(p.x, p.z)));
 
+        // Not through a wall.
+        let wall = async |block: &str| -> Result<()> {
+            for y in [cell[1], cell[1] + 1] {
+                let command = format!("setblock {} {y} {} {block}", cell[0] - 1, cell[2]);
+                engine.run_console_command(&command).await?;
+            }
+            Ok(())
+        };
+        wall("minecraft:stone").await?;
+        aim(&mut owner, cell).await?;
+        owner.attack(shown).await?;
+        owner
+            .wait_for(
+                |e| matches!(e, BotEvent::SystemMessage(text) if text == "Something is in the way."),
+                WAIT,
+            )
+            .await?;
+        assert_eq!(engine.placed_furniture().len(), 1);
+        wall("minecraft:air").await?;
+
         // The owner takes it back and has the item once.
         aim(&mut owner, cell).await?;
         owner.attack(shown).await?;

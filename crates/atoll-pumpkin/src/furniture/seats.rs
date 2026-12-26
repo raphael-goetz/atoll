@@ -58,19 +58,36 @@ impl EntityBase for Seat {
         false
     }
 
-    /// Back to where the rider came from, or on top of the seat if that place
-    /// was filled in the meantime.
     fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
-        let entity = self.get_entity();
-        let rider = passenger.get_entity();
-        let size = rider.entity_dimension.load();
-        let bounds = BoundingBox::new_from_pos(self.before.x, self.before.y, self.before.z, &size);
-        if dismount_helper::can_dismount_to(&entity.world.load(), &bounds) {
-            self.before
-        } else {
-            let top = entity.pos.load();
-            Vector3::new(top.x, top.y.ceil(), top.z)
-        }
+        self.ground(passenger)
+    }
+
+    /// Runs for every way off the seat. A rider who loses the connection is
+    /// saved right after this, without a dismount that would move them.
+    fn on_passenger_removed(&self, passenger: &dyn EntityBase, _: bool) {
+        passenger.get_entity().set_pos(self.ground(passenger));
+    }
+}
+
+impl Seat {
+    /// Where the rider came from, or up to two blocks above it if that place
+    /// was filled in the meantime. Never at the seat itself: sitting down must
+    /// not lead past a wall.
+    fn ground(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
+        let world = self.get_entity().world.load();
+        let size = passenger.get_entity().entity_dimension.load();
+        let above = |up: i32| {
+            let mut at = self.before;
+            at.y += f64::from(up);
+            at
+        };
+        (0..=2)
+            .map(above)
+            .find(|at| {
+                let bounds = BoundingBox::new_from_pos(at.x, at.y, at.z, &size);
+                dismount_helper::can_dismount_to(&world, &bounds)
+            })
+            .unwrap_or(self.before)
     }
 }
 
