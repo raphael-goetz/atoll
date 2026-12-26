@@ -1,8 +1,16 @@
 mod garden;
+mod registry;
+mod walk;
 
-use super::{AIR, Build, Platform, generate};
-use crate::{MapStore, ValidationProfile};
 use atoll_store::{Storage as _, Store};
+use std::collections::{BTreeSet, HashSet};
+
+use super::{AIR, Build, MIN, Platform, Point, SIDE, generate};
+use crate::{MapStore, Position, ValidationProfile};
+
+fn position(p: &Position) -> Point {
+    p.xyz.map(|n| n.floor() as i32)
+}
 
 // Reconstruct the consumer's volume, including omissions in run encoding.
 fn volume(seed: u64, map: &Platform) -> Build {
@@ -12,6 +20,159 @@ fn volume(seed: u64, map: &Platform) -> Build {
         b.fill(c.min, c.max, c.block);
     }
     b
+}
+
+fn coordinates(i: usize) -> Point {
+    [
+        MIN[0] + (i % SIDE) as i32,
+        MIN[1] + (i / (SIDE * SIDE)) as i32,
+        MIN[2] + (i / SIDE % SIDE) as i32,
+    ]
+}
+
+// Check face connectivity to the stone bed, including the upper branches,
+// roof trim and suspended lights.
+fn supported(b: &Build) -> usize {
+    let mut seen = vec![false; b.grid.len()];
+    let mut stack = vec![0usize];
+    let mut count = 0;
+    while let Some(i) = stack.pop() {
+        if seen[i] || b.grid[i] == AIR {
+            continue;
+        }
+        seen[i] = true;
+        count += 1;
+        let mut visit = |j: usize| {
+            if !seen[j] {
+                stack.push(j);
+            }
+        };
+        let row = i / SIDE;
+        if !i.is_multiple_of(SIDE) {
+            visit(i - 1);
+        }
+        if i % SIDE != SIDE - 1 {
+            visit(i + 1);
+        }
+        if !row.is_multiple_of(SIDE) {
+            visit(i - SIDE);
+        }
+        if row % SIDE != SIDE - 1 {
+            visit(i + SIDE);
+        }
+        if i >= SIDE * SIDE {
+            visit(i - SIDE * SIDE);
+        }
+        if i + SIDE * SIDE < b.grid.len() {
+            visit(i + SIDE * SIDE);
+        }
+    }
+    if let Some((i, block)) = b
+        .grid
+        .iter()
+        .enumerate()
+        .find(|&(i, &block)| block != AIR && !seen[i])
+    {
+        panic!("seed {}: floating {block} at {:?}", b.seed, coordinates(i));
+    }
+    count
+}
+
+fn fixtures(b: &Build) {
+    let m = &b.metadata;
+    let count = |prefix: &str| m.markers.keys().filter(|id| id.starts_with(prefix)).count();
+    assert_eq!(count("ghost_"), 3);
+    assert_eq!(count("haunted_"), 12);
+    assert_eq!(count("risk_"), 2);
+    assert_eq!(count("hide_"), 16);
+    assert!(count("lock_") >= 16 && count("key_") >= 24);
+    assert_eq!(m.regions.len(), 2);
+    assert!(count("lobby_camera_") >= 4);
+    for kind in [
+        "candle_",
+        "lamp_",
+        "door_",
+        "sound_cellar_",
+        "sound_outside_",
+        "sound_upstairs_",
+    ] {
+        assert!(count(kind) > 0, "no {kind}");
+    }
+    let path = &m.paths["lobby_camera"];
+    assert_eq!(path.len(), count("lobby_camera_"));
+    for (i, p) in path.iter().enumerate() {
+        let [x, _, z] = position(p);
+        assert_eq!(
+            position(&m.markers[&format!("lobby_camera_{}", i + 1)].position),
+            [x, 64, z]
+        );
+    }
+    for pair in path.windows(2) {
+        let [from, to] = [&pair[0].xyz, &pair[1].xyz];
+        assert!(from[1] > to[1] && from[2] > to[2]);
+        for i in 0..=32 {
+            let t = f64::from(i) / 32.0;
+            let p = std::array::from_fn(|k| (from[k] + (to[k] - from[k]) * t).floor() as i32);
+            assert_eq!(b.get(p), AIR, "obstructed camera path at {p:?}");
+        }
+    }
+
+    let mut targets = HashSet::new();
+    let mut doors = HashSet::new();
+    for (id, o) in &m.objectives {
+        let [x, y, z] = position(&o.position);
+        let [u, v, w] = position(&m.markers[id].position);
+        let block = b.get([x, y, z]);
+        assert!(targets.insert([x, y, z]), "two fixtures at {x},{y},{z}");
+        match o.kind.as_str() {
+            "lock" => {
+                assert_eq!(y, v + 1);
+                assert_eq!((x - u).abs() + (z - w).abs(), 1);
+                assert_eq!(block, "minecraft:waxed_chiseled_copper");
+                assert_ne!(b.get([x, y - 1, z]), AIR);
+            }
+            "lamp" => assert_eq!(block, "minecraft:redstone_lamp[lit=false]"),
+            "candle" | "lantern" => {
+                assert!(block.contains(&o.kind), "wrong fixture at {id}");
+                assert_ne!(b.get([x, y - 1, z]), AIR, "missing pedestal for {id}");
+            }
+            "door" => {
+                assert!(block.contains("_door[") && block.contains("half=lower"));
+                let dx = i32::from(block.contains("facing=south"));
+                for side in 0..=1 {
+                    for dy in 0..=1 {
+                        let p = [x + dx * side, y + dy, z + (1 - dx) * side];
+                        let leaf = b.get(p);
+                        assert!(doors.insert(p));
+                        assert!(
+                            leaf.contains("open=true") && leaf.contains("_door["),
+                            "{id} at {p:?}"
+                        );
+                    }
+                }
+            }
+            _ => panic!("unexpected fixture {id}"),
+        }
+    }
+    for (i, &state) in b.grid.iter().enumerate() {
+        if state == AIR {
+            continue;
+        }
+        if state.contains("_door[") {
+            assert!(
+                doors.contains(&coordinates(i)),
+                "unmarked door at {:?}",
+                coordinates(i)
+            );
+        }
+        if state.contains("candle[") || state.contains("lantern[") || state.contains("lamp[") {
+            assert!(
+                targets.contains(&coordinates(i)),
+                "unmarked {state} at {:?}",
+                coordinates(i)
+            );
+        }
+    }
 }
 
 #[test]
@@ -64,5 +225,65 @@ fn the_same_seed_is_the_same_playable_revision() -> crate::Result<()> {
     let (starts, doc) = MapStore::restore_arena_metadata(id, objects, &dir.path().join("arena"))?;
     assert_eq!(doc, map.metadata);
     assert_eq!(starts.len(), 18);
+    Ok(())
+}
+
+#[test]
+fn two_hundred_estates_are_walkable_supported_and_small() -> crate::Result<()> {
+    let registry = registry::Registry::load();
+    let mut checked = HashSet::new();
+    let mut solid = HashSet::new();
+    let mut variants: [BTreeSet<_>; 5] = Default::default();
+    let dir = tempfile::tempdir()?;
+    let maps = MapStore::new(Store::open(dir.path())?);
+    let mut max_blocks = 0;
+    let mut max_bytes = 0;
+    for seed in 0..200 {
+        let map = generate(seed);
+        let b = volume(seed, &map);
+        let mut chunks = BTreeSet::new();
+        for c in &map.blocks {
+            if checked.insert(c.block) && registry.verify(c.block) {
+                solid.insert(c.block);
+            }
+            for x in c.min[0].div_euclid(16)..=c.max[0].div_euclid(16) {
+                chunks.insert([x, c.min[2].div_euclid(16)]);
+            }
+        }
+        assert_eq!(chunks.len(), 36);
+        for (id, m) in &b.metadata.markers {
+            let [x, y, z] = position(&m.position);
+            let floor = b.get([x, y - 1, z]);
+            assert!(solid.contains(floor), "seed {seed}: {id} stands on {floor}");
+        }
+        fixtures(&b);
+        garden::check(&b);
+        walk::check(&b);
+        max_blocks = max_blocks.max(supported(&b));
+        // Sample actual changed blocks, not just a differing seed field.
+        for (samples, (x, y, z)) in variants.iter_mut().zip([
+            (4..=34, 64, -37..=-22),
+            (-36..=-7, 64, -36..=-22),
+            (-21..=21, 66, 16..=16),
+            (-7..=-7, 64, 7..=13),
+            (11..=16, 70, 7..=7),
+        ]) {
+            let mut sample = Vec::new();
+            for u in x {
+                for v in z.clone() {
+                    sample.push(b.get([u, y, v]));
+                }
+            }
+            samples.insert(sample);
+        }
+        let id = maps.stage_platform(&map)?.id();
+        max_bytes = max_bytes.max(maps.release_size(id)?);
+    }
+    assert!(variants.iter().all(|distinct| distinct.len() > 1));
+    eprintln!(
+        "200 seeds, 36 built chunks, at most {max_blocks} blocks and {max_bytes} release bytes"
+    );
+    assert!(max_blocks < 80_000);
+    assert!(max_bytes < 512 * 1024);
     Ok(())
 }
