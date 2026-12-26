@@ -20,6 +20,18 @@ const DIM: &str = "minecraft:overworld";
 const FLOOR: [i32; 3] = [2, 63, 2];
 const CHEST: [i32; 3] = [7, 64, 2];
 
+/// A region file with one uncompressed chunk at 0, 0.
+fn region(nbt: &[u8]) -> Vec<u8> {
+    let mut region = vec![0; 8192];
+    region[..4].copy_from_slice(&[0, 0, 2, 1]);
+    region.extend((nbt.len() as u32 + 1).to_be_bytes());
+    region.push(3);
+    region.extend(nbt);
+    assert!(region.len() <= 12288);
+    region.resize(12288, 0);
+    region
+}
+
 fn import(store: &Store, maps: &MapStore) -> Result<Prepared> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -65,16 +77,9 @@ fn import(store: &Store, maps: &MapStore) -> Result<Prepared> {
     terrain.extend(b"\x08\0\x04Name\0\x13minecraft:glowstone\0\0\0\0");
     let tags = b"\x03\0\x0bDataVersion\0\0\x14\x15\x03\0\x04xPos\0\0\0\0\x03\0\x04zPos\0\0\0\0\x03\0\x04yPos\xff\xff\xff\xfc\x01\0\x09isLightOn\x01";
     terrain.splice(3..3, tags.iter().copied());
-    let mut region = vec![0; 8192];
-    region[..4].copy_from_slice(&[0, 0, 2, 1]);
-    region.extend((terrain.len() as u32 + 1).to_be_bytes());
-    region.push(3);
-    region.extend(terrain);
-    assert!(region.len() <= 12288);
-    region.resize(12288, 0);
     let regions = root.join("dimensions/minecraft/overworld/region");
     fs::create_dir_all(&regions)?;
-    fs::write(regions.join("r.0.0.mca"), region)?;
+    fs::write(regions.join("r.0.0.mca"), region(&terrain))?;
     let base = maps.stage_directory(root)?;
     Ok(maps.stage_metadata(base.id(), &metadata)?)
 }
@@ -243,6 +248,91 @@ async fn an_imported_arena_keeps_its_edits_through_review_and_match_start() -> R
     assert_eq!(server.match_block(slot, CHEST).await?, state);
     server.shutdown().await?;
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn entities_and_biomes_of_an_import_survive_a_save() -> Result {
+    let stage = Stage::new().await?;
+    let store = stage.fixture.store.clone();
+    let maps = MapStore::new(store.clone());
+    let mut metadata = MapMetadata::default();
+    fixture::starts(&mut metadata);
+    let platform = maps.stage_platform(&Platform {
+        blocks: vec![Cuboid {
+            min: FLOOR,
+            max: FLOOR,
+            block: "minecraft:stone",
+        }],
+        spawn: [2, 64, 2],
+        metadata: metadata.clone(),
+    })?;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for name in ["level.dat", "data/minecraft/world_gen_settings.dat"] {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().ok_or("no folder")?)?;
+        let blob = maps.manifest(platform.id())?.files[name];
+        fs::write(file, store.blobs().get(blob)?)?;
+    }
+    let mut terrain =
+        b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\x03\0\x04xPos\0\0\0\0\x03\0\x04zPos\0\0\0\0"
+            .to_vec();
+    terrain.extend(b"\x03\0\x04yPos\xff\xff\xff\xfc\x08\0\x06Status\0\x0eminecraft:full");
+    terrain.extend(b"\x09\0\x08sections\x0a\0\0\0\x01\x01\0\x01Y\x03");
+    terrain.extend(b"\x0a\0\x0cblock_states\x09\0\x07palette\x0a\0\0\0\x01");
+    terrain.extend(b"\x08\0\x04Name\0\x0fminecraft:stone\0\0");
+    terrain.extend(b"\x0a\0\x06biomes\x09\0\x07palette\x08\0\0\0\x01\0\x10minecraft:desert\0");
+    // The section and the root.
+    terrain.extend([0, 0]);
+    let mut entities =
+        b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\x0b\0\x08Position\0\0\0\x02\0\0\0\0\0\0\0\0"
+            .to_vec();
+    entities.extend(b"\x09\0\x08Entities\x0a\0\0\0\x01\x08\0\x02id\0\x17minecraft:block_display");
+    entities.extend(b"\x09\0\x03Pos\x06\0\0\0\x03");
+    for value in [8.5_f64, 65.0, 8.5] {
+        entities.extend(value.to_be_bytes());
+    }
+    entities.extend(b"\x09\0\x08Rotation\x05\0\0\0\x02\0\0\0\0\0\0\0\0");
+    entities.extend(b"\x0b\0\x04UUID\0\0\0\x04\0\0\0\x01\0\0\0\x02\0\0\0\x03\0\0\0\x04");
+    entities.extend(b"\x0a\0\x0bblock_state\x08\0\x04Name\0\x0fminecraft:stone\0");
+    // The entity and the root.
+    entities.extend([0, 0]);
+    for (channel, nbt) in [("region", terrain), ("entities", entities)] {
+        let folder = root.join("dimensions/minecraft/overworld").join(channel);
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join("r.0.0.mca"), region(&nbt))?;
+    }
+    let base = maps.stage_directory(root)?;
+    let base = maps.stage_metadata(base.id(), &metadata)?;
+    let map = store.write(|tx| Ok(maps.create(tx, "local", "Desert", None, &base)?.id))?;
+
+    let builder = stage.crowd.join("Creator", writer());
+    stage
+        .say(builder, "open Desert", "You are in Desert.")
+        .await?;
+    stage
+        .fill(builder, Selection::new(FLOOR, FLOOR), "gold_block")
+        .await?;
+    stage.say(builder, "save", "Saved.").await?;
+    let revision = maps.get("local", map)?.branches["main"];
+    assert_ne!(revision, base.id());
+    let terrain = maps
+        .chunk(revision, DIM, ChunkKind::Terrain, 0, 0)?
+        .into_data()?;
+    let biomes = terrain.sections[&3].biomes.as_ref().ok_or("no biomes")?;
+    for at in [0, 15] {
+        assert_eq!(biomes.get(at, at, at).unwrap(), "minecraft:desert");
+    }
+    let entities = maps
+        .chunk(revision, DIM, ChunkKind::Entities, 0, 0)?
+        .into_data()?;
+    let name = b"minecraft:block_display";
+    let displays = entities
+        .records()
+        .filter(|record| record.windows(name.len()).any(|part| part == name))
+        .count();
+    assert_eq!(displays, 1);
+    stage.close().await
 }
 
 /// Sky and block light per section, with what the arrays leave out.
