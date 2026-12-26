@@ -118,8 +118,8 @@ pub(super) fn bake(
     for ([x, y, z], field) in fields {
         if field.levels != 0 {
             let mut bytes = Box::new([0; 2048]);
-            for (byte, pair) in bytes.iter_mut().zip(field.cells.chunks_exact(2)) {
-                *byte = (pair[0] & 15) | (pair[1] << 4);
+            for (byte, &[low, high]) in bytes.iter_mut().zip(field.cells.as_chunks::<2>().0) {
+                *byte = (low & 15) | ((high & 15) << 4);
             }
             output.entry([x, z]).or_default().insert(y, bytes);
         }
