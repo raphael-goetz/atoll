@@ -129,6 +129,26 @@ async fn editorial_mappings_cannot_certify_a_world_release() {
 }
 
 #[tokio::test]
+async fn a_matching_selector_cannot_import_persistent_cache_rows() {
+    let site = Site::new();
+    let scan = site
+        .scan(
+            json!({"caches":[row("caches", 1, "temporary")]}),
+            json!([{"prefix":"caches.","schema":"news","version":1,"target":"hub:notice"}]),
+        )
+        .await;
+    let plan = site.preview(&scan);
+    let receipt = site.apply(&scan, &plan).unwrap().1;
+    assert_eq!(plan.decisions[0].action, Action::Exclude);
+    assert!(receipt.draft_id.is_none());
+    assert!(
+        !serde_json::to_string(&receipt)
+            .unwrap()
+            .contains(&key("caches", 1))
+    );
+}
+
+#[tokio::test]
 async fn retained_history_references_reconciliation_and_atomic_retry() {
     let site = Site::new();
     let mut input: Value = serde_json::from_str(include_str!("fixtures/versions.json")).unwrap();

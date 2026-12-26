@@ -140,6 +140,7 @@ pub(super) fn operational(namespace: &str) -> bool {
         matches!(
             s,
             "presence"
+                | "presences"
                 | "counter"
                 | "counters"
                 | "lock"
@@ -148,6 +149,7 @@ pub(super) fn operational(namespace: &str) -> bool {
                 | "sessions"
                 | "cache"
                 | "cached"
+                | "caches"
                 | "player"
                 | "players"
                 | "profile"
