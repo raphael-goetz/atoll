@@ -141,13 +141,15 @@ turned piece is a new `mob`.
 echo 'Player1 use-on 3 63 0' >> commands.txt    # slot, mob
 echo 'Player1 interact 1042' >> commands.txt    # seat, if the piece has one
 echo 'Player1 sneak on' >> commands.txt         # stands up: seat
+echo 'wait 1' >> commands.txt
 echo 'Player1 interact 1042' >> commands.txt    # turns it: mob_gone, mob
 echo 'Player1 sneak off' >> commands.txt
 echo 'Player1 attack 1044' >> commands.txt      # removes it: mob_gone, slot
 ```
 
 To turn a piece, the bot must sneak with an empty hand; select a free slot with
-`hotbar`. A refused click prints its reason as `system`.
+`hotbar`. The server takes uses of one piece within a quarter of a second for
+one press, which is what the `wait` is for. A refused click prints its reason as `system`.
 
 ## Check the floor
 
