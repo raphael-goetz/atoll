@@ -88,7 +88,9 @@ is marked as production, it refuses.
 
 A second deployment and a rollback start the new server beside the old one.
 On a local network give it a free port: `atoll up --game-ports 25600-25631`.
-Until the old server has stopped, the next one answers `Placement blocked`.
+`Placement blocked` means that there is no room yet. Lobbies follow a
+publication with a new server too, so repeat the command when the old servers
+have stopped.
 
 ## With your own code
 
