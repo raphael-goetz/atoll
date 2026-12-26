@@ -38,7 +38,7 @@ pub(super) fn sculpt() -> Model {
 fn cloak(m: &mut Model) {
     m.cloth("gown", FOLD, [0., 6., 0.8], [8., 13., 6.]);
     m.cloth("mantle", LINEN, [0., 15., 0.], [10., 6., 7.]);
-    m.cloth("cowl", FOLD, [0., 19., 0.], [10., 3., 7.6]);
+    m.cloth("cowl", FOLD, [0., 19., 0.], [10.18, 3., 7.6]);
     m.cloth("throat", LINING, [0., 20., -3.85], [5., 2., 0.5]);
     for (i, bottom) in [2., 0., 3.2, 1.3, 4., 2.8, 0.7, 3.6, 1.5]
         .into_iter()
@@ -80,7 +80,7 @@ fn cloak(m: &mut Model) {
             "capelet",
             if i == 0 { SEAM } else { LINEN },
             [f64::from(i), 21.3 - len, 4.35],
-            [1.03, len, 1.17],
+            [1., len, 1.17],
         )
         .hang(X, -22.5);
     }
@@ -125,7 +125,8 @@ fn cloak(m: &mut Model) {
 fn hood(m: &mut Model) {
     m.cloth("hood", LINEN, [0., 21.7, 1.6], [8., 7., 6.6]);
     m.cloth("absence", VOID, [0., 21.2, -2.55], [7.55, 7.96, 2.16]);
-    m.cloth("crown", LINEN, [0., 28.4, 0.], [7.55, 1.38, 8.5]);
+    // Keep the black lining inside the crown, even in profile.
+    m.cloth("crown", LINEN, [0., 28.4, 0.], [7.88, 1.38, 8.22]);
     m.cloth("crest", EDGE, [0., 29.67, 0.2], [4.4, 0.92, 7.45]);
     m.cloth("hood seam", SEAM, [0., 22.05, 4.92], [0.95, 6.45, 0.21]);
     for s in [-1., 1.] {
