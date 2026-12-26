@@ -99,6 +99,7 @@ async fn corrupted_staging_and_lost_capabilities_cannot_replace_the_live_snapsho
             data.clone(),
             capabilities.clone(),
             "en".into(),
+            None,
             runtimes.clone(),
         )
     };
