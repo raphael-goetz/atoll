@@ -61,6 +61,7 @@ slotmap.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 criterion = { workspace = true, features = ["html_reports", "async_tokio"] }
 
 [[bench]]
