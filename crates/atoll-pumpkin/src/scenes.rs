@@ -136,6 +136,15 @@ impl Catalog {
             // Older registries could contain arbitrary text. Preserve the cue
             // times for validation but never send a partial NBT component.
             for track in &mut scene.tracks {
+                if let Track::Particle { cues } = track {
+                    for cue in cues {
+                        if cue.value.count > atoll_content::MAX_SCENE_PARTICLES {
+                            tracing::warn!(scene = %id, tick = cue.tick, count = cue.value.count,
+                                "Clamped oversized scene particle burst");
+                            cue.value.count = atoll_content::MAX_SCENE_PARTICLES;
+                        }
+                    }
+                }
                 if let Track::Text { cues } = track {
                     for cue in cues {
                         if !Scene::title_fits(&cue.value)

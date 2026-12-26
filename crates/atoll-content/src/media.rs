@@ -269,7 +269,8 @@ impl Menu {
 
 const MAX_TRACKS: usize = 32;
 const MAX_CUES: usize = 4096;
-const MAX_PARTICLES: u32 = 1024;
+/// Largest particle burst allowed in a published scene.
+pub const MAX_SCENE_PARTICLES: u32 = 1024;
 
 /// A per-viewer timeline. Cues at the same tick run in track order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -461,7 +462,7 @@ pub struct ParticleCue {
     /// Scene-local coordinates in blocks.
     pub position: Vec3,
     /// Number of particles to emit in one burst.
-    #[schemars(range(min = 1, max = MAX_PARTICLES))]
+    #[schemars(range(min = 1, max = MAX_SCENE_PARTICLES))]
     pub count: u32,
 }
 
@@ -532,8 +533,8 @@ impl Scene {
                         cx.unsupported("/particle", "Choose a particle with default options such as minecraft:flame");
                     }
                     cx.position("/position", &burst.position);
-                    if !(1..=MAX_PARTICLES).contains(&burst.count) {
-                        cx.invalid("/count", format!("Particle count must be between 1 and {MAX_PARTICLES}"));
+                    if !(1..=MAX_SCENE_PARTICLES).contains(&burst.count) {
+                        cx.invalid("/count", format!("Particle count must be between 1 and {MAX_SCENE_PARTICLES}"));
                     }
                 }),
                 Track::Text { cues } => self.inspect_cues(cx, cues, |cx, _, text| {

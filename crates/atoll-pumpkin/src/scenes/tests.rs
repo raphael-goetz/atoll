@@ -375,6 +375,27 @@ async fn oversized_scene_text_is_skipped_before_any_title_packet() -> Result {
     Ok(())
 }
 
+#[test]
+fn legacy_scene_particle_counts_only_clamp_at_load() -> Result {
+    let id = ContentId::generate();
+    let data: Scene = serde_json::from_value(json!({
+        "duration_ticks": 40, "cancellation": "skippable",
+        "tracks": [{"kind":"particle","cues":[{"tick":0,"value":{
+            "position":[0,1,0],"particle":"minecraft:flame","count":1025
+        }}]}]
+    }))?;
+    assert_eq!(data.analyze().1[0].path, "/tracks/0/cues/0/value/count");
+    let catalog = Catalog::new(SceneContent {
+        scenes: [(id, ("port:old".parse()?, data))].into(),
+        ..Default::default()
+    })?;
+    let Track::Particle { cues } = &catalog.scenes[&id].tracks[0] else {
+        return Err("particle track missing".into());
+    };
+    assert_eq!(cues[0].value.count, 1024);
+    Ok(())
+}
+
 async fn next_hud(peer: &mut DuplexStream) -> Result<(atoll_wire::hud::HudPacket, Vec<u8>)> {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
