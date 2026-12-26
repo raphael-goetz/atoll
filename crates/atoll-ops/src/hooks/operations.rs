@@ -535,11 +535,17 @@ impl Mutation for Update {
         Ok(endpoint::hide(wire, input.url.as_deref()))
     }
 
-    fn related_grants(input: &Edit, tx: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
-        Ok(private_grant(
-            tx.get(DESTINATIONS, &input.id)?
-                .is_some_and(|row| row.value.view.allow_private),
-        ))
+    fn review_rules(
+        ctx: &Context,
+        input: &Edit,
+        tx: &impl ReadTransaction,
+    ) -> Result<crate::ReviewRules, ApiError> {
+        // A destination of another scope must look like an unknown one.
+        let row = destination(tx, &ctx.principal.scope, input.id)?;
+        Ok(crate::ReviewRules {
+            related_grants: private_grant(row.value.view.allow_private),
+            ..Default::default()
+        })
     }
 
     fn preview(
