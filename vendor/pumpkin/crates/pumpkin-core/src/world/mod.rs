@@ -43,6 +43,7 @@ mod neighbor_updater;
 pub mod patrol_spawner;
 #[cfg(feature = "natural-spawning")]
 pub mod phantom_spawner;
+pub mod player_policy;
 pub mod poi_scan;
 pub mod portal;
 pub mod raid;
@@ -426,6 +427,8 @@ pub struct World {
     pub entity_tracker: entity_tracker::EntityTracker,
     /// Optional host veto over individual cells, installed before players join.
     pub block_guard: std::sync::OnceLock<Arc<dyn BlockWriteGuard>>,
+    /// Optional host policy local to this world and its lifetime.
+    pub player_policy: std::sync::OnceLock<Arc<dyn player_policy::PlayerPolicy>>,
 }
 
 /// Host ownership of individual block cells. [`Self::permit`] runs under the
@@ -670,6 +673,7 @@ impl World {
             static_chunks: Default::default(),
             entity_tracker: entity_tracker::EntityTracker::new(),
             block_guard: std::sync::OnceLock::new(),
+            player_policy: std::sync::OnceLock::new(),
         }
     }
 

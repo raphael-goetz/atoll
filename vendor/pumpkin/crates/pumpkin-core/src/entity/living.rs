@@ -4873,6 +4873,12 @@ impl LivingEntity {
         {
             return false;
         }
+        if let Some(player) = caller.get_player()
+            && let Some(policy) = self.entity.world.load().player_policy.get()
+            && !policy.allow_damage(player, cause.or(source).and_then(EntityBase::get_player))
+        {
+            return false;
+        }
         let Some(mut amount) =
             self.fire_damage_events(amount, damage_type, position, source, cause)
         else {
@@ -5062,6 +5068,9 @@ impl LivingEntity {
 
         if self.health.load() <= 0.0 && !self.check_totem_death_protection(caller, &damage_type) {
             if let Some(player) = caller.get_player() {
+                if let Some(policy) = world.player_policy.get() {
+                    policy.died(player, cause.or(source).and_then(EntityBase::get_player));
+                }
                 player.set_health(0.0);
             } else {
                 self.set_health(0.0);
@@ -5158,8 +5167,20 @@ impl LivingEntity {
                 );
             }
 
+            let reserved = caller.get_player().is_some_and(|player| {
+                world.player_policy.get().is_some_and(|policy| {
+                    policy.hit(
+                        player,
+                        cause.or(source).and_then(EntityBase::get_player),
+                        dmg_to_health,
+                        new_health == 0.0,
+                    )
+                })
+            });
             if new_health > 0.0 {
                 self.set_health(new_health);
+            } else if reserved {
+                self.set_health(1.0);
             } else {
                 // Defer network sync of `0.0` until `check_totem_death_protection` runs, so a
                 // Totem rescue sends `1.0` directly without a spurious `0.0` death packet.
