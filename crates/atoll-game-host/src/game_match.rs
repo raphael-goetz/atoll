@@ -166,7 +166,7 @@ fn instantiate(
             .get_export_index(&mut *store, Some(&interface), "on-input")
             .ok_or_else(|| MatchError::Instantiate("events is missing on-input".into()))?;
         let input = raw
-            .get_typed_func(&mut *store, &index)
+            .get_typed_func(&mut *store, index)
             .map_err(|_| MatchError::Instantiate("events.on-input has the wrong type".into()))?;
         store.data_mut().input = Some(input);
     }
