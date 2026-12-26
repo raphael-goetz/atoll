@@ -4,7 +4,7 @@
 //! generation:
 //!
 //! ```text
-//! <repository>/atoll-backup.json        format and public recipient key
+//! <repository>/atoll-backup.json        identity and public recipient key
 //! <repository>/objects/ab/cdef…          sealed chunks, named by BLAKE3 of the ciphertext
 //! <repository>/generations/<id>.json     one manifest per generation
 //! ```
@@ -23,7 +23,8 @@
 //!
 //! Retention deletes a generation's manifest first and then only objects that
 //! no surviving manifest lists. A backup that fails, including one that hits
-//! the storage limit or a full disk, removes only objects it created itself.
+//! the storage limit or a full disk, removes only its own objects and keeps
+//! them if manifest publication may have succeeded.
 
 pub mod keys;
 mod repo;
@@ -65,6 +66,18 @@ pub enum BackupError {
     /// The repository was set up for a different recipient.
     #[error("the repository belongs to a different recovery key")]
     RecipientMismatch,
+    /// A mount no longer holds the repository selected by the operator.
+    #[error("the backup repository changed. Check its mount and identity")]
+    RepositoryMismatch,
+    /// Initializing here could take ownership of unrelated files.
+    #[error("choose an empty directory without links for the new backup repository")]
+    NotEmpty,
+    /// A concurrent restore is publishing to this target.
+    #[error("another restore is using the target directory")]
+    TargetBusy,
+    /// Deletion would leave no verified recovery point.
+    #[error("take a verified replacement backup before deleting the last usable generation")]
+    NoReplacement,
     /// The directory is not a backup repository.
     #[error("not an Atoll backup repository (atoll-backup.json is missing)")]
     NotARepository,
@@ -106,6 +119,9 @@ pub enum BackupError {
     /// Data in the source directory failed its own digest check.
     #[error("source data is damaged: {0}")]
     DamagedSource(String),
+    /// Plaintext must stay separate from the encrypted repository.
+    #[error("choose a restore target outside the backup repository")]
+    TargetInRepository,
     /// Restore needs an empty or absent target directory.
     #[error("the restore target must be an empty directory")]
     TargetNotEmpty,
