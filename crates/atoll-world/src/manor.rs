@@ -1,9 +1,19 @@
-//! Ghost House, an estate built from a seed. North is decreasing Z.
+//! Ghost House, a playable estate built from a seed. North is decreasing Z.
 //! [generate] returns a normal [Platform] for [crate::MapStore::stage_platform].
+//!
+//! Every marker is a place to stand. For fixtures, the objective with the
+//! same ID names the actual block. Exit regions and the ordered `lobby_camera`
+//! path are in the same gameplay document.
 
+mod floors;
 mod foundation;
+mod furniture;
 mod garden;
+mod lights;
+mod markers;
 mod shell;
+mod stairs;
+mod wear;
 
 #[cfg(test)]
 mod tests;
@@ -19,22 +29,29 @@ const MAX: Point = [39, 99, 39];
 const SIDE: usize = 80;
 const VOLUME: usize = SIDE * SIDE * (MAX[1] - MIN[1] + 1) as usize;
 
-/// Build the same estate for the same seed. No
+/// Build the same blocks, markers and spawn list for the same seed. No
 /// filesystem, registry, engine or resource pack is needed to draw the plan.
 pub fn generate(seed: u64) -> Platform {
     let mut b = Build::new(seed);
     foundation::build(&mut b);
     garden::build(&mut b);
     shell::build(&mut b);
+    floors::build(&mut b);
+    stairs::build(&mut b);
+    furniture::build(&mut b);
+    wear::age(&mut b);
+    lights::build(&mut b);
+    markers::place(&mut b);
     b.finish()
 }
 
-// Draw into one bounded volume. Later trades can cut through earlier work,
-// and neither erased blocks nor overlapping cuboids enter the map snapshot.
+// Draw into one bounded volume. Later stages can cut openings in
+// earlier walls. Only the final non-air runs enter the snapshot.
 struct Build {
     seed: u64,
     grid: Vec<State>,
     metadata: MapMetadata,
+    fixtures: std::collections::BTreeMap<State, usize>,
 }
 
 impl Build {
@@ -43,6 +60,7 @@ impl Build {
             seed,
             grid: vec![AIR; VOLUME],
             metadata: MapMetadata::default(),
+            fixtures: Default::default(),
         }
     }
 
