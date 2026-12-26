@@ -59,6 +59,43 @@ async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cleanup_refills_only_eliminated_players_after_restoring_their_maximum() -> Result {
+    let f = Fixture::new().await?;
+    let down = f.bot(4.)?;
+    let watcher = f.bot(5.)?;
+    let survivor = f.bot(6.)?;
+    f.apply(PlayerAction::Intercept { enabled: true });
+    for bot in [&down, &watcher, &survivor] {
+        bot.player.set_health(3.);
+    }
+    for bot in [&watcher, &survivor] {
+        f.apply(PlayerAction::Health {
+            player: bot.id(),
+            current: 4.,
+            maximum: 8.,
+        });
+    }
+    for bot in [&down, &watcher] {
+        assert!(bot.player.damage_generic(12.));
+        assert_eq!(bot.player.living_entity.health.load(), 1.);
+    }
+    f.apply(PlayerAction::Watch {
+        player: watcher.id(),
+        enabled: true,
+    });
+    f.game.clear(&f.world, None);
+    for bot in [&down, &watcher] {
+        assert_eq!(bot.player.living_entity.get_max_health(), 20.);
+        assert_eq!(bot.player.living_entity.health.load(), 20.);
+    }
+    assert_eq!(survivor.player.living_entity.health.load(), 3.);
+    down.player.set_health(7.);
+    f.game.clear(&f.world, None);
+    assert_eq!(down.player.living_entity.health.load(), 7.);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn round_end_between_detachment_and_departure_restores_the_original_body() -> Result {
     let f = Fixture::new().await?;
     let a = f.bot(4.)?;

@@ -61,6 +61,7 @@ impl Applied {
 pub(super) struct Condition {
     effects: BTreeMap<Status, Applied>,
     health: Option<(f32, f32)>,
+    refill: bool,
     movement: Option<bool>,
     held: bool,
 }
@@ -78,9 +79,16 @@ impl Condition {
 
     pub(super) fn down(&mut self, player: &Player) {
         self.save_health(player);
+        self.after_death();
         self.movement
             .get_or_insert_with(|| player.is_movement_locked());
         player.set_movement_locked(true);
+    }
+
+    pub(super) fn after_death(&mut self) {
+        // The pre-hit health belongs to the life that just ended. The
+        // original maximum still belongs to the player, including modifiers.
+        self.refill = true;
     }
 
     pub(super) fn release_down(&mut self, player: &Player) {
@@ -103,7 +111,11 @@ impl Condition {
         if let Some((health, base)) = self.health {
             player.set_max_health(base);
             if !player.living_entity.is_dead_or_dying() {
-                player.set_health(health);
+                player.set_health(if self.refill {
+                    player.living_entity.get_max_health()
+                } else {
+                    health
+                });
             }
         }
         if let Some(previous) = self.movement {

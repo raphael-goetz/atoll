@@ -501,6 +501,9 @@ impl PlayerPolicy for GamePlayers {
 
     fn died(&self, victim: &Player, attacker: Option<&Player>) {
         let mut state = self.state();
+        if let Some(actor) = state.get_mut(victim) {
+            actor.condition.after_death();
+        }
         if state.inputs.owner.is_none() || self.attached(victim).is_none() {
             return;
         }
