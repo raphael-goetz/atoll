@@ -19,6 +19,7 @@ use atoll_control::GameRecord;
 use atoll_game_host::{BuildError, GameHost, GameManifest, HostPolicy, MatchStatus};
 use atoll_ops::games::{
     Act, Check, Expect, Finding, GuestManifest, Moment, MomentKind, Part, Scenario, Step, Trial,
+    TrialItems,
 };
 use atoll_pumpkin::{
     CommandQueue, Distro, Engine, EngineConfig, MatchId, MatchTemplate, RunningEngine,
@@ -55,7 +56,32 @@ pub(super) enum Job {
     /// Start one match and stop it.
     Check { manifest: GuestManifest },
     /// Play the scenario.
-    Play(Box<Trial>),
+    Play(Box<Play>),
+}
+
+// The parent has already exported the world and component. Keep their blob
+// IDs out of the probe protocol so existing play jobs still deserialize.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Play {
+    manifest: GuestManifest,
+    scenario: Scenario,
+    seed: u64,
+    #[serde(default)]
+    dynamic_light: bool,
+    #[serde(default)]
+    items: Option<TrialItems>,
+}
+
+impl From<Trial> for Job {
+    fn from(trial: Trial) -> Self {
+        Self::Play(Box::new(Play {
+            manifest: trial.manifest,
+            scenario: trial.scenario,
+            seed: trial.seed,
+            dynamic_light: trial.dynamic_light,
+            items: trial.items,
+        }))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -275,7 +301,7 @@ fn same(first: &Round, again: &Round, what: &str) -> Result<(), Fault> {
     ))
 }
 
-async fn test(dir: &Path, trial: &Trial, component: &[u8]) -> anyhow::Result<Finding> {
+async fn test(dir: &Path, trial: &Play, component: &[u8]) -> anyhow::Result<Finding> {
     let (manifest, scenario, seed) = (&trial.manifest, &trial.scenario, trial.seed);
     let host = match block_in_place(|| activate(manifest, component)) {
         Ok(host) => host,
@@ -338,7 +364,7 @@ fn arena(dir: &Path) -> EngineConfig {
 /// `ticks`; otherwise only see whether it starts.
 async fn on_server(
     dir: &Path,
-    trial: &Trial,
+    trial: &Play,
     component: &[u8],
     ticks: Option<u64>,
 ) -> anyhow::Result<Served> {
