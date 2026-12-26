@@ -923,6 +923,59 @@ async fn local_recovery(
         .until(&mut agent, |items| items[0].phase == Phase::Stopped)
         .await?;
     assert_eq!(stopped[0].assignment.restarts, 2);
+
+    // Take another snapshot with a ready lobby and a preparation that
+    // has not yet started a monitor. Recovery must reverse their priority.
+    host.scale(1).await?;
+    let before = host
+        .until(&mut agent, |items| {
+            items.iter().any(|i| i.phase == Phase::Ready)
+        })
+        .await?;
+    let lobby = &before
+        .iter()
+        .find(|i| i.phase == Phase::Ready)
+        .ok_or("missing lobby")?
+        .assignment;
+    other.scale(1).await?;
+    let pending = other
+        .until(&mut agent, |items| {
+            items.iter().any(|i| i.phase == Phase::Preparing)
+        })
+        .await?;
+    let preparing = pending
+        .iter()
+        .find(|i| i.phase == Phase::Preparing)
+        .ok_or("missing preparation")?;
+    let launch = other.dir(preparing).join("launch.json");
+    agent.shutdown().await?;
+    drop(agent);
+    fs::write(&marker, "backup")?;
+    let mut agent = open()?;
+    host.until(&mut agent, |items| {
+        items.iter().any(|i| {
+            i.phase == Phase::Ready
+                && i.assignment.id == lobby.id
+                && i.assignment.generation > lobby.generation
+        })
+    })
+    .await?;
+    assert!(!launch.exists());
+    other
+        .until(&mut agent, |items| {
+            items.iter().any(|i| i.phase == Phase::Ready)
+        })
+        .await?;
+    assert!(launch.exists());
+    host.scale(0).await?;
+    other.scale(0).await?;
+    for group in [&host, &other] {
+        group
+            .until(&mut agent, |items| {
+                items.iter().all(|i| i.phase == Phase::Stopped)
+            })
+            .await?;
+    }
     agent.shutdown().await?;
     Ok(())
 }

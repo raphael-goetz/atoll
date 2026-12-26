@@ -192,6 +192,8 @@ pub struct Agent {
     last_ready: HashMap<(InstanceId, u64), (u32, Option<u64>)>,
     orphans: HashMap<(InstanceId, u64), Survivor>,
     local_forwarding: Option<PathBuf>,
+    /// Local assignments still waiting for their first successful recovery.
+    recovering: HashSet<InstanceId>,
     /// Downloads of lifetimes that have not started yet.
     transfers: HashMap<(InstanceId, u64), transfer::Running>,
     /// One transfer at a time fills the artifact cache.
@@ -279,6 +281,7 @@ impl Agent {
             live: live::Clock::default(),
             orphans: HashMap::new(),
             local_forwarding,
+            recovering: HashSet::new(),
             transfers: HashMap::new(),
             filling: Arc::default(),
             responses: Vec::new(),
@@ -410,6 +413,7 @@ impl Agent {
         let settled = self
             .processes
             .reconcile(&snapshot.assignments, &self.config)?;
+        self.track_recovery(&snapshot.assignments)?;
         // Publish this host's inventory before asking for any restart.
         // Lost-monitor receipts can outlive the one-time restore marker.
         if self.last_sample.is_none() || (self.processes.restored && self.heartbeat_due()) {
@@ -425,17 +429,19 @@ impl Agent {
         {
             changed |= self.stop(work).await?;
         }
-        // A restored host can fit all of its steady reservations but only
-        // one startup peak. Recover the lobby first, then ask for the next
-        // lost writer when the preceding start has settled. The durable
-        // monitor_lost receipt survives a second interruption of the node.
-        if self.local_forwarding.is_some() && self.processes.restored {
+        // An unstarted preparation from the backup must not get ahead of
+        // the lobby. Keep servicing live neighbours and every stop request.
+        let lobby_first = snapshot.assignments.iter().any(|work| {
+            work.manifest.distro == "lobby" && self.recovering.contains(&work.assignment.id)
+        });
+        if lobby_first {
             snapshot
                 .assignments
                 .sort_by_key(|work| work.manifest.distro != "lobby");
         }
         let mut starting = snapshot.assignments.iter().any(|work| {
             work.assignment.intent == Intent::Run
+                && (!lobby_first || work.manifest.distro == "lobby")
                 && matches!(
                     work.phase,
                     Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting
@@ -446,6 +452,13 @@ impl Agent {
             .iter_mut()
             .filter(|w| w.assignment.intent == Intent::Run && !fenced.contains(&w.assignment.id))
         {
+            if lobby_first
+                && work.manifest.distro != "lobby"
+                && matches!(work.phase, Phase::Assigned | Phase::Preparing)
+                && self.processes.status(work)?.is_none()
+            {
+                continue;
+            }
             changed |= self.run_instance(work, &mut starting).await?;
         }
         self.processes.checkpoint(snapshot.generation)?;
@@ -575,6 +588,41 @@ impl Agent {
                 break;
             }
         }
+        Ok(())
+    }
+
+    fn track_recovery(&mut self, assignments: &[Work]) -> Result<(), Error> {
+        if self.local_forwarding.is_none()
+            || (!self.processes.restored
+                && self.last_sample.is_some()
+                && self.recovering.is_empty())
+        {
+            return Ok(());
+        }
+        let mut pending = HashSet::new();
+        for work in assignments
+            .iter()
+            .filter(|w| w.assignment.intent == Intent::Run)
+        {
+            let id = work.assignment.id;
+            let recovering = self.processes.restored || self.recovering.contains(&id);
+            if !recovering && self.last_sample.is_some() {
+                continue;
+            }
+            if (recovering
+                && matches!(
+                    work.phase,
+                    Phase::Assigned | Phase::Preparing | Phase::Starting
+                ))
+                || self
+                    .processes
+                    .status(work)?
+                    .is_some_and(|s| s.exit.as_deref() == Some(MONITOR_LOST))
+            {
+                pending.insert(id);
+            }
+        }
+        self.recovering = pending;
         Ok(())
     }
 
@@ -755,7 +803,7 @@ impl Agent {
                                 | MONITOR_LOST
                         ));
                 if retry
-                    && self.local_forwarding.is_some()
+                    && self.recovering.contains(&a.id)
                     && reason == MONITOR_LOST
                     && matches!(work.phase, Phase::Ready | Phase::Allocated)
                 {
