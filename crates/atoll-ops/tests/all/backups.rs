@@ -154,7 +154,7 @@ async fn admins_run_backups_and_only_owners_change_where_they_go() {
             tx.put(
                 ERASURES,
                 "job_fixture",
-                &json!({"subject": "00", "erased_at": at(7300), "expire_at": at(7300 + 3600)}),
+                &json!({"subject": atoll_store::BlobId::digest(b"fixture"), "erased_at": at(7300), "expire_at": at(7300 + 3600)}),
                 Some(0),
             )
             .map(drop)
@@ -280,7 +280,7 @@ fn erased(store: &Store, at: u64, deadline: u64) {
             tx.put(
                 ERASURES,
                 "job_fixture",
-                &json!({"subject": "00", "erased_at": instant(at), "expire_at": instant(deadline)}),
+                &json!({"subject": atoll_store::BlobId::digest(b"fixture"), "erased_at": instant(at), "expire_at": instant(deadline)}),
                 Some(0),
             )
             .map(drop)
