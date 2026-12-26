@@ -120,7 +120,6 @@ impl PrivacyRegistry {
         }
         if PLAYER_TABLES
             .iter()
-            .chain(&[observe::TABLE, STAFF_CODES.name])
             .chain(additional)
             .any(|table| !covered.contains(table))
         {
@@ -272,12 +271,25 @@ fn forgettable(observation: &Observation, cutoff: Timestamp) -> bool {
     observation.closed() && observation.since <= cutoff
 }
 
+// Staff codes can expire before a player has made an offer. Their only
+// lookup key is the account, so a walk of player subjects cannot reach them.
+fn expired_codes(tx: &impl ReadTransaction, now: Timestamp) -> Result<Vec<AccountId>, ApiError> {
+    let mut keys = Vec::new();
+    tx.visit(STAFF_CODES, |account, row| {
+        if row.value.expires_at <= now {
+            keys.push(account);
+        }
+        Ok(())
+    })?;
+    Ok(keys)
+}
+
 pub(crate) fn preview(
     tx: &impl ReadTransaction,
     cutoff: Timestamp,
     now: Timestamp,
 ) -> Result<usize, ApiError> {
-    Ok(expired(tx, cutoff, now)?.0)
+    Ok(expired(tx, cutoff, now)?.0 + expired_codes(tx, now)?.len())
 }
 
 pub(crate) fn retain(
@@ -290,10 +302,15 @@ pub(crate) fn retain(
     for subject in subjects {
         registry.retain(tx, subject, cutoff, now)?;
     }
-    Ok(count)
+    let codes = expired_codes(tx, now)?;
+    for account in &codes {
+        tx.delete(STAFF_CODES, account, None)?;
+    }
+    Ok(count + codes.len())
 }
 
 pub(crate) fn erase_account_challenges(tx: &mut WriteTx, id: AccountId) -> Result<(), ApiError> {
+    tx.delete(STAFF_CODES, &id, None)?;
     let mut matches = Vec::new();
     tx.visit(PENDING, |subject, row| {
         if super::links::refers_to(&row.value, id) {
@@ -476,7 +493,15 @@ fn links() -> PrivacySource {
             STAFF_CODES.name,
         ],
         discover: |tx, subject| {
-            Ok(tx.get(LINKS, &subject)?.is_some() || tx.get(LINKED_SESSIONS, &subject)?.is_some())
+            if tx.get(LINKS, &subject)?.is_some() || tx.get(LINKED_SESSIONS, &subject)?.is_some() {
+                return Ok(true);
+            }
+            let mut offered = false;
+            tx.visit(STAFF_CODES, |_, row| {
+                offered |= row.value.offer == Some(subject);
+                Ok(())
+            })?;
+            Ok(offered)
         },
         export: |tx, subject, _, now| {
             let grants = tx

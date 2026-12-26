@@ -100,7 +100,11 @@ struct PlayerRecord {
 macro_rules! player_tables {
     ($($id:ident: $key:ty => $value:ty = $name:literal;)+) => {
         $(const $id: Table<$key, $value> = Table::new(concat!("players.", $name), 1);)+
-        pub(crate) const PLAYER_TABLES: &[&str] = &[$($id.name),+];
+        pub(crate) const PLAYER_TABLES: &[&str] = &[
+            $($id.name,)+
+            console::STAFF_CODES.name,
+            atoll_moderation::observe::TABLE,
+        ];
     };
 }
 

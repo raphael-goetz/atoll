@@ -377,10 +377,10 @@ pub(super) struct StaffCode {
     network: NetworkId,
     verifier: [u8; 32],
     staff: StaffSession,
-    expires_at: Timestamp,
+    pub(super) expires_at: Timestamp,
     /// The character that typed the code. The code is used up from then on.
     #[serde(default)]
-    offer: Option<Subject>,
+    pub(super) offer: Option<Subject>,
 }
 
 fn verifier(code: &str) -> [u8; 32] {
@@ -1024,6 +1024,7 @@ mod tests {
 
     #[test]
     fn codes_and_offers_expire() {
+        use crate::players::privacy;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let auth = Authenticator::new(store.clone());
@@ -1062,6 +1063,15 @@ mod tests {
                 assert!(link(tx, subject, "abcdefghjklm", after(299))?.contains("Owner"));
                 assert!(confirm_link(tx, subject, after(300))?.starts_with("Nothing"));
                 assert!(tx.get(STAFF_LINKS, &account)?.is_none());
+                // Cleanup must work when neither side ever returns.
+                issue(tx)?;
+                assert_eq!(privacy::preview(tx, start, after(299))?, 0);
+                assert_eq!(privacy::preview(tx, start, after(300))?, 1);
+                assert_eq!(privacy::retain(tx, start, after(300))?, 1);
+                assert!(tx.get(STAFF_CODES, &account)?.is_none());
+                issue(tx)?;
+                privacy::erase_account_challenges(tx, account)?;
+                assert!(tx.get(STAFF_CODES, &account)?.is_none());
                 Ok(())
             })
             .unwrap();
