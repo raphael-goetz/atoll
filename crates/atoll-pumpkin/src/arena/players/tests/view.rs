@@ -364,3 +364,38 @@ async fn thrown_items_skip_hidden_players_and_a_hook_rechecks_before_pulling() -
     assert_ne!(body.velocity.load(), before);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mace_pushes_only_bystanders_the_attacker_can_hurt() -> Result {
+    use pumpkin_core::entity::EntityBase;
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::Inventory as _;
+
+    let f = Fixture::new().await?;
+    let attacker = f.bot(3.)?;
+    let victim = f.bot(5.)?;
+    let protected = f.bot(6.)?;
+    let other = f.bot(7.)?;
+    f.apply(PlayerAction::Side {
+        player: protected.id(),
+        team: 1,
+    });
+    f.apply(PlayerAction::Allow {
+        from: 0,
+        to: 1,
+        damage: false,
+    });
+    attacker
+        .player
+        .inventory
+        .set_stack(0, ItemStack::new(1, &Item::MACE));
+    attacker.player.last_attacked_ticks.store(100, Relaxed);
+    attacker.player.get_entity().on_ground.store(false, Relaxed);
+    attacker.player.get_entity().fall_distance.store(2.);
+    let before = protected.player.get_entity().velocity.load();
+    let target: Arc<dyn EntityBase> = victim.player.clone();
+    attacker.player.attack(&target);
+    assert!(other.player.get_entity().velocity.load().y > 0.);
+    assert_eq!(protected.player.get_entity().velocity.load(), before);
+    Ok(())
+}
