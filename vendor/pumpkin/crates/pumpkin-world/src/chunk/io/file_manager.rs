@@ -255,6 +255,14 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                     let mut staged = false;
                     for chunk in encoded {
                         match chunk {
+                            // The other chunks of the region are still written.
+                            Ok(Some((index, ..))) if state.file.is_damaged(index) => {
+                                error.get_or_insert(ChunkWritingError::IoError(
+                                    std::io::Error::other(
+                                        "the stored chunk is damaged and is not replaced",
+                                    ),
+                                ));
+                            }
                             Ok(Some((index, hash, chunk))) => {
                                 state.file.stage_chunk(index, chunk);
                                 entry.hashes[index].store(hash, Ordering::Relaxed);

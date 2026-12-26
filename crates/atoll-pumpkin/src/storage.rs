@@ -1032,6 +1032,23 @@ mod tests {
         Ok(())
     }
 
+    /// The entity region called `name` below a world folder.
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    fn region_file(world: &Path, name: &str) -> Option<PathBuf> {
+        let mut folders = vec![world.to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(&folder).ok()?.flatten() {
+                let path = entry.path();
+                if path.is_dir() && entry.file_name() != ".atoll" {
+                    folders.push(path);
+                } else if folder.ends_with("entities") && entry.file_name() == name {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
     /// The header still names a chunk that the shortened file does not hold.
     #[cfg(all(feature = "world-write", feature = "worldgen"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1051,6 +1068,18 @@ mod tests {
         owner.shutdown().await?;
         // Signature, position and table take 33 sectors of 256 bytes.
         let short = &whole[..33 * 256];
+
+        // The world still opens, and the other chunks of the region are saved.
+        let file = region_file(&temp.path().join("world"), &name).ok_or("no region file")?;
+        fs::write(&file, short)?;
+        let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
+        let world = Arc::clone(&owner.server.worlds.load()[0]);
+        let (id, near) = lay_down(&world, 2080.5);
+        owner.checkpoint().await?;
+        let folder = &world.level.level_folder.entities_folder;
+        assert_eq!(stored(folder, near)?, [id]);
+        assert!(stored(folder, pos).is_err());
+        owner.shutdown().await?;
 
         // A server that has not opened this region yet.
         let temp = tempfile::tempdir()?;
