@@ -115,11 +115,12 @@ registries and a player can always join. The proxy offers the pack of the
 release the instance runs. A release without such content is joinable
 without an offer.
 
-A restored release gets the Java pack it had. If an earlier release of the
-same environment has a build of the same pack entries with the same
-artifacts, that build is used again, byte for byte. A change to texts or to
-other entries outside the pack therefore builds no pack. A promoted release takes over the build of its
-source only while its own environment has no build. A new build extends the
+A restored release gets the build of the release it restores, byte for byte.
+Any other release takes the build of the one before it if neither the pack
+entries nor the recorded files changed, so a change to texts or to other
+entries outside the pack builds no pack. A release that records its files
+never takes the build of one that does not. A promoted release takes over the
+build of its source only while its own environment has no build. A new build extends the
 carrier table of the nearest ancestor that has one, so custom blocks keep
 their carriers when releases in between were never built.
 
