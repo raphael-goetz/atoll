@@ -119,6 +119,7 @@ pub struct Prepared<T> {
     /// Private revision preconditions for the registry digest.
     pub observed: Value,
     pub(crate) sample: Option<Box<crate::HealthSample>>,
+    pub(crate) partial: Option<Box<crate::health::PartialInventory>>,
     pub(crate) arena_activity: Option<InstanceId>,
     pub(crate) routing: Option<Box<crate::routing::PendingPublication>>,
     pub(crate) limits: Option<Box<crate::limits::PendingLimits>>,
@@ -138,6 +139,7 @@ impl<T> Prepared<T> {
             impact: self.impact,
             observed: self.observed,
             sample: self.sample,
+            partial: self.partial,
             arena_activity: self.arena_activity,
             routing: self.routing,
             limits: self.limits,
@@ -194,6 +196,9 @@ impl<T: Clone> Prepared<T> {
         }
         if let Some(instance) = self.arena_activity {
             crate::scaling::reset_idle(tx, network.id, instance)?;
+        }
+        if let Some(partial) = &self.partial {
+            partial.commit(tx)?;
         }
         if let Some(sample) = &self.sample {
             crate::scaling::record_idle(tx, sample, &s.desired)?;
@@ -311,6 +316,7 @@ impl Snapshot {
                 "networks": self.index_version,
             }),
             sample: None,
+            partial: None,
             arena_activity: None,
             routing: None,
             limits: None,

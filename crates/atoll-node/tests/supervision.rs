@@ -475,6 +475,33 @@ async fn acceptance() -> Result {
     );
     assert!(health.total_memory_bytes > 0 && health.logical_cpus > 0);
     assert_eq!(health.cached_digests.len(), 2);
+    check_inventory_budget(health)?;
+    // A partial inventory must never withdraw a sibling's health lease.
+    let node_client = client(token)?;
+    let batch = OperationId::generate();
+    let mut updated = health.clone();
+    updated.cpu_millis += 1;
+    for offset in [0, 1] {
+        let mut sample = updated.clone();
+        sample.instances = vec![sample.instances[offset].clone()];
+        let page = json!({"batch": batch, "offset": offset, "more": offset == 0, "sample": sample});
+        if offset == 0 {
+            let mut gap = page.clone();
+            gap["offset"] = json!(1);
+            assert!(node_client.plan("node.heartbeat", &gap).await.is_err());
+        }
+        change(&node_client, "node.heartbeat", page).await?;
+        let rows = host
+            .owner
+            .read::<Vec<HealthSample>>("node.health", &reference)
+            .await?
+            .output;
+        let latest = rows.last().ok_or("missing assembled health")?;
+        assert_eq!(
+            &latest.heartbeat,
+            if offset == 0 { health } else { &updated }
+        );
+    }
     fs::write(dir.join("crash"), [])?;
     let crashed = Instant::now();
     let restarted = host
@@ -681,6 +708,71 @@ async fn lost_monitor(host: &Host, agent: &mut Agent, running: &Instance) -> Res
             && t.reason == atoll_node::MONITOR_LOST
     }));
     assert!(atoll_node::orphans(&host.root)?.is_empty());
+    Ok(())
+}
+
+fn check_inventory_budget(health: &atoll_control::Heartbeat) -> Result {
+    use atoll_control::{ArenaReport, DevReport, HeartbeatRequest, MatchReport, MobTally};
+    use atoll_types::{CallRequest, ContentId, Mode, PlanId};
+    let mut large = health.clone();
+    let mut sample = large.instances.remove(0);
+    let runtime = sample.runtime.as_mut().ok_or("missing runtime")?;
+    runtime.dev = Some(DevReport::default());
+    runtime.mobs = Some(
+        (0..64)
+            .map(|_| (ContentId::generate(), MobTally::default()))
+            .collect(),
+    );
+    runtime.arena = Some(ArenaReport {
+        capacity: 32,
+        last_command: None,
+        matches: (1..=32)
+            .map(|id| MatchReport {
+                id,
+                map: "m".repeat(64),
+                revision: u32::MAX.into(),
+                state: "running".into(),
+                resets: u32::MAX.into(),
+                players: 100,
+            })
+            .collect(),
+    });
+    assert!(serde_json::to_vec(runtime)?.len() > 8192);
+    large.instances = (0..96)
+        .map(|_| {
+            sample.instance_id = atoll_types::InstanceId::generate();
+            sample.clone()
+        })
+        .collect();
+    let expected = large.instances.clone();
+    let mut received = 0;
+    let pages = large.requests()?;
+    assert!(pages.len() > 1);
+    for page in pages {
+        let call = CallRequest {
+            input: serde_json::to_value(&page)?,
+            mode: Mode::Apply,
+            plan_id: Some(PlanId::generate()),
+            idempotency_key: Some(OperationId::generate()),
+            cursor: None,
+        };
+        assert!(serde_json::to_vec(&call)?.len() < 256 * 1024);
+        let HeartbeatRequest::Page { offset, sample, .. } = page else {
+            return Err("expected a paged inventory".into());
+        };
+        assert_eq!(offset, received);
+        for entry in sample.instances {
+            assert_eq!(entry.instance_id, expected[received].instance_id);
+            assert!(
+                entry.ready
+                    && entry
+                        .runtime
+                        .is_some_and(|r| r.mobs.is_none() && r.arena.is_some())
+            );
+            received += 1;
+        }
+    }
+    assert_eq!(received, expected.len());
     Ok(())
 }
 

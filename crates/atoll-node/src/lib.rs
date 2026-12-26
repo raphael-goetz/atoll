@@ -599,7 +599,9 @@ impl Agent {
         let sample = self
             .inventory
             .collect(&self.config, &self.processes, snapshot)?;
-        let _: Timestamp = commit(&self.client, NODE_HEARTBEAT, &sample).await?;
+        for page in sample.clone().requests()? {
+            let _: Timestamp = commit(&self.client, NODE_HEARTBEAT, &page).await?;
+        }
         self.last_ready = sample
             .instances
             .iter()

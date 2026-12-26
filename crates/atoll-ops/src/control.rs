@@ -416,7 +416,7 @@ contracts! {
         crate::menu_live::Request<crate::menu_live::Open> => "menu.open", crate::instances::CONSOLE_GRANT, Write, "Queue opening a released menu page for an online player on a running instance. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
         crate::menu_live::Request<crate::menu_live::Close> => "menu.close", crate::instances::CONSOLE_GRANT, Write, "Queue closing the menu an online player has open. Refuses a player who is not on that instance. The answer means queued, not shown: instance.logs has a later rejection";
         domain::Report => NODE_REPORT, NODE_REPORT, Write, "Acknowledge one lifecycle transition for this node's assignment";
-        domain::Heartbeat => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
+        domain::HeartbeatRequest => NODE_HEARTBEAT, NODE_REPORT, Write, "Report health for this node and its current assignments";
         domain::ReportResults => NODE_RESULTS, NODE_REPORT, Write, "Store sealed game round records of this node's arena assignment once per key";
     }
 }
