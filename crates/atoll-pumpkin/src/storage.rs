@@ -1032,6 +1032,44 @@ mod tests {
         Ok(())
     }
 
+    /// The header still names a chunk that the shortened file does not hold.
+    #[cfg(all(feature = "world-write", feature = "worldgen"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_region_that_is_too_short_for_its_chunks_is_damaged() -> Result {
+        use pumpkin_world::chunk::{
+            format::pump::PumpFile,
+            io::{RegionFile, region_of},
+        };
+
+        let temp = tempfile::tempdir()?;
+        let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
+        let world = Arc::clone(&owner.server.worlds.load()[0]);
+        let (_, pos) = lay_down(&world, 2048.5);
+        let name = PumpFile::file_name(region_of(pos));
+        owner.checkpoint().await?;
+        let whole = fs::read(world.level.level_folder.entities_folder.join(&name))?;
+        owner.shutdown().await?;
+        // Signature, position and table take 33 sectors of 256 bytes.
+        let short = &whole[..33 * 256];
+
+        // A server that has not opened this region yet.
+        let temp = tempfile::tempdir()?;
+        let owner = Engine::start(config(temp.path().into(), StorageConfig::default())).await?;
+        let world = Arc::clone(&owner.server.worlds.load()[0]);
+        let file = world.level.level_folder.entities_folder.join(&name);
+        fs::write(&file, short)?;
+        lay_down(&world, 2048.5);
+        let result = owner.checkpoint().await;
+        assert!(
+            matches!(result, Err(EngineError::Checkpoint(_))),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(&file)?, short);
+        fs::remove_file(&file)?;
+        owner.shutdown().await?;
+        Ok(())
+    }
+
     #[cfg(all(feature = "world-write", feature = "worldgen"))]
     async fn check_entity_retry(unload: bool) -> Result {
         use pumpkin_core::entity::{Entity, decoration::display::ItemDisplayEntity};
