@@ -30,6 +30,7 @@ pub(super) fn builtins() -> Vec<Source> {
         // Winners are matched by name, so erase results before the profile.
         super::results::source(),
         super::world::source(),
+        super::console::source(),
         super::admission::source(),
         Source {
             name: "players",

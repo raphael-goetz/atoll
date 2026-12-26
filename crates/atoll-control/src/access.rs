@@ -2,6 +2,8 @@
 //! bounded and fenced by generation. Log and workspace reads are relayed to the
 //! owning node, located here under the caller's group boundary.
 
+pub mod console_privacy;
+
 use std::time::Duration;
 
 use atoll_store::{ReadTransaction, Store, Table, WriteTransaction, WriteTx};
@@ -42,6 +44,20 @@ pub struct Queued {
     pub command: String,
     /// Controller acceptance time.
     pub accepted_at: Timestamp,
+}
+
+impl Queued {
+    fn expired(&self, now: Timestamp) -> bool {
+        now.duration_since(self.accepted_at)
+            .is_some_and(|age| age >= CONSOLE_TTL)
+    }
+
+    fn deliverable(&self, cursor: &ConsoleCursor, now: Timestamp) -> bool {
+        self.generation == cursor.generation
+            && self.sequence > cursor.after
+            && !self.command.is_empty()
+            && !self.expired(now)
+    }
 }
 
 pub(crate) struct PendingCommand {
@@ -91,6 +107,11 @@ impl Change for ConsoleCommand {
             .get(CONSOLE, &key)?
             .map(|row| row.value)
             .unwrap_or_default();
+        for item in &mut queue {
+            if item.expired(now) {
+                item.command.clear();
+            }
+        }
         let recent = queue
             .iter()
             .filter(|q| {
@@ -211,13 +232,7 @@ impl ConsoleBacklog {
             out.extend(
                 queue
                     .into_iter()
-                    .filter(|q| {
-                        q.generation == cursor.generation
-                            && q.sequence > cursor.after
-                            && now
-                                .duration_since(q.accepted_at)
-                                .is_none_or(|age| age < CONSOLE_TTL)
-                    })
+                    .filter(|q| q.deliverable(cursor, now))
                     .map(|queued| ConsoleDelivery {
                         instance_id: cursor.instance_id,
                         queued,
