@@ -1094,6 +1094,13 @@ pub struct VerifiedRollout {
     comparison: Option<Result<reload::Comparison, ApiError>>,
 }
 
+impl VerifiedRollout {
+    /// The followed release that the group's servers are going to load.
+    pub fn followed_release(&self) -> Option<atoll_types::ReleaseId> {
+        self.comparison.as_ref().and(self.after.content_release)
+    }
+}
+
 impl BeginRollout {
     /// Verify the two immutable templates, content and Java builds in a reader.
     pub fn verify_inputs(

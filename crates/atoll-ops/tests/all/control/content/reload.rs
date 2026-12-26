@@ -592,6 +592,27 @@ async fn a_failed_pack_build_is_visible_before_any_server_gets_an_instruction() 
     );
     assert!(delivery[0]["rejected"].is_null());
     assert_pin(&host, &f, initial).await;
+
+    // Beginning by hand for the controller does not skip the build.
+    let mut template = f.template.clone();
+    template["manifest"]["content_release"] = json!(release.release);
+    let revision = host.operator().change("template.publish", template).await;
+    let mut request = f.group.clone();
+    request["expected_revision"] = json!(1);
+    request["revision"] = revision["revision"].clone();
+    request["following"] = json!("dev");
+    request["settings"] = json!({
+        "canary": 1, "batch": 1,
+        "limits": {"max_startup_seconds": 120, "max_tick_ns": 50_000_000,
+            "max_rss_bytes": 1_048_576, "min_tps_milli": 18_000}
+    });
+    let error = host
+        .operator()
+        .preview("group.rollout.begin", request)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.message.contains("pack.build"), "{}", error.message);
 }
 
 #[tokio::test]

@@ -60,6 +60,20 @@ impl BeginRollout {
             };
             Ok(same_blocks(&load(old)?, &load(new)?))
         })?;
+        // The controller builds the pack before it begins. Anybody else who
+        // begins for a following group must not skip that step.
+        if let Some(release) = inputs.followed_release()
+            && needs_pack(store, self.0.network_id, release)?
+            && !builds.iter().any(|(built, _)| *built == release)
+        {
+            let build = items(tx, self.0.network_id, release)?.ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::Conflict,
+                    "This release needs a resource pack and has no Java build. Run pack.build first, or let the group follow the environment by itself",
+                )
+            })?;
+            builds.push((release, build));
+        }
         Ok(Verified { inputs, builds })
     }
 }
