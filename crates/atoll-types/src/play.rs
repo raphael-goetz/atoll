@@ -233,6 +233,8 @@ pub enum MatchInput {
 /// Bounded, read-only access to the loaded blocks of one arena generation.
 /// Implementations never generate chunks, fetch data from disk or wait for a tick.
 pub trait WorldView: Send + Sync {
+    /// Whether this kit item has an entry in the vanilla item registry.
+    fn kit_item(&self, name: &str) -> bool;
     /// Resolve a vanilla name with optional block properties.
     fn state(&self, name: &str) -> Option<u16>;
     /// State and whether a player's body can occupy this block. Missing is solid.

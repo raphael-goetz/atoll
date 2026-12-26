@@ -23,6 +23,10 @@ const MAX_BLOCKS: usize = 65_536;
 struct Blocks(RwLock<BTreeMap<[i32; 3], u16>>);
 
 impl WorldView for Blocks {
+    fn kit_item(&self, name: &str) -> bool {
+        atoll_pumpkin::game_kit_item(name)
+    }
+
     fn state(&self, name: &str) -> Option<u16> {
         atoll_pumpkin::game_block_state(name)
     }

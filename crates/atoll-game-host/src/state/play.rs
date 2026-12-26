@@ -459,7 +459,16 @@ impl items::Host for MatchState {
         self.group(Capability::Items)?;
         let player = self.member(player)?;
         self.resource(&item, true)?;
-        valid(ticks <= 72_000)?;
+        valid(
+            ticks <= 72_000
+                && item.starts_with("minecraft:")
+                && self
+                    .data
+                    .play
+                    .view
+                    .as_ref()
+                    .is_none_or(|view| view.kit_item(&item)),
+        )?;
         let tick = self.data.tick;
         let active = self.data.play.cooldowns.entry(player).or_default();
         active.retain(|_, until| *until > tick);
@@ -801,6 +810,10 @@ mod tests {
     struct Hall;
 
     impl WorldView for Hall {
+        fn kit_item(&self, name: &str) -> bool {
+            name == "minecraft:stick"
+        }
+
         fn state(&self, name: &str) -> Option<u16> {
             (name == "minecraft:stone").then_some(1)
         }
@@ -808,6 +821,21 @@ mod tests {
             let wall = x == 3 && y == 65;
             (z >= 0).then_some((u16::from(wall), !wall))
         }
+    }
+
+    #[test]
+    fn an_unknown_cooldown_does_not_consume_a_slot_or_send_an_effect() {
+        let mut game = interactive();
+        game.data.play.view = Some(Arc::new(Hall));
+        for item in ["other:stick", "minecraft:unknown"] {
+            assert!(matches!(
+                items::Host::cooldown(&mut game, 1, item.into(), 5),
+                Err(InvalidArgument)
+            ));
+        }
+        assert!(game.data.play.cooldowns.is_empty());
+        assert!(game.data.effects.is_empty());
+        assert!(items::Host::cooldown(&mut game, 1, "minecraft:stick".into(), 5).is_ok());
     }
 
     #[test]
