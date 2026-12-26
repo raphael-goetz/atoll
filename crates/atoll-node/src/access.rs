@@ -268,9 +268,40 @@ fn io_code(error: &io::Error) -> ErrorCode {
     }
 }
 
+// The workspace grant cannot stand in for permission to inspect player data.
+// Hide the entries as well as their contents: some names are player UUIDs.
+fn private(part: &str) -> bool {
+    let name = part.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    name.starts_with(".tmp")
+        || matches!(
+            name.as_str(),
+            "players"
+                | "playerdata"
+                | "stats"
+                | "advancements"
+                | "atoll-furniture.json"
+                | ".atoll"
+                | ".atoll-privacy"
+                | "results"
+                | "refused"
+                | "console"
+                | "clicks"
+                | "live.json"
+                | "arena.json"
+                | "usercache.json"
+                | "ops.json"
+                | "whitelist.json"
+                | "banned-players.json"
+                | "banned-ips.json"
+        )
+}
+
 /// Resolve a workspace path without following links at any component.
 fn resolve(workspace: &Path, path: &str) -> Result<(PathBuf, fs::Metadata), ErrorCode> {
     let parts = workspace_path(path).map_err(|_| ErrorCode::Forbidden)?;
+    if parts.iter().any(|part| private(part)) {
+        return Err(ErrorCode::Forbidden);
+    }
     let root = workspace.canonicalize().map_err(|e| io_code(&e))?;
     let mut current = root.clone();
     let mut meta = fs::symlink_metadata(&current).map_err(|e| io_code(&e))?;
@@ -309,6 +340,9 @@ pub(crate) fn list(workspace: &Path, path: &str) -> Result<FileListing, ErrorCod
     let mut truncated = false;
     for entry in fs::read_dir(&dir).map_err(|e| io_code(&e))? {
         let entry = entry.map_err(|e| io_code(&e))?;
+        if private(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
         if entries.len() == MAX_LISTING {
             truncated = true;
             break;
@@ -362,6 +396,10 @@ pub(crate) fn read(workspace: &Path, path: &str) -> Result<FileContent, ErrorCod
     let (file, checked) = resolve(workspace, path)?;
     if !checked.is_file() {
         return Err(ErrorCode::InvalidInput);
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&checked) != 1 {
+        return Err(ErrorCode::Forbidden);
     }
     let handle = File::open(&file).map_err(|e| io_code(&e))?;
     let opened = handle.metadata().map_err(|e| io_code(&e))?;
@@ -504,6 +542,40 @@ mod tests {
             assert_eq!(list(&ws, "world/up"), Err(ErrorCode::Forbidden));
             let listing = list(&ws, "world").map_err(|_| io::Error::other("list"))?;
             assert_eq!(listing.entries[0].kind, FileKind::Link);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_cannot_list_or_download_player_files() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = dir.path();
+        for name in [
+            "world/players/data/save.dat",
+            "world/.atoll/checkpoints/copy/save.dat",
+            "world/atoll-furniture.json",
+            "world/.tmpUnpublished",
+            "data/usercache.json",
+            "results/round.json",
+            "refused/round.json",
+            "clicks/click.json",
+            "live.json",
+            "arena.json",
+            "console/1",
+            ".atoll-privacy/pending",
+        ] {
+            let path = ws.join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(&path, "private")?;
+            assert_eq!(read(ws, name), Err(ErrorCode::Forbidden));
+        }
+        assert_eq!(list(ws, "world/PLAYERS"), Err(ErrorCode::Forbidden));
+        assert!(list(ws, "world").is_ok_and(|listing| listing.entries.is_empty()));
+        assert!(list(ws, "data").is_ok_and(|listing| listing.entries.is_empty()));
+        #[cfg(unix)]
+        {
+            fs::hard_link(ws.join("data/usercache.json"), ws.join("also.txt"))?;
+            assert_eq!(read(ws, "also.txt"), Err(ErrorCode::Forbidden));
         }
         Ok(())
     }
