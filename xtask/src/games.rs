@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-const TEMPLATES: [&str; 3] = ["capture", "ring", "parkour"];
+const TEMPLATES: [&str; 4] = ["capture", "ring", "parkour", "ghost-house"];
 
 /// Compile the reference games of the SDK into `target/games`. Returns their
 /// digests for the release manifest.
@@ -35,8 +35,16 @@ pub(super) fn build(root: &Path) -> Result<Vec<Value>> {
     let mut built = Vec::new();
     for name in TEMPLATES {
         let file = format!("{name}.wasm");
-        let bytes = fs::read(target.join("wasm32-wasip2/release/examples").join(&file))
-            .with_context(|| format!("reading {file}"))?;
+        // Use the example name for distribution even when the cdylib
+        // artifact carries the Rust crate name.
+        let examples = target.join("wasm32-wasip2/release/examples");
+        let library = examples.join(file.replace('-', "_"));
+        let artifact = if library.is_file() {
+            library
+        } else {
+            examples.join(&file)
+        };
+        let bytes = fs::read(artifact).with_context(|| format!("reading {file}"))?;
         // An identical component keeps its file time, so a build that embeds
         // it does not compile the executable again.
         let path = out.join(&file);

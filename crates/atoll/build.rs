@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("cargo::rerun-if-changed={}", dir.display());
         let mut table = File::create(Path::new(&env::var("OUT_DIR")?).join("games.rs"))?;
         writeln!(table, "&[")?;
-        for name in ["capture", "ring", "parkour"] {
+        for name in ["capture", "ring", "parkour", "ghost-house"] {
             let path = dir.join(format!("{name}.wasm"));
             let bytes = std::fs::read(&path)
                 .map_err(|_| "Run `cargo xtask games` before building with embed-games")?;
