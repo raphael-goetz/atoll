@@ -31,7 +31,7 @@ fn list(out: &mut Vec<u8>, name: &str, kind: u8, length: i32) {
 }
 
 // Keep an unrelated entity ID, unknown fields, peer links and the full
-// passenger. A cleaned document has only the five modeled links removed.
+// passenger. A cleaned document has only the modeled links removed.
 fn entities(named: bool, x: i32, original: bool) -> Vec<u8> {
     let mut out = vec![10];
     if named {
@@ -69,6 +69,44 @@ fn entities(named: bool, x: i32, original: bool) -> Vec<u8> {
         out.push(0);
     }
     out.push(0);
+    list(&mut out, "Gossips", 10, len);
+    for id in if original { &[1_u128, 2][..] } else { &[2][..] } {
+        uuid(&mut out, "Target", *id);
+        key(&mut out, 8, "Type");
+        out.extend(7_u16.to_be_bytes());
+        out.extend(b"trading");
+        key(&mut out, 3, "Value");
+        out.extend(12_i32.to_be_bytes());
+        out.push(0);
+    }
+    key(&mut out, 10, "Brain");
+    key(&mut out, 10, "memories");
+    if original {
+        for memory in ["minecraft:liked_player", "minecraft:angry_at"] {
+            key(&mut out, 10, memory);
+            uuid(&mut out, "value", 1);
+            key(&mut out, 4, "ttl");
+            out.extend(600_i64.to_be_bytes());
+            out.push(0);
+        }
+    }
+    key(&mut out, 10, "custom:kept");
+    uuid(&mut out, "value", 1);
+    out.extend([0, 0, 0]);
+    key(&mut out, 10, "listener");
+    key(&mut out, 10, "event");
+    if original {
+        uuid(&mut out, "source", 1);
+    }
+    uuid(&mut out, "projectile_owner", 2);
+    out.push(0);
+    key(&mut out, 10, "selector");
+    key(&mut out, 10, "event");
+    if original {
+        uuid(&mut out, "projectile_owner", 1);
+    }
+    uuid(&mut out, "source", 2);
+    out.extend([0, 0, 0]);
     list(&mut out, "Passengers", 10, 1);
     if original {
         uuid(&mut out, "Thrower", 1);
@@ -142,7 +180,7 @@ fn managed_entity_links_are_selected_and_erased_without_replacing_entities() -> 
         assert!(found);
         assert_eq!(
             rows,
-            [json!({"entity_links":{"owned":1,"trusted":1,"interactions":1,"other":2}})]
+            [json!({"entity_links":{"owned":1,"trusted":1,"interactions":1,"other":7}})]
         );
         assert_eq!(fs::read(&path)?, before);
         assert!(player_files::clean(dir.path(), &[subject], now)?);

@@ -99,11 +99,47 @@ impl Links {
             }
         }
         self.trusted += remove_from_list(entity, "Trusted", who, edits)?;
+        self.other += remove_from_list(entity, "Gossips", who, edits)?;
         if let Some(Tag::Compound(anger)) = entity.get("anger") {
             self.other += remove_from_list(anger, "suspects", who, edits)?;
         }
+        if let Some(Tag::Compound(brain)) = entity.get("Brain")
+            && let Some(Tag::Compound(memories)) = brain.get("memories")
+        {
+            for name in ["minecraft:liked_player", "minecraft:angry_at"] {
+                if let Some(Tag::Compound(entry)) = memories.get(name)
+                    && entry.get("value").is_some_and(|tag| matches(who, tag))
+                {
+                    remove(memories, name, edits)?;
+                    self.other += 1;
+                }
+            }
+        }
+        if let Some(Tag::Compound(listener)) = entity.get("listener") {
+            self.event(listener, who, edits)?;
+            if let Some(Tag::Compound(candidate)) = listener.get("selector") {
+                self.event(candidate, who, edits)?;
+            }
+        }
         for passenger in entity.list("Passengers", 10)? {
             self.entity(passenger.compound("Passengers")?, who, edits)?;
+        }
+        Ok(())
+    }
+
+    fn event(
+        &mut self,
+        listener: &Compound<'_>,
+        who: Selector,
+        edits: &mut Vec<Edit>,
+    ) -> Result<()> {
+        if let Some(Tag::Compound(event)) = listener.get("event") {
+            for name in ["source", "projectile_owner"] {
+                if event.get(name).is_some_and(|tag| matches(who, tag)) {
+                    remove(event, name, edits)?;
+                    self.other += 1;
+                }
+            }
         }
         Ok(())
     }
@@ -160,10 +196,13 @@ fn remove_from_list(
     for entry in entries {
         let (end, selected) = match (name, entry) {
             ("Trusted", Tag::Ints(bytes)) => (at + 4 + bytes.len(), matches(who, entry)),
-            ("suspects", Tag::Compound(pair)) => (
-                pair.span.end,
-                pair.get("uuid").is_some_and(|tag| matches(who, tag)),
-            ),
+            ("suspects" | "Gossips", Tag::Compound(pair)) => {
+                let key = if name == "Gossips" { "Target" } else { "uuid" };
+                (
+                    pair.span.end,
+                    pair.get(key).is_some_and(|tag| matches(who, tag)),
+                )
+            }
             // An unrecognized element type belongs to a different schema.
             _ => return Ok(0),
         };
