@@ -6,6 +6,8 @@ mod icons;
 mod model;
 mod props;
 mod sheet;
+mod sound;
+mod spectrum;
 mod view;
 
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
@@ -90,8 +92,21 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<()> {
     let dir = root.join(LOOK);
     let files = match args {
         [] => pictures()?,
+        #[cfg(feature = "ghost-sounds")]
+        ["--sounds"] => {
+            let mut files = pictures()?;
+            for cue in sound::CUES {
+                let clip = cue.ogg().with_context(|| format!("encoding {}", cue.key))?;
+                files.insert(format!("sounds/{}.ogg", cue.key), clip);
+            }
+            files
+        }
+        #[cfg(not(feature = "ghost-sounds"))]
+        ["--sounds"] => {
+            bail!("use cargo run -p xtask --features ghost-sounds -- ghost-look --sounds")
+        }
         ["--sheet", folder] => return sheet::write(Path::new(folder)),
-        _ => bail!("usage: cargo xtask ghost-look [--sheet DIR]"),
+        _ => bail!("usage: cargo xtask ghost-look [--sounds | --sheet DIR]"),
     };
     let bytes = files.values().map(Vec::len).sum::<usize>();
     ensure!(bytes <= 2 * 1024 * 1024, "Ghost House assets exceed 2 MiB");

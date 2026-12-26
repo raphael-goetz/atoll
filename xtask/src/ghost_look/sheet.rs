@@ -58,5 +58,9 @@ pub(super) fn write(dir: &Path) -> Result<()> {
         icons.push(icon);
     }
     png("abilities", &grid(&icons, 5, 192))?;
+    for cue in super::sound::CUES {
+        let plot = super::spectrum::plot(&cue.samples());
+        png(&format!("sound-{}", cue.key), &plot)?;
+    }
     Ok(())
 }
