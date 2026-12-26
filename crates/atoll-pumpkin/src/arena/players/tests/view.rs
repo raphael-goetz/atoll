@@ -303,3 +303,64 @@ async fn only_named_viewers_see_an_outline_and_only_watchers_can_see_a_watcher()
     assert!(!f.game.glowing_to(&a.player, &b.player));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thrown_items_skip_hidden_players_and_a_hook_rechecks_before_pulling() -> Result {
+    use pumpkin_core::entity::{
+        Entity, EntityBase,
+        projectile::{
+            ender_pearl::EnderPearlEntity, fishing_bobber::FishingBobberEntity,
+            snowball::SnowballEntity,
+        },
+    };
+    use pumpkin_data::{entity::EntityType, item::Item};
+    let f = Fixture::new().await?;
+    let owner = f.bot(4.)?;
+    let target = f.bot(6.)?;
+    let shooter = owner.player.get_entity();
+    let body = target.player.get_entity();
+    let at = shooter.pos.load();
+    let ball = SnowballEntity::new_shot(
+        Entity::new(f.world.clone(), at, &EntityType::SNOWBALL),
+        shooter,
+    );
+    let pearl = EnderPearlEntity::new_shot(
+        Entity::new(f.world.clone(), at, &EntityType::ENDER_PEARL),
+        shooter,
+    );
+    let hook = FishingBobberEntity::new(
+        Entity::new(f.world.clone(), at, &EntityType::FISHING_BOBBER),
+        &owner.player,
+    );
+    let shots = [&ball.thrown.owner, &pearl.thrown.owner, &hook.owner];
+    let hide = |hidden| PlayerAction::Hide {
+        player: target.id(),
+        viewer: Some(owner.id()),
+        hidden,
+    };
+    for shot in shots {
+        assert!(shot.can_hit(&f.world, body));
+    }
+    hook.entity.set_pos(body.pos.load());
+    hook.hooked_entity_id.store(body.entity_id, Relaxed);
+    f.apply(hide(true));
+    for shot in shots {
+        assert!(!shot.can_hit(&f.world, body));
+    }
+    let rod = ItemStack::new(1, &Item::FISHING_ROD);
+    let before = body.velocity.load();
+    assert_eq!(hook.reel_in(&owner.player, &rod), 0);
+    f.apply(hide(false));
+    let permit = |damage| PlayerAction::Allow {
+        from: 0,
+        to: 0,
+        damage,
+    };
+    f.apply(permit(false));
+    assert_eq!(hook.reel_in(&owner.player, &rod), 0);
+    assert_eq!(body.velocity.load(), before);
+    f.apply(permit(true));
+    assert_eq!(hook.reel_in(&owner.player, &rod), 5);
+    assert_ne!(body.velocity.load(), before);
+    Ok(())
+}
