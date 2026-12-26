@@ -31,6 +31,7 @@ pub(crate) struct Play {
     callback_work: BTreeMap<Capability, u32>,
     tick_work: BTreeMap<Capability, u32>,
     recipients: usize,
+    last_lightning: Option<u64>,
     pub(crate) inputs: usize,
     pub(crate) deferred: std::collections::VecDeque<crate::MatchInput>,
     pub(crate) input_fuel: u64,
@@ -640,7 +641,19 @@ impl rules::Host for MatchState {
 
     fn lightning(&mut self, at: Vec3) -> Checked {
         self.group(Capability::Rules)?;
-        self.present(Cue::Lightning { at: point(at)? })
+        let at = point(at)?;
+        let tick = self.data.tick;
+        if self
+            .data
+            .play
+            .last_lightning
+            .is_some_and(|last| tick.saturating_sub(last) < 20)
+        {
+            return Err(HostError::LimitExceeded);
+        }
+        self.present(Cue::Lightning { at })?;
+        self.data.play.last_lightning = Some(tick);
+        Ok(())
     }
 }
 
@@ -988,6 +1001,31 @@ mod tests {
         game.data.tick += 1;
         game.begin_callback();
         assert!(tell(&mut game).is_ok() && place(&mut game).is_ok() && move_one(&mut game).is_ok());
+    }
+
+    #[test]
+    fn lightning_waits_twenty_ticks_even_across_rounds_and_callbacks() {
+        let flash = |game: &mut MatchState| rules::Host::lightning(game, vector([0., 64., 0.]));
+        let mut game = interactive();
+        assert!(flash(&mut game).is_ok());
+        game.begin_callback();
+        assert!(matches!(flash(&mut game), Err(LimitExceeded)));
+        game.data.release_round();
+        game.data.tick = 19;
+        game.begin_callback();
+        assert!(matches!(flash(&mut game), Err(LimitExceeded)));
+        assert!(flash(&mut interactive()).is_ok());
+        game.data.tick = 20;
+        game.begin_callback();
+        assert!(flash(&mut game).is_ok());
+        assert_eq!(
+            game.data
+                .effects
+                .iter()
+                .filter(|e| matches!(e, Effect::Present(Cue::Lightning { .. })))
+                .count(),
+            2
+        );
     }
 
     #[test]
