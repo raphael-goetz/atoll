@@ -569,6 +569,7 @@ name = "atoll-game-host"
 version = "0.0.0"
 dependencies = [
  "atoll-game-host",
+ "atoll-types",
  "blake3",
  "serde",
  "serde_json",
