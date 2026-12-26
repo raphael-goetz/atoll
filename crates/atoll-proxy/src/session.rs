@@ -37,6 +37,11 @@ use crate::{
     waiting::Waiting,
 };
 
+/// How long a player in the waiting room waits for a place in the queue while
+/// the authority does not answer. A client gives up after 30 seconds without a
+/// keep-alive, and the first one goes out with that place.
+const AUTHORITY_PATIENCE: Duration = Duration::from_secs(20);
+
 pub(super) struct Session<'a> {
     migrating: bool,
     profile: Profile,
@@ -929,18 +934,19 @@ impl Play<'_> {
         registration: &Registration,
         host: &str,
     ) -> Result<(), ProxyError> {
-        let mut waiting = match Waiting::new(
-            self.proxy,
-            self.id,
-            registration.member()?,
-            host,
-            pack_hold,
-        )
-        .await
-        {
-            Ok(waiting) => waiting,
-            Err(ProxyError::Full) => return self.disconnect("Queue full or locked").await,
-            Err(error) => return Err(error),
+        let member = registration.member()?;
+        let patience = Instant::now() + AUTHORITY_PATIENCE;
+        let mut waiting = loop {
+            match Waiting::new(self.proxy, self.id, member, host, pack_hold).await {
+                Ok(waiting) => break waiting,
+                Err(ProxyError::Full) => return self.disconnect("Queue full or locked").await,
+                // The player already stands in the waiting room. An authority
+                // that is away for a moment is no reason to end that.
+                Err(ProxyError::Backend) if Instant::now() < patience => {
+                    self.relay(sleep(PAUSE)).await?;
+                }
+                Err(error) => return Err(error),
+            }
         };
         waiting
             .tick(&mut self.client.link, self.client.state.locale())
