@@ -43,7 +43,11 @@ pub(super) fn render(
         .collect();
     engine.render_debug(
         |slot| {
-            let pinned = slot.and_then(|id| games?.match_build(id));
+            // A busy guest can temporarily hold the match lock. Never label
+            // its viewer with the new default while the old round drains.
+            let pinned = slot
+                .zip(games)
+                .map(|(id, games)| games.match_build(id).unwrap_or_else(|| "?".into()));
             action_bar(report, pinned.as_deref())
         },
         &regions,
@@ -96,6 +100,7 @@ mod tests {
         assert!(bar.contains("15 entities | 289 chunks | 180 MiB"));
         assert!(bar.ends_with("release Q69G5FAV | game abcdef01"));
         assert!(action_bar(&report, None).ends_with("game 01234567"));
+        assert!(action_bar(&report, Some("?")).ends_with("game ?"));
         assert!(action_bar(&RuntimeReport::default(), None).ends_with("release none | game none"));
         Ok(())
     }
