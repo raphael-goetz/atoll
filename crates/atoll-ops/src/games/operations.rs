@@ -1146,11 +1146,18 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
             instance: instance.assignment.id,
             phase: instance.phase,
             revision: instance.assignment.revision,
-            component: known
-                .builds
-                .iter()
-                .find(|build| build.revision == instance.assignment.revision)
-                .map(|build| build.component),
+            component: instance
+                .runtime
+                .as_ref()
+                .and_then(|runtime| runtime.dev.as_ref())
+                .and_then(|dev| dev.build.as_deref()?.parse().ok())
+                .or_else(|| {
+                    known
+                        .builds
+                        .iter()
+                        .find(|build| build.revision == instance.assignment.revision)
+                        .map(|build| build.component)
+                }),
         })
         .collect(),
         _ => Vec::new(),

@@ -1090,6 +1090,124 @@ async fn a_cancelled_test_ends_its_run() {
 }
 
 #[tokio::test]
+async fn a_reload_pins_only_the_reviewed_build_for_this_running_generation() {
+    use atoll_control::{DEV_CAPABILITY, DevReport, Manifest, RuntimePhase, RuntimeReport};
+
+    let f = Fixture::new().await;
+    let (node, credential) = f.servers(false).await;
+    let network = f.network();
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let deployed = f.change("game.deploy", json!({"key": "hill"})).await;
+    let mut host = f.agent();
+    host.ctx.principal = Principal::new("node", ["node.assignments", "node.report"]).authenticated(
+        PrincipalKind::Node,
+        credential,
+        TestHost,
+    );
+    host.ctx.principal.scope = f.ctx.principal.scope.clone();
+    let poll = json!({"network_id": network, "node_id": node});
+    let snapshot = host.read("node.assignments", poll.clone()).await;
+    let server = &snapshot["assignments"][0];
+    let manifest: Manifest = serde_json::from_value(server["manifest"].clone()).unwrap();
+    assert_eq!(manifest.distro, "dev");
+    let target = json!({
+        "network_id": network, "instance_id": server["id"], "generation": server["generation"],
+        "group_id": server["group_id"], "key": "hill",
+    });
+    for phase in ["preparing", "starting", "ready"] {
+        host.change(
+            "node.report",
+            json!({
+                "network_id": network, "node_id": node, "instance_id": server["id"],
+                "generation": server["generation"], "phase": phase, "reason": "observed",
+                "map": (phase == "ready").then_some(manifest.map),
+            }),
+        )
+        .await;
+    }
+
+    let bytes = b"component after a push";
+    let digest = BlobId::digest(bytes);
+    let upload = f.upload(bytes).await;
+    f.change(
+        "game.build.push",
+        json!({"key": "hill", "upload": upload, "digest": digest}),
+    )
+    .await;
+    let mut runtime = RuntimeReport {
+        phase: RuntimePhase::Ready,
+        capabilities: manifest.required_capabilities,
+        map: manifest.map,
+        connection_limit: manifest.capacity.players,
+        participant_limit: manifest.capacity.players,
+        connections: Some(0),
+        participants: Some(0),
+        dev: Some(DevReport {
+            build: Some(deployed["component"].as_str().unwrap().into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    runtime.capabilities.insert(DEV_CAPABILITY.into());
+    runtime.metrics.tick_count = 2;
+    host.change(
+        "node.heartbeat",
+        json!({
+            "network_id": network, "node_id": node, "generation": snapshot["generation"],
+            "architecture": "test", "labels": [], "logical_cpus": 4,
+            "total_memory_bytes": 2048, "available_memory_bytes": 1024, "cpu_millis": 200,
+            "cached_digests": [], "instances": [{
+                "instance_id": server["id"], "generation": server["generation"],
+                "live": true, "ready": true, "cpu_millis": 100, "rss_bytes": 512,
+                "attempts": 1, "limits_enforced": false, "runtime": runtime,
+            }]
+        }),
+    )
+    .await;
+
+    let fetch = json!({"network_id": network, "node_id": node, "instance_id": server["id"],
+        "generation": server["generation"], "digest": digest});
+    let denied = host
+        .call("node.artifact", Mode::DryRun, &fetch)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+    let mut ambiguous = target.clone();
+    ambiguous["revision"] = json!(1);
+    assert_eq!(
+        f.refused("game.reload", ambiguous).await.code,
+        ErrorCode::InvalidInput
+    );
+    let mut unknown = target.clone();
+    unknown["force"] = json!(true);
+    assert_eq!(
+        f.refused("game.reload", unknown).await.code,
+        ErrorCode::InvalidInput
+    );
+    let command = f.agent().confirmed(&f, "game.reload", target.clone()).await;
+    assert_eq!(command["action"]["reload"]["build"], json!(digest));
+    let work = host.read("node.assignments", poll).await;
+    assert_eq!(work["assignments"][0]["dev_command"], command);
+    assert_eq!(work["assignments"][0]["revision"], deployed["revision"]);
+    assert_eq!(
+        host.read("node.artifact", fetch.clone()).await,
+        STANDARD.encode(bytes)
+    );
+    let mut stale = fetch;
+    stale["generation"] = json!(0);
+    assert!(
+        host.call("node.artifact", Mode::DryRun, &stale)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        f.refused("game.reload", target).await.code,
+        ErrorCode::Conflict
+    );
+}
+
+#[tokio::test]
 async fn a_development_server_keeps_its_results_apart() {
     let f = Fixture::new().await;
     f.servers(false).await;

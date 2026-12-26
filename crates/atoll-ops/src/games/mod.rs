@@ -7,6 +7,7 @@
 mod definition;
 mod deploy;
 mod operations;
+mod reload;
 mod scenario;
 mod template;
 mod trial;
@@ -275,6 +276,7 @@ pub(crate) fn cancelled(ctx: &Context, operation: &str, checkpoint: &serde_json:
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     operations::register(registry)?;
+    reload::register(registry)?;
     trial::register(registry)?;
     deploy::register(registry)
 }

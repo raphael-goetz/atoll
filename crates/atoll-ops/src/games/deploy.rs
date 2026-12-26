@@ -10,7 +10,7 @@ use atoll_kraken::{
     operations::{Change as _, Publish as PublishDraft, Submission},
 };
 use atoll_store::{BlobId, ReadTransaction, Storage, WriteTx};
-use atoll_types::{ApiError, ErrorCode, GroupId, ReleaseId, Timestamp};
+use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, TemplateId, Timestamp};
 use atoll_world::{MapSelector, MapSource, Roster};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -38,9 +38,9 @@ const ENVIRONMENT: &str = "dev";
 /// so it does not follow the number of seats.
 const CONNECTIONS: u32 = 24;
 
-/// Server configuration of an arena with one match on a local node.
+/// One disposable match on a local node. The node sets the distro from the
+/// manifest, preserving the arena profile of deployments made before dev.
 const CONFIG: &str = r#"[server]
-distro = "arena"
 april_fools = false
 view_distance = 4
 simulation_distance = 2
@@ -69,7 +69,7 @@ fn settings() -> RolloutSettings {
     }
 }
 
-fn now(
+pub(super) fn now(
     ctx: &Context,
     tx: &impl ReadTransaction,
     key: &str,
@@ -181,12 +181,9 @@ impl Mutation for Deploy {
         let pin = |bytes: &[u8]| -> Result<BlobId, ApiError> {
             Ok(store.blobs().put(bytes).map_err(atoll_store::Error::from)?)
         };
-        let guest = GuestManifest {
-            game: dev_name(&input.key),
-            ..now.guest.clone()
-        };
-        let guest = serde_json::to_vec(&guest)
-            .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode a game manifest"))?;
+        let guest = guest_bytes(&input.key, &now)?;
+        let legacy =
+            dev_group(ctx, tx, &known)?.is_some_and(|group| group.kind == GroupKind::Arena);
         let name = format!("game-{}", input.key);
         let template_id = match known.servers {
             Some(servers) => servers.template_id,
@@ -204,48 +201,34 @@ impl Mutation for Deploy {
             cpu_millis,
             memory_mib,
         };
-        let revision = PublishMapTemplate {
-            template: PublishTemplate {
-                network_id: network,
-                template_id,
-                manifest: Manifest {
-                    runtime_digest: now.candidate.runtime,
-                    protocol: atoll_control::JAVA_PROTOCOL,
-                    distro: "arena".into(),
-                    configuration: pin(CONFIG.as_bytes())?,
-                    content_release: None,
-                    game: Some(now.candidate.component),
-                    game_manifest: Some(pin(&guest)?),
-                    pack: None,
-                    map: None,
-                    world: WorldPolicy::ReadOnly,
-                    // `game` already asks for a runtime with a game host.
-                    required_capabilities: Default::default(),
-                    resources: ResourceProfile {
-                        steady: resources(500, 512),
-                        startup: resources(1_000, 1_024),
-                    },
-                    capacity: Capacity {
-                        players: CONNECTIONS,
-                        matches: 1,
-                        ..Capacity::default()
-                    },
+        let revision = publication(
+            network,
+            template_id,
+            Manifest {
+                runtime_digest: now.candidate.runtime,
+                protocol: atoll_control::JAVA_PROTOCOL,
+                distro: if legacy { "arena" } else { "dev" }.into(),
+                configuration: pin(CONFIG.as_bytes())?,
+                content_release: None,
+                game: Some(now.candidate.component),
+                game_manifest: Some(pin(&guest)?),
+                pack: None,
+                map: None,
+                world: WorldPolicy::ReadOnly,
+                // `game` already asks for a runtime with a game host.
+                required_capabilities: Default::default(),
+                resources: ResourceProfile {
+                    steady: resources(500, 512),
+                    startup: resources(1_000, 1_024),
+                },
+                capacity: Capacity {
+                    players: CONNECTIONS,
+                    matches: 1,
+                    ..Capacity::default()
                 },
             },
-            sources: vec![MapSource {
-                map: parse(&now.map.0)?,
-                selector: MapSelector::Release(parse(&now.map.1)?),
-            }],
-            roster: Roster {
-                players: now.players.max,
-                teams: now
-                    .teams
-                    .iter()
-                    .map(|(team, seats)| (team.clone(), seats.max))
-                    .collect(),
-                capabilities: Default::default(),
-            },
-        }
+            &now,
+        )?
         .preview(tx, &store, scope, time)?
         .commit(tx)?
         .template
@@ -261,7 +244,7 @@ impl Mutation for Deploy {
                     network_id: network,
                     name,
                     environment: ENVIRONMENT.into(),
-                    kind: GroupKind::Arena,
+                    kind: GroupKind::Dev,
                     template_id,
                     revision,
                     policy: Some(Policy::Fixed { replicas: 1 }),
@@ -289,6 +272,43 @@ impl Mutation for Deploy {
         save(tx, network, &input.key, known)?;
         Ok(build)
     }
+}
+
+pub(super) fn guest_bytes(key: &str, now: &Definition) -> Result<Vec<u8>, ApiError> {
+    let guest = GuestManifest {
+        game: dev_name(key),
+        ..now.guest.clone()
+    };
+    serde_json::to_vec(&guest)
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode a game manifest"))
+}
+
+pub(super) fn publication(
+    network_id: NetworkId,
+    template_id: TemplateId,
+    manifest: Manifest,
+    now: &Definition,
+) -> Result<PublishMapTemplate, ApiError> {
+    Ok(PublishMapTemplate {
+        template: PublishTemplate {
+            network_id,
+            template_id,
+            manifest,
+        },
+        sources: vec![MapSource {
+            map: parse(&now.map.0)?,
+            selector: MapSelector::Release(parse(&now.map.1)?),
+        }],
+        roster: Roster {
+            players: now.players.max,
+            teams: now
+                .teams
+                .iter()
+                .map(|(team, seats)| (team.clone(), seats.max))
+                .collect(),
+            capabilities: Default::default(),
+        },
+    })
 }
 
 fn parse<T: std::str::FromStr>(id: &str) -> Result<T, ApiError> {
