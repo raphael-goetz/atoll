@@ -160,3 +160,19 @@ async fn placements_and_statistics_must_belong_to_the_roster_that_started() {
         assert_eq!(error.code, ErrorCode::InvalidInput);
     }
 }
+
+#[tokio::test]
+async fn a_refused_start_names_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::with_kind(&dir, "arena", Some(b"component")).await;
+    let group = serde_json::from_value(room.f.group["group_id"].clone()).unwrap();
+    room.send_start().await;
+    assert!(room.seats.inspect_queues().unwrap().failures.is_empty());
+    room.refuse(3, Some("ready")).await;
+    room.advance();
+    let view = room.seats.inspect_queues().unwrap();
+    assert_eq!(view.matches[0].phase, MatchPhase::Closing);
+    let reason = view.matches[0].reason.clone().unwrap();
+    assert!(reason.contains("refused to start the round"), "{reason}");
+    assert_eq!(view.failures[&group].reason, reason);
+}

@@ -363,7 +363,6 @@ impl Round<'_> {
             match ack {
                 Some(ack) if ack.match_id == Some(match_id) => {
                     lease.game = None;
-                    book.failures.remove(&lease.view.group);
                 }
                 Some(_) => {
                     let reason = format!("The arena refused to run game build {build}");
@@ -429,9 +428,13 @@ impl Round<'_> {
                     if ack.match_id == lease.view.slot
                         && current.is_some_and(|m| m.state == "running")
                     {
+                        // Only now the arena has shown that it can play the game.
+                        book.failures.remove(&lease.view.group);
                         lease.view.phase = MatchPhase::Running;
                         lease.view.deadline = after(self.now, self.rules.round_seconds);
                     } else {
+                        let reason = "The arena refused to start the round".to_owned();
+                        self.unplayable(book, lease, reason);
                         self.abort(book, ledger, lease);
                     }
                 }

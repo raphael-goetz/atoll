@@ -202,6 +202,11 @@ impl Room {
             self.report(Some(2), Some("ready")).await;
             self.advance();
         }
+        self.claims().await
+    }
+
+    /// The seats of both players in a prepared match.
+    async fn claims(&self) -> Vec<atoll_routing::seats::Claim> {
         assert_eq!(self.seats.inspect().unwrap().held, 2);
         let instances: Vec<Instance> = serde_json::from_value(
             self.host
@@ -455,7 +460,7 @@ async fn a_refused_game_names_its_reason_until_the_arena_runs_it() {
     );
     assert_eq!(deferred(), preparation);
 
-    // An arena that runs the game clears it, and only then seats players.
+    // An arena that runs the game seats players. The start of the round clears the reason.
     room.report(Some(4), Some("ready")).await;
     room.advance();
     assert_eq!(room.command().await["action"]["game"]["match_id"], 7);
@@ -463,7 +468,23 @@ async fn a_refused_game_names_its_reason_until_the_arena_runs_it() {
     room.report(Some(5), Some("ready")).await;
     room.advance();
     assert_eq!(room.seats.inspect().unwrap().held, 2);
-    assert!(room.seats.inspect_queues().unwrap().failures.is_empty());
+    assert_eq!(
+        room.seats.inspect_queues().unwrap().failures[&group].reason,
+        reason
+    );
+    for claim in room.claims().await {
+        room.seats.redeem(&claim).unwrap();
+        room.seats.confirm(&claim, claim.member.epoch).unwrap();
+    }
+    room.advance();
+    let start = room.command().await;
+    assert_eq!(start["sequence"], 6);
+    assert_eq!(start["action"]["start"]["match_id"], 7);
+    room.report(Some(6), Some("running")).await;
+    room.advance();
+    let view = room.seats.inspect_queues().unwrap();
+    assert_eq!(view.matches[0].phase, MatchPhase::Running);
+    assert!(view.failures.is_empty());
 }
 
 #[tokio::test]
