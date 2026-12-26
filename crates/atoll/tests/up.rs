@@ -4533,6 +4533,38 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
     ensure!(back["revision"] == built["revision"], "{back}");
     serving(built["revision"].clone()).await?;
 
+    // An author pushes their own build from the command line. An empty custom
+    // section stands for the change, so that nothing has to be compiled here.
+    let project = home.path().join("mine");
+    let made = atoll()
+        .args(["--json", "game", "new", "--template", "capture"])
+        .arg(&project)
+        .output()
+        .await?;
+    ensure!(made.status.success(), "{made:?}");
+    let mut component = fs::read(&guests.capture)?;
+    component.extend(b"\0\x05\x04mine");
+    let release = project.join("target/wasm32-wasip2/release");
+    fs::create_dir_all(&release)?;
+    fs::write(release.join("game.wasm"), &component)?;
+    let pushed = cli(&["game", "push", "--key", "hill"])
+        .arg(&project)
+        .output()
+        .await?;
+    ensure!(pushed.status.success(), "{pushed:?}");
+    let hill = json!({"key": "hill"});
+    let game = staff.read::<Value>("game.get", &hill).await?.output;
+    ensure!(
+        game["pushed"] == true && game["component"] == blake3::hash(&component).to_string(),
+        "{game}"
+    );
+    ensure!(staff.plan("game.publish", &hill).await.is_err());
+    let report = game_report(&staff).await?;
+    ensure!(levels(&report) == [true; 5], "{report}");
+    ensure!(report["report"]["suite"] == "author", "{report}");
+    let mine = placed(&staff, "game.deploy", hill).await?;
+    serving(mine["revision"].clone()).await?;
+
     // This one starts, but nobody reaches the hill before the time limit.
     let hopeless = json!({"template": "capture", "key": "hill", "name": "Hill",
         "values": {"numbers": {"time_limit": 200}, "markers": {
