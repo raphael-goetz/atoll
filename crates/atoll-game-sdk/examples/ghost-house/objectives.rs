@@ -120,7 +120,8 @@ pub(super) fn progress(ctx: &Ctx, round: &mut Round, manor: &Manor) -> u16 {
                 s.life = Life::Escaped;
                 combat::stat(ctx, s.id, "escapes", 1);
                 combat::score(ctx, s.id, Score::Escapes, 1);
-                s.pending_body = !combat::watch(ctx, s.id);
+                // Record every escape now, then batch spectator changes.
+                s.pending_body = true;
                 changed |= 1 << i;
             }
             _ => {}

@@ -302,8 +302,8 @@ impl Game for House {
             self.gear.prepare(ctx);
             haunting.released = self.gear.released();
         }
-        combat::resume(ctx, r, &self.gear);
         if r.phase == Phase::End {
+            combat::resume(ctx, r, &self.gear);
             if !r.committed {
                 combat::settle(ctx, r);
             }
@@ -338,6 +338,7 @@ impl Game for House {
             );
         }
         let changed = objectives::progress(ctx, r, &self.manor);
+        combat::resume(ctx, r, &self.gear);
         if changed != 0 && r.phase == Phase::Hunt {
             // Confirm even simultaneous locks once, before the clock strikes.
             check(
@@ -358,8 +359,8 @@ impl Game for House {
             return;
         }
 
-        // Players leave in a batch. In the busiest case a score, watch,
-        // hide and private confirmation cost four effects per escape.
+        // All escapees get confirmation together, including those whose
+        // spectator change will reach the client on a following tick.
         if changed != 0 {
             for (i, s) in r.seats.iter_mut().enumerate() {
                 if changed & (1 << i) == 0 {

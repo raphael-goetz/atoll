@@ -86,11 +86,32 @@ fn awaiting_click(ctx: &Ctx, id: PlayerId) -> bool {
 // hit, in contrast, leaves one point of health and gets an immediate
 // answer. Retry a refused transition without counting another death.
 pub(super) fn resume(ctx: &Ctx, round: &mut Round, gear: &Gear) {
+    // A watch or a global hide costs eight packets per roster member.
+    // Six such changes leave a quarter of the 1,024-recipient budget
+    // for the clock and cues, even when sixteen people finish together.
+    let mut remaining = 6;
     for i in 0..round.seats.len() {
         let s = &mut round.seats[i];
         if !s.pending_body || s.until.is_some() || awaiting_click(ctx, s.id) {
             continue;
         }
+        if s.life == Life::Escaped {
+            if remaining == 0 {
+                break;
+            }
+            remaining -= 1;
+            // Spectators are already invisible to anyone still playing.
+            // Escaping keeps the current kit and needs no lost-soul reset.
+            match ctx.watch(s.id, true) {
+                Ok(()) => s.pending_body = false,
+                Err(error) => check(ctx, Err(error)),
+            }
+            continue;
+        }
+        if remaining < 2 {
+            break;
+        }
+        remaining -= 2;
         if s.life != Life::Alive || round.phase == Phase::End {
             if watch(ctx, s.id) {
                 s.pending_body = false;

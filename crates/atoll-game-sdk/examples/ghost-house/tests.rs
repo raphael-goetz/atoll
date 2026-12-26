@@ -1027,12 +1027,22 @@ fn a_full_house_stays_in_budget_through_the_lamp_wave_and_mass_escape() {
     let end = g.mock().take();
     assert!(end.len() + 15 <= 64);
     assert_eq!(state(&g).verdict, Some(Verdict::Out));
-    assert_eq!(
-        end.iter()
-            .filter(|a| matches!(a, Action::Watch(_, true)))
-            .count(),
-        15
-    );
+    let mut watched = std::collections::BTreeSet::new();
+    let mut batch = end;
+    for tick in 962..=964 {
+        let mut count = 0;
+        for action in batch {
+            if let Action::Watch(id, true) = action {
+                assert!(watched.insert(id));
+                count += 1;
+            }
+        }
+        assert!(count <= 6);
+        g.tick(tick);
+        batch = g.mock().take();
+    }
+    assert_eq!(watched.len(), 15);
+    assert!(!state(&g).seats.iter().any(|s| s.pending_body));
 }
 
 fn released_house() -> Game {
