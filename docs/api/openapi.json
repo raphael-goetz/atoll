@@ -75727,7 +75727,7 @@
                 "type": "integer"
               },
               "private_messages": {
-                "description": "Separately captured private messages.",
+                "description": "Separately captured private messages. Zero disables capture on all networks.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -75976,7 +75976,7 @@
                 "type": "integer"
               },
               "private_messages": {
-                "description": "Separately captured private messages.",
+                "description": "Separately captured private messages. Zero disables capture on all networks.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
