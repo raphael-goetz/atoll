@@ -473,7 +473,17 @@ async fn a_later_compatible_rollout_does_not_reopen_an_incompatible_world_format
     let alias = op.change("template.publish", f.template.clone()).await["revision"]
         .as_u64()
         .unwrap();
-    for target in [initial, alias] {
+    let mut resized = f.template.clone();
+    resized["manifest"]["resources"]["startup"]["memory_mib"] = json!(640);
+    let resized = op.change("template.publish", resized).await["revision"]
+        .as_u64()
+        .unwrap();
+    let mut requirements = f.template.clone();
+    requirements["manifest"]["required_capabilities"] = json!(["saving"]);
+    let checked = op.change("template.publish", requirements).await["revision"]
+        .as_u64()
+        .unwrap();
+    for target in [initial, alias, resized, checked] {
         let mut back = begin(&f.group, current, target, settings(1, 1));
         back["settings"]["migration"] = json!("reversible");
         let error = op.preview(BEGIN, back).await.unwrap_err();
