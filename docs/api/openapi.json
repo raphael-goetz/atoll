@@ -17819,6 +17819,11 @@
                 "type": "string"
               },
               {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "type": "string"
+              },
+              {
                 "const": "halted",
                 "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
                 "type": "string"
@@ -19198,6 +19203,11 @@
                 "type": "string"
               },
               {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "type": "string"
+              },
+              {
                 "const": "halted",
                 "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
                 "type": "string"
@@ -20373,6 +20383,11 @@
                 "type": "string"
               },
               {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "type": "string"
+              },
+              {
                 "const": "halted",
                 "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
                 "type": "string"
@@ -21505,6 +21520,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -22643,6 +22663,11 @@
                 "type": "string"
               },
               {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "type": "string"
+              },
+              {
                 "const": "halted",
                 "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
                 "type": "string"
@@ -23759,6 +23784,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -24996,6 +25026,11 @@
                 "type": "string"
               },
               {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "type": "string"
+              },
+              {
                 "const": "halted",
                 "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
                 "type": "string"
@@ -26001,6 +26036,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -27120,6 +27160,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -28368,6 +28413,11 @@
                 "type": "string"
               },
               {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
+                "type": "string"
+              },
+              {
                 "const": "halted",
                 "description": "A failed writer upgrade needs its checkpoint restored. Scaling stays\npaused until an operator confirms the restore with a rollback.",
                 "type": "string"
@@ -29484,6 +29534,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -30626,6 +30681,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -32521,6 +32581,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
@@ -35181,6 +35246,15 @@
                   }
                 ],
                 "description": "Last unsuccessful attempt to switch the running release."
+              },
+              "withdrawn": {
+                "description": "Rollback instruction processed on this generation's ordered server link.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -69173,6 +69247,15 @@
               "template_id": {
                 "$ref": "#/components/schemas/node.assignments.Output/$defs/TemplateId",
                 "description": "Template chosen at assignment time."
+              },
+              "withdrawal": {
+                "description": "Cancellation cursor to echo only after earlier live offers have settled.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -70494,6 +70577,15 @@
                   }
                 ],
                 "description": "Last unsuccessful attempt to switch the running release."
+              },
+              "withdrawn": {
+                "description": "Rollback instruction processed on this generation's ordered server link.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -71121,6 +71213,15 @@
                   }
                 ],
                 "description": "Last unsuccessful attempt to switch the running release."
+              },
+              "withdrawn": {
+                "description": "Rollback instruction processed on this generation's ordered server link.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -71650,6 +71751,15 @@
                 },
                 "type": "array"
               },
+              "deferred": {
+                "description": "Clicks to resend with their original timestamps after the next report.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
               "generation": {
                 "description": "Process lifetime the values are for.",
                 "format": "uint64",
@@ -71768,6 +71878,11 @@
               {
                 "const": "rolled_back",
                 "description": "The previous revision was restored.",
+                "type": "string"
+              },
+              {
+                "const": "restore_failed",
+                "description": "Restoration timed out. Unconfirmed generations must drain and exit\nbefore reconciliation can reuse their placement.",
                 "type": "string"
               },
               {
