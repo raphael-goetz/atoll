@@ -361,6 +361,12 @@ pub(super) fn settings(
     kits: &Settings,
     map: &MapMetadata,
 ) -> Result<(), Issue> {
+    if game.players.max < 2 && settings.get("house").is_some_and(|mode| mode == "0") {
+        return Err(Issue::new(
+            "/settings/house",
+            "allow a second player or let the house hunt",
+        ));
+    }
     for &(name, row) in tuning::ROWS {
         let keys = row.iter().map(|&(key, _, _)| key).collect::<Vec<_>>();
         // Editions made before solo play have no such declarations.

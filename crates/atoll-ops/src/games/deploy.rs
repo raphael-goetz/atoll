@@ -1,5 +1,6 @@
 //! From a tested build to a development server, to a release, and back.
 
+use atoll_control::queues::{GetQueueSettings, InspectQueues, QueueSettings, SetQueueSettings};
 use atoll_control::{
     BeginRollout, CanaryLimits, Capacity, Change as _, CreateGroup, CreateTemplate, Group,
     GroupKind, GroupRef, ListEnvironments, Manifest, Policy, PublishMapTemplate, PublishTemplate,
@@ -211,6 +212,71 @@ struct DeployInput {
 
 struct Deploy;
 
+struct FirstRoom {
+    current: QueueSettings,
+    room: Value,
+    production: bool,
+}
+
+// The group ID does not exist until apply. Describe the new room by name
+// in the plan, then bind it to the newly created ID in the same transaction.
+fn first_room(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    key: &str,
+    known: &Record,
+    now: &Definition,
+) -> Result<Option<FirstRoom>, ApiError> {
+    if known.servers.is_some() || known.template != super::Template::GhostHouse {
+        return Ok(None);
+    }
+    let network_id = kraken::network(ctx)?;
+    let scope = boundary(ctx)?;
+    let current = GetQueueSettings { network_id }.query(tx, scope)?;
+    let host = format!("game-{}.localhost", key.replace('_', "-"));
+    if current.policy.rooms.iter().any(|room| room.host == host) {
+        return Err(conflict(format!("A waiting room already uses {host}"))
+            .with_guidance("Change its host in queue settings or choose another game key."));
+    }
+    if current.policy.rooms.len() >= 128 {
+        return Err(conflict("There is no space for another waiting room"));
+    }
+    let live = InspectQueues { network_id }.query(tx, scope)?;
+    if !live.matches.is_empty() || !live.tickets.is_empty() {
+        return Err(conflict(
+            "Drain outstanding queue tickets before adding a waiting room",
+        ));
+    }
+    let production = ListEnvironments { network_id }
+        .query(tx, scope)?
+        .iter()
+        .any(|e| e.production);
+    let minimum = if now
+        .guest
+        .settings
+        .get("house")
+        .is_some_and(|mode| mode == "0")
+    {
+        now.players.min.max(2)
+    } else {
+        now.players.min
+    };
+    let room = json!({
+        "group": format!("game-{key}"), "host": host,
+        "minimum": minimum, "shorten_at": now.players.max, "capacity": now.players.max,
+        "countdown_seconds": 2, "short_seconds": 0,
+        "matchmaking": {
+            "revision": 1, "teams": 1, "team_size": now.players.max, "seed": known.seed,
+            "friendly_fire": true, "prepare_seconds": 90, "round_seconds": 1800,
+        }
+    });
+    Ok(Some(FirstRoom {
+        current,
+        room,
+        production,
+    }))
+}
+
 impl Operation for Deploy {
     type Input = DeployInput;
     type Output = Build;
@@ -268,6 +334,15 @@ impl Mutation for Deploy {
             ));
         }
         let group = dev_group(ctx, tx, &known)?;
+        let room = first_room(ctx, tx, &input.key, &known, &now)?;
+        let mut resources = vec![format!("game:{}", input.key)];
+        let mut approvals = consent(ctx);
+        if let Some(first) = &room {
+            resources.push(network.to_string());
+            if first.production {
+                approvals.push("ops.production".into());
+            }
+        }
         let mut warnings = Vec::new();
         if !now.resources.is_empty() && release.is_none() {
             warnings.push("This server will use vanilla items and sounds. Publish the game and its Java pack to use its artwork.".into());
@@ -288,14 +363,16 @@ impl Mutation for Deploy {
                 "known": hash(&known)?,
                 "candidate": now.digest,
                 "content_release": release,
+                "queue_revision": room.as_ref().map(|first| first.current.revision),
                 "revision": group.as_ref().map(|g| g.revision),
                 "rolling": group.as_ref().and_then(|g| g.rollout.as_ref()).is_some_and(|r| r.running()),
             }),
             impact: Impact {
-                resources: vec![format!("game:{}", input.key)],
+                resources,
                 changes: json!({
                     "game": input.key,
                     "group": format!("game-{}", input.key),
+                    "add_room": room.as_ref().map(|first| &first.room),
                     "environment": ENVIRONMENT,
                     "content_release": release,
                     "dynamic_light": now.dynamic_light,
@@ -308,7 +385,7 @@ impl Mutation for Deploy {
                     "world": now.candidate.world,
                 }),
                 affected_players: None,
-                approvals: consent(ctx),
+                approvals,
                 warnings,
                 recovery: vec!["game.rollback returns to the build before.".into()],
                 ..Impact::default()
@@ -328,6 +405,7 @@ impl Mutation for Deploy {
         let now = for_release(ctx, tx, &input.key, &known)?;
         let release = content(ctx, tx, &now)?;
         started(&known, &now)?;
+        let room = first_room(ctx, tx, &input.key, &known, &now)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
         let scope = boundary(ctx)?;
         let time = Timestamp::now();
@@ -414,6 +492,17 @@ impl Mutation for Deploy {
                 .id
             }
         };
+        if let Some(mut first) = room {
+            first.room["group"] = json!(group_id);
+            first.current.policy.rooms.push(self::input(first.room)?);
+            SetQueueSettings {
+                network_id: network,
+                expected_revision: first.current.revision,
+                policy: first.current.policy,
+            }
+            .preview(tx, &store, scope, time)?
+            .commit(tx)?;
+        }
         let build = Build {
             component: now.candidate.component,
             candidate: now.digest,

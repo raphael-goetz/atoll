@@ -201,11 +201,12 @@ impl Game for House {
             && let Some(id) = ctx.players().next()
         {
             if self.alone.is_none_or(|(waiting, _)| waiting != id) {
-                self.alone = Some((id, ctx.tick() + 5 * SECOND));
+                // The default room collects arrivals for two seconds first.
+                self.alone = Some((id, ctx.tick() + 3 * SECOND));
                 let line = if self.settings.house == 0 {
                     "Waiting for a second player to be the ghost."
                 } else {
-                    "Waiting up to 5 seconds for others. Then the house hunts."
+                    "Waiting up to 3 seconds for others. Then the house hunts."
                 };
                 check(ctx, ctx.send(id, line));
             }

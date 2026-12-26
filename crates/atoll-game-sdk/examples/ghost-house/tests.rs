@@ -1224,23 +1224,23 @@ fn death_keeps_completed_turns_but_removes_unreachable_ones() {
 }
 
 #[test]
-fn solo_starts_in_five_seconds_with_one_real_seat_and_three_turns() {
+fn solo_starts_within_five_seconds_with_one_real_seat_and_three_turns() {
     let mut g = Game::create(info(&[("turns", "0")])).unwrap();
     g.player_joined(Player {
         id: 1,
         name: "First".into(),
     });
     g.round_started(1);
-    g.tick(99);
+    g.tick(59);
     assert!(g.game().round.is_none());
     assert!(
         g.mock()
             .take()
             .iter()
-            .any(|a| matches!(a, Action::Message(Some(1), line) if line.contains("5 seconds")))
+            .any(|a| matches!(a, Action::Message(Some(1), line) if line.contains("3 seconds")))
     );
-    g.tick(100);
-    g.tick(101);
+    g.tick(60);
+    g.tick(61);
     let r = state(&g);
     assert_eq!(r.seats.len(), 1);
     assert!(r.hunter.is_some() && !r.seats[0].ghost);

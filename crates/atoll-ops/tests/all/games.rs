@@ -1824,3 +1824,41 @@ async fn a_production_environment_is_not_a_development_server() {
         .await;
     assert_eq!(draft["status"], "editing", "{draft}");
 }
+
+#[tokio::test]
+async fn the_first_manor_deployment_opens_one_room_and_preserves_operator_edits() {
+    let f = Fixture::new().await;
+    let node = f.servers(false).await;
+    let network = json!({"network_id": f.network()});
+    f.change(
+        "game.scaffold",
+        json!({
+            "template":"ghost-house", "key":"manor", "name":"Manor", "values":{"players":8}
+        }),
+    )
+    .await;
+    f.test("manor").await;
+    let game = json!({"key":"manor"});
+    let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
+    let first = &plan["changes"]["add_room"];
+    assert_eq!(first["host"], "game-manor.localhost");
+    assert_eq!(first["minimum"], 1);
+    assert_eq!(first["capacity"], 8);
+    assert_eq!(first["matchmaking"]["team_size"], 8);
+    assert_eq!(first["countdown_seconds"], 2);
+    let before = f.read("queue.settings.get", network.clone()).await;
+    assert_eq!(before["policy"]["rooms"], json!([]));
+    f.change("game.deploy", game.clone()).await;
+    let group = f.read("game.get", game.clone()).await;
+    let mut after = f.read("queue.settings.get", network.clone()).await;
+    assert_eq!(after["policy"]["rooms"][0]["group"], group["group_id"]);
+    assert_eq!(after["policy"]["rooms"][0]["minimum"], 1);
+    after["policy"]["rooms"][0]["host"] = json!("manor.example");
+    f.change("queue.settings.set", json!({
+        "network_id": f.network(), "expected_revision": after["revision"], "policy": after["policy"]
+    })).await;
+    f.stop(node, &group["group_id"]).await;
+    let edited = f.read("queue.settings.get", network.clone()).await;
+    f.change("game.deploy", game).await;
+    assert_eq!(f.read("queue.settings.get", network).await, edited);
+}
