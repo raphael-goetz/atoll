@@ -249,7 +249,8 @@ impl Manifest {
         self.pins().map(|(_, pin)| pin)
     }
 
-    pub(crate) fn check_profile(&self) -> Result<GroupKind, ApiError> {
+    /// Validate the fully resolved runtime profile without fetching artifacts.
+    pub fn check_profile(&self) -> Result<GroupKind, ApiError> {
         let distro = GroupKind::for_distro(&self.distro)?;
         if self.protocol != JAVA_PROTOCOL {
             return Err(ManifestError::ProtocolMismatch.at("manifest.protocol"));

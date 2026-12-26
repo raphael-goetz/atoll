@@ -183,6 +183,9 @@ impl Transfer {
     }
 
     async fn run(&self, work: &Work) -> Result<PathBuf, Failure> {
+        if work.manifest.check_profile().is_err() {
+            return Err(Failure::fixed("invalid_manifest"));
+        }
         if work.manifest.distro == "dev" {
             prepare_dev_roots(&self.directory).await.map_err(|error| {
                 if error.kind() == io::ErrorKind::PermissionDenied {
@@ -206,6 +209,9 @@ impl Transfer {
                     reason: "artifact_unavailable",
                     retry: transient(&e),
                 }
+            }
+            Error::Control(e) if e.code == ErrorCode::InvalidInput => {
+                Failure::fixed("invalid_manifest")
             }
             Error::Control(_) => Failure::Agent(error),
             _ => Failure::fixed("artifact_corrupt"),
