@@ -832,9 +832,9 @@ async fn a_player_whom_a_mode_refuses_waits_for_a_lobby() -> Result {
             matchmaking: None,
             host: "arena.example".into(),
             group: atoll_types::GroupId::generate(),
-            minimum: 2,
-            shorten_at: 2,
-            capacity: 2,
+            minimum: 1,
+            shorten_at: 1,
+            capacity: 1,
             countdown_seconds: 10,
             short_seconds: 5,
         }],
@@ -870,6 +870,22 @@ async fn a_player_whom_a_mode_refuses_waits_for_a_lobby() -> Result {
     let mut bot = Bot::connect(edge.addr, options).await?;
     bot.wait_for(placed, WAIT).await?;
     assert_eq!(authority.inspect_queues()?.queued, 1);
+    // One player fills the mode's queue, and the next one finds it full.
+    let to_mode = |name: &str| BotOptions {
+        host: Some("arena.example".into()),
+        ..BotOptions::named(name)
+    };
+    let mut first = Bot::connect(edge.addr, to_mode("First")).await?;
+    first
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for players")),
+            WAIT,
+        )
+        .await?;
+    let mut second = Bot::connect(edge.addr, to_mode("Second")).await?;
+    second.wait_for(placed, WAIT).await?;
+    first.disconnect().await?;
+    second.disconnect().await?;
     bot.disconnect().await?;
     Ok(())
 }

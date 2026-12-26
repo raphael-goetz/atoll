@@ -1118,13 +1118,20 @@ impl Play<'_> {
                     }
                     return Ok(());
                 }
-                Err(SeatError::Full) => return self.disconnect("Queue full or locked").await,
                 // The mode of this address does not take the player, for example
-                // because the authority still has them in a match whose server
-                // has just ended. A lobby may.
-                Err(SeatError::Ineligible) if !lobby => {
+                // because its queue is full or because the authority still has
+                // them in a match whose server has just ended. A lobby may.
+                Err(SeatError::Ineligible | SeatError::Full) if !lobby => {
                     tracing::warn!("A queue refused a player, who now waits for a lobby");
                     lobby = true;
+                }
+                Err(SeatError::Full) => {
+                    let reason = if self.german() {
+                        "Die Warteschlange ist voll oder geschlossen."
+                    } else {
+                        "Queue full or locked"
+                    };
+                    return self.disconnect(reason).await;
                 }
                 Err(SeatError::Ineligible) => {
                     let reason = if self.german() {
