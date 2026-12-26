@@ -55,15 +55,23 @@ rewards yet, on any server.
 
 Every step is an operation, so REST and MCP clients use the same names.
 
+A game belongs to one network, so each command names it with `--scope`.
+`atoll ops call network.list` shows the ID.
+
 ```sh
-atoll ops call game.template.list
-atoll ops call game.scaffold --review --input \
+atoll ops call game.template.list --scope '{"network":"<id>"}'
+atoll ops call game.scaffold --review --scope '{"network":"<id>"}' --input \
   '{"template":"capture","key":"hill","name":"Hill","values":{"numbers":{"target":5}}}'
-atoll ops call game.test --review --input '{"key":"hill"}'
-atoll ops call game.report --input '{"key":"hill"}'
-atoll ops call game.deploy --review --input '{"key":"hill"}'
-atoll ops call game.publish --review --input '{"key":"hill"}'
-atoll ops call game.rollback --review --input '{"key":"hill"}'
+atoll ops call game.test --review --input '{"key":"hill"}' \
+  --scope '{"network":"<id>"}'
+atoll ops call game.report --input '{"key":"hill"}' \
+  --scope '{"network":"<id>"}'
+atoll ops call game.deploy --review --input '{"key":"hill"}' \
+  --scope '{"network":"<id>"}'
+atoll ops call game.publish --review --input '{"key":"hill"}' \
+  --scope '{"network":"<id>"}'
+atoll ops call game.rollback --review --input '{"key":"hill"}' \
+  --scope '{"network":"<id>"}'
 ```
 
 Values you leave out are the template's own, also when you scaffold the same
@@ -105,7 +113,7 @@ atoll game new hill --template capture
 cd hill
 atoll game build .
 atoll game check .
-atoll game push . --key hill
+atoll game push . --key hill --scope '{"network":"<id>"}'
 ```
 
 - `new` writes the template's source to `src/lib.rs`, the SDK with its bindings
@@ -115,9 +123,9 @@ atoll game push . --key hill
 - `check` plays the suite on your machine, with the limits of `game.test`.
   `cargo test` does both. A broken objective or a timer that outlives its round
   fails it.
-- `push` uploads the component. The host checks its digest, size and interface,
-  starts it once and makes it the development build of the game `hill`, which
-  has to exist already. A component has at most 8 MiB. Test it again before
+- `push` uploads the component. The host checks its digest, size and interface
+  and starts it, once for the plan and again when you apply it. Then it is the
+  development build of the game `hill`, which has to exist already. A component has at most 8 MiB. Test it again before
   you publish.
 
 The suite is data: steps for the bots (`walk`, `hear`, `wait`), the expected
