@@ -77,6 +77,18 @@ fn content() -> Result<FurnitureContent> {
     })
 }
 
+fn config(dir: &Path) -> EngineConfig {
+    EngineConfig {
+        data_dir: dir.into(),
+        online_mode: false,
+        port: 0,
+        view_distance: 3,
+        simulation_distance: 2,
+        world: WorldKind::Flat,
+        ..Distro::Survival.settings()
+    }
+}
+
 struct Fixture {
     engine: RunningEngine,
     owner: Arc<SimulatedPlayer>,
@@ -92,16 +104,15 @@ impl Fixture {
         content: FurnitureContent,
         items: Option<Arc<ItemRegistry>>,
     ) -> Result<Self> {
-        let engine = Engine::start(EngineConfig {
-            data_dir: dir.into(),
-            online_mode: false,
-            port: 0,
-            view_distance: 3,
-            simulation_distance: 2,
-            world: WorldKind::Flat,
-            ..Distro::Survival.settings()
-        })
-        .await?;
+        Self::run(config(dir), content, items).await
+    }
+
+    async fn run(
+        config: EngineConfig,
+        content: FurnitureContent,
+        items: Option<Arc<ItemRegistry>>,
+    ) -> Result<Self> {
+        let engine = Engine::start(config).await?;
         if let Some(items) = items {
             engine.install_items(items, "en").await?;
         }
@@ -691,6 +702,91 @@ async fn staff_remove_pieces_without_a_click() -> Result {
 
 /// The protected spawn ends beside the piece. Its owner is no operator, so the
 /// turn would fill a cell in which they may not place a block.
+/// Whatever the owner cannot carry stays a piece. On the ground it would belong
+/// to anybody, and a stop would lose it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_piece_stays_while_its_owner_has_no_room_for_the_item() -> Result {
+    let dir = tempfile::tempdir()?;
+    let nether = EngineConfig {
+        nether: true,
+        ..config(dir.path())
+    };
+    let world = Fixture::run(nether, content()?, Some(items()?)).await?;
+    let engine = &world.engine;
+    let shared = runtime(engine)?;
+    give(engine, &world.owner, 1)?;
+    let piece = world.place().await??;
+    let fill = |player: &SimulatedPlayer, stack: ItemStack| -> Result {
+        let inventory = player.player().inventory();
+        let mut slots = inventory.main_inventory.write().map_err(|_| "inventory")?;
+        slots.fill(stack);
+        Ok(())
+    };
+    let clear = async || -> Result<FurnitureRemoval> {
+        Ok(engine
+            .remove_furniture(FurnitureTarget::Kind(id(2)?))
+            .ok_or("no furniture")?
+            .await?)
+    };
+    let kept = FurnitureRemoval {
+        kept: 1,
+        ..FurnitureRemoval::default()
+    };
+    let stands = async |player: &SimulatedPlayer| -> Result {
+        let pieces = engine.placed_furniture();
+        assert_eq!(
+            (pieces[0].id, &pieces[0].stage),
+            (piece, &FurnitureStage::Ready)
+        );
+        assert_eq!(engine.actors().list().len(), 1);
+        assert_eq!(world.solid().await?, [SPOT, EAST]);
+        assert_eq!(count(player), 0);
+        Ok(())
+    };
+    let dirt = ItemStack::new(64, &pumpkin_data::item::Item::DIRT);
+    fill(&world.owner, dirt.clone())?;
+    assert_eq!(clear().await?, kept);
+    stands(&world.owner).await?;
+
+    // The last slot is filled while the removal is under way.
+    let record = engine.placed_furniture().remove(0);
+    let (late, player) = (Arc::clone(&shared), Arc::clone(world.owner.player()));
+    let removal = tokio::task::spawn_blocking(move || {
+        let _changes = late.begin()?;
+        let (world, server) = late.place_of_change()?;
+        let stack = late.stack(&record);
+        late.give_back(&world, &server, &player, record, stack)
+    });
+    assert_eq!(removal.await?, Err(Refusal::Inventory));
+    stands(&world.owner).await?;
+
+    // An owner in another dimension gets the item there.
+    world.owner.disconnect().await?;
+    let worlds = engine.server.worlds.load_full();
+    let away = worlds
+        .iter()
+        .find(|world| world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER)
+        .ok_or("no nether")?;
+    let at = Vector3::new(0.5, 100., 0.5);
+    let owner = engine
+        .server
+        .spawn_simulated_player_with_persistence(away, "Owner", at, GameMode::Survival, true)
+        .await?;
+    fill(&owner, dirt)?;
+    assert_eq!(clear().await?, kept);
+    stands(&owner).await?;
+    fill(&owner, ItemStack::EMPTY.clone())?;
+    let returned = clear().await?;
+    assert_eq!(
+        (returned.removed, returned.returned, returned.kept),
+        (1, 1, 0)
+    );
+    assert_eq!(count(&owner), 1);
+    assert!(engine.placed_furniture().is_empty() && world.solid().await?.is_empty());
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_turn_into_the_protected_spawn_is_refused_to_the_owner() -> Result {
     let dir = tempfile::tempdir()?;
@@ -859,14 +955,7 @@ async fn an_unreadable_player_decides_nothing() -> Result {
     fs::write(&file, &intact[..intact.len() / 2])?;
     // Nobody joins, and the second start finds the change as the first did.
     for _ in 0..2 {
-        let engine = Engine::start(EngineConfig {
-            data_dir: left.path().into(),
-            online_mode: false,
-            port: 0,
-            world: WorldKind::Flat,
-            ..Distro::Survival.settings()
-        })
-        .await?;
+        let engine = Engine::start(config(left.path())).await?;
         engine.install_furniture(content()?, Arc::new(|_| {}))?;
         let stage = engine.placed_furniture().remove(0).stage;
         assert!(matches!(stage, FurnitureStage::Removing { .. }));
@@ -1277,7 +1366,7 @@ async fn every_refusal_says_what_was_wrong() -> Result {
     let player = Arc::clone(player);
     let taken = tokio::task::spawn_blocking(move || {
         let server = player.world().server.upgrade().ok_or(Refusal::Stopping)?;
-        FurnitureRuntime::pay(&server, &player, placed(id), || false)
+        FurnitureRuntime::pay(&server, &player, placed(id), Refusal::Hand, || false)
     });
     assert_eq!(taken.await?, Err(Refusal::Hand));
 

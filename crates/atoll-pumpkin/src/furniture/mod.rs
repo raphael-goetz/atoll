@@ -226,7 +226,8 @@ pub struct FurnitureRemoval {
     pub removed: usize,
     /// How many of them went back to their owner as an item.
     pub returned: usize,
-    /// Pieces that stay, because a change of theirs is not complete.
+    /// Pieces that stay, because their owner has no room for the item or a
+    /// change of theirs is not complete.
     pub kept: usize,
 }
 
@@ -657,13 +658,14 @@ impl FurnitureRuntime {
     }
 
     /// Change an inventory and save the player with the ID of the change, as
-    /// one step for every other save. Refused if the player has left or
-    /// `inventory` had nothing to change. False if the player could not be
+    /// one step for every other save. Refused if the player has left, and as
+    /// `otherwise` if `inventory` could not change anything. False if the player could not be
     /// saved: the record then keeps its stage until [`Self::settle`] decides.
     fn pay(
         server: &Server,
         player: &Arc<Player>,
         change: String,
+        otherwise: Refusal,
         inventory: impl FnOnce() -> bool,
     ) -> Result<bool, Refusal> {
         let storage = &server.player_data_storage;
@@ -674,7 +676,7 @@ impl FurnitureRuntime {
             return Err(Refusal::Gone);
         }
         if !inventory() {
-            return Err(Refusal::Hand);
+            return Err(otherwise);
         }
         player
             .get_entity()
@@ -1003,7 +1005,7 @@ impl FurnitureRuntime {
         self.stops(Step::World)?;
 
         // The player may have dropped or moved the item in the meantime.
-        let paid = match Self::pay(&server, player, placed(id), || {
+        let paid = match Self::pay(&server, player, placed(id), Refusal::Hand, || {
             take_item(player, order.hand, order.item)
         }) {
             Ok(paid) => paid,
@@ -1102,7 +1104,7 @@ impl FurnitureRuntime {
         server: &Server,
         player: &Arc<Player>,
         mut record: FurnitureRecord,
-        mut stack: Option<ItemStack>,
+        stack: Option<ItemStack>,
     ) -> Result<(), Refusal> {
         let id = record.id;
         record.stage = FurnitureStage::Removing {
@@ -1122,16 +1124,16 @@ impl FurnitureRuntime {
         #[cfg(test)]
         self.stops(Step::World)?;
 
-        let mut given = true;
-        let paid = match Self::pay(server, player, removed(id), || {
-            if let Some(stack) = &mut stack {
-                given = player.inventory().insert_stack_anywhere(stack) && stack.is_empty();
-            }
-            true
+        // Another click may have filled the last slot in between.
+        let paid = match Self::pay(server, player, removed(id), Refusal::Inventory, || {
+            stack.is_none_or(|mut stack| {
+                player.inventory().insert_stack_anywhere(&mut stack) && stack.is_empty()
+            })
         }) {
             Ok(paid) => paid,
             Err(refusal) => {
-                // The player has left. The piece never gave up its cells.
+                // The player has left or has no room. The piece never gave up
+                // its cells.
                 record.stage = FurnitureStage::Ready;
                 self.put(&record);
                 // Tried again on later ticks.
@@ -1142,10 +1144,6 @@ impl FurnitureRuntime {
         };
         #[cfg(test)]
         self.stops(Step::Paid)?;
-        if !given && let Some(stack) = stack {
-            // Another click filled the last slot in between.
-            world.drop_stack(&BlockPos::floored_v(player.position()), stack);
-        }
         player.sync_inventory_to_client();
         if paid {
             self.erase(world, &record);
@@ -1171,6 +1169,10 @@ impl FurnitureRuntime {
         else {
             return Ok(false);
         };
+        // Lying on the ground it would be anybody's, and gone after a stop.
+        if !has_room(&owner, &stack) {
+            return Err(Refusal::Inventory);
+        }
         self.may_pay(&server, &owner)?;
         self.give_back(&world, &server, &owner, record, Some(stack))?;
         Ok(true)
@@ -1201,7 +1203,8 @@ impl FurnitureRuntime {
         Ok(removed)
     }
 
-    /// Remove pieces without a click. An owner who is online gets the item.
+    /// Remove pieces without a click. An owner who is on this server gets the
+    /// item.
     fn clear(&self, target: FurnitureTarget) -> FurnitureRemoval {
         let ids: Vec<Uuid> = lock(&self.state)
             .pieces
@@ -1761,7 +1764,8 @@ impl RunningEngine {
     }
 
     /// Remove pieces of the overworld without a click, off the tick. An owner
-    /// who is online gets the item back. `None` without furniture.
+    /// who is on this server and not in creative mode gets the item back, and
+    /// keeps the piece while their inventory is full. `None` without furniture.
     pub fn remove_furniture(
         &self,
         target: FurnitureTarget,
