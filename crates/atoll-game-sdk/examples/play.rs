@@ -91,6 +91,7 @@ impl Game for Chase {
     }
 
     fn round_started(&mut self, ctx: &Ctx) {
+        ctx.log("Starting the chase");
         let duration = ctx.setting_or("round_ticks", 1200_u64).clamp(1, 12000);
         self.remaining = Some(duration);
         self.tagged = false;

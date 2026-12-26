@@ -438,6 +438,11 @@ async fn host_round(
     // The round can be sealed while its last effects are still pending.
     // Apply those before detach replaces pending work with cleanup.
     games.step(&commands).await?;
+    if let Some(lines) = games.with(id, atoll_game_host::GameMatch::log) {
+        for line in lines {
+            log.note(MomentKind::Message, &format!("Game log: {line}"));
+        }
+    }
     block_in_place(|| games.detach(id));
     games.step(&commands).await?;
     observe_boundary(&commands, id, &marker, &mut players).await?;

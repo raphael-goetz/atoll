@@ -190,6 +190,17 @@ impl MatchState {
     }
 
     fn refuse(&mut self, capability: Capability) -> HostError {
+        let tick = self.data.tick;
+        if !self
+            .data
+            .refusals
+            .last()
+            .is_some_and(|last| last.capability == capability && last.tick == tick)
+        {
+            self.push_log(format!(
+                "Denied {capability} at tick {tick}. Check the game's grants."
+            ));
+        }
         if self.data.refusals.len() < 1024 {
             self.data.refusals.push(Refusal {
                 capability,
@@ -284,6 +295,10 @@ impl MatchState {
             }
             line.truncate(end);
         }
+        if self.budget.log_lines == 0 {
+            return;
+        }
+        line.retain(|ch| !ch.is_control());
         if self.data.log.len() >= self.budget.log_lines {
             self.data.log.pop_front();
         }

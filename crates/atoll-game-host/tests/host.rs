@@ -223,6 +223,9 @@ fn a_capability_the_manifest_did_not_request_is_refused() -> Result {
             "missing {line:?} in {log:?}"
         );
     }
+    assert!(log.iter().any(|line| line.starts_with("Denied teleport")));
+    assert_eq!(game.take_log(), log);
+    assert!(game.take_log().is_empty());
     let refused: BTreeSet<_> = game.refusals().iter().map(|r| r.capability).collect();
     assert_eq!(
         refused,

@@ -274,9 +274,14 @@ impl GameMatch {
             .collect()
     }
 
-    /// Diagnostic lines written by the guest, oldest first.
+    /// Bounded guest and host diagnostics, oldest first.
     pub fn log(&self) -> Vec<String> {
         self.data().log.iter().cloned().collect()
+    }
+
+    /// Drain diagnostics once into a virtual match report.
+    pub fn take_log(&mut self) -> Vec<String> {
+        self.data_mut().log.drain(..).collect()
     }
 
     /// Calls refused for missing capabilities.

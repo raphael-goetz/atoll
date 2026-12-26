@@ -922,6 +922,7 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
 /// Run an operator console line of the form `game ...` (relayed with
 /// `instance.console.send`). Returns false for other lines.
 ///
+/// - `game log <match>`: print its bounded diagnostics for the operator.
 /// - `game place <match> <uuid>...`: the players enter the match on join.
 /// - `game start <match>`: start the match and the next round of its game.
 pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Result<bool> {
@@ -951,6 +952,20 @@ pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Resul
                 .upgrade();
             if let Some(games) = games {
                 games.start_round(id);
+            }
+        }
+        "log" => {
+            let games = CURRENT
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .upgrade()
+                .context("no game host")?;
+            let lines = games
+                .with(id, GameMatch::log)
+                .context("no game in that match")?;
+            // Only on explicit operator request. Quote guest text as a field.
+            for line in lines {
+                tracing::info!(match_id = id.0, ?line, "game log");
             }
         }
         other => bail!("unknown game command {other}"),

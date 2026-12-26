@@ -318,6 +318,9 @@ fn receive(
     digest: &mut blake3::Hasher,
     timeline: &mut Timeline,
 ) -> Result<(), Fault> {
+    for line in game.take_log() {
+        timeline.note(tick, MomentKind::Message, format!("Game log: {line}"));
+    }
     for effect in game.take_effects() {
         digest.update(format!("{tick} {effect:?}\n").as_bytes());
         let (kind, text) = describe(bots, &effect);

@@ -5061,7 +5061,7 @@ async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result
         "template": "parkour",
         "settings": {"round_ticks": "160", "spawn": "0.5 64 0.5"},
         "capabilities": [
-            "messages", "positions", "kits", "results", "sounds", "screen", "particles",
+            "messages", "positions", "kits", "results", "sounds", "screen",
             "condition", "visibility", "combat", "events", "watching", "world-view", "items", "rules"
         ],
         "scenario": {
@@ -5101,6 +5101,8 @@ async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result
             })
         };
         for cue in [
+            "Game log: Starting the chase",
+            "Game log: Denied particles",
             "title to Bot1: Run!",
             "sound to Bot1: minecraft:block.note_block.pling",
             "to Bot1: item used",
