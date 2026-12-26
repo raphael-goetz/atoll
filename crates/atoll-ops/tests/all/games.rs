@@ -132,6 +132,7 @@ impl Fixture {
                 "maps.release",
                 "network.read",
                 "network.write",
+                "network.scale",
                 "jobs.read",
                 "jobs.cancel",
                 "ops.production",
@@ -219,23 +220,58 @@ impl Fixture {
             .unwrap_or_else(|error| panic!("{name}: {error:?}"))
     }
 
-    /// An environment and a node with room for two servers.
-    async fn servers(&self, production: bool) {
+    /// An environment and a node with room for two servers. Returns the node.
+    async fn servers(&self, production: bool) -> (Value, TokenId) {
         let network = self.network();
+        let credential = TokenId::generate();
         self.change(
             "environment.create",
             json!({"network_id": network, "name": "dev", "production": production}),
         )
         .await;
+        let node = self
+            .change(
+                "node.register",
+                json!({
+                    "network_id": network, "name": "local", "credential_id": credential,
+                    "capacity": {"cpu_millis": 4000, "memory_mib": 4096},
+                    "ports": [{"first": 27000, "last": 27009}],
+                }),
+            )
+            .await;
+        (node["id"].clone(), credential)
+    }
+
+    /// Leave a group without servers: it wants none, and the node lost them.
+    async fn stop(&self, (node, credential): (Value, TokenId), group: &Value) {
+        let network = self.network();
         self.change(
-            "node.register",
-            json!({
-                "network_id": network, "name": "local", "credential_id": TokenId::generate(),
-                "capacity": {"cpu_millis": 4000, "memory_mib": 4096},
-                "ports": [{"first": 27000, "last": 27009}],
-            }),
+            "group.scale",
+            json!({"network_id": network, "group_id": group, "replicas": 0}),
         )
         .await;
+        let mut principal = Principal::new("node", ["node.assignments", "node.report"])
+            .authenticated(PrincipalKind::Node, credential, TestHost);
+        principal.scope = self.ctx.principal.scope.clone();
+        let mut host = self.agent();
+        host.ctx.principal = principal;
+        let known = host
+            .read(
+                "node.assignments",
+                json!({"network_id": network, "node_id": node}),
+            )
+            .await;
+        for row in known["assignments"].as_array().unwrap() {
+            host.change(
+                "node.report",
+                json!({
+                    "network_id": network, "node_id": node, "instance_id": row["id"],
+                    "generation": row["generation"], "phase": "failed",
+                    "reason": "node_acknowledged",
+                }),
+            )
+            .await;
+        }
     }
 
     /// Apply with the ID of a plan that does not exist.
@@ -640,7 +676,7 @@ async fn a_report_belongs_to_the_version_of_atoll_that_wrote_it() {
 #[tokio::test]
 async fn a_token_needs_a_person_to_scaffold_push_deploy_and_roll_back() {
     let f = Fixture::new().await;
-    f.servers(false).await;
+    let node = f.servers(false).await;
     // Staff installs the schemas with the first game of a network.
     f.change("game.scaffold", ring()).await;
     let agent = f.agent();
@@ -686,8 +722,20 @@ async fn a_token_needs_a_person_to_scaffold_push_deploy_and_roll_back() {
         )
         .await;
     // Nothing returns to a build before the first one, for anybody.
-    let error = agent.refused("game.rollback", json!({"key": "hill"})).await;
+    let hill = json!({"key": "hill"});
+    let error = agent.refused("game.rollback", hill.clone()).await;
     assert!(error.message.contains("no earlier build"), "{error}");
+
+    // Without a running server the next build serves at once.
+    let game = f.read("game.get", hill.clone()).await;
+    f.stop(node, &game["group_id"]).await;
+    agent.test("hill").await;
+    let second = agent.confirmed(&f, "game.deploy", hill.clone()).await;
+    assert_eq!(second["revision"], 2);
+    assert_eq!(second["component"], json!(BlobId::digest(bytes)));
+    let back = agent.confirmed(&f, "game.rollback", hill).await;
+    assert_eq!(back["revision"], 1);
+    assert_eq!(back["component"], first["component"]);
 }
 
 /// The manifest of the game's first server, and its map selectors.
