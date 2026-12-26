@@ -7,6 +7,8 @@
 //! | `atoll.redb` | Replaced by the consistent logical snapshot. |
 //! | `blobs/private-exports/` | Short-lived privacy exports must not outlive their expiry in backups. |
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
+//! | `.atoll-privacy/` | Delivery receipts have no meaning after restore. |
+//! | node console commands, queued clicks, live placeholders | Live generation only. |
 //! | `build/` | Working copies of open build worlds. Their revisions are in the store. |
 //! | `.partial-*`, `.tmp*`, `.backup-*` | Staging files carry no state. |
 //! | live files of a persistent world | Only the published checkpoint is consistent. |
@@ -42,12 +44,21 @@ pub(crate) struct Item {
 }
 
 fn skipped_name(name: &str) -> bool {
-    name.starts_with(".partial-") || name.starts_with(".tmp") || name.starts_with(".backup-")
+    name == ".atoll-privacy"
+        || name.starts_with(".partial-")
+        || name.starts_with(".tmp")
+        || name.starts_with(".backup-")
 }
 
 fn skipped_path(relative: &str) -> bool {
     matches!(relative, "atoll.redb" | "blobs/private-exports" | "build")
         || node_dir(relative, "cache")
+        || (relative.starts_with("node/")
+            && matches!(
+                relative.split('/').collect::<Vec<_>>().as_slice(),
+                ["node", _, "instances", _, "data", "live.json" | "clicks"]
+                    | ["node", _, "instances", _, _, "console", _] if !relative.ends_with("/last")
+            ))
 }
 
 /// `node/<name>` or `node/<environment>/<name>`.

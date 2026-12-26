@@ -8,6 +8,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -866,6 +867,21 @@ impl Writer<'_> {
 }
 
 impl Store {
+    // Atoll Ops queues these rows in the same commit that erases the profile.
+    // A snapshot taken before the final save would otherwise keep erased data
+    // in a *new* generation, outside the expiry of pre-erasure generations.
+    // Read only the catalog and table length, independent of the row schema.
+    fn world_cleanup_epoch(&self) -> crate::Result<Option<u64>> {
+        const QUEUE: crate::embedded::Rows<'static> =
+            redb::TableDefinition::new("privacy.world_erasure");
+        let tx = self.db.begin_read()?;
+        let catalog = tx.open_table(crate::embedded::CATALOG)?;
+        let Some(row) = catalog.get(QUEUE.name())? else {
+            return Ok(Some(0));
+        };
+        Ok(tx.open_table(QUEUE)?.is_empty()?.then_some(row.value().1))
+    }
+
     /// Write a new generation of this installation to `repo` while the
     /// installation keeps running. Writers are not blocked; blob collection
     /// waits until the generation is complete so that every blob the store
@@ -915,6 +931,9 @@ impl Store {
         created_at: u64,
     ) -> Result<GenerationSummary, BackupError> {
         let data = self.data_dir();
+        let epoch = self
+            .world_cleanup_epoch()?
+            .ok_or(BackupError::WorldCleanup)?;
         let mut dump = tempfile::Builder::new()
             .prefix(".backup-dump-")
             .tempfile_in(data)?;
@@ -953,6 +972,11 @@ impl Store {
                 )));
             }
             entries.push(entry);
+        }
+        // Even a request queued and acknowledged while the files were being
+        // copied advances the high-water mark. Discard such a torn generation.
+        if self.world_cleanup_epoch()? != Some(epoch) {
+            return Err(BackupError::WorldCleanup);
         }
         let body = Body { entries, store };
         let data_key = keys::random_key()?;

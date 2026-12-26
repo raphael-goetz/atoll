@@ -63,6 +63,56 @@ fn installation(data: &Path) -> Result<Store, Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn world_cleanup_blocks_new_generations_until_every_writer_has_acknowledged() -> TestResult {
+    const QUEUE: Table<str, Value> = Table::new("privacy.world_erasure", 1);
+    let data = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = installation(data.path())?;
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(repo_dir.path(), &key.recipient())?;
+    let instance = data.path().join("node/dev/instances/ins_fixture");
+    let receipt = instance.join("data/.atoll-privacy");
+    fs::create_dir_all(&receipt)?;
+    for staged in [false, true] {
+        store.write(|tx| {
+            tx.put(QUEUE, "job", &json!({"staged":staged}), None)
+                .map(drop)
+        })?;
+        if staged {
+            fs::write(receipt.join("request.json"), b"selector")?;
+        }
+        assert!(matches!(
+            store.backup(&repo, &options(1_000)),
+            Err(BackupError::WorldCleanup)
+        ));
+        assert!(repo.generations()?.is_empty());
+    }
+    fs::write(receipt.join("request.json"), b"null")?;
+    fs::create_dir_all(instance.join("1/console"))?;
+    fs::create_dir_all(instance.join("data/clicks"))?;
+    fs::write(instance.join("1/console/1.cmd"), "say test")?;
+    fs::write(instance.join("1/console/last"), "1")?;
+    fs::write(instance.join("data/live.json"), "{}")?;
+    fs::write(instance.join("data/clicks/1.json"), "{}")?;
+    store.write(|tx| tx.delete(QUEUE, "job", None).map(drop))?;
+    let good = store.backup(&repo, &options(2_000))?;
+    let target = tempfile::tempdir()?;
+    repo.restore(Some(&good.id), &key, target.path())?;
+    let instance = target.path().join("node/dev/instances/ins_fixture");
+    assert!(instance.join("1/launch.json").is_file());
+    assert_eq!(fs::read_to_string(instance.join("1/console/last"))?, "1");
+    for private in [
+        "1/console/1.cmd",
+        "data/live.json",
+        "data/clicks",
+        "data/.atoll-privacy",
+    ] {
+        assert!(!instance.join(private).exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn restore_rebuilds_records_blobs_keys_and_world_checkpoints() -> TestResult {
     let data = tempfile::tempdir()?;
     let repo_dir = tempfile::tempdir()?;
