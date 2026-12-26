@@ -598,9 +598,18 @@ async fn writable_drains_wait_for_a_checkpoint_and_failed_saves_block_replacemen
 
 #[tokio::test]
 async fn empty_and_pending_matches_keep_their_arena_until_close() {
+    protect_round("arena").await;
+}
+
+#[tokio::test]
+async fn dev_scale_down_preserves_pending_and_occupied_matches() {
+    protect_round("dev").await;
+}
+
+async fn protect_round(distro: &str) {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(&dir);
-    let f = Fixture::with_distro(&host, json!({"players":20,"matches":1}), "arena").await;
+    let f = Fixture::with_distro(&host, json!({"players":20,"matches":1}), distro).await;
     f.ready_replica(&host).await;
     let op = host.operator();
     let mut scaling = policy(&f, 0);
@@ -640,6 +649,25 @@ async fn empty_and_pending_matches_keep_their_arena_until_close() {
     // Even an explicit count reduction cannot evict this pending round.
     op.change("group.scale", f.scale(0)).await;
     assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+    if distro == "dev" {
+        op.change("group.scale", f.scale(1)).await;
+        let current = f.node.poll(&host).await;
+        let mut occupied = report(
+            &current,
+            json!([{
+                "id":7,"map":"empty","revision":1,"state":"running","resets":0,"players":1
+            }]),
+            Some(1),
+        );
+        let runtime = &mut occupied["instances"][0]["runtime"];
+        runtime["connections"] = json!(1);
+        runtime["participants"] = json!(1);
+        runtime["metrics"]["players"] = json!(1);
+        node.change(control::NODE_HEARTBEAT, occupied).await;
+        op.change("group.scale", f.scale(0)).await;
+        assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+        return;
+    }
     op.change("group.scaling.set", scaling).await;
     // One in-flight operation and an old, empty runtime report.
     assert_eq!(

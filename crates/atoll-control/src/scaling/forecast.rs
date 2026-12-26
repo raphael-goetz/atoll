@@ -114,7 +114,7 @@ fn loads(
     if matches!(f.unit.as_str(), "players" | "matches" | "exclusive_rounds") {
         f.queued += crate::queues::demand(tx, network, id, now, &f.unit)?;
     }
-    if f.unit == "exclusive_rounds" {
+    if f.unit == "exclusive_rounds" || s.desired.group(id)?.kind == GroupKind::Dev {
         for (instance, generation) in crate::queues::load(tx, network)?.dedicated(id) {
             if s.desired.assignments.get(&instance).is_some_and(|a| {
                 a.generation == generation && a.group_id == id && !a.phase(&s.observed).terminal()
@@ -390,6 +390,7 @@ pub(crate) fn evaluate(
     // can own a round, so use the same retirement guard as automatic scaling.
     let group = s.desired.group(id)?;
     let guarded = mode != super::Mode::FixedScale
+        || group.kind == GroupKind::Dev
         || s.desired
             .manifest(group.template_id, group.revision)?
             .distro
