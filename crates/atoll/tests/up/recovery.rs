@@ -211,11 +211,9 @@ impl Saved {
         let mut input = survival.world.group();
         input["instance_id"] = server["id"].clone();
         input["generation"] = server["generation"].clone();
-        let page = staff.read::<Value>("furniture.list", &input).await?.output;
-        let pieces = page["pieces"].as_array().context("pieces")?;
+        let pieces = furniture(staff, &input, 1).await?;
         ensure!(
-            pieces.len() == 1
-                && pieces[0]["cell"] == json!(self.stool)
+            pieces[0]["cell"] == json!(self.stool)
                 && pieces[0]["owner"] == json!(bot.uuid())
                 && pieces[0]["kind"] == survival.ids[4]
                 && pieces[0]["known"] == true,

@@ -3165,6 +3165,27 @@ async fn place_stool(
     Ok((cell, shown))
 }
 
+/// The report belongs to this generation and can lag a change by a few seconds.
+async fn furniture(staff: &Client, input: &Value, count: usize) -> Result<Vec<Value>> {
+    timeout(WAIT, async {
+        loop {
+            match staff.read::<Value>("furniture.list", input).await {
+                Err(error) if error.code == ErrorCode::NotFound => {}
+                Err(error) => return Err(error.into()),
+                Ok(page) => {
+                    let pieces = page.output["pieces"].as_array().context("pieces")?;
+                    if pieces.len() == count && pieces.iter().all(|p| p["state"] == "ready") {
+                        return Ok(pieces.clone());
+                    }
+                }
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("waiting for the report of {count} pieces of furniture"))?
+}
+
 // Step 38 (CT-030, CT-031): publish a stool, place it on a survival server,
 // kill that server and find the piece there once.
 #[tokio::test]
@@ -3284,21 +3305,7 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
     let mut input = world.group();
     input["instance_id"] = restarted["id"].clone();
     input["generation"] = restarted["generation"].clone();
-    let listed = async |count: usize| -> Result<Vec<Value>> {
-        timeout(WAIT, async {
-            loop {
-                let page = staff.read::<Value>("furniture.list", &input).await?.output;
-                let pieces = page["pieces"].as_array().context("pieces")?;
-                if pieces.len() == count {
-                    return Ok(pieces.clone());
-                }
-                sleep(Duration::from_millis(200)).await;
-            }
-        })
-        .await
-        .context("waiting for the list of furniture")?
-    };
-    let pieces = listed(1).await?;
+    let pieces = furniture(&staff, &input, 1).await?;
     ensure!(pieces[0]["cell"] == json!(cell), "{pieces:?}");
     ensure!(pieces[0]["owner"] == json!(builder.uuid()), "{pieces:?}");
     ensure!(pieces[0]["known"] == true && pieces[0]["kind"] == ids[4]);
@@ -3309,7 +3316,7 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
         .wait_for(|event| stools(event, 1), WAIT)
         .await
         .context("the item of the removed piece")?;
-    listed(0).await?;
+    furniture(&staff, &input, 0).await?;
     builder.disconnect().await?;
     network.shutdown().await
 }
