@@ -775,7 +775,16 @@ async fn upgrade_writer(migration: &str) {
         op.preview(BEGIN, back).await.unwrap_err().code,
         ErrorCode::Conflict
     );
-    let halted = op.change(ROLLBACK, group.clone()).await;
+    let stop = op.plan(ROLLBACK, &group).await;
+    assert_eq!(stop.impact.approvals, ["ops.production"]);
+    let denied = host
+        .registry
+        .dispatch(&op.ctx.fresh(), ROLLBACK, apply_call(group.clone(), &stop))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+    assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+    let halted = op.apply(ROLLBACK, group.clone(), &stop).await.unwrap();
     assert_eq!(halted["rollout"]["status"], "halted");
     assert_eq!(
         op.preview(ROLLBACK, group.clone()).await.unwrap_err().code,

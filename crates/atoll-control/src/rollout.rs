@@ -1504,6 +1504,12 @@ impl Change for RollbackRollout {
                         "Remove the manual override or wait for it to expire before rolling back",
                     ));
                 }
+                if r.strategy == Strategy::InPlace
+                    && r.settings.migration == Some(Migration::RestoreRequired)
+                    && effects.impact.approvals.is_empty()
+                {
+                    effects.impact.approvals.push("ops.production".into());
+                }
                 let summary = roll_back(&mut s, self.group_id, GateFailure::Requested, None)?;
                 effects.events.push(json!({"rollback": summary}));
             }
