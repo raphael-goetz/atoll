@@ -1,5 +1,5 @@
 //! Exercise privacy operations through real staff and verified linked sessions.
-//! Drop every store handle between the first checkpoint and publication.
+//! Reopen the store and rebuild the registry at each handler boundary.
 #![cfg(test)]
 
 use std::{
@@ -642,6 +642,103 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
 }
 
 #[tokio::test]
+async fn every_handler_checkpoint_survives_restart_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::seed(&Host::open(&dir)).await;
+    let network = f.game.subject().network;
+    let input = json!({"reference": f.reference, "reason": "subject_request"});
+    let mut download = None;
+    for operation in ["privacy.export", "privacy.erase"] {
+        let (job, sources) = {
+            let host = Host::open(&dir);
+            let staff = host.staff(&f.owner, Some(network));
+            let linked = host.linked(&f.account, network);
+            let other = json!({"reference": f.other});
+            assert_eq!(
+                host.plan(&linked, operation, &other)
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Forbidden
+            );
+            let plan = host.plan(&staff, operation, &input).await.unwrap();
+            let sources = plan.impact.changes["sources"].as_array().unwrap().clone();
+            assert!(!sources.is_empty());
+            let request = staff.fresh().with_approval(&plan, &staff.principal);
+            let receipt = host
+                .registry
+                .dispatch(&request, operation, apply(&plan, input.clone()))
+                .await
+                .unwrap();
+            (serde_json::from_value::<JobRef>(receipt).unwrap(), sources)
+        };
+        let mut progress = 0;
+        for source in sources {
+            let host = Host::open(&dir);
+            let staff = host.staff(&f.owner, Some(network));
+            assert_eq!(
+                host.status(&staff, job).await.progress,
+                progress,
+                "{source}"
+            );
+            assert!(host.step(), "{source}");
+            let after = host.status(&staff, job).await;
+            assert!(
+                after.progress > progress && after.progress < 100,
+                "{source}"
+            );
+            progress = after.progress;
+            // No partial result may escape, even to the authorized requester.
+            assert!(
+                host.read(&staff, "privacy.download", json!(job))
+                    .await
+                    .is_err()
+            );
+            assert!(host.auth.player_context(&f.game).is_ok());
+        }
+        {
+            let host = Host::open(&dir);
+            let staff = host.staff(&f.owner, Some(network));
+            assert_eq!(host.status(&staff, job).await.progress, progress);
+            assert!(host.step());
+        }
+        let host = Host::open(&dir);
+        assert!(!host.step());
+        let staff = host.staff(&f.owner, Some(network));
+        let status = host.status(&staff, job).await;
+        assert_eq!(status.state, State::Committed);
+        assert_eq!(status.progress, 100);
+        let filter = json!({"operation":"job.publish", "target":job.job_id, "outcome":"success"});
+        let receipt = host
+            .read(&host.staff(&f.owner, None), "audit.query", filter)
+            .await
+            .unwrap();
+        assert_eq!(receipt["items"].as_array().unwrap().len(), 1);
+        if let Some(previous) = download {
+            assert!(host.auth.player_context(&f.game).is_err());
+            assert!(
+                host.read(&staff, "privacy.download", json!(previous))
+                    .await
+                    .is_err()
+            );
+        } else {
+            let archive = host
+                .read(&staff, "privacy.download", json!(job))
+                .await
+                .unwrap();
+            let bytes = STANDARD
+                .decode(archive["archive_base64"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(
+                unpack(&bytes).0["sections"]["accounts"]["display_name"],
+                "OwnAccount"
+            );
+            download = Some(job);
+        }
+    }
+}
+
+#[tokio::test]
 async fn verified_privacy_jobs_resume_once_redact_downloads_and_erase_sources() {
     let dir = tempfile::tempdir().unwrap();
     let (f, job, progress) = {
@@ -910,11 +1007,7 @@ async fn linked_player_cannot_approve_erasure_and_staff_consent_survives_restart
     let host = Host::open(&dir);
     // Erasure invalidates the linked requester. Its audit receipt remains
     // inspectable by authorized staff even after the player session is gone.
-    for _ in 0..100 {
-        if !host.step() {
-            break;
-        }
-    }
+    while host.step() {}
     assert!(!host.step());
     assert!(host.auth.player_context(&f.game).is_err());
     let admin = host.staff(&f.owner, None);
