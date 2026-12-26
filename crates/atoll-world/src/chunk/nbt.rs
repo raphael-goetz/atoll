@@ -6,7 +6,13 @@ use std::{collections::BTreeMap, ops::Range};
 use super::{ChunkError, MAX_NBT_BYTES, Result, invalid};
 
 const MAX_DEPTH: usize = 64;
-const MAX_TAGS: usize = 262_144;
+/// For documents that a person can write in one file, such as a schematic.
+pub(super) const MAX_TAGS: usize = 262_144;
+/// For one chunk of our own saves. Seventy chests of filled shulker boxes pass
+/// the smaller limit, and a chunk that a builder filled must stay saveable. A
+/// crafted chunk of this size needs about 1 GB of memory, so a world from
+/// outside gets the smaller limit.
+pub(super) const MAX_CHUNK_TAGS: usize = 2_097_152;
 
 pub(super) struct Compound<'a> {
     pub(super) fields: BTreeMap<&'a [u8], Field<'a>>,
@@ -83,7 +89,12 @@ impl<'a> Tag<'a> {
 /// Take every field out whose name starts with `prefix`, at any depth.
 /// `None` if there is none. All other bytes stay as they are, because a
 /// compound carries no length.
-pub(super) fn without(data: &[u8], named: bool, prefix: &[u8]) -> Result<Option<Vec<u8>>> {
+pub(super) fn without(
+    data: &[u8],
+    named: bool,
+    tags: usize,
+    prefix: &[u8],
+) -> Result<Option<Vec<u8>>> {
     fn collect(tag: &Tag<'_>, prefix: &[u8], cuts: &mut Vec<Range<usize>>) {
         match tag {
             Tag::Compound(compound) => fields(compound, prefix, cuts),
@@ -111,7 +122,7 @@ pub(super) fn without(data: &[u8], named: bool, prefix: &[u8]) -> Result<Option<
         return Ok(None);
     }
     let mut cuts = Vec::new();
-    fields(&document(data, named)?, prefix, &mut cuts);
+    fields(&bounded(data, named, tags)?, prefix, &mut cuts);
     if cuts.is_empty() {
         return Ok(None);
     }
@@ -132,13 +143,22 @@ pub(super) fn root(data: &[u8]) -> Result<Compound<'_>> {
 }
 
 pub(super) fn document(data: &[u8], named: bool) -> Result<Compound<'_>> {
+    bounded(data, named, MAX_TAGS)
+}
+
+/// A chunk of a region file. Entity records may have a root without a name.
+pub(super) fn chunk(data: &[u8], named: bool) -> Result<Compound<'_>> {
+    bounded(data, named, MAX_CHUNK_TAGS)
+}
+
+pub(super) fn bounded(data: &[u8], named: bool, tags: usize) -> Result<Compound<'_>> {
     if data.len() > MAX_NBT_BYTES {
         return Err(invalid("nbt", "document exceeds byte limit"));
     }
     let mut input = Reader {
         rest: data,
         offset: 0,
-        remaining_tags: MAX_TAGS,
+        remaining_tags: tags,
     };
     if input.byte()? != 10 {
         return Err(input.error("expected a root compound"));

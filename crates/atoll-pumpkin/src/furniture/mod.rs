@@ -241,6 +241,8 @@ enum Refusal {
     Build,
     #[error("You may not place this.")]
     Permission,
+    #[error("Update this map's pack before placing this furniture.")]
+    MissingRule,
     #[error("There is not enough room.")]
     Room,
     #[error("That is too far away.")]
@@ -965,6 +967,11 @@ impl FurnitureRuntime {
         let definition = *self.by_item.get(&order.item).ok_or(Refusal::Kind)?;
         let content = self.content();
         let kind = content.kinds.get(&definition).ok_or(Refusal::Kind)?;
+        // Build reads packed shapes. Older packs do not say whether this
+        // piece was restricted. They can still show existing pieces.
+        if kind.shape.item.is_some() && kind.shape.permission.is_none() {
+            return Err(Refusal::MissingRule);
+        }
         if let Some(node) = &kind.permission
             && !server.permission_manager.has_permission(
                 &player.gameprofile.id,

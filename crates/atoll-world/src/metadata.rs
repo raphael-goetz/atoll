@@ -275,6 +275,42 @@ impl Default for MapMetadata {
     }
 }
 
+/// Permanent identity of a piece in both Build and a match. Keep UUIDs
+/// written by Build. For a named piece use the first 16 bytes of its digest,
+/// as Build did before matches also kept the identity. A UUID in another
+/// spelling than Build's is such a name, so it never shares an identity.
+#[must_use]
+pub fn placement_id(name: &str) -> uuid::Uuid {
+    match name.parse::<uuid::Uuid>() {
+        Ok(id) if id.to_string() == name => id,
+        _ => {
+            let mut bytes = [0; 16];
+            bytes.copy_from_slice(&blake3::hash(name.as_bytes()).as_bytes()[..16]);
+            uuid::Uuid::from_bytes(bytes)
+        }
+    }
+}
+
+impl Placement {
+    /// Resolve a placement exactly as Build restores it from the pinned pack.
+    pub(crate) fn pose(
+        &self,
+        model: &atoll_pack::compiler::FurnitureModel,
+    ) -> Option<([i32; 3], f64)> {
+        if self.position.dimension != "minecraft:overworld"
+            || model.shape.item != Some(self.item)
+            || model.shape.model.hash.to_string() != self.revision.to_string()
+        {
+            return None;
+        }
+        atoll_model::rig::FurniturePose {
+            shape: &model.shape,
+            java: model.java,
+        }
+        .resolve(self.position.xyz, self.transform)
+    }
+}
+
 impl MapMetadata {
     /// Start an unconfigured map with one player slot and no bounds.
     pub fn for_dimensions(ids: impl IntoIterator<Item = String>) -> Self {
@@ -709,6 +745,23 @@ mod tests {
             }},
             "fields": {"winner": {"type": "objective", "value": "goal"}, "model": {"type": "placement", "value": "statue"}}
         })).unwrap()
+    }
+
+    #[test]
+    fn every_spelling_of_a_placement_has_its_own_identity() {
+        let id = "67e55044-10b1-426f-9247-bb680e5fe0c8";
+        assert_eq!(placement_id(id).to_string(), id);
+        let names = [
+            id.to_owned(),
+            id.replace('-', ""),
+            id.to_uppercase(),
+            format!("{{{id}}}"),
+            format!("urn:uuid:{id}"),
+            "statue".into(),
+        ];
+        let ids: BTreeSet<_> = names.iter().map(|name| placement_id(name)).collect();
+        assert_eq!(ids.len(), names.len());
+        assert_eq!(placement_id("statue"), placement_id("statue"));
     }
 
     #[test]

@@ -526,6 +526,9 @@ Upgrade the control plane first, then the node agents. Wait for a fresh
 resuming writable rollouts. An older agent can supervise other servers but
 cannot start a writer that needs a checkpoint instruction.
 
+Bring every server executable to this version before you build a pack with
+furniture. An older server refuses packs that this version builds.
+
 **A remote world needs its own backup.** The installation backup covers
 only the local node. Stop admissions and drain the remote writers before
 taking the installation backup. Save each remote node's data and ownership

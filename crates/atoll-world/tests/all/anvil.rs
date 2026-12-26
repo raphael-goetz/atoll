@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
 };
 
@@ -15,6 +15,7 @@ use flate2::{
     Compression,
     write::{GzEncoder, ZlibEncoder},
 };
+use serde_json::{Value, json};
 use xxhash_rust::xxh32::xxh32;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -84,6 +85,113 @@ fn region(slot: usize, compression: u8, payload: &[u8]) -> Vec<u8> {
     bytes.extend(payload);
     bytes.resize(HEADER + sectors * SECTOR, 0);
     bytes
+}
+
+/// Read a whole document of compounds, strings and integers.
+fn document(nbt: &[u8]) -> Value {
+    fn take<'a>(input: &mut &'a [u8], count: usize) -> &'a [u8] {
+        let (taken, rest) = input.split_at(count);
+        *input = rest;
+        taken
+    }
+    fn text(input: &mut &[u8]) -> String {
+        let count = u16::from_be_bytes(take(input, 2).try_into().unwrap());
+        String::from_utf8(take(input, count.into()).to_vec()).unwrap()
+    }
+    fn field(input: &mut &[u8], tag: u8) -> (String, Value) {
+        let name = text(input);
+        let value = match tag {
+            3 => i32::from_be_bytes(take(input, 4).try_into().unwrap()).into(),
+            4 => i64::from_be_bytes(take(input, 8).try_into().unwrap()).into(),
+            8 => text(input).into(),
+            10 => {
+                let mut fields = serde_json::Map::new();
+                loop {
+                    let tag = take(input, 1)[0];
+                    if tag == 0 {
+                        break;
+                    }
+                    let (name, value) = field(input, tag);
+                    assert!(fields.insert(name, value).is_none());
+                }
+                fields.into()
+            }
+            tag => panic!("unexpected tag {tag}"),
+        };
+        (name, value)
+    }
+    let mut input = nbt;
+    let tag = take(&mut input, 1)[0];
+    let (name, value) = field(&mut input, tag);
+    assert!(input.is_empty(), "bytes after the document");
+    json!({ name: value })
+}
+
+#[test]
+fn an_older_world_keeps_the_generator_named_in_its_level() -> Result {
+    const FILE: &str = "data/minecraft/world_gen_settings.dat";
+    // The layout of Minecraft 1.21.11, with the settings of a flat world.
+    let settings = [
+        &b"\x04\0\x04seed\0\0\0\0\0\0\0\x07\x0a\0\x0adimensions"[..],
+        b"\x0a\0\x13minecraft:overworld\x08\0\x04type\0\x13minecraft:overworld",
+        b"\x0a\0\x09generator\x08\0\x04type\0\x0eminecraft:flat",
+        b"\x0a\0\x08settings\x08\0\x05biome\0\x12minecraft:the_void\0\0\0\0\0",
+    ]
+    .concat();
+    let level = |settings: &[u8]| {
+        let mut nbt = b"\x0a\0\0\x0a\0\x04Data\x03\0\x0bDataVersion".to_vec();
+        nbt.extend(4671_i32.to_be_bytes());
+        nbt.extend(b"\x0a\0\x10WorldGenSettings");
+        nbt.extend(settings);
+        nbt.extend([0, 0]);
+        gzip(&nbt)
+    };
+    let temp = tempfile::tempdir()?;
+    let maps = world(temp.path())?;
+    let source = temp.path().join("source");
+
+    fs::write(source.join("level.dat"), level(&settings)?)?;
+    let id = maps.stage_directory(&source)?.id();
+    let copy = temp.path().join("copy");
+    maps.export(id, &copy)?;
+    let mut nbt = Vec::new();
+    flate2::read::GzDecoder::new(fs::File::open(copy.join(FILE))?).read_to_end(&mut nbt)?;
+    atoll_world::chunk::validate_nbt(&nbt)?;
+    // The place in the document counts: the engine looks for the settings under
+    // `data` and takes a normal world if it finds none there.
+    let expected = json!({"": {
+        "DataVersion": 4671,
+        "data": {
+            "seed": 7,
+            "dimensions": {"minecraft:overworld": {
+                "type": "minecraft:overworld",
+                "generator": {
+                    "type": "minecraft:flat",
+                    "settings": {"biome": "minecraft:the_void"}
+                }
+            }}
+        }
+    }});
+    assert_eq!(document(&nbt), expected);
+
+    // A seed alone says nothing about the terrain.
+    fs::write(
+        source.join("level.dat"),
+        level(b"\x04\0\x04seed\0\0\0\0\0\0\0\x07\0")?,
+    )?;
+    let id = maps.stage_directory(&source)?.id();
+    assert!(!maps.manifest(id)?.files.contains_key(FILE));
+
+    // A newer world has the file already, and the level is only a leftover.
+    fs::write(source.join("level.dat"), level(&settings)?)?;
+    fs::create_dir_all(source.join("data/minecraft"))?;
+    let own = gzip(b"\x0a\0\0\x04\0\x04seed\0\0\0\0\0\0\0\x09\0")?;
+    fs::write(source.join(FILE), &own)?;
+    let id = maps.stage_directory(&source)?.id();
+    let copy = temp.path().join("newer");
+    maps.export(id, &copy)?;
+    assert_eq!(fs::read(copy.join(FILE))?, own);
+    Ok(())
 }
 
 #[test]

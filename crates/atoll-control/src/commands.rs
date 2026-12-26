@@ -450,17 +450,6 @@ impl Change for PublishTemplate {
         _: Timestamp,
     ) -> Result<Prepared<Revision>, ApiError> {
         let (s, output, _) = self.publication(tx, store, scope)?;
-        // Previously supported opaque snapshots can still be pinned here.
-        // An Atoll manifest must go through review and the spawn readiness gate.
-        if let Some(id) = self.manifest.map {
-            let bytes = store.blobs().get(id).map_err(atoll_store::Error::from)?;
-            if serde_json::from_slice::<atoll_world::Manifest>(&bytes).is_ok() {
-                return Err(invalid(
-                    "manifest.map",
-                    "Use map.template.publish for a reviewed world",
-                ));
-            }
-        }
         let effects = impact(self.template_id, &output);
         Ok(s.prepare(output, effects))
     }
@@ -480,6 +469,7 @@ impl PublishTemplate {
             .templates
             .get_mut(&self.template_id)
             .ok_or_else(|| missing("Unknown template"))?;
+        crate::maps::reject_raw_map(&self.manifest)?;
         let runtime = self.manifest.validate_runtime(store, self.network_id)?;
         let revision = template.revisions.len() as u64 + 1;
         template.revisions.insert(revision, self.manifest.clone());

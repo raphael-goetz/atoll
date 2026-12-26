@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CandidateKey, MapAction, MapId, MapMetadata, MapRelease, MapReleaseId, MapStore, Result,
-    WorldError, invalid, release,
+    WorldError, catalog, invalid, release,
 };
 
 /// An immutable release or a channel resolved at allocation.
@@ -265,6 +265,33 @@ impl MapStore {
         roster: &Roster,
         runtime: ReleaseRuntime,
     ) -> Result<ResolvedMap> {
+        self.resolve_checked(tx, scope, sources, roster, runtime, |_| Ok(()))
+    }
+
+    /// Select a world for delivery to a managed arena or development server.
+    /// A smaller variant that cannot be delivered must not hide a playable one.
+    pub fn resolve_arena(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        sources: &[MapSource],
+        roster: &Roster,
+        runtime: ReleaseRuntime,
+    ) -> Result<ResolvedMap> {
+        self.resolve_checked(tx, scope, sources, roster, runtime, |revision| {
+            self.check_arena_delivery(revision)
+        })
+    }
+
+    fn resolve_checked(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        sources: &[MapSource],
+        roster: &Roster,
+        runtime: ReleaseRuntime,
+        check: impl Fn(BlobId) -> Result<()>,
+    ) -> Result<ResolvedMap> {
         if roster.players == 0
             || !roster.teams.is_empty()
                 && roster.teams.values().map(|n| u64::from(*n)).sum::<u64>()
@@ -272,6 +299,26 @@ impl MapStore {
         {
             return Err(invalid("roster", "invalid player or team count"));
         }
+        // A damaged variant must not keep another one from starting. Only the
+        // database itself ends the selection.
+        let skip = |choice: &MapSource, release: MapReleaseId, error: WorldError| {
+            let map = choice.map;
+            let reason = match error {
+                WorldError::Store(_) => return Err(error),
+                WorldError::Invalid { reason, .. } => reason,
+                _ => "stored data is missing or damaged",
+            };
+            tracing::warn!(%map, %release, %error, "skipped a map variant that cannot start");
+            Ok(WorldError::Undeliverable {
+                map: catalog::record(tx, scope, map)?.value.name,
+                variant: match &choice.selector {
+                    MapSelector::Release(id) => format!("release {id}"),
+                    MapSelector::Channel(name) => format!("channel \"{name}\", release {release}"),
+                },
+                reason,
+            })
+        };
+        let mut refusal = None;
         let mut choices = Vec::new();
         for source in sources {
             let (record, channel) = source.resolve(tx, scope)?;
@@ -285,14 +332,25 @@ impl MapStore {
                 continue;
             }
             let revision = record.candidate.revision;
-            let capabilities = self.manifest(revision)?.dependencies.capabilities;
+            let documents = self
+                .manifest(revision)
+                .and_then(|manifest| Ok((manifest, self.metadata(revision)?)));
+            let (manifest, metadata) = match documents {
+                Ok(documents) => documents,
+                Err(error) => {
+                    let error = skip(source, record.id, error)?;
+                    refusal.get_or_insert(error);
+                    continue;
+                }
+            };
+            let capabilities = manifest.dependencies.capabilities;
             if !capabilities.is_subset(&roster.capabilities) {
                 continue;
             }
-            let metadata = self.metadata(revision)?;
             if roster.fits(&metadata) && profile.check_metadata(&metadata).is_ok() {
                 choices.push((
                     metadata.players.max,
+                    source,
                     ResolvedMap {
                         scope: scope.into(),
                         map: source.map,
@@ -305,16 +363,28 @@ impl MapStore {
                 ));
             }
         }
-        choices
-            .into_iter()
-            .min_by_key(|(max, choice)| (*max, choice.map, choice.release, choice.channel.clone()))
-            .map(|(_, choice)| choice)
-            .ok_or_else(|| {
-                invalid(
-                    "sources",
-                    "no released variant fits the roster, team layout, spawn capacity and runtime",
-                )
-            })
+        choices.sort_by_key(|(max, _, choice)| {
+            (*max, choice.map, choice.release, choice.channel.clone())
+        });
+        let mut tried = BTreeSet::new();
+        for (_, source, choice) in choices {
+            if !tried.insert(choice.revision) {
+                continue;
+            }
+            match check(choice.revision) {
+                Ok(()) => return Ok(choice),
+                Err(error) => {
+                    let error = skip(source, choice.release, error)?;
+                    refusal.get_or_insert(error);
+                }
+            }
+        }
+        Err(refusal.unwrap_or_else(|| {
+            invalid(
+                "sources",
+                "no released variant fits the roster, team layout, spawn capacity and runtime",
+            )
+        }))
     }
 
     /// Reserve a single generation in the same writer as the assignment.
@@ -391,7 +461,7 @@ impl MapStore {
         profile: &crate::ValidationProfile,
         runtime: &mut impl MapRuntime,
     ) -> Result<()> {
-        self.validate_release(revision, profile)?;
+        self.validate_published(revision, profile)?;
         let metadata = self.metadata(revision)?;
         let spawns = metadata.spawns.clone();
         runtime.restore(PrivateWorld {

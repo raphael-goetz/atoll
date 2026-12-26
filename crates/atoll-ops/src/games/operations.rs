@@ -11,7 +11,9 @@ use atoll_kraken::{
 };
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
-use atoll_world::{Decision, MapRelease, MapStore, PortableWorld, Prepared, ValidationProfile};
+use atoll_world::{
+    Decision, MapId, MapRelease, MapStore, PortableWorld, Prepared, ValidationProfile,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -313,6 +315,25 @@ fn keep(ctx: &Context, component: &[u8]) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The map that a new version of the game's world goes to: its own, unless
+/// somebody has built on that one or archived it since. Then the game gets a
+/// new map, and what they made stays as it is.
+fn own_map(
+    tx: &impl ReadTransaction,
+    maps: &MapStore,
+    ctx: &Context,
+    known: Option<&Record>,
+    world: BlobId,
+) -> Result<Option<MapId>, ApiError> {
+    let Some(record) = known else {
+        return Ok(None);
+    };
+    let (scope, who) = (&ctx.principal.scope, &ctx.principal.id);
+    let own =
+        record.world == world || maps.may_replace(tx, scope, who, record.map, record.world)?;
+    Ok(own.then_some(record.map))
+}
+
 /// Profile of the game's map as long as it has this world.
 fn profile_before(
     tx: &impl ReadTransaction,
@@ -345,7 +366,7 @@ fn planned_release(
         return Ok(Value::Null);
     }
     Ok(json!({
-        "map": known.filter(|record| record.world == world).map(|record| record.map),
+        "map": own_map(tx, &maps, ctx, known, world)?,
         "world": world,
         "component": component,
         "effect": "Approves this world and publishes it as a map release",
@@ -353,7 +374,7 @@ fn planned_release(
 }
 
 /// The map release of this world and component: the recorded one if both are
-/// the same, else a new one, on the game's map when the world is the same.
+/// the same, else a new one, on the game's map if that can take the world.
 fn publish_world(
     tx: &mut WriteTx,
     maps: &MapStore,
@@ -365,18 +386,39 @@ fn publish_world(
 ) -> Result<MapRelease, ApiError> {
     let scope = &ctx.principal.scope;
     let who = &ctx.principal.id;
-    let before = profile_before(tx, maps, ctx, known, world.id())?;
-    let map = match known.filter(|record| record.world == world.id()) {
-        Some(record) => record.map,
+    let own = own_map(tx, maps, ctx, known, world.id())?;
+    let replaced = known.filter(|record| own.is_some() && record.world != world.id());
+    let map = match own {
+        Some(map) => map,
         None => maps.create(tx, scope, name, Some("Games"), world)?.id,
     };
+    if let Some(record) = replaced {
+        maps.replace_world(tx, scope, who, map, record.world, world)?;
+    }
+    let before = match own {
+        Some(map) => maps.release_index(tx, scope, who, map)?.profile,
+        None => None,
+    };
+    let same = before
+        .as_ref()
+        .is_some_and(|before| before.profile == *profile);
     if let Some(record) = known
-        && before.as_ref().is_some_and(|(_, before)| before == profile)
+        && same
+        && replaced.is_none()
     {
         return Ok(maps.map_release(tx, scope, who, map, record.map_release)?);
     }
-    maps.configure(tx, scope, who, map, before.map(|(id, _)| id), profile)?
+    if !same {
+        maps.configure(
+            tx,
+            scope,
+            who,
+            map,
+            before.map(|before| before.digest),
+            profile,
+        )?
         .commit(tx)?;
+    }
     let key = maps
         .submit(tx, scope, who, map, "main", world.id())?
         .commit(tx)?

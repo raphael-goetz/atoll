@@ -293,7 +293,7 @@ proof and the trusted `Origin`, like every other browser mutation.
 
 | Route or operation | Grant | Input and result |
 | --- | --- | --- |
-| `POST /v1/uploads?kind=asset\|world&name=` | per kind | Raw body, streamed to disk with bounded memory. Returns `201` with `upload`, `size`, `digest` (BLAKE3) and `expires_at`. For a world the ZIP is checked and staged at once; `map_upload` goes to `map.import`, and `findings` lists what was left out of the archive (`skipped_workspace_data`, `skipped_system_file`). A refusal names the entry in the message and in `details.path`. |
+| `POST /v1/uploads?kind=asset\|world&name=` | per kind | Raw body, streamed to disk with bounded memory. Returns `201` with `upload`, `size`, `digest` (BLAKE3) and `expires_at`. For a world the ZIP is checked and staged at once; `map_upload` goes to `map.import`, and `findings` lists what was left out of the archive (`skipped_workspace_data`, `skipped_system_file`, `skipped_empty_region`) or changed in it (`removed_item_identity`). A refusal names the entry in the message and in `details.path`. |
 | `upload.begin` | per kind | `kind`, exact `size`, optional `name`. Returns the handle and `chunk_bytes`. |
 | `upload.append` | per kind | `upload`, `offset` (bytes received so far), `data_base64` of at most `chunk_bytes` (96 KiB, which fits the JSON body limit). |
 | `POST /v1/uploads/{upload}/parts?offset=` | per kind | Raw part of up to 4 MiB for an open upload; Studio uses it to show progress. |

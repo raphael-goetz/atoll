@@ -2,7 +2,7 @@
 //! session locks, server configuration and executable datapacks stay outside.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File},
     io::{Read, Seek, Write},
     path::Path,
@@ -21,6 +21,8 @@ use crate::{
 };
 
 const OVERWORLD: &str = "minecraft:overworld";
+/// Where the engine looks for the generator of the missing terrain.
+pub(crate) const GENERATOR_SETTINGS: &str = "data/minecraft/world_gen_settings.dat";
 // Independent from the archive and on-disk budgets. Process a chunk at a time.
 const MAX_EXPANDED_WORLD: u64 = 8 << 30;
 
@@ -300,6 +302,37 @@ fn world_data(path: &str) -> bool {
                 && path.contains("/data/")))
 }
 
+/// Pack a private Anvil tree for the normal world upload. Send only the
+/// files used by map intake, excluding player saves and server state.
+pub fn anvil_archive(root: &Path) -> Result<tempfile::NamedTempFile> {
+    let mut tree = Tree::default();
+    tree.walk(root, "", None)?;
+    if !tree.files.contains_key("level.dat") || tree.files.contains_key(".atoll-base") {
+        return Err(invalid("world", "expected a complete Anvil world"));
+    }
+    let mut archive = tempfile::Builder::new().suffix(".zip").tempfile()?;
+    let mut zip = zip::ZipWriter::new(archive.as_file_mut());
+    for (path, len) in tree.files {
+        if path.ends_with(".pump") || path.ends_with(".linear") {
+            return Err(invalid(path, "convert the world to Anvil first"));
+        }
+        let region =
+            (path.ends_with(".mca") || path.ends_with(".mcc")) && channel(split(&path).0).is_some();
+        if path != "level.dat" && !world_data(&path) && !region {
+            continue;
+        }
+        let mut file = File::open(root.join(&path))?.take(len + 1);
+        zip.start_file(path.as_str(), zip::write::SimpleFileOptions::DEFAULT)?;
+        if std::io::copy(&mut file, &mut zip)? != len {
+            return Err(invalid(path, "file changed while preparing the upload"));
+        }
+    }
+    let file = zip.finish()?;
+    file.sync_all()?;
+    archive::check_footer(file)?;
+    Ok(archive)
+}
+
 fn read_nbt(root: &Path, path: &str, remaining: &mut u64) -> Result<(Vec<u8>, Vec<u8>)> {
     let bytes = read_small(&root.join(path), path, MAX_NBT_BYTES)?;
     let codec = if bytes.starts_with(&[0x1f, 0x8b]) {
@@ -321,6 +354,12 @@ fn identities(path: &str) -> Skipped {
     }
 }
 
+fn gzip(nbt: &[u8]) -> Result<Vec<u8>> {
+    let mut out = GzEncoder::new(Vec::new(), Compression::default());
+    out.write_all(nbt)?;
+    Ok(out.finish()?)
+}
+
 /// The file to keep. A foreign one must not name our custom items.
 fn own_items(
     foreign: bool,
@@ -340,9 +379,7 @@ fn own_items(
         return Ok(bytes);
     };
     skipped.push(identities(path));
-    let mut out = GzEncoder::new(Vec::new(), Compression::default());
-    out.write_all(&clean)?;
-    Ok(out.finish()?)
+    gzip(&clean)
 }
 
 impl MapStore {
@@ -351,16 +388,49 @@ impl MapStore {
     /// state and operating-system files are left out and reported by
     /// [`Prepared::skipped`]; every refusal names the entry it is about.
     pub fn stage_zip(&self, reader: impl Read + Seek) -> Result<Prepared> {
+        self.stage_archive(reader, region::Intake::Import)
+    }
+
+    /// The same for the files of our own server that a failed save left on
+    /// disk. A chunk in them may hold as much as a save, and one crafted to
+    /// that limit needs about 1 GB of memory. So the caller must trust whoever
+    /// sent the archive.
+    pub fn stage_recovery(&self, reader: impl Read + Seek) -> Result<Prepared> {
+        self.stage_archive(reader, region::Intake::Recovery)
+    }
+
+    fn stage_archive(&self, reader: impl Read + Seek, intake: region::Intake) -> Result<Prepared> {
         let temp = TempDir::new()?;
         let (root, skipped) = archive::extract(reader, temp.path())?;
-        Ok(self.stage_directory(&root)?.with_skipped(skipped))
+        Ok(self.stage_foreign(&root, intake)?.with_skipped(skipped))
     }
 
     /// Import a quiescent, private Anvil tree. Do not pass an active server
     /// directory or a directory that another process can modify during intake.
     /// Custom items lose their identity, which [`Prepared::skipped`] reports.
     pub fn stage_directory(&self, root: &Path) -> Result<Prepared> {
-        self.stage_tree(root, None, None, None)
+        self.stage_foreign(root, region::Intake::Import)
+    }
+
+    fn stage_foreign(&self, root: &Path, intake: region::Intake) -> Result<Prepared> {
+        self.stage_with(root, None, None, None, intake)
+    }
+
+    /// Whether a revision has chunks in a region, in either container.
+    fn had_chunks(&self, revision: Option<BlobId>, path: &str) -> Result<bool> {
+        let Some(revision) = revision else {
+            return Ok(false);
+        };
+        let manifest = self.manifest(revision)?;
+        let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+        for extension in ["mca", "pump"] {
+            if let Some(&id) = manifest.regions.get(&format!("{stem}.{extension}"))
+                && !self.index(id)?.slots.is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     // An overlay masks entire region files, never individual missing slots.
@@ -371,6 +441,24 @@ impl MapStore {
         parent: Option<BlobId>,
         base: Option<&Manifest>,
         placements: Option<BTreeMap<String, Placement>>,
+    ) -> Result<Prepared> {
+        let intake = if parent.is_none() {
+            region::Intake::Import
+        } else if base.is_some() {
+            region::Intake::Overlay
+        } else {
+            region::Intake::Writable
+        };
+        self.stage_with(root, parent, base, placements, intake)
+    }
+
+    fn stage_with(
+        &self,
+        root: &Path,
+        parent: Option<BlobId>,
+        base: Option<&Manifest>,
+        placements: Option<BTreeMap<String, Placement>>,
+        intake: region::Intake,
     ) -> Result<Prepared> {
         let mut tree = Tree::default();
         tree.walk(root, "", None)?;
@@ -395,6 +483,26 @@ impl MapStore {
             })?;
         let blobs = self.store.blobs();
         let mut files = BTreeMap::from([("level.dat".into(), blobs.put(&bytes)?)]);
+        // Paper keeps the same file with the overworld.
+        let settled = [
+            GENERATOR_SETTINGS.to_owned(),
+            format!("dimensions/minecraft/overworld/{GENERATOR_SETTINGS}"),
+        ]
+        .iter()
+        .any(|path| tree.files.contains_key(path));
+        if foreign && !settled {
+            let settings = chunk::generator_settings(&level, data_version).map_err(|source| {
+                WorldError::Nbt {
+                    path: "level.dat".into(),
+                    source,
+                }
+            })?;
+            if let Some(nbt) = settings {
+                let bytes = gzip(&nbt)?;
+                let bytes = own_items(true, GENERATOR_SETTINGS, bytes, &nbt, &mut skipped)?;
+                files.insert(GENERATOR_SETTINGS.into(), blobs.put(&bytes)?);
+            }
+        }
         let mut dimensions = base.map(|m| m.dimensions.clone()).unwrap_or_default();
         let mut regions = base.map(|m| m.regions.clone()).unwrap_or_default();
         let mut sidecars: BTreeSet<_> = tree
@@ -420,6 +528,8 @@ impl MapStore {
                 String::new()
             }
         });
+        let mut void = BTreeSet::new();
+        let mut terrain = Vec::new();
         for (path, &length) in &tree.files {
             if world_data(path) {
                 let (bytes, nbt) = read_nbt(root, path, &mut remaining)?;
@@ -427,6 +537,9 @@ impl MapStore {
                     path: path.clone(),
                     source,
                 })?;
+                if path == GENERATOR_SETTINGS {
+                    void = chunk::void_dimensions(&nbt).unwrap_or_default();
+                }
                 let bytes = own_items(foreign, path, bytes, &nbt, &mut skipped)?;
                 files.insert(path.clone(), blobs.put(&bytes)?);
             } else if path.ends_with(".mca") || path.ends_with(".pump") || path.ends_with(".linear")
@@ -443,19 +556,56 @@ impl MapStore {
                 )) {
                     return Err(invalid(path, "mixed native and Anvil region"));
                 }
-                let reduced = index.read(
+                if length == 0 && foreign {
+                    skipped.push(Skipped {
+                        path: path.clone(),
+                        reason: SkipReason::EmptyRegion,
+                    });
+                    continue;
+                }
+                if length == 0
+                    && intake == region::Intake::Writable
+                    && self.had_chunks(parent, path)?
+                {
+                    return Err(invalid(
+                        path,
+                        "the region file is empty, but the last revision has chunks there",
+                    ));
+                }
+                let contents = index.read(
                     root,
                     path,
                     data_version,
                     blobs,
                     &mut remaining,
                     &mut sidecars,
-                    foreign,
+                    intake,
                 )?;
-                if reduced {
+                if contents.reduced {
                     skipped.push(identities(path));
                 }
-                regions.insert(path.clone(), self.put(&index)?);
+                let name = match path.strip_suffix(".mca") {
+                    Some(stem) if index.native => format!("{stem}.pump"),
+                    _ => path.clone(),
+                };
+                if intake == region::Intake::Writable && regions.contains_key(&name) {
+                    return Err(invalid(path, "mixed native and Anvil region"));
+                }
+                if intake == region::Intake::Writable && index.slots.is_empty() {
+                    continue;
+                }
+                regions.insert(name.clone(), self.put(&index)?);
+                if intake == region::Intake::Writable && index.kind == ChunkKind::Terrain {
+                    terrain.push((name, index, contents.vacant));
+                }
+            }
+        }
+        terrain.retain(|(_, index, _)| void.contains(&index.dimension));
+        for (name, index) in without_distant_void(terrain)? {
+            if index.slots.is_empty() {
+                regions.remove(&name);
+            } else {
+                regions.insert(name, self.put(&index)?);
             }
         }
         if let Some(path) = sidecars.first() {
@@ -544,9 +694,273 @@ impl MapStore {
     }
 }
 
+/// Chunks between the last block of a void world and the first empty chunk
+/// that a save leaves out. The light of a block ends in the next chunk, and a
+/// new void world may have a stone platform next to the origin.
+const VOID_MARGIN: i32 = 4;
+
+/// Take out the empty chunks that a builder only flew past. The generator
+/// makes them again, and a match can load only a limited number of chunks.
+/// Returns the regions that changed.
+fn without_distant_void(
+    mut regions: Vec<(String, RegionIndex, BTreeSet<u16>)>,
+) -> Result<Vec<(String, RegionIndex)>> {
+    let mut built = HashSet::new();
+    let mut empty = Vec::new();
+    for (at, (_, index, vacant)) in regions.iter().enumerate() {
+        let dimension = index.dimension.as_str();
+        built.insert((dimension, [0, 0]));
+        for &slot in index.slots.keys() {
+            let position = index.coordinates(slot)?;
+            if vacant.contains(&slot) {
+                empty.push((at, slot, dimension, position));
+            } else {
+                built.insert((dimension, position));
+            }
+        }
+    }
+    let margin = -VOID_MARGIN..=VOID_MARGIN;
+    let distant: Vec<_> = empty
+        .into_iter()
+        .filter(|&(_, _, dimension, [x, z])| {
+            !margin.clone().any(|dx| {
+                margin.clone().any(|dz| {
+                    built.contains(&(dimension, [x.saturating_add(dx), z.saturating_add(dz)]))
+                })
+            })
+        })
+        .map(|(at, slot, ..)| (at, slot))
+        .collect();
+    drop(built);
+    let mut changed = BTreeSet::new();
+    for (at, slot) in distant {
+        regions[at].1.slots.remove(&slot);
+        changed.insert(at);
+    }
+    Ok(regions
+        .into_iter()
+        .enumerate()
+        .filter(|(at, _)| changed.contains(at))
+        .map(|(_, (name, index, _))| (name, index))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_upload_contains_only_world_data_and_regions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let expected = [
+            "data/minecraft/world_gen_settings.dat",
+            "dimensions/minecraft/overworld/entities/r.0.0.mca",
+            "level.dat",
+            "region/c.0.0.mcc",
+            "region/r.0.0.mca",
+        ];
+        for path in expected.into_iter().chain([
+            "players/data/player.dat",
+            "atoll-edit/record",
+            "server.properties",
+            "session.lock",
+        ]) {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, b"record")?;
+        }
+        let archive = anvil_archive(root)?;
+        let zip = zip::ZipArchive::new(archive.reopen()?)?;
+        let mut names = zip
+            .file_names()
+            .collect::<zip::result::ZipResult<Vec<_>>>()?;
+        names.sort_unstable();
+        assert_eq!(names, expected);
+        fs::write(root.join("region/r.1.0.pump"), b"unconverted")?;
+        assert!(anvil_archive(root).is_err());
+        Ok(())
+    }
+
+    /// A world with one chunk at 3, 5 that holds `count` empty tags.
+    fn filled(root: &Path, count: u32) -> Result<()> {
+        let mut nbt = b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15".to_vec();
+        nbt.extend(b"\x08\0\x06Status\0\x0eminecraft:full\x09\0\x04pile\x01");
+        nbt.extend(count.to_be_bytes());
+        nbt.resize(nbt.len() + count as usize, 0);
+        nbt.push(0);
+        let payload = gzip(&nbt)?;
+        let mut region = vec![0; 8192];
+        let slot = 4 * (3 + 32 * 5);
+        let sectors = (payload.len() + 5).div_ceil(4096);
+        region[slot..slot + 4].copy_from_slice(&[0, 0, 2, sectors as u8]);
+        region.extend((payload.len() as u32 + 1).to_be_bytes());
+        region.push(1);
+        region.extend(payload);
+        region.resize(8192 + sectors * 4096, 0);
+        fs::create_dir_all(root.join("region"))?;
+        fs::write(root.join("region/r.0.0.mca"), region)?;
+        fs::write(
+            root.join("level.dat"),
+            b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\0",
+        )?;
+        Ok(())
+    }
+
+    /// A region 0, 0 of uncompressed chunks that need one sector each.
+    fn region(chunks: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        let mut region = vec![0; 8192];
+        for (at, (slot, nbt)) in chunks.iter().enumerate() {
+            let entry = 4 * usize::from(*slot);
+            region[entry..entry + 4].copy_from_slice(&[0, 0, 2 + at as u8, 1]);
+            region.extend((nbt.len() as u32 + 1).to_be_bytes());
+            region.push(3);
+            region.extend(nbt);
+            region.resize(8192 + 4096 * (at + 1), 0);
+        }
+        region
+    }
+
+    #[test]
+    fn a_save_leaves_out_what_a_builder_only_flew_past() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path().join("store"))?);
+        let platform = maps.stage_platform(&crate::Platform {
+            blocks: vec![crate::Cuboid {
+                min: [0, 63, 0],
+                max: [0, 63, 0],
+                block: "minecraft:stone",
+            }],
+            metadata: MapMetadata::default(),
+            spawn: [0, 64, 0],
+        })?;
+        let files = maps.manifest(platform.id())?.files;
+        let world = temp.path().join("world");
+        for name in ["level.dat", GENERATOR_SETTINGS] {
+            let file = world.join(name);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, maps.store.blobs().get(files[name])?)?;
+        }
+        // One section at Y 64 with one block and one biome.
+        let chunk = |block: &str, biome: &str| {
+            let mut nbt = b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15".to_vec();
+            nbt.extend(b"\x08\0\x06Status\0\x0eminecraft:full");
+            nbt.extend(b"\x09\0\x08sections\x0a\0\0\0\x01\x01\0\x01Y\x04");
+            nbt.extend(b"\x0a\0\x0cblock_states\x09\0\x07palette\x0a\0\0\0\x01\x08\0\x04Name");
+            nbt.extend((block.len() as u16).to_be_bytes());
+            nbt.extend(block.as_bytes());
+            nbt.extend(b"\0\0\x0a\0\x06biomes\x09\0\x07palette\x08\0\0\0\x01");
+            nbt.extend((biome.len() as u16).to_be_bytes());
+            nbt.extend(biome.as_bytes());
+            nbt.extend([0; 3]);
+            nbt
+        };
+        // A flight from west to east, five chunks south of the origin, past
+        // a chunk with another biome and one with blocks.
+        let row: Vec<_> = (0..32)
+            .map(|x| {
+                let nbt = match x {
+                    0 => chunk("minecraft:air", "minecraft:desert"),
+                    20 => chunk("minecraft:stone", "minecraft:the_void"),
+                    _ => chunk("minecraft:air", "minecraft:the_void"),
+                };
+                (5 * 32 + x, nbt)
+            })
+            .collect();
+        for folder in ["region", "entities"] {
+            fs::create_dir_all(world.join(folder))?;
+        }
+        fs::write(world.join("region/r.0.0.mca"), region(&row))?;
+        let none =
+            b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\x09\0\x08Entities\x0a\0\0\0\0\0".to_vec();
+        let entities: Vec<_> = (0..32).map(|x| (5 * 32 + x, none.clone())).collect();
+        fs::write(world.join("entities/r.0.0.mca"), region(&entities))?;
+        let parent = Some(platform.id());
+        let kept = || -> Result<Vec<i32>> {
+            let saved = maps.stage_tree(&world, parent, None, None)?.id();
+            assert_eq!(maps.manifest(saved)?.regions.len(), 1, "empty entity lists");
+            let mut kept = Vec::new();
+            for x in 0..32 {
+                match maps.chunk(saved, OVERWORLD, ChunkKind::Terrain, x, 5)? {
+                    chunk::Chunk::Absent => {}
+                    found => {
+                        found.into_data().unwrap();
+                        kept.push(x);
+                    }
+                }
+            }
+            Ok(kept)
+        };
+        assert_eq!(kept()?, (0..=4).chain(16..=24).collect::<Vec<_>>());
+        // Another generator would put a landscape where the chunks were.
+        fs::remove_file(world.join(GENERATOR_SETTINGS))?;
+        assert_eq!(kept()?, (0..32).collect::<Vec<_>>());
+        Ok(())
+    }
+
+    #[test]
+    fn a_crowded_chunk_can_be_saved_and_recovered_and_an_overfull_one_is_named() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path().join("store"))?);
+        let world = temp.path().join("world");
+        filled(&world, 600_000)?;
+        // An upload may not need that much memory for a single chunk.
+        let error = maps.stage_directory(&world).err().unwrap();
+        assert_eq!(error.chunk(), Some([3, 5]), "{error}");
+        // The intake of a recovered world, and then a save in Build.
+        let recovery = region::Intake::Recovery;
+        let first = maps.stage_foreign(&world, recovery)?.id();
+        let saved = maps.stage_tree(&world, Some(first), None, None)?.id();
+        for revision in [first, saved] {
+            maps.chunk(revision, OVERWORLD, ChunkKind::Terrain, 3, 5)?
+                .into_data()
+                .unwrap();
+        }
+        filled(&world, 2_500_000)?;
+        for intake in [
+            maps.stage_foreign(&world, recovery),
+            maps.stage_tree(&world, Some(first), None, None),
+        ] {
+            let error = intake.err().unwrap();
+            assert_eq!(error.chunk(), Some([3, 5]), "{error}");
+            let error = atoll_types::ApiError::from(error);
+            assert!(error.message.contains("chunk 3, 5"), "{error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_region_file_is_skipped_unless_chunks_would_vanish() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path().join("store"))?);
+        let world = temp.path().join("world");
+        filled(&world, 1)?;
+        // What a full disk leaves behind.
+        fs::write(world.join("region/r.1.0.mca"), b"")?;
+        let import = maps.stage_directory(&world)?;
+        // An import cannot know whether something was in the file, so it says so.
+        assert_eq!(
+            import.skipped(),
+            [Skipped {
+                path: "region/r.1.0.mca".into(),
+                reason: SkipReason::EmptyRegion,
+            }]
+        );
+        let first = import.id();
+        let saved = maps.stage_tree(&world, Some(first), None, None)?.id();
+        for revision in [first, saved] {
+            maps.chunk(revision, OVERWORLD, ChunkKind::Terrain, 3, 5)?
+                .into_data()
+                .unwrap();
+        }
+        fs::write(world.join("region/r.0.0.mca"), b"")?;
+        let error = maps.stage_tree(&world, Some(saved), None, None);
+        let Err(WorldError::Invalid { path, .. }) = error else {
+            panic!("a save dropped the chunks of the last revision");
+        };
+        assert_eq!(path, "region/r.0.0.mca");
+        Ok(())
+    }
 
     #[test]
     fn managed_saves_outlive_the_map_upload_size_limit() -> Result<()> {

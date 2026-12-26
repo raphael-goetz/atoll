@@ -435,6 +435,44 @@ async fn equal_input_gives_equal_manifests_and_changes_nothing_twice() {
     assert_eq!(again["draft_id"], one["draft_id"]);
 }
 
+/// Values that change the world, and an upgrade of Atoll, give another
+/// revision of the same map.
+#[tokio::test]
+async fn a_game_keeps_its_map_when_its_world_changes() {
+    let f = Fixture::new().await;
+    let maps = async || {
+        let maps = f.read("map.list", json!({})).await;
+        maps.as_array().unwrap().clone()
+    };
+    let smaller = |seats| capture(json!({"teams": {"red": seats, "blue": seats}}));
+    f.change("game.scaffold", capture(json!({}))).await;
+    let first = maps().await;
+    assert_eq!(first.len(), 1);
+    let id = first[0]["id"].clone();
+    let written = f.change("game.scaffold", smaller(2)).await;
+    let second = maps().await;
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second[0]["id"], id);
+    assert_ne!(second[0]["branches"]["main"], first[0]["branches"]["main"]);
+    let map = f
+        .entry(&written["draft_id"], &id_of(&written, "games:hill/map"))
+        .await;
+    assert_eq!(map["payload"]["world"], id);
+    let release = json!({"map": id, "release": map["payload"]["release"]});
+    let release = f.read("map.release.get", release).await;
+    assert_eq!(
+        release["candidate"]["revision"],
+        second[0]["branches"]["main"]
+    );
+
+    // A map that somebody has put away is left alone.
+    f.change("map.archive", json!({"map": id, "archived": true}))
+        .await;
+    f.change("game.scaffold", smaller(3)).await;
+    let third = maps().await;
+    assert!(third.iter().any(|map| map["id"] != id), "{third:?}");
+}
+
 #[tokio::test]
 async fn every_wrong_value_is_reported_at_its_field() {
     let f = Fixture::new().await;

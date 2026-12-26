@@ -425,9 +425,11 @@ The authenticated `node.map` read checks ownership, generation, run intent and
 the exact map revision. It revalidates the publication and delivers only the
 world files, metadata and referenced region objects. The delivery limit is
 8 MiB of decoded objects counting repeated file references, 4,096 references
-and 256 regions. Native terrain and entity regions are required. No implicit
-Anvil conversion runs. The publication validator must be able to inspect the
-spawn terrain, so opaque PCHK records at required positions remain unsupported.
+and 256 regions. A release checks the same limits, so a map that is too
+large is refused there and not at the first match. Native terrain and entity regions are required. No implicit
+Anvil conversion runs. Template and channel plans skip variants outside these
+limits and report the reason when none can start. Open an Anvil import or an
+older PCHK revision in Build and publish its new save to prepare it for play.
 
 The child [verifies each object](../../crates/atoll-world/src/delivery.rs)
 against the assigned revision, creates a private tree and opens a disposable

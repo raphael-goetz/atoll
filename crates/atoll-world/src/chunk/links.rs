@@ -30,7 +30,7 @@ impl Links {
         who: Selector,
         rewrite: bool,
     ) -> Result<Option<Vec<u8>>> {
-        let doc = nbt::document(data, data.starts_with(&[10, 0, 0]))?;
+        let doc = nbt::chunk(data, data.starts_with(&[10, 0, 0]))?;
         super::check_version(doc.int("DataVersion")?.ok_or_else(malformed)?)?;
         super::entity_position(&doc, position)?;
         let mut edits = Vec::new();

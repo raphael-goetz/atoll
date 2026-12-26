@@ -406,11 +406,11 @@ impl BuildNetwork {
                 }
                 Err(error) => {
                     tracing::error!(%map, branch, %error, "an open build world could not be saved");
+                    let text = crowded(&error).unwrap_or_else(|| {
+                        "This project could not be saved just now. It is tried again in five minutes, or with /build save".into()
+                    });
                     for player in self.players_in(&key) {
-                        self.players.tell(
-                            player,
-                            "This project could not be saved just now. It is tried again in five minutes, or with /build save".into(),
-                        );
+                        self.players.tell(player, text.clone());
                     }
                 }
             }
@@ -591,6 +591,7 @@ fn api_error(error: Error) -> ApiError {
         | Error::Unsaved
         | Error::Unavailable
         | Error::Recovery
+        | Error::Audit
         | Error::Slow => ErrorCode::Unavailable,
         Error::RolledBack { .. } | Error::Unrecorded(_) => ErrorCode::Internal,
         _ => {
@@ -599,6 +600,20 @@ fn api_error(error: Error) -> ApiError {
         }
     };
     ApiError::new(code, sentence(&error.to_string()))
+}
+
+/// What builders read when one chunk keeps the whole project from being saved.
+/// Trying again changes nothing there, so they need the place.
+fn crowded(error: &Error) -> Option<String> {
+    let Error::World(error) = error else {
+        return None;
+    };
+    let [x, z] = error.chunk()?.map(|at| i64::from(at) * 16);
+    Some(format!(
+        "This project cannot be saved because of one chunk, between x {x} and {} and z {z} and {}. It holds too much, for example filled containers, or is damaged. Take some of it out and type /build save",
+        x + 15,
+        z + 15,
+    ))
 }
 
 /// An error text as a sentence without its full stop.

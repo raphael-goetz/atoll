@@ -47,6 +47,12 @@ you do not want to do twice. The game stands still while the world is copied,
 for about 0.4 seconds with every 100 MiB of the world. At the limit of 1 GiB
 that is about 4 seconds, longer if the disk is busy.
 
+A single chunk can hold about 500 chests full of filled shulker boxes. With
+more than that the project cannot be saved. The chat then names the place, and
+the next save works again after you have taken some of it out. An uploaded
+world may hold about 60 such chests in a chunk, unless somebody with the grant
+`ops.production` uploads it.
+
 While a project is open, nobody can change the metadata, the regions or the
 dependencies of its branch, or archive the map. Such a change is refused and
 names the open build session. It is possible again about a minute after the
@@ -60,6 +66,26 @@ to change production decides with the operation `build.abandon`, which opens
 the project again from its last saved revision and names the folder with the
 rest. `atoll up` names such projects and their folders when it stops, and ends
 with an error.
+
+To recover blocks that reached disk, keep the stopped session's files. With
+the server and your sign-in configured, run this from the data directory.
+Replace the example path with the one in the `build.abandon` plan.
+
+```sh
+atoll ops import-world --from-build build/session/instance/world --name Recovered
+```
+
+The command converts older worlds on a private copy. It imports a new map
+through the usual upload checks. Only the person who runs it can open the new
+map, until they share it with `map.access.set`. That needs the grant
+`maps.release`, which the roles `admin` and `owner` have and `builder` does
+not. Nobody else can share the map for them. So have an admin run the import,
+or ask an owner for a role with that grant. The files hold the
+world alone. Access rules, protected regions, starts, objectives and markers
+have to be set again. Edits that never reached disk and the undo history are
+lost. If a chunk holds more than an upload may, somebody with the grant
+`ops.production`, such as an owner, has to run the command. A world with an unfinished bulk edit is refused. Review the result
+before using it.
 
 You need not leave before the network stops. It saves every open project
 first. An edit or undo that still runs then is taken back.

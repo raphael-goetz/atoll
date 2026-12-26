@@ -92,6 +92,23 @@ pub(crate) fn inherit_policy(
     Ok(())
 }
 
+/// Give one person every action on a new map and nobody else any.
+pub(crate) fn restrict_to(tx: &mut WriteTx, scope: &str, map: MapId, actor: &str) -> Result<()> {
+    let actions = BTreeSet::from([
+        MapAction::Read,
+        MapAction::Edit,
+        MapAction::Review,
+        MapAction::Release,
+        MapAction::Admin,
+    ]);
+    let access = MapAccess {
+        world: MapGrants::from([(actor.to_owned(), actions)]),
+        regions: BTreeMap::new(),
+    };
+    tx.put(POLICIES, &(scope.into(), map), &Some(access), Some(0))?;
+    Ok(())
+}
+
 pub(crate) fn require_unrestricted(
     tx: &impl ReadTransaction,
     scope: &str,
@@ -530,14 +547,109 @@ impl MetadataEdit {
                 "dimensions differ from world",
             ));
         }
+        let mut denied = Vec::new();
         if let (Some(acl), Some(actor)) = (access.policy, actor) {
             for (id, list) in &acl.regions {
-                if !granted(list, actor, MapAction::Edit) && touches(id, &old, &self.metadata)? {
+                if granted(list, actor, MapAction::Edit) {
+                    continue;
+                }
+                if touches(id, &old, &self.metadata)? {
                     return Err(WorldError::Forbidden);
+                }
+                if let Some(region) = old.regions.get(id) {
+                    denied.push(region);
+                }
+            }
+            if !denied.is_empty() && old.placements != self.metadata.placements {
+                self.check_placements(maps, &old, &denied)?;
+            }
+        }
+        if actor.is_some() && old.placements != self.metadata.placements {
+            self.check_new_pieces(maps, &old, denied.is_empty())?;
+        }
+        Ok(access.version)
+    }
+
+    /// Ask for new furniture what Build asks when somebody places it. A kind
+    /// with a permission needs edit rights on the whole map. An older pack
+    /// does not say which kinds have one, so nothing more can be placed.
+    fn check_new_pieces(&self, maps: &MapStore, old: &MapMetadata, whole: bool) -> Result<()> {
+        let Some(registry) = maps.manifest(self.revision)?.dependencies.registry else {
+            return Ok(());
+        };
+        // A registry without readable furniture has no kinds with a rule.
+        let Ok(models) =
+            atoll_pack::compiler::release_furniture(&maps.store.blobs().get(registry)?)
+        else {
+            return Ok(());
+        };
+        for (name, placement) in &self.metadata.placements {
+            if old
+                .placements
+                .get(name)
+                .is_some_and(|before| before.asset == placement.asset)
+            {
+                continue;
+            }
+            let Some(model) = models.get(&placement.asset) else {
+                continue;
+            };
+            match &model.shape.permission {
+                None if model.shape.item.is_some() => {
+                    return Err(invalid(
+                        format!("placements/{name}"),
+                        "the pinned pack is too old to place more furniture. Build the pack again and select it for this map",
+                    ));
+                }
+                Some(Some(_)) if !whole => return Err(WorldError::Forbidden),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    // Moving a piece frees its old cells and fills its new ones. The same
+    // pinned shape and turn determine the barriers when Build opens the map.
+    fn check_placements(
+        &self,
+        maps: &MapStore,
+        old: &MapMetadata,
+        denied: &[&ProtectedRegion],
+    ) -> Result<()> {
+        let registry = maps
+            .manifest(self.revision)?
+            .dependencies
+            .registry
+            .ok_or(WorldError::Forbidden)?;
+        let models = atoll_pack::compiler::release_furniture(&maps.store.blobs().get(registry)?)
+            .map_err(|_| WorldError::Forbidden)?;
+        for (from, to) in [(old, &self.metadata), (&self.metadata, old)] {
+            for (name, placement) in &from.placements {
+                if to.placements.get(name) == Some(placement) {
+                    continue;
+                }
+                let model = models.get(&placement.asset).ok_or(WorldError::Forbidden)?;
+                let (cell, turn) = placement.pose(model).ok_or(WorldError::Forbidden)?;
+                let mut point = placement.position.clone();
+                let offsets = model
+                    .shape
+                    .cells(turn)
+                    .into_iter()
+                    .chain(model.shape.reach(turn))
+                    .chain([[0; 3]]);
+                for offset in offsets {
+                    for (coord, (base, delta)) in
+                        point.xyz.iter_mut().zip(cell.into_iter().zip(offset))
+                    {
+                        *coord = f64::from(base.checked_add(delta).ok_or(WorldError::Forbidden)?);
+                    }
+                    if denied.iter().any(|region| region.contains(&point)) {
+                        return Err(WorldError::Forbidden);
+                    }
                 }
             }
         }
-        Ok(access.version)
+        Ok(())
     }
 
     /// Check permissions before staging immutable bytes outside the writer.
