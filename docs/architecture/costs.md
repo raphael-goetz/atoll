@@ -74,11 +74,22 @@ fixture, not list prices of a provider.
 | Atoll, budget of 1 unit and 3 GiB per game process | 48 | 133 | 2 | 1 | 3 | 1,120.05 |
 | Atoll, twice that budget | 83 | 238 | 4 | 2 | 4 | 1,491.18 |
 | Atoll, with separate data services (60 units, 216 GiB) | 108 | 349 | 5 | 3 | 5 | 1,862.31 |
+| Atoll, budget of 1 unit and **measured memory** per game process | 48 | 39.4 | 2 | 1 | 3 | 1,120.05 |
 
-The numbers of the fixture are confirmed. Two things limit what they show:
+The first four rows confirm the numbers of the fixture. The last row replaces the
+assumed 3 GiB per game process by 332 MiB. That is the most that any single server used
+with 100 bots in the [distro runs](benchmarks.md#server-distros): the arena, in its
+worst round. 35 of them need 11.4 GiB instead of 105. The CPU budget, the entry hosts
+(12 GiB) and the shared services (16 GiB) stay assumptions, so this row is a model too.
+Real maps, own games and longer runs will need more than 332 MiB.
+
+**The measured memory does not lower the bill.** It frees 94 GiB, but the model never
+rents fewer than three hosts.
+
+Two more things limit what the model shows:
 
 - **CPU decides, not memory.** The previous network needs seven hosts for its CPU
   reservations and five for its memory. Atoll's budget of one unit per process
   is an assumption, and it carries most of the 57 % difference.
-- **Three hosts are the floor.** Atoll's first case would fit on two. A smaller
-  budget no longer lowers the bill.
+- **Three hosts are the floor.** By CPU and memory alone, Atoll's first case would
+  fit on two.
