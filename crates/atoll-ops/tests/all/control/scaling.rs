@@ -602,6 +602,30 @@ async fn empty_and_pending_matches_keep_their_arena_until_close() {
 }
 
 #[tokio::test]
+async fn an_explicit_scale_down_closes_an_empty_dev_session_at_once() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_distro(&host, json!({"players": 4}), "dev").await;
+    let op = host.operator();
+    // A session that still starts has nobody to wait for either.
+    op.change("group.scale", f.scale(0)).await;
+    let cancelled = &f.node.poll(&host).await["assignments"][0];
+    assert_eq!(cancelled["intent"], "stop");
+    f.node.report(&host, cancelled, "stopped").await;
+
+    op.change("group.scale", f.scale(1)).await;
+    f.ready_replica(&host).await;
+    // A temporary target follows the idle window, like automatic scaling.
+    let mut temporary = f.scale(0);
+    temporary["expires_at"] = json!(later(Timestamp::now(), 600));
+    op.change("group.scale", temporary).await;
+    assert_eq!(f.node.poll(&host).await["assignments"][0]["intent"], "run");
+    op.change("group.scale", f.scale(0)).await;
+    let drained = &f.node.poll(&host).await["assignments"][0];
+    assert_eq!(drained["intent"], "drain");
+}
+
+#[tokio::test]
 async fn dev_scale_down_preserves_pending_and_occupied_matches() {
     protect_round("dev").await;
 }
