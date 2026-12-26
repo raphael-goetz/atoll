@@ -18,6 +18,7 @@
 //! with the records once it is loaded. That changes nothing the second time.
 
 mod events;
+mod limits;
 mod maps;
 mod seats;
 mod store;
@@ -30,8 +31,9 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
+    time::Instant,
 };
 
 use atoll_content::{AssetHash, ContentId, MAX_FURNITURE_CELLS, MAX_HITBOXES};
@@ -67,17 +69,15 @@ use crate::{
     blocks,
     items::{Accepted, ItemRuntime},
 };
+use limits::Turns;
 use seats::Seat;
 
+pub use limits::{MAX_CHUNK_BOXES, MAX_FURNITURE, MAX_OWNED};
 pub use maps::saved_furniture;
 
 /// Absolute block position.
 type Cell = [i32; 3];
 
-/// Most pieces in one world. Each one is an actor that a tick looks at.
-pub const MAX_FURNITURE: usize = 2000;
-/// Clicks and placements waiting for the one before them.
-const MAX_WAITING: usize = 256;
 /// How far a clickable cell reaches over the barrier in it. Otherwise the
 /// client would aim at the barrier instead.
 const OVER: f64 = 1. / 64.;
@@ -208,6 +208,10 @@ enum Refusal {
     Blocked,
     #[error("This world has no room for more furniture.")]
     Full,
+    #[error("There is too much furniture here. Place this farther away.")]
+    Chunk,
+    #[error("You have placed as much furniture as one player can in this world.")]
+    Owned,
     #[error("This belongs to another player.")]
     Owner,
     #[error("Your inventory is full.")]
@@ -220,6 +224,10 @@ enum Refusal {
     Taken,
     #[error("Furniture cannot be saved right now.")]
     Storage,
+    #[error("Not so fast. Try again in a moment.")]
+    Quick,
+    #[error("Too many players change furniture. Try again in a moment.")]
+    Crowded,
     /// The click has lost its subject, or the server stops.
     #[error("")]
     Gone,
@@ -354,11 +362,23 @@ pub(crate) struct FurnitureRuntime {
     /// Held for a whole change. True once the final save began.
     changes: Mutex<bool>,
     state: Mutex<State>,
-    waiting: AtomicUsize,
+    turns: Mutex<Turns>,
     ticks: AtomicU64,
     clicks: OnceLock<Subscription>,
     #[cfg(test)]
     stop_at: Mutex<Option<Step>>,
+}
+
+/// One admitted change. Dropping it makes room for the next one.
+struct Turn {
+    runtime: Arc<FurnitureRuntime>,
+    player: Uuid,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        lock(&self.runtime.turns).end(self.player);
+    }
 }
 
 /// The world as if some cells were empty.
@@ -690,6 +710,48 @@ impl FurnitureRuntime {
         Ok(changes)
     }
 
+    /// Filled blocks and clickable boxes of a piece.
+    fn boxes(&self, definition: ContentId, cells: &BTreeSet<Cell>) -> usize {
+        let clickable = self
+            .content
+            .kinds
+            .get(&definition)
+            .map_or(0, |kind| kind.shape.interaction_boxes.len());
+        (cells.len() + clickable).clamp(1, MAX_HITBOXES)
+    }
+
+    /// Whether the world, the chunk and the owner may have one more piece.
+    fn has_space(
+        &self,
+        owner: Uuid,
+        definition: ContentId,
+        cell: Cell,
+        cells: &BTreeSet<Cell>,
+    ) -> Result<(), Refusal> {
+        let state = lock(&self.state);
+        // A piece without solid cells still has its place.
+        if state.pieces.values().any(|piece| piece.cell == cell) {
+            return Err(Refusal::Room);
+        }
+        if state.pieces.len() >= MAX_FURNITURE {
+            return Err(Refusal::Full);
+        }
+        let owned = state.pieces.values().filter(|piece| piece.owner == owner);
+        if owned.count() >= MAX_OWNED {
+            return Err(Refusal::Owned);
+        }
+        let near: usize = state
+            .pieces
+            .values()
+            .filter(|piece| chunk_of(piece.cell) == chunk_of(cell))
+            .map(|piece| self.boxes(piece.definition, &piece.cells))
+            .sum();
+        if near + self.boxes(definition, cells) > MAX_CHUNK_BOXES {
+            return Err(Refusal::Chunk);
+        }
+        Ok(())
+    }
+
     fn place(&self, order: Order) -> Result<Uuid, Refusal> {
         let _changes = self.begin()?;
         let world = self.world.upgrade().ok_or(Refusal::Gone)?;
@@ -752,16 +814,7 @@ impl FurnitureRuntime {
         if !player.can_interact_with_block_at(&target, 1.) || !self.fits(&world, &touched, None) {
             return Err(Refusal::Room);
         }
-        {
-            let state = lock(&self.state);
-            // A piece without solid cells still has its place.
-            if state.pieces.values().any(|piece| piece.cell == cell) {
-                return Err(Refusal::Room);
-            }
-            if state.pieces.len() >= MAX_FURNITURE {
-                return Err(Refusal::Full);
-            }
-        }
+        self.has_space(player.gameprofile.id, definition, cell, &cells)?;
 
         let id = Uuid::new_v4();
         let mut record = FurnitureRecord {
@@ -1163,18 +1216,22 @@ impl FurnitureRuntime {
         player: Arc<Player>,
         change: impl FnOnce(&Self, &Arc<Player>) -> Result<(), Refusal> + Send + 'static,
     ) {
-        if self.waiting.fetch_add(1, Ordering::AcqRel) >= MAX_WAITING {
-            self.waiting.fetch_sub(1, Ordering::AcqRel);
+        let id = player.gameprofile.id;
+        if let Err(refusal) = lock(&self.turns).begin(id, Instant::now()) {
+            tell(&player, refusal);
             return;
         }
-        let runtime = Arc::clone(self);
+        let turn = Turn {
+            runtime: Arc::clone(self),
+            player: id,
+        };
         server.runtime.spawn_blocking(move || {
-            let result = change(&runtime, &player);
-            runtime.waiting.fetch_sub(1, Ordering::AcqRel);
+            let result = change(&turn.runtime, &player);
+            drop(turn);
             if let Err(refusal) = result
                 && refusal != Refusal::Gone
             {
-                player.send_system_message(&TextComponent::text(refusal.to_string()));
+                tell(&player, refusal);
             }
         });
     }
@@ -1225,6 +1282,10 @@ impl FurnitureRuntime {
             Ok(())
         });
     }
+}
+
+fn tell(player: &Player, refusal: Refusal) {
+    player.send_system_message(&TextComponent::text(refusal.to_string()));
 }
 
 /// Whether this is the player's connection now, and not one before it.
@@ -1399,7 +1460,7 @@ impl RunningEngine {
                 pieces: saved.pieces,
                 ..State::default()
             }),
-            waiting: AtomicUsize::new(0),
+            turns: Mutex::default(),
             ticks: AtomicU64::new(0),
             clicks: OnceLock::new(),
             #[cfg(test)]

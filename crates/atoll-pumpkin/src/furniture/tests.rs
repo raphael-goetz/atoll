@@ -790,6 +790,51 @@ async fn a_seat_takes_one_player_after_the_other_and_nobody_is_left_behind() -> 
     Ok(())
 }
 
+/// Each limit names itself, and none of them takes the item.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_world_an_owner_and_a_chunk_hold_only_so_much() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = Fixture::start(dir.path()).await?;
+    let engine = &world.engine;
+    let shared = runtime(engine)?;
+    give(engine, &world.owner, 2)?;
+    let first = world.place().await??;
+    let stand = engine.placed_furniture().remove(0);
+    let me = world.owner.player().gameprofile.id;
+    // The bench has two boxes. Records alone are enough to count.
+    let fill = |count: usize, owner: Uuid, chunk: i32| {
+        let mut state = lock(&shared.state);
+        state.pieces.retain(|id, _| *id == first);
+        for n in 0..count {
+            let piece = FurnitureRecord {
+                id: Uuid::new_v4(),
+                owner,
+                cell: [chunk * 16, 100, n as i32 * 16 * i32::from(chunk != 0)],
+                ..stand.clone()
+            };
+            state.pieces.insert(piece.id, piece);
+        }
+    };
+    let next = async || place(engine, world.owner.player(), BlockPos::new(8, FLOOR, 10)).await;
+    let boxes = MAX_CHUNK_BOXES / 2;
+    for (count, owner, chunk, refusal) in [
+        (MAX_FURNITURE - 1, Uuid::nil(), 9, Refusal::Full),
+        (MAX_OWNED - 1, me, 9, Refusal::Owned),
+        (boxes - 1, Uuid::nil(), 0, Refusal::Chunk),
+    ] {
+        fill(count, owner, chunk);
+        assert_eq!(next().await?, Err(refusal), "{count}");
+        assert_eq!(world.benches(), 1);
+    }
+    // One piece less and there is room again.
+    fill(boxes - 2, Uuid::nil(), 0);
+    next().await??;
+    assert_eq!(world.benches(), 0);
+    fill(0, me, 0);
+    world.engine.shutdown().await?;
+    Ok(())
+}
+
 /// A click in creative reach may pass a wall, and a seat must not carry anybody
 /// past one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
