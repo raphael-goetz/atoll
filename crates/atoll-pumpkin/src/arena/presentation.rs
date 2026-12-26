@@ -1,0 +1,265 @@
+//! Presentations of one match world. Never look up a recipient on the server
+//! by account ID. A later socket or another world must not inherit cleanup.
+
+mod audio;
+mod dust;
+mod environment;
+mod screen;
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+};
+
+use atoll_types::play::Presentation;
+use pumpkin_core::{entity::player::Player, world::World};
+use uuid::Uuid;
+
+use super::lock;
+use crate::{Huds, Sounds, hud, scenes::connected, sounds};
+use audio::{Audio, Clip};
+use dust::Dust;
+pub(super) use environment::MatchRules;
+use environment::{Bolt, Environment};
+use screen::Screen;
+
+/// Games and scenes use the same release, even if installed after the world.
+/// Both hooks contain only a weak reference to the running service.
+#[derive(Clone, Default)]
+pub(crate) struct Services(Arc<Mutex<Installed>>);
+
+#[derive(Default)]
+struct Installed {
+    sounds: Option<Arc<sounds::Hooks>>,
+    huds: Option<Arc<hud::Hooks>>,
+}
+
+struct Active {
+    sounds: Option<Sounds>,
+    huds: Option<Huds>,
+}
+
+impl Services {
+    pub(crate) fn set_sounds(&self, hooks: Arc<sounds::Hooks>) {
+        lock(&self.0).sounds = Some(hooks);
+    }
+
+    pub(crate) fn set_huds(&self, hooks: Arc<hud::Hooks>) {
+        lock(&self.0).huds = Some(hooks);
+    }
+
+    fn active(&self) -> Active {
+        let installed = lock(&self.0);
+        Active {
+            sounds: installed.sounds.as_ref().and_then(|hooks| hooks.sounds()),
+            huds: installed.huds.as_ref().and_then(|hooks| hooks.huds()),
+        }
+    }
+}
+
+pub(super) struct GamePresentation {
+    services: Services,
+    pub(super) rules: Arc<MatchRules>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    tick: u64,
+    viewers: HashMap<Uuid, Viewer>,
+    environment: Environment,
+}
+
+#[derive(Default)]
+struct Viewer {
+    connection: Weak<Player>,
+    audio: Audio,
+    screen: Screen,
+    bolt: Bolt,
+}
+
+impl Viewer {
+    fn clear(&mut self, active: &Active) {
+        if let Some(player) = self.connection.upgrade() {
+            self.audio.stop(&player, active.sounds.as_ref(), None, None);
+            self.screen.clear(&player, active.huds.as_ref());
+            self.bolt.clear(&player);
+        }
+    }
+}
+
+impl State {
+    fn send(
+        &mut self,
+        world: &World,
+        viewer: Option<Uuid>,
+        active: &Active,
+        mut deliver: impl FnMut(&mut Viewer, &Player, u64) -> bool,
+    ) -> bool {
+        let mut send = |player: &Arc<Player>| {
+            if player.is_observing() || player.world().uuid != world.uuid || !connected(player) {
+                return false;
+            }
+            let state = self.viewers.entry(player.gameprofile.id).or_default();
+            let connection = Arc::downgrade(player);
+            if !state.connection.ptr_eq(&connection) {
+                state.clear(active);
+                *state = Viewer {
+                    connection,
+                    ..Default::default()
+                };
+            }
+            deliver(state, player, self.tick)
+        };
+        if let Some(id) = viewer {
+            return world.get_player_by_uuid(id).as_ref().is_some_and(send);
+        }
+        let mut sent = false;
+        for player in world.players.load().iter() {
+            sent |= send(player);
+        }
+        sent
+    }
+}
+
+impl GamePresentation {
+    pub(super) fn new(services: &Services) -> Self {
+        Self {
+            services: services.clone(),
+            rules: Arc::default(),
+            state: Mutex::default(),
+        }
+    }
+
+    pub(super) fn apply(&self, world: &Arc<World>, action: Presentation) -> bool {
+        let mut state = lock(&self.state);
+        let active = self.services.active();
+        let huds = active.huds.as_ref();
+        let sounds = active.sounds.as_ref();
+        match action {
+            Presentation::Play {
+                viewer,
+                name,
+                at,
+                volume,
+                pitch,
+                channel,
+            } => {
+                let Some(event) = audio::key(&name) else {
+                    return false;
+                };
+                let clip = Clip {
+                    event,
+                    channel,
+                    at,
+                    volume,
+                    pitch,
+                };
+                state.send(world, viewer, &active, |v, p, _| {
+                    v.audio.play(p, sounds, &clip)
+                })
+            }
+            Presentation::Stop {
+                viewer,
+                name,
+                channel,
+            } => {
+                let key = name.as_deref().and_then(audio::key);
+                if name.is_some() && key.is_none() {
+                    return false;
+                }
+                state.send(world, viewer, &active, |v, p, _| {
+                    v.audio.stop(p, sounds, key.as_ref(), channel);
+                    true
+                })
+            }
+            Presentation::Title { viewer, card } => {
+                state.send(world, viewer, &active, |v, p, now| {
+                    v.screen.title(p, huds, now, card.as_ref())
+                })
+            }
+            Presentation::ActionBar { viewer, text } => {
+                state.send(world, viewer, &active, |v, p, now| {
+                    v.screen.action(p, huds, now, &text);
+                    true
+                })
+            }
+            Presentation::BossBar {
+                viewer,
+                slot,
+                value,
+            } => state.send(world, viewer, &active, |v, p, _| {
+                v.screen.bar(p, slot, value.as_ref())
+            }),
+            Presentation::Dust {
+                viewer,
+                start,
+                end,
+                count,
+                spread,
+                color,
+            } => {
+                let dust = Dust {
+                    start,
+                    end,
+                    count,
+                    spread,
+                    color,
+                };
+                state.send(world, viewer, &active, |_, p, _| {
+                    dust.show(p);
+                    true
+                })
+            }
+            Presentation::Restrict(limits) => {
+                state.environment.restrict(world, &self.rules, limits);
+                true
+            }
+            Presentation::Sky { time, climate } => {
+                state.environment.sky(world, time, climate);
+                true
+            }
+            Presentation::Lightning { at } => state.send(world, None, &active, |v, p, now| {
+                v.bolt.flash(p, now, at);
+                true
+            }),
+        }
+    }
+
+    pub(super) fn tick(&self, world: &Arc<World>) {
+        let mut state = lock(&self.state);
+        state.tick = state.tick.saturating_add(1);
+        let now = state.tick;
+        if state.viewers.is_empty() {
+            return;
+        }
+        let active = self.services.active();
+        state.viewers.retain(|_, viewer| {
+            let Some(player) = viewer.connection.upgrade() else {
+                return false;
+            };
+            if player.world().uuid != world.uuid || !connected(&player) || player.is_observing() {
+                viewer.clear(&active);
+                return false;
+            }
+            viewer.screen.tick(&player, active.huds.as_ref(), now);
+            viewer.bolt.tick(&player, now);
+            true
+        });
+    }
+
+    pub(super) fn clear(&self, world: &Arc<World>, player: Option<Uuid>) {
+        let mut state = lock(&self.state);
+        let active = self.services.active();
+        if let Some(id) = player {
+            if let Some(mut viewer) = state.viewers.remove(&id) {
+                viewer.clear(&active);
+            }
+        } else {
+            for (_, mut viewer) in state.viewers.drain() {
+                viewer.clear(&active);
+            }
+            state.environment.clear(world, &self.rules);
+        }
+    }
+}
