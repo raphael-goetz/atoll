@@ -192,7 +192,7 @@ impl Records {
                     accepted_at: now,
                 };
                 let commands = vec![
-                    queued(1, "say OwnProfile hidden-command"),
+                    queued(1, "tell OwnProfile hidden-command"),
                     queued(2, "say OtherProfile"),
                 ];
                 tx.put(CONSOLE, &(network, instance), &commands, Some(0))?;

@@ -14,7 +14,7 @@ use serde_json::json;
 use super::{Erasure, Scan, exists, invalid, read, remove};
 use crate::{
     CONSOLE_TTL,
-    console_privacy::{Subject, arguments},
+    console_privacy::{Subject, mentions},
 };
 
 fn label(network: NetworkId, token: &str) -> BlobId {
@@ -37,8 +37,9 @@ impl Erasure {
     }
 
     fn mentioned(&self, command: &str) -> bool {
-        arguments(command)
-            .any(|s| self.who.matches(s) || self.arguments.contains(&label(self.network, s)))
+        mentions(command, |s| {
+            self.who.matches(s) || self.arguments.contains(&label(self.network, s))
+        })
     }
 }
 
@@ -158,17 +159,25 @@ mod tests {
             player: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
             reference: PlayerRef::generate(),
             account: Some(AccountId::generate()),
-            names: &["Example".into()],
+            names: &["Example".into(), "day".into(), "stone".into()],
         };
         let now = Timestamp::now();
         let at = SystemTime::try_from(now.into_jiff()).unwrap();
         let path = |id| commands.join(format!("{id}.cmd"));
         let cursor = commands.join("last");
         fs::write(&cursor, b"4")?;
-        fs::write(path(1), format!("atoll-item-v1 give {}\n", subject.player))?;
+        fs::write(
+            path(1),
+            format!(
+                "atoll-item-v1 request release manifest {} item 1\n",
+                subject.player
+            ),
+        )?;
         fs::write(path(2), "say @a[name=example]")?;
         fs::write(path(3), "say example2")?;
         fs::write(path(4), "say stale")?;
+        fs::write(path(5), "time set day")?;
+        fs::write(path(6), "give SubjectTwo minecraft:stone")?;
         fs::File::options()
             .write(true)
             .open(path(4))?
@@ -180,7 +189,10 @@ mod tests {
         assert_eq!(scan.rows, vec![json!({"console_pending":true}); 2]);
         let request = Erasure::for_profile(&subject);
         scan.commands(&dir, now, None, Some(&[&request]))?;
-        assert_eq!(pending_commands(&dir, at, false)?, [path(3)]);
+        assert_eq!(
+            pending_commands(&dir, at, false)?,
+            [path(3), path(5), path(6)]
+        );
         assert!(pending_commands(&dir, at, true)?.is_empty());
         assert_eq!(fs::read_to_string(cursor)?, "4");
         assert_eq!(fs::read_dir(commands)?.count(), 1);
