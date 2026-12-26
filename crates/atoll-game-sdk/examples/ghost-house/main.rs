@@ -217,10 +217,6 @@ impl Game for House {
     }
 
     fn player_joined(&mut self, ctx: &Ctx, id: PlayerId) {
-        if self.waiting && ctx.player_count() >= 2 {
-            self.round_started(ctx);
-            return;
-        }
         let Some(r) = &mut self.round else {
             return;
         };
@@ -255,6 +251,13 @@ impl Game for House {
     }
 
     fn tick(&mut self, ctx: &Ctx) {
+        // A server can start the round before its first roster sample.
+        // Let it deliver the whole batch before drawing roles. Starting on
+        // the second join would leave everyone else in that batch watching.
+        if self.waiting && ctx.player_count() >= 2 {
+            self.round_started(ctx);
+            return;
+        }
         let (Some(r), Some(haunting)) = (&mut self.round, &mut self.haunting) else {
             return;
         };

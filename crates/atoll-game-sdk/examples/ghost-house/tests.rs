@@ -461,6 +461,40 @@ fn walking_turning_taking_damage_or_using_another_item_interrupts_the_lock() {
 }
 
 #[test]
+fn a_round_started_before_the_roster_includes_the_whole_arrival_batch() {
+    let mut g = Game::create(info(&[])).unwrap();
+    g.round_started(1);
+    g.player_joined(Player {
+        id: 1,
+        name: "First".into(),
+    });
+    g.tick(1);
+    assert!(g.game().round.is_none());
+    for id in 2..=16 {
+        g.player_joined(Player {
+            id,
+            name: format!("Guest{id}"),
+        });
+    }
+    g.tick(2);
+    let r = state(&g);
+    assert_eq!(r.seats.len(), 16);
+    assert_eq!(r.seats.iter().filter(|s| s.ghost).count(), 2);
+    assert_eq!(r.started, 2);
+    assert!(
+        !g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::Watch(_, true)))
+    );
+    g.player_joined(Player {
+        id: 17,
+        name: "Late".into(),
+    });
+    assert!(g.mock().take().contains(&Action::Watch(17, true)));
+}
+
+#[test]
 fn each_phase_keeps_or_closes_a_disconnected_seat_and_late_joiners_watch() {
     for phase in [Phase::Hiding, Phase::Hunt, Phase::Escape, Phase::End] {
         let mut g = match phase {
