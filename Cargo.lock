@@ -989,6 +989,7 @@ dependencies = [
  "getrandom 0.4.4",
  "redb",
  "ring",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",
