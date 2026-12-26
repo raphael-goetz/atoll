@@ -458,10 +458,15 @@ impl items::Host for MatchState {
     fn cooldown(&mut self, player: u32, item: String, ticks: u32) -> Checked {
         self.group(Capability::Items)?;
         let player = self.member(player)?;
-        self.resource(&item, true)?;
+        let released = item.parse::<atoll_types::ContentId>().is_ok();
+        if released {
+            valid(!self.contains_secret(&item))?;
+        } else {
+            self.resource(&item, true)?;
+        }
         valid(
             ticks <= 72_000
-                && item.starts_with("minecraft:")
+                && (released || item.starts_with("minecraft:"))
                 && self
                     .data
                     .play
@@ -882,7 +887,11 @@ mod tests {
 
     impl WorldView for Hall {
         fn kit_item(&self, name: &str) -> bool {
-            name == "minecraft:stick"
+            name == "minecraft:stick" || name == "cnt_01J00000000000000000000002"
+        }
+
+        fn released_item(&self, key: &str) -> Option<String> {
+            (key == "hall:mask").then(|| "cnt_01J00000000000000000000002".into())
         }
 
         fn state(&self, name: &str) -> Option<u16> {
@@ -892,6 +901,34 @@ mod tests {
             let wall = x == 3 && y == 65;
             (z >= 0).then_some((u16::from(wall), !wall))
         }
+    }
+
+    #[test]
+    fn kit_lookup_equip_and_cooldown_agree_on_the_release_id() {
+        use crate::bindings::atoll::game::kits;
+        let mut game = interactive();
+        game.data.play.view = Some(Arc::new(Hall));
+        let Ok(Some(item)) = kits::Host::released_item(&mut game, "hall:mask".into()) else {
+            panic!("missing released item");
+        };
+        let slot = kits::KitSlot {
+            slot: 39,
+            item: item.clone(),
+            count: 1,
+        };
+        assert!(kits::Host::equip(&mut game, 1, "mask".into(), vec![slot]).is_ok());
+        assert!(items::Host::lock(&mut game, 1, 39, true).is_ok());
+        assert!(items::Host::cooldown(&mut game, 1, item, 30).is_ok());
+        let absent = kits::KitSlot {
+            slot: 39,
+            item: "cnt_01J00000000000000000000003".into(),
+            count: 1,
+        };
+        assert!(matches!(
+            kits::Host::equip(&mut game, 1, "mask".into(), vec![absent]),
+            Err(InvalidArgument)
+        ));
+        assert_eq!(game.data.effects.len(), 3);
     }
 
     #[test]

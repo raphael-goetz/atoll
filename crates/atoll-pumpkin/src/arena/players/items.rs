@@ -11,12 +11,12 @@ use pumpkin_core::{
     entity::player::{ItemCooldown, Player},
     world::player_policy::PlayerPolicy,
 };
-use pumpkin_data::{item::Item, item_stack::ItemStack};
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_protocol::{VarInt, java::client::play::CItemCooldown};
 use pumpkin_util::{Hand, math::position::BlockPos};
 
 use super::{BACKLOG, GamePlayers};
-use crate::items::game_item_name;
+use crate::items::{game_item_name, game_stack};
 
 struct Cooldown {
     previous_until: Option<i32>,
@@ -118,17 +118,17 @@ impl Inventory {
 
 impl GamePlayers {
     pub(super) fn cooldown(&self, player: &Arc<Player>, name: &str, ticks: u32) -> bool {
-        let Some(item) = Item::from_registry_key(name) else {
+        let release = self.presentation.get().and_then(|p| p.items());
+        let Some(stack) = game_stack(release.as_deref(), name, 1) else {
             return false;
         };
         let Ok(duration) = i32::try_from(ticks) else {
             return false;
         };
-        let stack = ItemStack::new(1, item);
         let group = stack
             .get_use_cooldown()
             .and_then(|c| c.cooldown_group.clone())
-            .unwrap_or_else(|| item.registry_key.to_owned());
+            .unwrap_or_else(|| stack.item.registry_key.to_owned());
         let start = player.tick_counter.load(Relaxed);
         let saved = self
             .state()

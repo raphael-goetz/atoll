@@ -502,6 +502,19 @@ pub(crate) fn identifier(text: &str, namespaced: bool) -> bool {
 }
 
 impl kits::Host for MatchState {
+    fn released_item(&mut self, key: String) -> Result<Option<String>, HostError> {
+        self.call(Some(Capability::Kits))?;
+        if !identifier(&key, true) || self.contains_secret(&key) {
+            return Err(HostError::InvalidArgument);
+        }
+        Ok(self
+            .data
+            .play
+            .view
+            .as_ref()
+            .and_then(|view| view.released_item(&key)))
+    }
+
     fn equip(
         &mut self,
         player: u32,
@@ -519,7 +532,14 @@ impl kits::Host for MatchState {
             let count = u8::try_from(slot.count).map_err(|_| HostError::InvalidArgument)?;
             if index > 40
                 || !(1..=99).contains(&count)
-                || !identifier(&slot.item, true)
+                || !(identifier(&slot.item, true)
+                    || slot.item.parse::<atoll_types::ContentId>().is_ok())
+                || self
+                    .data
+                    .play
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| !view.kit_stack(&slot.item, count))
                 || self.contains_secret(&slot.item)
             {
                 return Err(HostError::InvalidArgument);

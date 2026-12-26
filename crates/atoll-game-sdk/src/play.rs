@@ -75,6 +75,14 @@ macro_rules! call {
 pub(crate) use call;
 
 impl Ctx {
+    /// Resolve an optional item of this release to its kit ID (`kits`).
+    pub fn released_item(&self, key: &str) -> Result<Option<String>, HostError> {
+        call!(
+            host::kits::released_item(key),
+            Ok(self.mock.items.get(key).cloned())
+        )
+    }
+
     /// Play a vanilla sound or a sound of the release (`sounds`).
     pub fn sound(&self, viewer: Option<PlayerId>, clip: Sound) -> Result<(), HostError> {
         call!(
@@ -438,6 +446,8 @@ mod native {
     /// changes those answers. Supply timer callbacks with `on_event`.
     #[derive(Debug, Default)]
     pub struct Mock {
+        /// Permanent item IDs by release key.
+        pub items: BTreeMap<String, String>,
         /// Snapshot returned by [`Ctx::position`].
         pub positions: BTreeMap<PlayerId, Vec3>,
         /// Snapshot returned by [`Ctx::look`].

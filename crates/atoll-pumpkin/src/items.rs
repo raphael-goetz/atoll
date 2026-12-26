@@ -264,6 +264,19 @@ pub(crate) fn game_item_name(stack: &ItemStack) -> Option<String> {
     }
 }
 
+/// Reuse exactly the release's canonical stack, including its identity tag.
+/// A missing ID must never produce the vanilla carrier.
+pub(crate) fn game_stack(release: Option<&Installed>, name: &str, count: u8) -> Option<ItemStack> {
+    if !(1..=99).contains(&count) {
+        return None;
+    }
+    if let Some(key) = name.strip_prefix("minecraft:") {
+        let item = Item::from_registry_key(key).filter(|item| item.id != Item::AIR.id)?;
+        return Some(ItemStack::new(count, item));
+    }
+    release?.stack(name.parse().ok()?, count).ok()
+}
+
 /// Mark a menu icon that borrows a custom item's model. It has no identity, so
 /// it counts as malformed and is never usable, and a client cannot create it.
 pub(crate) fn icon() -> CustomDataImpl {
@@ -704,6 +717,7 @@ pub(crate) struct Installed {
     release: Option<ReleaseId>,
     registry: Arc<ItemRegistry>,
     templates: BTreeMap<ContentId, ItemStack>,
+    by_key: BTreeMap<String, ContentId>,
     selectors: BTreeSet<String>,
 }
 
@@ -727,10 +741,12 @@ impl Installed {
         let locale =
             atoll_content::rich_text::normalize_locale(locale).ok_or(StackError::InvalidLocale)?;
         let mut templates = BTreeMap::new();
+        let mut by_key = BTreeMap::new();
         let mut selectors = BTreeSet::new();
         for item in registry.iter().filter(|item| wanted(item.id)) {
             let stack = registry.stack(item.id, 1, &locale)?;
             templates.insert(item.id, encode_inner(&registry, &locale, &stack, 0)?);
+            by_key.insert(item.key.to_string(), item.id);
             // Items without a model reserve nothing: their stacks carry no
             // item_model, and vanilla stacks of the material stay usable.
             if let Some(model) = &item.item_model {
@@ -741,8 +757,13 @@ impl Installed {
             release,
             registry,
             templates,
+            by_key,
             selectors,
         })
+    }
+
+    pub(crate) fn game_id(&self, key: &str) -> Option<String> {
+        self.by_key.get(key).map(ToString::to_string)
     }
 
     pub(crate) fn stack(&self, id: ContentId, count: u8) -> Result<ItemStack, StackError> {
@@ -1584,6 +1605,29 @@ mod pack_tests {
 
     use super::*;
     use crate::{Distro, Engine, EngineConfig, EngineError};
+
+    #[test]
+    fn a_kit_round_trips_the_release_identity_and_refuses_missing_or_oversized_stacks() {
+        let id = ContentId::generate();
+        let set = serde_json::from_value(json!({
+            "entries": [{"id": id, "key": "hall:mask", "schema_version": 1,
+                "definition": {"kind": "item", "data": {
+                    "display_name": [{"text": "Mask"}], "material": "minecraft:paper",
+                    "components": {"max_stack_size": 1, "equippable": {"slot": "head"}}
+                }}}]
+        }))
+        .unwrap();
+        let registry = Arc::new(ItemRegistry::compile(&set, &BTreeMap::new()).unwrap());
+        let release = Installed::prepare(None, registry, "en").unwrap();
+        let name = release.game_id("hall:mask").unwrap();
+        let stack = game_stack(Some(&release), &name, 1).unwrap();
+        assert!(same_stack(&stack, &release.stack(id, 1).unwrap()));
+        assert_eq!(game_item_name(&stack), Some(id.to_string()));
+        assert!(game_stack(Some(&release), &name, 2).is_none());
+        assert!(game_stack(None, &name, 1).is_none());
+        let plain = game_stack(None, "minecraft:paper", 5).unwrap();
+        assert_eq!(game_item_name(&plain).as_deref(), Some("minecraft:paper"));
+    }
 
     #[test]
     fn deleting_the_last_item_preserves_identity_and_wear_until_restore() {

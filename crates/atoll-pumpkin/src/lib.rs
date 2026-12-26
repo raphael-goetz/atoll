@@ -287,7 +287,9 @@ impl Engine {
         }
         // Placement must be in effect before the listener admits anyone.
         let arena = config.arena.map(|arena| {
-            arena::Arena::install(&server, arena, storage.root.join(".atoll-matches"))
+            let arena = arena::Arena::install(&server, arena, storage.root.join(".atoll-matches"));
+            arena.presentation.set_items(&items);
+            arena
         });
         if trusted_proxies.is_some() {
             packs::install(&server)?;

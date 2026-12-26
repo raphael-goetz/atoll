@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 use atoll_types::play::WorldView;
 
 use pumpkin_core::{entity::EntityBase, world::World};
-use pumpkin_data::{BlockStateId, item::Item, item_stack::ItemStack};
+use pumpkin_data::{BlockStateId, item::Item};
 use pumpkin_inventory::inventory::{Clearable, Inventory};
 use pumpkin_util::{
     math::{position::BlockPos, vector3::Vector3},
@@ -17,7 +17,10 @@ use pumpkin_world::world::BlockFlags;
 use uuid::Uuid;
 
 use super::TickContext;
-use crate::MatchId;
+use crate::{
+    MatchId,
+    items::{Installed, game_item_name, game_stack},
+};
 
 /// A player in a match world.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,11 +40,19 @@ pub struct MatchPlayer {
 }
 
 /// Read only already loaded terrain and never keep a retired world alive.
-struct Loaded(Weak<World>);
+struct Loaded(Weak<World>, Option<Arc<Installed>>);
 
 impl WorldView for Loaded {
     fn kit_item(&self, name: &str) -> bool {
-        game_kit_item(name)
+        game_kit_item(name) || self.kit_stack(name, 1)
+    }
+
+    fn kit_stack(&self, name: &str, count: u8) -> bool {
+        game_stack(self.1.as_deref(), name, count).is_some()
+    }
+
+    fn released_item(&self, key: &str) -> Option<String> {
+        self.1.as_ref()?.game_id(key)
     }
 
     fn state(&self, name: &str) -> Option<u16> {
@@ -55,7 +66,7 @@ impl WorldView for Loaded {
     }
 }
 
-/// A kit cooldown names a nonempty vanilla stack, never a custom item or air.
+/// Check a vanilla kit item for a simulation without a release.
 pub fn game_kit_item(name: &str) -> bool {
     name.starts_with("minecraft:")
         && Item::from_registry_key(name).is_some_and(|item| item.id != Item::AIR.id)
@@ -94,7 +105,10 @@ impl TickContext<'_> {
 
     /// A generation-specific view for queries on the game worker.
     pub fn game_world(&self, id: MatchId) -> Option<Arc<dyn WorldView>> {
-        Some(Arc::new(Loaded(Arc::downgrade(&self.match_world(id)?))))
+        Some(Arc::new(Loaded(
+            Arc::downgrade(&self.match_world(id)?),
+            self.arena?.presentation.items(),
+        )))
     }
     fn match_world(&self, id: MatchId) -> Option<Arc<World>> {
         self.arena?.world(id).ok()
@@ -170,20 +184,24 @@ impl TickContext<'_> {
         else {
             return false;
         };
+        let release = self.arena.and_then(|arena| arena.presentation.items());
+        let mut taken = [false; 41];
         let Some(items) = stacks
             .iter()
             .map(|(slot, item, count)| {
-                Item::from_registry_key(item).map(|item| (usize::from(*slot), item, *count))
+                let slot = usize::from(*slot);
+                if std::mem::replace(taken.get_mut(slot)?, true) {
+                    return None;
+                }
+                Some((slot, game_stack(release.as_deref(), item, *count)?))
             })
             .collect::<Option<Vec<_>>>()
         else {
             return false;
         };
         player.inventory.clear();
-        for (slot, item, count) in items {
-            player
-                .inventory
-                .set_stack(slot, ItemStack::new(count, item));
+        for (slot, stack) in items {
+            player.inventory.set_stack(slot, stack);
         }
         player.sync_inventory_to_client();
         true
@@ -200,13 +218,10 @@ impl TickContext<'_> {
             (0..=40_u8)
                 .filter_map(|slot| {
                     let stack = inventory.get_stack(usize::from(slot));
-                    (!stack.is_empty()).then(|| {
-                        (
-                            slot,
-                            format!("minecraft:{}", stack.item.registry_key),
-                            stack.item_count,
-                        )
-                    })
+                    if stack.is_empty() {
+                        return None;
+                    }
+                    Some((slot, game_item_name(&stack)?, stack.item_count))
                 })
                 .collect(),
         )

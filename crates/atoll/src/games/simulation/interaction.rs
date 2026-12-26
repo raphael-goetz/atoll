@@ -24,7 +24,7 @@ struct Blocks(RwLock<BTreeMap<[i32; 3], u16>>);
 
 impl WorldView for Blocks {
     fn kit_item(&self, name: &str) -> bool {
-        atoll_pumpkin::game_kit_item(name)
+        atoll_pumpkin::game_kit_item(name) || name.parse::<atoll_types::ContentId>().is_ok()
     }
 
     fn state(&self, name: &str) -> Option<u16> {

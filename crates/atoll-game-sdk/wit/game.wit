@@ -185,7 +185,7 @@ interface kits {
     record kit-slot {
         /// Inventory slot: 0 to 8 hotbar, 9 to 35 main, 36 to 39 armor, 40 offhand.
         slot: u32,
-        /// Namespaced item ID, for example `minecraft:iron_sword`.
+        /// Vanilla item such as `minecraft:iron_sword` or a released content ID.
         item: string,
         /// Stack size from 1 to 99.
         count: u32,
@@ -194,6 +194,8 @@ interface kits {
     /// Replace a player's inventory with a kit at the next tick boundary.
     /// Slots must be distinct.
     equip: func(player: player-id, kit: string, slots: list<kit-slot>) -> result<_, host-error>;
+    /// Look up an optional item by release key. Absent without that content.
+    released-item: func(key: string) -> result<option<string>, host-error>;
 }
 
 /// Capability `stats`: per-player statistics, committed with the round's result.
@@ -361,7 +363,7 @@ interface items {
     use types.{player-id, host-error};
     /// Prevent moving or dropping a slot in the kit layout, 0–40.
     lock: func(player: player-id, slot: u8, locked: bool) -> result<_, host-error>;
-    /// Name a vanilla kit item. Use up to 72000 ticks or zero to clear.
+    /// Name a vanilla item or released content ID. Use up to 72000 ticks or zero to clear.
     cooldown: func(player: player-id, item: string, ticks: u32) -> result<_, host-error>;
 }
 

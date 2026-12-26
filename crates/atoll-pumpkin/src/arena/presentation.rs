@@ -29,6 +29,7 @@ pub(crate) struct Services(Arc<Mutex<Installed>>);
 
 #[derive(Default)]
 struct Installed {
+    items: Weak<crate::items::ItemRuntime>,
     sounds: Option<Arc<sounds::Hooks>>,
     huds: Option<Arc<hud::Hooks>>,
 }
@@ -39,6 +40,15 @@ struct Active {
 }
 
 impl Services {
+    pub(crate) fn set_items(&self, runtime: &Arc<crate::items::ItemRuntime>) {
+        lock(&self.0).items = Arc::downgrade(runtime);
+    }
+
+    pub(crate) fn items(&self) -> Option<Arc<crate::items::Installed>> {
+        let runtime = lock(&self.0).items.upgrade()?;
+        runtime.current()
+    }
+
     pub(crate) fn set_sounds(&self, hooks: Arc<sounds::Hooks>) {
         lock(&self.0).sounds = Some(hooks);
     }
@@ -131,6 +141,10 @@ impl State {
 }
 
 impl GamePresentation {
+    pub(super) fn items(&self) -> Option<Arc<crate::items::Installed>> {
+        self.services.items()
+    }
+
     pub(super) fn new(services: &Services) -> Self {
         Self {
             services: services.clone(),
