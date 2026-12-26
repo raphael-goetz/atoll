@@ -170,15 +170,20 @@ impl Form {
                 )
             })
             .collect();
-        if !self.values["players"].is_null() {
+        let grouped_players = !self.values["players"].is_null()
+            && template.is_some_and(|t| t.numbers.iter().any(|n| n.group == "count"));
+        if !self.values["players"].is_null() && !grouped_players {
             seats.push(self.field("/values/players".into(), "Most players".into(), None));
         }
         sections.push(plain("Teams", seats));
         for (group, title) in [
             ("phase", "Phases, in ticks (20 are one second)"),
             ("objective", "Objective"),
+            ("duration", "How long"),
+            ("count", "How many"),
+            ("strength", "How strong"),
         ] {
-            let fields = template
+            let mut fields: Vec<_> = template
                 .into_iter()
                 .flat_map(|t| &t.numbers)
                 .filter(|number| number.group == group)
@@ -190,6 +195,12 @@ impl Form {
                     )
                 })
                 .collect();
+            if group == "count" && grouped_players {
+                fields.insert(
+                    0,
+                    self.field("/values/players".into(), "Most players".into(), None),
+                );
+            }
             sections.push(plain(title, fields));
         }
         for team in names("kits") {
@@ -409,6 +420,32 @@ mod tests {
                 },
             }),
         )
+    }
+
+    #[test]
+    fn game_settings_show_clocks_counts_and_strengths_in_separate_groups() {
+        let template: Template = serde_json::from_value(json!({
+            "template":"ghost-house", "title":"Ghost House", "summary":"",
+            "numbers":[
+                {"group":"strength","name":"health","label":"Health","min":2,"max":20},
+                {"group":"duration","name":"hide_seconds","label":"Hiding (seconds)","min":20,"max":120},
+                {"group":"count","name":"arrows","label":"Arrows","min":0,"max":5}
+            ],
+            "values":{"players":16, "numbers":{"health":8,"hide_seconds":45,"arrows":2}}
+        })).unwrap();
+        let mut form = Form::new(Some(&template));
+        let sections = form.sections(Some(&template));
+        let names: Vec<_> = sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(names, ["How long", "How many", "How strong"]);
+        assert_eq!(sections[1].fields[0].path, "/values/players");
+        let duration = &sections[0].fields[0];
+        assert_eq!(duration.value, "45");
+        assert_eq!(duration.hint.as_deref(), Some("20 to 120"));
+        form.set(&duration.path, "60".into());
+        assert_eq!(
+            form.input().unwrap()["values"]["numbers"]["hide_seconds"],
+            60
+        );
     }
 
     #[test]
