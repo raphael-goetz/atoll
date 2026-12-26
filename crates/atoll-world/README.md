@@ -11,8 +11,8 @@ blocking workers, outside the simulation loop.
 Pass it to `MapStore::stage_platform` to get an immutable native revision.
 The map generator runs without a server or a resource pack. The game still
 owns the clock, weather, player effects and changes to doors and lights.
-[Arena uses full brightness](../../docs/architecture/distros.md#development-sessions).
-Use Dev to inspect the pools of light.
+The Ghost House template uses [map lighting](../../docs/architecture/distros.md#dynamic-lighting)
+so changes to candles and lamps reach the players.
 
 Run `cargo run -p atoll-world --example manor -- 26` from the workspace root.
 The example prints the revision and its size and writes six PNGs under
@@ -27,7 +27,7 @@ The marker IDs are local to the revision. Numbered IDs start at 1.
 
 | IDs | How to use them |
 | --- | --- |
-| `ghost_*`, `haunted_*` | Three ghost and twelve haunted positions. For larger groups of haunted players, the spawn list also has `arrival`, `arrival_2` and `arrival_3` in the hall. |
+| `ghost_*`, `haunted_*` | Ghosts start at `ghost_1` to `ghost_3` in the attic. The house can also appear at `ghost_4` to `ghost_6` outside. Twelve haunted starts and four spawns (`arrival`, `arrival_2`, `arrival_3`, `arrival_4`) fit 16 players in the hall. |
 | `key_*`, `lock_*` | Choose from 33 key spots and 21 lock plates. Each plate is next to its marker, one block above foot level. |
 | `exit_gate`, `exit_tunnel` | Check the matching cuboid region during escape. The gate zone is inside the bars so a runner cannot leave the map. |
 | `door_*`, `candle_*`, `lantern_*`, `lamp_*` | Look up the objective with the same ID to change the fixture. The redstone lamps start unlit. |
