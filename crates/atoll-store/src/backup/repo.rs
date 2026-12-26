@@ -1154,10 +1154,12 @@ impl Store {
         created_at: u64,
     ) -> Result<GenerationSummary, BackupError> {
         let data = self.data_dir();
-        let sources = source::collect(data)?;
         let mut dump = tempfile::tempfile_in(data)
             .map_err(|error| BackupError::Store(Box::new(error.into())))?;
         let (store, mut required) = self.backup_snapshot(io::BufWriter::new(&mut dump))?;
+        // A result file can be omitted only if this exact snapshot holds it.
+        // List under the existing collection pin after capturing all rows.
+        let sources = source::collect(data, &required)?;
         dump.rewind()?;
         let mut entries =
             vec![writer.entry(STORE_ENTRY.into(), Kind::Store, None, BufReader::new(dump))?];

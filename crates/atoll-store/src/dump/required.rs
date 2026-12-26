@@ -14,6 +14,8 @@ use crate::{BlobId, Error, Result, backup::BackupError};
 pub(crate) struct Required {
     blobs: HashSet<BlobId>,
     maps: maps::Maps,
+    // Outbox filenames are hashes of the keys accepted by control.
+    results: BTreeMap<String, HashSet<String>>,
     keys: BTreeSet<&'static str>,
     /// The catalog keeps this high water mark even after deleting a row.
     pub(crate) erasure_revision: u64,
@@ -84,9 +86,34 @@ struct Settings {
     key: Option<IgnoredAny>,
 }
 
+#[derive(Deserialize)]
+struct StoredResult {
+    instance_id: String,
+    record: Round,
+}
+
+#[derive(Deserialize)]
+struct Round {
+    key: String,
+}
+
 impl Required {
+    pub(crate) fn accepted(&self, instance: &str, file: &str) -> bool {
+        self.results
+            .get(instance)
+            .is_some_and(|files| files.contains(file))
+    }
+
     pub(super) fn row(&mut self, table: &str, schema: u32, bytes: &[u8]) -> Result<()> {
         match table {
+            "control.game_results" => {
+                let result: StoredResult = serde_json::from_slice(bytes)?;
+                let digest = blake3::hash(result.record.key.as_bytes());
+                self.results
+                    .entry(result.instance_id)
+                    .or_default()
+                    .insert(format!("{digest}.json"));
+            }
             "control.desired" => {
                 let desired: Desired = serde_json::from_slice(bytes)?;
                 for template in desired.templates.into_values() {

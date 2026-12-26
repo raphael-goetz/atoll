@@ -8,6 +8,8 @@
 //! | `blobs/private-exports/` | Short-lived privacy exports must not outlive their expiry in backups. |
 //! | `node/<environment>/cache/` | Rebuilt from blobs on demand. |
 //! | `node/<environment>/instances/<id>/<generation>/world/` | Disposable terrain for that process only. |
+//! | Node console and arena commands, live menu state and clicks | Replaying a delivery after recovery would repeat an action. |
+//! | Node result files already present in the snapshot | Control has the sealed round. Unacknowledged results stay. |
 //! | `build/` | Working copies of open build worlds. Their revisions are in the store. |
 //! | `.partial-*`, `.tmp*`, `.backup-*` | Staging files carry no state. |
 //! | live files of a persistent world | Only the published checkpoint is consistent. |
@@ -39,6 +41,7 @@ use std::{
 };
 
 use super::{BackupError, repo::directory};
+use crate::dump::Required;
 pub(crate) use item::Item;
 use item::sorted_names;
 
@@ -59,10 +62,35 @@ fn skipped_name(name: &str) -> bool {
     name.starts_with(".partial-") || name.starts_with(".tmp") || name.starts_with(".backup-")
 }
 
-fn skipped_path(relative: &str) -> bool {
+fn skipped_path(relative: &str, required: &Required) -> bool {
     matches!(relative, "atoll.redb" | "blobs/private-exports" | "build")
         || node_dir(relative, "cache")
         || disposable_world(relative)
+        || delivered_or_transient(relative, required)
+}
+
+// Only recognize the node's instance layout. Never skip a similarly named
+// directory inside a world, a release or another installation resource.
+fn delivered_or_transient(relative: &str, required: &Required) -> bool {
+    let Some(node) = relative.strip_prefix("node/") else {
+        return false;
+    };
+    let Some(instance) = node
+        .strip_prefix("instances/")
+        .or_else(|| node.split_once('/')?.1.strip_prefix("instances/"))
+    else {
+        return false;
+    };
+    let Some((id, path)) = instance.split_once('/') else {
+        return false;
+    };
+    if let Some(file) = path.strip_prefix("data/results/") {
+        return !file.contains('/') && (file.ends_with(".partial") || required.accepted(id, file));
+    }
+    matches!(path, "data/clicks" | "data/live.json")
+        || path.split_once('/').is_some_and(|(generation, name)| {
+            generation.parse::<u64>().is_ok() && matches!(name, "console" | "arena.json" | "stop")
+        })
 }
 
 // The node's artifact renderer puts temporary terrain in the numbered
@@ -155,9 +183,9 @@ fn join(prefix: &str, name: &str) -> String {
 }
 
 /// List the items in a stable order: parents before children, names sorted.
-pub(crate) fn collect(root: &Path) -> Result<Vec<Listed>, BackupError> {
+pub(crate) fn collect(root: &Path, required: &Required) -> Result<Vec<Listed>, BackupError> {
     let mut items = Vec::new();
-    walk(root, "", &mut items)?;
+    walk(root, "", &mut items, required)?;
     Ok(items)
 }
 
@@ -184,7 +212,12 @@ fn persistent_world(prefix: &str, names: &[String]) -> bool {
                 )))
 }
 
-fn walk(dir: &Path, prefix: &str, items: &mut Vec<Listed>) -> Result<(), BackupError> {
+fn walk(
+    dir: &Path,
+    prefix: &str,
+    items: &mut Vec<Listed>,
+    required: &Required,
+) -> Result<(), BackupError> {
     let (metadata, names) = sorted_names(dir)?;
     if persistent_world(prefix, &names) {
         items.push(Listed::World(World {
@@ -196,7 +229,7 @@ fn walk(dir: &Path, prefix: &str, items: &mut Vec<Listed>) -> Result<(), BackupE
     }
     for name in names {
         let relative = join(prefix, &name);
-        if skipped_name(&name) || skipped_path(&relative) {
+        if skipped_name(&name) || skipped_path(&relative, required) {
             continue;
         }
         let path = dir.join(name);
@@ -204,7 +237,7 @@ fn walk(dir: &Path, prefix: &str, items: &mut Vec<Listed>) -> Result<(), BackupE
         let directory = item.directory;
         items.push(Listed::Item(item));
         if directory {
-            walk(&path, &relative, items)?;
+            walk(&path, &relative, items, required)?;
         }
     }
     Ok(())
