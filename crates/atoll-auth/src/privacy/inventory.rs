@@ -27,7 +27,7 @@ const OTHER: &str = "
     moderation.edge.progress moderation.subject_count
 
     control.admission_directory control.desired control.follow_retries
-    control.health control.health_cursor control.health_latest control.idle
+    control.health control.health_cursor control.health_latest control.health_partial control.idle
     control.map_bindings control.menu_operations control.networks control.observed
     control.queue_settings control.reservation_limits control.routing_head
     control.routing_revisions control.scale_demand control.scale_events
@@ -76,10 +76,11 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll-node/src/content.rs", 1, "published content"),
     ("atoll-node/src/live.rs", 1, "world"),
     ("atoll-node/src/local.rs", 4, "instance leases"),
-    ("atoll-node/src/monitor.rs", 8, "instance leases"),
+    ("atoll-node/src/monitor.rs", 9, "instance leases"),
     ("atoll-node/src/monitor/limits.rs", 1, "resource limits"),
     ("atoll-node/src/monitor/logs.rs", 5, "diagnostics"),
     ("atoll-node/src/outbox.rs", 1, "world"),
+    ("atoll-node/src/reload.rs", 1, "game component and manifest"),
     ("atoll-node/src/world.rs", 5, "world"),
     ("atoll-observe/src/logging.rs", 2, "diagnostics"),
     ("atoll-ops/src/sealing.rs", 1, "sealing keys"),
@@ -137,6 +138,7 @@ const KINDS: &str = "
     agent.lock monitor.lock server.lock CURRENT checkpoints generations generation
     control profiles server proxy node engine edge instances instance
     players playerdata data world worlds dimensions DIM1 DIM-1 minecraft poi region
+    dev.json reload.json isolation_failed
     commands console last limits_failed stop locks lock status
     backup build blobs private-exports uploads objects staging
     cache catalog content games items kraken-cache-v1 journal
