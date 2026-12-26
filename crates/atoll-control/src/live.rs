@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use atoll_kraken::operations::{ServerDelivery, ServerDeployment};
 use atoll_store::ReadTransaction;
 use atoll_types::{
     ApiError, ContentId, ErrorCode, GroupId, InstanceId, NetworkId, NodeId, PlayerId, ReleaseId,
@@ -168,6 +169,71 @@ impl crate::Desired {
                 reason: rollout.reason.clone(),
             }))
     }
+}
+
+/// Managed consumers for the network's CMS reviewer. The deployment and
+/// heartbeat come from the transaction used to read the delivery page.
+pub fn server_delivery(
+    tx: &impl ReadTransaction,
+    network_id: NetworkId,
+    now: Timestamp,
+) -> Result<Vec<ServerDelivery>, ApiError> {
+    let state = match Snapshot::load(tx, network_id) {
+        Ok(state) => state,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let instances = crate::ListInstances {
+        network_id,
+        group_id: None,
+    }
+    .project_snapshot(tx, &state, now, false, std::convert::identity)?;
+    let mut servers = Vec::new();
+    for instance in instances.into_iter().filter(|i| !i.phase.terminal()) {
+        let a = &instance.assignment;
+        let group = state.desired.group(a.group_id)?;
+        let instruction = crate::rollout::reload::instruction(&state.desired, a)?;
+        let Some(desired) = state
+            .desired
+            .manifest(a.template_id, instruction.revision)?
+            .content_release
+        else {
+            continue;
+        };
+        let rollout = group.rollout.as_ref();
+        let live = rollout.is_some_and(|r| r.strategy == crate::Strategy::Live);
+        let rejected = match (
+            rollout.and_then(|r| r.failure),
+            state.desired.reload_status(group)?,
+        ) {
+            (Some(failure), Some(status))
+                if failure.gate == crate::GateFailure::Reload
+                    && failure
+                        .lifetime
+                        .is_some_and(|l| l.instance == a.id && l.generation == a.generation) =>
+            {
+                status.reason.map(|message| (status.release, message))
+            }
+            _ => None,
+        };
+        servers.push(ServerDelivery {
+            instance: a.id,
+            desired,
+            active: instance
+                .runtime
+                .as_ref()
+                .filter(|r| r.phase.accepting())
+                .and_then(|r| r.release),
+            rejected,
+            server: ServerDeployment {
+                group: group.name.clone(),
+                generation: a.generation,
+                live,
+                replacement_reason: rollout.filter(|_| !live).and_then(|r| r.reason.clone()),
+            },
+        });
+    }
+    Ok(servers)
 }
 
 /// The file a node writes for one server.

@@ -71,6 +71,20 @@ async fn assert_pin(host: &Host, f: &Fixture, release: ReleaseId) {
     assert_eq!(row["generation"], 1);
 }
 
+async fn consumers(host: &Host, f: &Fixture, environment: &str) -> Vec<Value> {
+    let mut reviewer = Principal::new("editor", ["content.read", "cms.review"]).authenticated(
+        PrincipalKind::Staff,
+        TokenId::generate(),
+        TestAuthority,
+    );
+    reviewer.scope = format!("network:{}", f.network);
+    let page = host
+        .client(reviewer)
+        .read("kraken.consumer.list", json!({"environment": environment}))
+        .await;
+    page["items"].as_array().unwrap().clone()
+}
+
 #[tokio::test]
 async fn the_node_gets_the_candidate_but_routing_keeps_the_acknowledged_pin() {
     let dir = TempDir::new().unwrap();
@@ -93,6 +107,13 @@ async fn the_node_gets_the_candidate_but_routing_keeps_the_acknowledged_pin() {
     let bundle = node.read(atoll_ops::follow::NODE_CONTENT, input).await;
     assert_eq!(bundle["release"], json!(first));
     assert_pin(&host, &f, initial).await;
+    let waiting = consumers(&host, &f, "dev").await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0]["consumer"], a["id"]);
+    assert_eq!(waiting[0]["desired"], 2);
+    assert_eq!(waiting[0]["active"], 1);
+    assert_eq!(waiting[0]["server"]["live"], true);
+    assert!(consumers(&host, &f, "staging").await.is_empty());
     for (snapshot, release) in [(&original, first), (&assigned, ReleaseId::generate())] {
         let wrong = heartbeat(&f, snapshot, release);
         let error = node
@@ -127,6 +148,11 @@ async fn the_node_gets_the_candidate_but_routing_keeps_the_acknowledged_pin() {
         .await;
     assert_pin(&host, &f, second).await;
     assert_eq!(advance().await["content"]["follow"], "dev");
+    let active = consumers(&host, &f, "dev").await;
+    assert_eq!(active[0]["active_release"], json!(second));
+    for phase in ["desired", "downloaded", "staged", "active"] {
+        assert_eq!(active[0][phase], 3);
+    }
     let retained = host
         .store
         .read(|tx| Ok(atoll_control::used_releases(tx, f.network)?))
@@ -165,6 +191,10 @@ async fn rejection_reverses_the_instruction_without_draining_and_keeps_the_reaso
         .await;
     assert_eq!(result["rollout"]["status"], "rolled_back");
     assert_eq!(result["rollout"]["reason"], "Menu validation failed.");
+    let delivery = consumers(&host, &f, "dev").await;
+    assert_eq!(delivery[0]["active_release"], json!(initial));
+    assert_eq!(delivery[0]["rejected"], 2);
+    assert_eq!(delivery[0]["reason"], "Menu validation failed.");
     assert_eq!(problems(&host).await.len(), 1);
     let blocked = group(&host, &f).await;
     assert!(
@@ -185,6 +215,25 @@ async fn an_unrecognized_change_uses_replacement_even_on_a_capable_server() {
     pass(&host).await;
     let group = group(&host, &f).await;
     assert_eq!(group["rollout"]["strategy"], "surge");
+    let servers = consumers(&host, &f, "dev").await;
+    assert!(!servers.is_empty());
+    for server in servers {
+        assert_eq!(
+            server["server"]["replacement_reason"],
+            group["rollout"]["reason"]
+        );
+    }
+    let status = host
+        .store
+        .read(|tx| {
+            let scope = atoll_control::Boundary::Node(f.network, f.node.credential);
+            Ok(atoll_control::live_instances(tx, scope, f.network, f.node.id)?.0)
+        })
+        .unwrap();
+    assert_eq!(
+        json!(status[0].reload.as_ref().unwrap().reason),
+        group["rollout"]["reason"]
+    );
     assert!(
         group["rollout"]["reason"]
             .as_str()

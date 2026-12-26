@@ -94,6 +94,11 @@ fn in_use(
     tx: &impl ReadTransaction,
     operation: &str,
 ) -> Result<Kraken, ApiError> {
+    if operation == "kraken.consumer.list" {
+        let servers =
+            atoll_control::server_delivery(tx, network(ctx)?, atoll_types::Timestamp::now())?;
+        return Ok(cms.with_server_delivery(servers));
+    }
     if !matches!(
         operation,
         "kraken.retention.plan" | "kraken.retention.apply"
